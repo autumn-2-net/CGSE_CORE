@@ -65,6 +65,17 @@ original direct-fallback inputs in both modes at their original budgets. Returne
 success obligations and explicit ACYCLIC exclusions; ordinary successes stay
 required in both modes. The archived source and its hash remain unchanged.
 
+`CountPeriodPipelineTest` exercises the optional FULL fixed-count period
+candidate with deterministic 16/64-node tight-stock cycles, both directly and
+through full requests. It independently replays all primitive firings and checks
+counts and delivery. Larger 128/256/512 inputs remain available through `observe`
+mode, which records budget-limited outcomes without asserting success.
+`CountPeriodBoundaryTest` checks whole-repeat consumables, external supplies,
+exact huge repetition counts, cancellation, candidate admission and local work
+limits, and continuation of the same counts after assembly rejects a witness.
+The period search leaves ACYCLIC unchanged and produces no negative certificate
+when its bounded beam fails. Fixture provenance is in `core/data/cyclic-period/`.
+
 Exit status **0** means every selected check passed, **1** means a failed assertion,
 compilation/setup failure or malformed fixture, and **2** means an explicit unresolved
 budget limit. A known SAT case remains SAT in the manifest when the current search
