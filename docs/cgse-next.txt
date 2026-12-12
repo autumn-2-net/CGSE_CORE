@@ -1,0 +1,190 @@
+CGSE 0.4 – NEXT planning and JIT-Graph execution
+================================================
+
+GTLCore selects a planner for each new GRAPH request. Both available
+planners ship in CGSE 0.4. The host and the standalone Forge diagnostic
+mod each bundle a 0.4 engine. Remove older external engine jars when
+upgrading. The compatible engine range is [0.4.0,0.5.0).
+
+GTLCore configuration
+---------------------
+
+The ae category in gtlcore.yaml contains the following switches.
+
+  ae2CgseNext    ae2JitGraph    New GRAPH orders
+  false          either         Original planner and original executor
+  true           false          NEXT planner and original executor
+  true           true           NEXT planner and JIT-Graph (default)
+
+AE2 LEGACY is selected separately by ae2CraftingEngine. A setting change
+affects future requests. Each accepted job has a single persistent owner.
+Original jobs write schema 11 and read prior Graph saves. JIT jobs write
+schema 12 with engineKind jit-graph and the remaining program. A damaged
+owner or missing JIT cursor is rejected. Downgrading the host while JIT
+jobs are in flight is unsupported.
+
+ae2GraphIntelligentScheduling controls scheduling hints. JIT estimates
+the time that an output pool stays busy. Shared returns cannot identify
+an individual machine. ae2JitGraphTemplates defaults to true. Setting it
+to false retains synchronous JIT dispatch. An explicit false in an older
+configuration remains in effect.
+
+One shared worker compacts period constraints and can combine repeated
+occurrences of the same recipe. The worker receives immutable bindings
+and a period of up to 64 blocks and 512 ports. Each job may submit one
+task at a time. Dispatch continues while that task runs or the queue is
+full. The owner checks current quantities and both prefix and peak bounds
+before it can use a different order. It still needs real inputs, a fresh
+provider grant and room for the returns. A smaller grant leaves the exact
+unpaid suffix in the save. Cancellation and suffix replacement retire
+outstanding work. Diagnostic logs report submitted, installed, applied,
+regrouped, discarded, rejected and failed counts for the current suffix.
+
+The interaction category contains ae2CgseNextProgressMs (500 by default)
+and ae2CgseNextRateDelayMs (500 by default). The planning page shows the
+loaded server version, current stage, elapsed time, compilation and search
+work per second, and reserved memory against its limit. These are engine
+work units and reservation accounting. The original Graph path keeps its
+previous rate delay. Hover the plan title to see the version on narrow
+screens. ACYCLIC starts a fresh rate sample and keeps order elapsed time.
+
+Capture, planning and publication
+---------------------------------
+
+A new request pins the provider view and published inventory. Exact inputs
+skip global discovery. Flexible slots consult only the requested families
+in the indexed inventory, with the most recent absolute updates, including
+removals, applied first. Emitters can supply identities with zero stock.
+The server validates slot choices and returns. Fresh availability and
+reservation ownership belong to the current request.
+
+The structural cache distinguishes planner modes. Candidate coverage is
+recorded from identities actually considered. Changes to a queried family,
+a producer bucket (including an empty one), an emitter or the data version
+can invalidate capture. NEXT checks negative answers again on the server.
+A changed model may trigger one fresh calculation on the same work account.
+Persistent changes are reported as unresolved.
+
+The account that produced a verified supply preview stays open through
+the host's source check, even when the solver retained that preview at a
+work limit. Review costs count against the same account. A real cancellation
+or closure ends it.
+
+State families may certify monotonically wearing tools. Isolated certified
+wear needs no enumeration of future damage values for startup checks.
+Uncertified returns and repairs still require the original physical checks.
+On a repeated single-tool operation, NEXT may use an identical spare already
+in stock when the parallelism policy allows it. Partial orders, suffix
+replanning and single-lane policies do not request an optional spare.
+
+NEXT retains slot domains and materializes bindings as needed. Simple exact
+catalogs keep a warm concrete compiler. Terminal flow allocation and cycle
+period scheduling propose witnesses that still pass physical verification.
+An incomplete domain cannot prove full-model infeasibility. A verified
+primary supply preview ends the request. FULL and ACYCLIC use separate
+accounts with the same configured limits. Only FULL solves production loops.
+
+FULL allocation and feedback
+----------------------------
+
+NEXT uses first-firing conditions on fixed inputs in the captured count
+model. A growth recipe can use initial stock and gains of other sources.
+Its own output cannot pay for the first firing. Zero firings impose no
+startup requirement. A stock-blocked projection may still suggest binding
+ordinals for a refill. Its counts carry no execution or proof authority.
+
+Wide patterns may leave ordinary single-unit choices in the integral
+inventory matcher. Each connected group has a separate balance in the
+same count model. Fixed uses, reserves and competing upstream production
+remain in the resource rows. A failed subset contributes a constraint
+over all adjacent keys, including currently empty sources. One round
+collects all failed groups before retrying. Counts and matching share the
+local search allowance. Only this immutable positive projection sees these
+constraints. Tools, returns, mixed units and indivisible multi-item inputs
+keep their original contracts.
+
+If a recovered pair of variants cannot start, NEXT can exchange one whole
+slot between equal numbers of firings once. The per-slot quantities and
+pattern counts remain fixed. All variants are resolved by original ordinal
+and the new order must pass physical replay.
+
+When a single feedback component depends on upstream production, the
+period scheduler can place those earlier recipes in dependency order.
+They run once at their assigned counts. The cycle starts with the net
+inventory after that prefix. The complete word, including all repetitions
+and later consumers, is checked against the original inventory. A failed
+proposal leaves the ordinary schedule search available.
+
+Dual-mode requests and refill selection
+---------------------------------------
+
+RequestPlanningWork starts in FULL. Call graphMode(GraphMode.ACYCLIC)
+before submission to request a single restricted attempt. A FULL request
+may retry once on UNKNOWN, INCOMPLETE_MODEL, TIMEOUT, SEARCH_LIMIT,
+MEMORY_LIMIT or GRAPH_LIMIT when it has no usable result. Queue refusal,
+cancellation, unsupported semantics and a completed inventory proof end
+planning. The two attempts share frozen inputs and global memory limits.
+Each has its own search work, compilation work, deadline and search state.
+attempts() and costs() report the attempt outcomes and resource use.
+An inventory proof can coexist with a verified refill. Restricted
+failures and partial captures do not establish full-model infeasibility.
+
+NEXT orients structural components using confirmed downstream demand,
+stock, supply and explicit final obligations. For every admitted binding,
+every physical output must follow every required input. Physical returns
+and coproducts participate in this check. Logical reusable configuration
+returns remain read-only. Certain self-edges can be excluded before
+enumerating slot combinations. The original binding ordinal and actual
+coverage are retained. New candidates trigger a fresh projection.
+
+ae2CgseNextUnitFlow defaults to true. It is used only for NEXT acyclic
+compilation. The optional proposal covers a closed, strongly connected
+block of at most 64 materials and 96 one-for-one transfers feeding one
+fixed delivery recipe. The host admits plain items without durability
+and plain fluids separately. Tagged keys, stateful tools, external
+supplies within the block, explicit seeds and coproducts bypass the hint.
+Callers with other key types must define compatible units on the budget.
+The default string-key convention is for homogeneous synthetic units.
+A bounded feasible flow suggests both transfer directions and counts.
+Pure circulation is removed before topological ordering. All proposals
+use the filtered catalog, ordinary assembly and funded verification.
+An inconclusive projection leaves ordinary acyclic planning available.
+This can change the chosen equivalent route and costs some preprocessing
+work. Set ae2CgseNextUnitFlow to false to keep only general orientation.
+
+The refill archive stores one primary and at most four flat alternatives.
+A bill can become primary when it reduces any exact shortfall without
+increasing another. The displaced bill can remain useful when it needs
+less initial stock of a different material. Quantities of different
+materials are never combined into a price. A conditional preview gives
+an executable program once supplied. Ordinary submission still requires
+stock. Explicit missing orders credit only received supplies, keeping
+outstanding quantities in the waiting and deferred ledgers.
+
+For a completed FULL capture with flexible slots, NEXT can revisit a
+verified bill of up to 16 terminal materials in one bounded allocation.
+The original deficit of each material caps its own supply variable.
+The count search tries smaller values first. Shared slots and upstream
+recipes draw from the same stock and supply rows. Replaying the selected
+word determines the actual bill. It can replace the saved bill only if
+at least one deficit falls and no other deficit rises. A limit leaves the
+saved bill intact. A hypothetical arrival does not count as a stock-funded
+first solution. The search does not prove a globally minimal bill.
+
+If the added production steps cover an earlier missing seed, NEXT reports
+ordinary missing inputs once every remaining deficit is a known terminal
+material with no seed obligation. A missing cycle source or a final seed
+requirement keeps its original classification.
+
+The optional AE dump records symbolic_catalog separately. A diagnostic
+capture without the complete original bindings and callbacks is marked
+incomplete and non-replayable.
+
+Focused checks
+--------------
+
+Run the core Next*, Jit*, request handoff and runtime tests using the Java
+17 test classpath. The adapter init script supports -PcgseNextIntegration=true
+for the integration subset and -PcgseJobCodecsOnly=true for the codec subset.
+Use tests/adapter/cgse-adapter.init.gradle with the host checkout and set
+-PcgseRoot to the engine checkout. The full suite is separate.

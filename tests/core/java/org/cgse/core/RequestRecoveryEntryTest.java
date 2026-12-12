@@ -12,6 +12,7 @@ public final class RequestRecoveryEntryTest {
 
     public static void main(String[] args) throws Exception {
         budgetIdentity();
+        reviewAfterRecovery();
         for (int workers : new int[]{1, 4}) {
             for (String cause : List.of("work", "compilation", "time", "memory", "graph", "unknown"))
                 transition(cause, workers);
@@ -43,6 +44,48 @@ public final class RequestRecoveryEntryTest {
         expectLimit(() -> memory.reserve(1), PlanningBudget.Limit.MEMORY_LIMIT);
         memory.release(4096);
         try { old.independentSolve(() -> true).check(); throw new AssertionError("Player cancellation lost"); }
+        catch (CancellationException expected) { checks++; }
+    }
+
+    /** The host owns the completed request until its source review finishes. */
+    private static void reviewAfterRecovery() {
+        for (boolean limited : List.of(true, false)) for (boolean cancel : List.of(false, true)) {
+            var stop = new java.util.concurrent.atomic.AtomicBoolean();
+            var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, stop::get, System::nanoTime, true);
+            budget.enableMetrics();
+            var request = new RequestPlanningWork<>(new GraphCompiler<>(chain(1)), "k1", 1, Map.of(), Set.of(), null,
+                    true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, stop::get, ignored -> {});
+            PlanningBudget review;
+            try {
+                if (limited) {
+                    // Pause at the scheduler boundary with a verified bill on the
+                    // second frontier, then harvest it through limited() below.
+                    set(request, "advancing", true);
+                    request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    set(request, "advancing", false);
+                    var step = (java.util.function.BooleanSupplier) get(request, "fallbackStep");
+                    while (!step.getAsBoolean()) {}
+                }
+                var plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                check(request.fallbackMode() && !plan.missingExact().isEmpty(), "Expected a restricted supply preview");
+                review = request.activeBudget();
+                check(review != budget && review.searchWork() > 0, "Preview lost its actual account");
+                long before = request.costs().totalCompilationWork();
+                review.compilationCheck();
+                check(request.costs().totalCompilationWork() == before + 1, "Source review missing from compilation work");
+                if (cancel) {
+                    stop.set(true);
+                    expectCancelled(review);
+                }
+            } finally {
+                request.close();
+            }
+            expectCancelled(review);
+        }
+    }
+
+    private static void expectCancelled(PlanningBudget account) {
+        try { account.checkpoint(); throw new AssertionError("Closed or cancelled account still active"); }
         catch (CancellationException expected) { checks++; }
     }
 

@@ -15,6 +15,48 @@ Use `--work 40000000` or `--work 20000000` for matched historical comparisons.
 Pinned boundaries and individual tests retain their own explicit limits;
 raising the mainline budget does not relax those existing regression gates.
 
+Run historical graph inputs with NEXT enabled using the same model order,
+budgets and independent witness checks as the default path.
+
+```text
+python tests/run.py --java-home <jdk17> --suite corpus --next --work 60000000 --keep-going --output build/tests-next-corpus
+python tests/run.py --java-home <jdk17> --suite fixtures --next --work 60000000 --keep-going --output build/tests-next-fixtures
+```
+
+The flag applies to graph budgets in these two suites. Integer models retain
+their selected model engine. The corpus batches 32 inputs per JVM by default.
+Use `--corpus-batch-size` to adjust JVM startup overhead and allow enough
+process time for each batch. An unresolved order stays inconclusive.
+
+`CapturedWearPublicationTest` checks PRESERVE with large substitution domains,
+consecutive wear states, unbreakable tools and an uncertified repair rule.
+It also covers one-tool policy, stocked parallel tools and a 1,000-unit
+checkpoint with two finished units and 998 operations still to perform.
+`RequestRecoveryEntryTest` also checks that a supply preview can be reviewed
+after either solver hits a limit and still observes cancellation and cleanup.
+
+`JitAsyncExecutionTest` exercises a real worker, delayed and rejected tasks,
+authorization shrinkage, cancellation and replacement of a suffix.
+`JitTemplateProgramTest` compares compiled guards with primitive step replay
+and tests a partially authorized folded period across a saved residual.
+`JitExecutionComparisonTest` compares logical ticks under controlled grants.
+These tests do not measure server TPS.
+
+The NEXT dual-mode checks run as individual Java main classes.
+`DualModeRefillTest` covers exact per-key bills, input order and interrupted
+request routing. `RequestDualModeTest` checks the initial domain, quantity
+probes and per-attempt counters. `AcyclicOrientationTest` exercises general
+orientation with unit flow disabled. `AcyclicUnitFlowTest` replays small
+conservative networks. `AcyclicSlotProjectionTest` checks sparse original
+binding ordinals, mixed inputs and the scope of inventory proofs.
+`NextAllocationFeedbackTest` checks first-use constraints, 1,200 growth
+and delivery orders, 72 slot pairings, simultaneous subset deficits,
+wide binding recovery, per-key refill limits and retention on interruption.
+Its closed-form oracle also checks every funded deficit for removable units.
+`NextPeriodTest` covers a one-time upstream prefix before a feedback loop,
+including shared fuel, missing startup ingredients, coproducts and reversed
+registration order. It replays the primitive counts on the original stock.
+
 The FULL/ACYCLIC migration keeps the historical fallback tests. Their physical
 self-return/growth fixtures remain full-mode obligations; strict DAG results
 must explicitly report restricted coverage. `GraphDomainCompilationTest`

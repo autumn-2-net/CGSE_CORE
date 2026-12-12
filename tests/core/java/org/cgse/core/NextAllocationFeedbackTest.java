@@ -1,0 +1,342 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+
+import static org.cgse.core.CapturedRecipe.*;
+
+public final class NextAllocationFeedbackTest {
+    private static final long WORK = 60_000_000;
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true);
+    }
+
+    private static Input<String> fixed(String key, long amount) {
+        return new Input<>(1, List.of(new Candidate<>(new Amount<>(key, amount), null, false)));
+    }
+
+    private static Input<String> one(String... keys) {
+        return new Input<>(1, Arrays.stream(keys).map(key ->
+                new Candidate<>(new Amount<>(key, 1), null, false)).toList(), InputMode.INDIVISIBLE);
+    }
+
+    private static CapturedCatalog.Entry<String> entry(String name, List<Input<String>> inputs, Map<String, Long> outputs) {
+        var products = outputs.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                .map(e -> new Amount<>(e.getKey(), e.getValue())).toList();
+        return new CapturedCatalog.Entry<>(name, name, new CapturedRecipe<>(inputs, products, true, false));
+    }
+
+    private static void check(boolean ok, Object reason) {
+        if (!ok) throw new AssertionError(reason);
+    }
+
+    private static GraphPlan<String> funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
+                                            String target, long n, PlanningBudget budget) {
+        var plan = new CapturedCatalog<>(entries).plan(target, n, stock, false, true, budget).plan();
+        check(budget.reservedBytes() == 0, "reservation leak");
+        check(plan.feasible() && plan.missingExact().isEmpty(), budget.diagnostics());
+        PlanVerifier.verifyRuntimeInventory(plan);
+        plan.initialExact().forEach((key, amount) ->
+                check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "overdraw " + key));
+        check(budget.diagnostics().contains("verified_execution; recipes="), budget.diagnostics());
+        return plan;
+    }
+
+    // Closed-form oracle for this family only. Fill and delivery compete for C.
+    private static void combined() {
+        var random = new Random(781234);
+        int positive = 0;
+        for (int i = 0; i < 1200; i++) {
+            int a = random.nextInt(6), b = random.nextInt(5), c = random.nextInt(5), d = random.nextInt(5);
+            int raw = random.nextInt(7), k = 2 + random.nextInt(4), n = 1 + random.nextInt(7);
+            int f = Math.max(0, Math.min(n, k) - a);
+            var stock = Map.of("A", (long) a, "B", (long) b, "C", (long) c, "D", (long) d, "raw", (long) raw);
+            var entries = new ArrayList<>(List.of(
+                    entry("grow", List.of(fixed("A", k)), Map.of("A", k + 1L)),
+                    entry("fill", List.of(one("B", "C")), Map.of("A", 1L)),
+                    entry("deliver", List.of(one("A"), one("C", "D")), Map.of("P", 1L)),
+                    entry("upstream", List.of(one("raw")), Map.of("C", 1L))));
+            if ((i & 1) != 0) Collections.reverse(entries);
+            var budget = budget();
+            if (b + c + raw >= f && c + d + raw >= n && b + c + d + raw >= f + n) {
+                funded(entries, stock, "P", n, budget);
+                positive++;
+            } else {
+                var plan = new CapturedCatalog<>(entries).plan("P", n, stock, false, true, budget).plan();
+                check(!plan.feasible() && !plan.missingExact().isEmpty(), "unfunded " + i);
+                check(plan.result() == GraphPlan.Result.MISSING_INPUT, "terminal bill marked as seed " + i);
+                check(Set.of("B", "D", "raw").containsAll(plan.missingExact().keySet()), plan.missingExact());
+                // Each key must be necessary given the others. Do not price
+                // unlike materials or ask the planner for a second solution.
+                for (String key : plan.missingExact().keySet()) {
+                    var paid = new HashMap<>(stock);
+                    plan.missingExact().forEach((item, q) -> paid.merge(item, q.longValueExact(), Long::sum));
+                    paid.merge(key, -1L, Long::sum);
+                    long fillOnly = paid.get("B"), deliveryOnly = paid.get("D"), shared = c + paid.get("raw");
+                    check(fillOnly + shared < f || deliveryOnly + shared < n ||
+                            fillOnly + deliveryOnly + shared < f + n, "removable " + key + " at " + i);
+                }
+                PlanVerifier.initialExact(plan.steps(), plan.recipes(), "P", n, plan.seeds()).forEach((key, amount) ->
+                        check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
+                                .add(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0, "incomplete refill"));
+                check(budget.reservedBytes() == 0, "preview leak");
+            }
+        }
+        check(positive == 933, positive);
+    }
+
+    private static void startup() {
+        // Two producers must jointly qualify the first firing. Both fixed A
+        // slots contribute to its cost. Growth is optional on a small order.
+        var entries = List.of(
+                entry("grow", List.of(one("A"), fixed("A", 2)), Map.of("A", 4L)),
+                entry("useB", List.of(one("B")), Map.of("A", 1L)),
+                entry("useC", List.of(one("C")), Map.of("A", 1L)),
+                entry("finish", List.of(one("A"), one("D", "E")), Map.of("P", 1L)));
+        var stock = Map.of("A", 1L, "B", 1L, "C", 1L, "D", 20L);
+        var accounting = budget();
+        var plan = funded(entries, stock, "P", 20, accounting);
+        check(plan.initial().equals(stock) && accounting.diagnostics().contains("candidate_startup"), plan.initial());
+        var small = funded(entries, Map.of("A", 1L, "D", 1L), "P", 1, budget());
+        check(small.patternTimesExact().size() == 1, small.patternTimesExact());
+    }
+
+    private static void jointFeedback() {
+        // The growth guard needs two fills. There is plenty of D for
+        // delivery, but B alone cannot pay for the two B|C slots.
+        var fill = new ArrayList<>(List.of("B", "C"));
+        var delivery = new ArrayList<>(List.of("C", "D"));
+        for (int i = 0; i < 64; i++) {
+            fill.add("absent.f" + i);
+            delivery.add("absent.d" + i);
+        }
+        var entries = List.of(
+                entry("grow", List.of(fixed("A", 3)), Map.of("A", 4L)),
+                entry("fill", List.of(one(fill.toArray(String[]::new))), Map.of("A", 1L)),
+                entry("deliver", List.of(one("A"), one(delivery.toArray(String[]::new))), Map.of("P", 1L)),
+                entry("upstream", List.of(one("raw")), Map.of("C", 1L)));
+        var b = budget();
+        var plan = funded(entries, Map.of("A", 1L, "B", 1L, "D", 10L, "raw", 1L), "P", 4, b);
+        check(b.diagnostics().contains("candidate_startup") && b.diagnostics().contains("round=1; cuts=1"),
+                b.diagnostics());
+        check(plan.initial().equals(Map.of("A", 1L, "B", 1L, "D", 4L, "raw", 1L)), plan.initial());
+    }
+
+    private static void refillBindings() {
+        // A first firing that is impossible on current stock can still be
+        // relevant after a refill. Retain the original physical binding.
+        var entries = List.of(
+                entry("upstream", List.of(one("raw")), Map.of("C", 1L)),
+                entry("deliver", List.of(one("A"), one("C", "D")), Map.of("P", 1L)),
+                entry("fill", List.of(one("B", "C")), Map.of("A", 1L)),
+                entry("grow", List.of(fixed("A", 5)), Map.of("A", 6L)));
+        var b = budget();
+        var stock = Map.of("A", 1L, "B", 2L, "C", 1L, "D", 1L, "raw", 4L);
+        var bill = new CapturedCatalog<>(entries).plan("P", 6, stock, false, true, b).plan();
+        check(!bill.feasible() && !bill.missingExact().isEmpty(), "unfunded order accepted");
+        // At least four fills plus six deliveries compete for 2B, 1C,
+        // 1D and 4 raw. Two more D suffice. The old verified bill used 5D.
+        check(bill.missingExact().equals(Map.of("D", BigInteger.TWO)), bill.missingExact());
+        check(b.diagnostics().contains("single-key improvement"), b.diagnostics());
+        check(b.candidates().firstVerifiedElapsedNanos() < 0, "refill reported as stock-funded");
+        PlanVerifier.initialExact(bill.steps(), bill.recipes(), "P", 6, bill.seeds()).forEach((key, amount) ->
+                check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
+                        .add(bill.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0, "unfunded prefix"));
+        check(b.reservedBytes() == 0, "binding trial leak");
+        var interrupted = budget();
+        try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
+            while (!interrupted.diagnostics().contains("single-key trial")) check(!work.step(), "no refill trial");
+            var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
+            check(retained.result() == bill.result() && retained.missingExact().equals(Map.of("D", BigInteger.valueOf(5))),
+                    "interruption lost the originally verified supply bill");
+        }
+        check(interrupted.reservedBytes() == 0, "interrupted trial leak");
+    }
+
+    private static void terminalCaps() {
+        // One raw supplies one C. Activating growth takes seven additional
+        // A while thirteen outputs need thirteen more C or D. Only 18 are
+        // available for those 20 uses. The prior half-size trial retained 8D.
+        var recipes = List.of(
+                entry("upstream", List.of(one("raw")), Map.of("C", 1L)),
+                entry("deliver", List.of(one("A"), one("C", "D")), Map.of("P", 1L)),
+                entry("fill", List.of(one("B", "C")), Map.of("A", 1L)),
+                entry("grow", List.of(fixed("A", 8)), Map.of("A", 9L)));
+        var stock = Map.of("A", 1L, "B", 1L, "C", 5L, "D", 5L, "raw", 7L);
+        var b = budget();
+        var plan = new CapturedCatalog<>(recipes).plan("P", 13, stock, false, true, b).plan();
+        check(plan.missingExact().equals(Map.of("D", BigInteger.TWO)), plan.missingExact());
+        check(b.diagnostics().contains("verified_repeat") && b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
+        check(b.reservedBytes() == 0, "period trial leak");
+
+        // When one of two loans can be reduced, an interrupted trial must
+        // still expose the complete original bill, never a partially edited one.
+        var mix = new ArrayList<>(recipes);
+        mix.set(3, entry("grow", List.of(fixed("A", 3)), Map.of("A", 4L)));
+        Collections.reverse(mix);
+        var sparse = Map.of("B", 2L, "C", 1L, "D", 1L);
+        b = budget();
+        try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
+            while (!b.diagnostics().contains("bounded trial")) check(!work.step(), "no multi-key trial");
+            var saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
+            check(saved.missingExact().equals(Map.of("B", BigInteger.ONE, "raw", BigInteger.TWO)), saved.missingExact());
+            check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
+        }
+        check(b.reservedBytes() == 0, "interrupted multi-key trial leak");
+        b = budget();
+        var less = new CapturedCatalog<>(mix).plan("P", 3, sparse, false, true, b).plan();
+        // Either choice strictly reduces the old bill. Neither dominates the other.
+        check(less.missingExact().equals(Map.of("raw", BigInteger.TWO)) ||
+                less.missingExact().equals(Map.of("B", BigInteger.ONE, "raw", BigInteger.ONE)), less.missingExact());
+        check(b.reservedBytes() == 0, "multi-key trial leak");
+
+        // A declined search owns no variable arrays. Priority setup must
+        // leave that outcome inconclusive and release all memory.
+        b = budget();
+        try (var declined = new CountLcg(List.of(), new BigInteger[]{BigInteger.ZERO},
+                new BigInteger[]{BigInteger.ONE}, b, 1).lowFirstColumns(1)) {
+            check(declined.step() && declined.counts() == null && !declined.infeasible(), "declined search");
+        }
+        check(b.reservedBytes() == 0, "declined search leak");
+
+        // An upstream terminal bill can change category. A real first-firing
+        // shortage with no alternative supplier must keep its seed category.
+        var loop = List.of(CountPeriodPipelineTest.recipe("double", Map.of("A", 2L), Map.of("A", 3L)),
+                CountPeriodPipelineTest.recipe("finish", Map.of("A", 1L), Map.of("P", 1L)));
+        for (boolean preserve : List.of(false, true)) {
+            b = budget();
+            var seed = new GraphPlanner<>(new GraphCompiler<>(loop)).plan("P", 5, Map.of("A", 1L), preserve, true, b);
+            check(seed.result() == GraphPlan.Result.MISSING_SEED &&
+                    seed.missingExact().equals(Map.of("A", BigInteger.ONE)), seed.result());
+            check(b.reservedBytes() == 0, "seed check leak");
+        }
+    }
+
+    private static void pairing() {
+        for (int kind = 0; kind < 3; kind++) {
+            boolean reserve = kind == 2, upstream = kind == 1;
+            var stock = reserve ? Map.of("A", 1L, "D", 1L, "F", 1L, "C", 1L) :
+                    upstream ? Map.of("S", 1L, "F", 1L) : Map.of("A", 1L, "D", 1L, "F", 1L);
+            for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) for (int k = 0; k < 6; k++) {
+                var inputs = List.of(i == 0 ? one("A", "B") : one("B", "A"), j == 0 ? one("C", "D") : one("D", "C"));
+                var methods = new ArrayList<>(List.of(
+                        entry("mix", inputs, Map.of("P", 1L)),
+                        entry("split", reserve ? List.of(one("P"), one("F"), one("C")) : List.of(one("P"), one("F")),
+                                Map.of("B", 1L, "C", reserve ? 2L : 1L, "Q", 1L)),
+                        entry("finish", reserve ? List.of(one("P"), one("Q"), one("C")) :
+                                List.of(one("P"), one("Q")), Map.of("T", 1L))));
+                if (k >= 3) Collections.swap(methods, 1, 2);
+                Collections.rotate(methods, k % 3);
+                if (upstream) methods.add(entry("makeAD", List.of(one("S")), Map.of("A", 1L, "D", 1L)));
+                var plan = funded(methods, stock, "T", 1, budget());
+                var pairs = new HashSet<String>();
+                for (var id : plan.patternTimesExact().keySet()) {
+                    var recipe = plan.recipes().get(id);
+                    if (recipe.binding().equals("mix"))
+                        pairs.add(recipe.slots().get(0).key() + recipe.slots().get(1).key());
+                    check(plan.patternTimesExact().get(id).equals(BigInteger.ONE), "unexpected extra firing");
+                }
+                check(plan.initial().equals(stock) && pairs.equals(Set.of("AD", "BC")), pairs);
+            }
+        }
+    }
+
+    // The first three hidden slots compete for two available units. An
+    // upstream source currently at zero is the only way to pay for them.
+    private static void slots(int groups, int n, boolean hidden, boolean reverse) {
+        var stock = new LinkedHashMap<String, Long>();
+        var methods = new ArrayList<CapturedCatalog.Entry<String>>();
+        var inputs = new ArrayList<Input<String>>();
+        int[][] masks = {{0, 1}, {0, 2}, {1, 2}, {1, 3, 4}, {0, 3, 5}};
+        stock.put("raw", (long) groups);
+        for (int t = 0; t < groups; t++) {
+            String prefix = "m" + t + ".";
+            int missing = hidden ? 2 : n - 1;
+            for (int i = 0; i <= n; i++)
+                if (i != missing && (hidden || i != n)) stock.put(prefix + i, 1L);
+            for (int i = 0; i < n; i++) {
+                var keys = new ArrayList<String>();
+                if (hidden) {
+                    for (int j : masks[i]) keys.add(prefix + j);
+                } else for (int j = 0; j <= n; j++) if (j != i) keys.add(prefix + j);
+                if (reverse) Collections.reverse(keys);
+                inputs.add(one(keys.toArray(String[]::new)));
+            }
+            for (int key : new int[]{missing, n}) methods.add(entry("make" + prefix + key,
+                    List.of(one("raw")), Map.of(prefix + key, 1L)));
+        }
+        methods.add(entry("finish", inputs, Map.of("P", 1L)));
+        if (reverse) Collections.reverse(methods);
+        var account = budget();
+        var plan = funded(methods, stock, "P", 1, account);
+        check(plan.initial().get("raw") == groups, plan.initial());
+        check(account.diagnostics().contains("candidate_slots"), account.diagnostics());
+        if (hidden) check(account.diagnostics().contains("round=1; cuts=" + groups), account.diagnostics());
+        if (n == 96) check(account.peakBytes() < (16L << 20), account.peakBytes());
+    }
+
+    private static void scope() {
+        var slots = Collections.nCopies(12, one("a", "b", "c", "d", "e", "f"));
+        var methods = List.of(entry("finish", slots, Map.of("P", 1L)));
+        var producers = Map.of("P", List.of(0));
+        // The discovery snapshot already includes the two units on loan.
+        // A strict reduction can supply only one of them to the 24 slots.
+        for (boolean enough : List.of(false, true)) {
+            var b = budget();
+            var potential = Map.of("a", 2L, "b", enough ? 23L : 22L);
+            try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 2, potential,
+                    Set.of(), Map.of(), true, b, Map.of("a", BigInteger.TWO))) {
+                while (!flow.step()) {}
+                check(!flow.results().isEmpty() == enough, "loan credited twice in shared slots");
+            }
+            check(b.reservedBytes() == 0, "shared slot loan leak");
+        }
+        for (boolean enough : List.of(false, true)) {
+            var stock = Map.of("a", 10L, "b", enough ? 16L : 15L);
+            var b = budget();
+            try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 2, stock,
+                    Set.of(), Map.of("b", 2L), true, b)) {
+                while (!flow.step()) {}
+                check(!flow.results().isEmpty() == enough, "counted a final reserve as free stock");
+            }
+            check(b.reservedBytes() == 0, "separated leak");
+        }
+        var cancel = new java.util.concurrent.atomic.AtomicBoolean();
+        var account = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, cancel::get, System::nanoTime, true);
+        try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 1, Map.of("a", 12L),
+                Set.of(), Map.of(), true, account)) {
+            while (!account.diagnostics().contains("candidate_flow@")) check(!flow.step(), "never reached count");
+            cancel.set(true);
+            try { flow.step(); throw new AssertionError("cancellation ignored"); }
+            catch (CancellationException expected) { check(flow.results().isEmpty(), "partial allocation"); }
+        }
+        check(account.reservedBytes() == 0, "cancellation leak");
+        check(!CapturedSlotMatching.ordinary(one("a", "b"), Set.of("a"), budget()), "external");
+        check(!CapturedSlotMatching.ordinary(one("a", "b"), Set.of(), budget().unitCompatibility((a,b) -> false)), "units");
+        check(!CapturedSlotMatching.ordinary(new Input<>(2, one("a", "b").candidates(), InputMode.INDIVISIBLE),
+                Set.of(), budget()), "whole slot");
+        check(!CapturedSlotMatching.ordinary(new Input<>(1, List.of(
+                new Candidate<>(new Amount<>("a", 1), "empty", false),
+                new Candidate<>(new Amount<>("b", 1), null, false))), Set.of(), budget()), "return");
+    }
+
+    public static void main(String[] args) {
+        startup();
+        jointFeedback();
+        refillBindings();
+        terminalCaps();
+        pairing();
+        for (boolean reverse : List.of(false, true)) {
+            slots(12, 5, true, reverse);
+            slots(12, 8, false, reverse);
+            slots(2, 96, false, reverse);
+        }
+        scope();
+        combined();
+        System.out.println("NEXT first use, 72 pairings, slot cuts, 1200 joint orders and cancellation passed");
+    }
+}

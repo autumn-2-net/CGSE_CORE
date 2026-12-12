@@ -84,8 +84,9 @@ def run(args,output,execute):
     for kind in kinds:
         selected=[c for c in manifest['cases'] if c['kind']==kind and re.search(args.case,c['id']+' '+ ' '.join(c['names']))]
         selected=[c for i,c in enumerate(selected) if i%shards==shard]
-        for offset in range(0,len(selected),32):
-            cases=[json.loads((BASE.parent/c['path']).read_text(encoding='utf-8')) for c in selected[offset:offset+32]]
+        batch_size=getattr(args,'corpus_batch_size',32)
+        for offset in range(0,len(selected),batch_size):
+            cases=[json.loads((BASE.parent/c['path']).read_text(encoding='utf-8')) for c in selected[offset:offset+batch_size]]
             path=output/(kind+'-'+str(offset)+'.bin')
             if kind=='graph':
                 write_graphs(path,cases)

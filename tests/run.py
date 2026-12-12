@@ -24,6 +24,8 @@ def main():
     parser.add_argument('--case', default='.*', help='Regular expression selecting names / probe IDs')
     parser.add_argument('--fixture-dir', type=Path, default=BASE / 'regression/fixtures', help='Curated or generated graph fixtures')
     parser.add_argument('--permutations', type=int, default=3)
+    parser.add_argument('--next', action='store_true', help='Enable CGSE-NEXT on historical graph corpus and fixture budgets')
+    parser.add_argument('--corpus-batch-size', type=int, default=32, help='Historical cases per JVM, default 32')
     parser.add_argument('--milliseconds', type=int, default=3000)
     parser.add_argument('--work', type=int, default=60_000_000,
                         help='Per-request work cap (default: 60000000); pass 40000000 or 20000000 for historical comparisons')
@@ -52,6 +54,10 @@ def main():
     shard, shards = map(int, args.shard.split('/'))
     if not 0 <= shard < shards or args.work <= 0 or args.permutations <= 0:
         parser.error('Require 0 <= shard < shards and positive work/permutations')
+    if args.corpus_batch_size < 1:
+        parser.error('--corpus-batch-size must be positive')
+    if args.next and args.suite not in ('fixtures', 'corpus', 'all'):
+        parser.error('--next applies to fixtures and graph corpus cases')
     output = args.output.resolve()
     classes = output / 'classes'
     classes.mkdir(parents=True, exist_ok=True)
@@ -105,6 +111,7 @@ def main():
     def save():
         with result_lock:
             (output / 'results.json').write_text(json.dumps({'suite': args.suite, 'model_engine': args.model_engine,
+                                                           'next_graphs': args.next, 'corpus_batch_size': args.corpus_batch_size,
                                                            'work': args.work, 'milliseconds': args.milliseconds,
                                                            'results': results}, indent=2), encoding='utf-8')
     def execute(name, command, validate=None, timeout=None, main_class=None):
@@ -152,6 +159,8 @@ def main():
     def run(name, main_class, arguments=(), extra_classpath='', validate=None):
         command = [java('java'), '-ea', '-Dfile.encoding=UTF-8', '-Djava.awt.headless=true', '-Xmx2g', '-cp',
                    os.pathsep.join(x for x in [extra_classpath, str(classes), args.classpath] if x), main_class, *map(str, arguments)]
+        if args.next and main_class in ('org.cgse.core.CorpusRegression', 'org.cgse.core.GraphFixtureRegression'):
+            command.insert(1, '-Dcgse.test.next=true')
         execute(name, command, validate, main_class=main_class)
     selected = lambda values: [value for i, value in enumerate(values) if i % shards == shard]
     if args.suite in ('view', 'standard', 'all'):

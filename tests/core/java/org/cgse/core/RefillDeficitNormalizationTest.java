@@ -44,12 +44,21 @@ public final class RefillDeficitNormalizationTest {
             try {
                 while (!work.step()) {}
                 plan = work.result(); bill(plan, stock, false);
-                var loan = plan.alternatives().stream().filter(p -> p.patternTimesExact().containsKey("r0")).findFirst().orElseThrow();
-                check(loan.missingExact().get("k0").equals(BigInteger.TWO), "Valid target-stock loan was lost");
+                // These bills are incomparable. The target loan spends less
+                // of the k5 reserve and can itself be primary. Both witnesses
+                // must survive, including their independent production proofs.
+                var choices = new ArrayList<>(plan.alternatives());
+                choices.add(plan.withAlternatives(List.of()));
+                var loan = choices.stream().filter(p -> p.patternTimesExact().containsKey("r0")).findFirst().orElseThrow();
+                var direct = choices.stream().filter(p -> p.patternTimesExact().equals(Map.of("r1", BigInteger.TWO)) &&
+                        p.missingExact().equals(Map.of("k5", BigInteger.valueOf(3)))).findFirst().orElseThrow();
+                check(direct.netProductionVerified(), "Direct production certificate was lost");
+                check(loan.missingExact().equals(Map.of("k0", BigInteger.TWO, "k5", BigInteger.ONE)),
+                        "Valid target-stock loan was lost");
                 check(loan.netProductionVerified(), "Deficit annotation lost production certificate");
                 var labelled = loan.withMissingSources(GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of())
                         .withRefillCycles(List.of(List.of(recipes.get(0))));
-                var frontier = labelled.withAlternatives(List.of(plan.withAlternatives(List.of()), labelled.withAlternatives(List.of())));
+                var frontier = labelled.withAlternatives(List.of(direct, labelled.withAlternatives(List.of())));
                 for (boolean ignore : List.of(false, true)) {
                     var normalizedBudget = new PlanningBudget(0, 10000, 1L << 20, () -> false, System::nanoTime);
                     try (var normalizer = new RefillDeficitNormalization<>(frontier, stock, Set.of(), ignore, normalizedBudget)) {

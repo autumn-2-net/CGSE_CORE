@@ -24,6 +24,7 @@ public final class CaptureRecord {
     public volatile Trace trace;
     public volatile JsonObject input = new JsonObject(), graphPlan = null, aePlan = null, coordinator = new JsonObject();
     public volatile JsonObject budget;
+    volatile long symbolicBytes;
     public volatile String result = "RUNNING", error, saved;
     public volatile boolean fallback, done;
     public void ensureNetwork() {
@@ -79,6 +80,19 @@ public final class CaptureRecord {
             var outputs = new LinkedHashSet<AEKey>();
             for (var r : compiler.catalog()) { recipes.add(recipe(r)); outputs.addAll(r.outputs().keySet()); }
             for (var k : outputs) { var ids = new JsonArray(); for (var r : compiler.producers(k)) ids.add(r.id()); order.add(keys.id(k), ids); }
+        } else {
+            Object catalog = Reflect.call(Reflect.get(work, "prepared"), "candidates");
+            if (catalog != null) {
+                // A successful finish and the close hook can both observe the
+                // same frozen catalog. Keep the legacy replay flag false.
+                var symbolic = input.getAsJsonObject("symbolic_catalog");
+                if (symbolic == null) {
+                    var dump = new SymbolicCatalogDump(keys, DumpConfig.captureMiB.get() * (1L << 20));
+                    symbolic = dump.capture(catalog);
+                    symbolicBytes = dump.estimatedBytes();
+                }
+                in.add("symbolic_catalog", symbolic);
+            }
         }
         input = in;
         GraphPlan<AEKey> plan = Reflect.get(solver, "selected"); if (plan != null) graphPlan = plan(plan);

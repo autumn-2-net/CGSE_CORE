@@ -31,6 +31,17 @@ when present. Missing delegate state during early compilation stays incomplete;
 it is not presented as a complete solver input. No capture submits a job or
 performs real item extraction, and the mod does not upload archives.
 
+When CGSE-NEXT prepares a symbolic catalog, `cgse-input.json` includes
+`symbolic_catalog` (`cgse-symbolic-catalog-v1`). Entries follow planner order.
+Each entry lists ordered outputs, slots, multipliers, mixing modes and exact
+candidates with their nominal return and flags. Resource IDs refer to
+`resources.jsonl`. The exporter never expands combinations. It records state
+family IDs only, so this section is diagnostic and `replayable` stays false.
+`capture_complete` describes the engine's source coverage. Check `truncated`
+and `error` separately for export limits or unavailable fields. The concrete
+v2 input keeps `complete=false` and empty recipe and producer tables in this
+case. Archive and network status describe their own sections independently.
+
 Native migration testing also found that unnamed AE CPUs can return a null name.
 Their CPU entry now preserves `name: null` instead of failing the entire CPU
 capture section. The live smoke checks include unnamed vanilla crafting CPUs.

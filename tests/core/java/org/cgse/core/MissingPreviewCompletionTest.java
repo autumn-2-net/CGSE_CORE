@@ -151,6 +151,11 @@ public final class MissingPreviewCompletionTest {
                 while (!work.step()) {}
                 var plan = work.result();
                 check(!plan.feasible() && !plan.missingExact().isEmpty(), "mutually consumed seeds lost refill");
+                // For eight seeds, 46 s0 + 3 each of s2, s4, s6 funds r1, r3,
+                // r5, r7 once each and all 43 deliveries. Consolidating this
+                // to one anchor used to promote a loan of 298 s0 instead.
+                if (size == 8) check(plan.missingExact().getOrDefault("s0", BigInteger.ZERO)
+                        .compareTo(BigInteger.valueOf(46)) <= 0, "lossy consolidation displaced a smaller seed loan");
                 var held = new HashMap<>(plan.missingExact());
                 var extra = new HashMap<String, BigInteger>();
                 fire(plan.steps(), index(recipes), held, extra);

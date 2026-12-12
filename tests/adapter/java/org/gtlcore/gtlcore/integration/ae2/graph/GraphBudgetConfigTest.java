@@ -27,6 +27,12 @@ import java.util.concurrent.TimeUnit;
 /** Current nested YAML, legacy category migration and the actual host request budget wiring. */
 final class GraphBudgetConfigTest {
     static void run(AEKey input, AEKey output) throws Exception {
+        var initial = new GraphSnapshots.Timing(15, 2, 2, 1, 8);
+        var review = new GraphSnapshots.Timing(30, 5, 3, 2, 18);
+        var total = new GraphSnapshots.Timing(45, 7, 5, 3, 18);
+        if (!total.equals(initial.plus(review)) || !total.equals(review.plus(initial)) ||
+                !total.equals(total.plus(GraphSnapshots.Timing.EMPTY)))
+            throw new AssertionError("Snapshot source review lost slices or added the maxima");
         var previous = ConfigHolder.INSTANCE;
         try {
             migration();
@@ -82,6 +88,22 @@ final class GraphBudgetConfigTest {
                 """;
         var mixed = load("mixed", migrate(old));
         check(mixed.ae.ae2GraphIntelligentScheduling, "Existing YAML did not enable intelligent scheduling by default");
+        check(mixed.ae.ae2CgseNext && mixed.ae.ae2JitGraph && mixed.ae.ae2JitGraphTemplates,
+                "Existing YAML did not receive the NEXT defaults");
+        check(mixed.interaction.ae2CgseNextProgressMs == 500 && mixed.interaction.ae2CgseNextRateDelayMs == 500,
+                "NEXT progress defaults changed");
+        var sync = load("sync-jit", migrate("ae2JitGraphTemplates: false\n"));
+        check(sync.ae.ae2CgseNext && sync.ae.ae2JitGraph && !sync.ae.ae2JitGraphTemplates,
+                "Migrating the flat template opt-out must keep synchronous JIT enabled");
+        var reloaded = load("sync-reload", migrate(Files.readString(Path.of("budget-config", "sync-jit-roundtrip.yaml"))));
+        check(reloaded.ae.ae2CgseNext && reloaded.ae.ae2JitGraph && !reloaded.ae.ae2JitGraphTemplates,
+                "The template opt-out did not survive a YAML round trip");
+        var nested = load("nested-sync", migrate("ae2JitGraphTemplates: true\nae:\n  ae2JitGraphTemplates: false\n"));
+        check(!nested.ae.ae2JitGraphTemplates, "A flat value overrode the explicit AE template opt-out");
+        var executorOff = load("next-only", migrate("ae2JitGraph: false\n"));
+        check(executorOff.ae.ae2CgseNext && !executorOff.ae.ae2JitGraph, "Cannot disable only the executor");
+        var original = load("original", "ae:\n  ae2CgseNext: false\n  ae2JitGraph: true\n");
+        check(!original.ae.ae2CgseNext && original.ae.ae2JitGraph, "Planner setting was not preserved");
         check(mixed.ae.ae2GraphPlannerMaxSteps == 91000 && mixed.ae.ae2GraphPlannerThreads == 3 &&
                 mixed.ae.ae2GraphPlannerMaxRequests == 17 && mixed.ae.ae2GraphPlannerParallelWorkBudget &&
                 mixed.ae.ae2GraphPlannerTimeoutMs == 1900 && mixed.ae.ae2GraphPlannerMemoryMiB == 256 &&
@@ -175,7 +197,8 @@ final class GraphBudgetConfigTest {
         var cacheField = GtlPatternCatalog.class.getDeclaredField("cache"); cacheField.setAccessible(true);
         var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(owner);
         var roots = Class.forName(GtlPatternCatalog.class.getName() + "$Roots").getDeclaredConstructors()[0]; roots.setAccessible(true);
-        Object first = roots.newInstance(input, Set.of(), false), last = roots.newInstance(output, Set.of(), false);
+        Object first = roots.newInstance(input, Set.of(), false, false), last = roots.newInstance(output, Set.of(), false, true);
+        check(!first.equals(roots.newInstance(input, Set.of(), false, true)), "NEXT and Graph shared a cache key");
         var older = new CapturedPatternCatalog(List.of(), 0);
         var newer = new CapturedPatternCatalog(List.of(), 0);
         var bytes = CapturedPatternCatalog.class.getDeclaredField("retainedBytes"); bytes.setAccessible(true);

@@ -34,7 +34,7 @@ public final class CorpusRegression {
                     var outputs = GraphFixtureRegression.amounts(input);
                     primitives.put(id, new GraphRecipe<>(id, binding, slots, outputs));
                 }
-                var budget = new PlanningBudget(Long.parseLong(args[1]), maximumWork, 256L << 20, () -> false, System::nanoTime);
+                var budget = GraphFixtureRegression.budget(Long.parseLong(args[1]), maximumWork);
                 if (workers > 0) budget.enableMetrics();
                 try {
                     GraphPlan<String> plan;

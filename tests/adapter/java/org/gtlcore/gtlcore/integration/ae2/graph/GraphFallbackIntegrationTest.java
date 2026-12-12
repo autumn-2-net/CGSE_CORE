@@ -75,6 +75,21 @@ public final class GraphFallbackIntegrationTest {
         try {
             ConfigHolder.INSTANCE=new ConfigHolder();
             check(ConfigHolder.INSTANCE.ae.ae2GraphFallback,"fallback not enabled by default");
+            var ae=ConfigHolder.INSTANCE.ae;
+            check(ae.ae2CgseNext && ae.ae2CgseNextUnitFlow,"NEXT transfer defaults");
+            var enabled=CraftingEngineRouter.planningBudget(1);
+            try { check(enabled.acyclicUnitFlow(),"NEXT did not enable the transfer hint"); }
+            finally { enabled.closeMemory(); }
+            ae.ae2CgseNextUnitFlow=false;
+            var disabled=CraftingEngineRouter.planningBudget(1);
+            try { check(disabled.nextEnabled() && !disabled.acyclicUnitFlow(),"independent hint setting"); }
+            finally { disabled.closeMemory(); }
+            ae.ae2CgseNextUnitFlow=true;
+            ae.ae2CgseNext=false;
+            var original=CraftingEngineRouter.planningBudget(1);
+            try { check(!original.acyclicUnitFlow(),"legacy GRAPH inherited NEXT setting"); }
+            finally { original.closeMemory(); }
+            ae.ae2CgseNext=true;
             for(var limit:List.of(PlanningBudget.Limit.SEARCH_LIMIT,PlanningBudget.Limit.TIMEOUT,PlanningBudget.Limit.MEMORY_LIMIT,PlanningBudget.Limit.GRAPH_LIMIT)) {
                 Object owner=work(input,target,binding,false,false,true);
                 try {

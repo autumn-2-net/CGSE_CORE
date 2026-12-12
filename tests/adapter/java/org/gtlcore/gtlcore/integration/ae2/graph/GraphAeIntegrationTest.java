@@ -2,6 +2,8 @@ package org.gtlcore.gtlcore.integration.ae2.graph;
 
 import org.gtlcore.gtlcore.config.AECraftingEngine;
 import org.gtlcore.gtlcore.config.AEGraphSeedPolicy;
+import org.gtlcore.gtlcore.config.ConfigHolder;
+import org.gtlcore.gtlcore.integration.ae2.InventorySnapshot;
 import org.cgse.core.*;
 
 import net.minecraft.SharedConstants;
@@ -33,6 +35,68 @@ import java.util.Set;
 /** Uses real AE keys and Minecraft NBT classes on the resolved mod classpath. */
 public final class GraphAeIntegrationTest {
 
+    private static void inventoryRevisionFilter(AEKey input, AEKey unrelated) {
+        var publisher = new InventorySnapshot.Publisher();
+        var start = publisher.current();
+        for (int i = 1; i <= 8; i++) {
+            var delta = new InventorySnapshot.Changes();
+            delta.add(unrelated, i);
+            publisher.publish(delta);
+            var now = publisher.current();
+            if (now.mayHaveChangesSince(start, input::equals))
+                throw new AssertionError("Unrelated stock invalidated a stable sample");
+            if (!now.mayHaveChangesSince(start, unrelated::equals))
+                throw new AssertionError("Missed changed stock");
+        }
+        var removal = new InventorySnapshot.Changes();
+        removal.add(input, 0);
+        publisher.publish(removal);
+        if (!publisher.current().mayHaveChangesSince(start, input::equals))
+            throw new AssertionError("Removal failed to invalidate a sampled key");
+        publisher.current().prepare();
+        if (!publisher.current().mayHaveChangesSince(start, key -> false))
+            throw new AssertionError("Compaction must fall back to ordinary validation");
+        System.out.println("Inventory revision filtering passed");
+    }
+
+    private static void executorPersistence(GraphPlan<AEKey> plan, CompoundTag legacy) {
+        if (legacy.getInt("schemaVersion") != 11 || !legacy.getString("engineKind").equals("graph")
+                || GraphJobCodec.read(legacy).backend() != GraphJobRuntime.Backend.GRAPH)
+            throw new AssertionError("Existing orders must keep their graph executor");
+        var jit = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), GraphJobRuntime.Backend.JIT_GRAPH);
+        CompoundTag saved = GraphJobCodec.write(jit.snapshot());
+        var restored = new GraphJobRuntime<>(GraphJobCodec.read(saved));
+        if (saved.getInt("schemaVersion") != 12 || !saved.getString("engineKind").equals("jit-graph")
+                || restored.snapshot().backend() != GraphJobRuntime.Backend.JIT_GRAPH
+                || !saved.equals(GraphJobCodec.write(restored.snapshot())))
+            throw new AssertionError("JIT order lost its cursor or changed ownership");
+        var previous = ConfigHolder.INSTANCE;
+        try {
+            ConfigHolder.INSTANCE = new ConfigHolder();
+            for (boolean templates : List.of(true, false)) {
+                ConfigHolder.INSTANCE.ae.ae2JitGraphTemplates = templates;
+                if (GraphJobCodec.read(legacy).backend() != GraphJobRuntime.Backend.GRAPH ||
+                        GraphJobCodec.read(saved).backend() != GraphJobRuntime.Backend.JIT_GRAPH)
+                    throw new AssertionError("Changing the template setting moved an existing order to another executor");
+            }
+        } finally { ConfigHolder.INSTANCE = previous; }
+        CompoundTag wrongKind = saved.copy();
+        wrongKind.putString("engineKind", "graph");
+        CompoundTag missingSteps = saved.copy();
+        missingSteps.remove("pendingSteps");
+        CompoundTag wrongVersion = legacy.copy();
+        wrongVersion.putString("engineKind", "jit-graph");
+        for (var invalid : List.of(wrongKind, missingSteps, wrongVersion)) {
+            try {
+                GraphJobCodec.read(invalid);
+                throw new AssertionError("Accepted a broken executor tag");
+            } catch (IllegalArgumentException expected) {
+                // Never silently switch to a different executor after a damaged save.
+            }
+        }
+        System.out.println("Graph and JIT-Graph executor persistence passed");
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -46,7 +110,8 @@ public final class GraphAeIntegrationTest {
         AEKeyTypesInternal.setRegistry(() -> registry);
         AEKeyTypesInternal.register(AEKeyType.items());
         AEKeyTypesInternal.register(AEKeyType.fluids());
-        GraphInventoryReservationTest.run();
+        boolean codecOnly = args.length == 1 && args[0].equals("--job-codecs");
+        if (!codecOnly) GraphInventoryReservationTest.run();
         AEKey input = AEItemKey.of(Items.IRON_INGOT), output = AEItemKey.of(Items.IRON_BLOCK);
         long amount = 9_007_199_254_740_993L;
         var recipe = new GraphRecipe<AEKey>("test", "test", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
@@ -58,6 +123,9 @@ public final class GraphAeIntegrationTest {
         var loaded = new GraphJobRuntime<>(GraphJobCodec.read(saved));
         if (!saved.equals(GraphJobCodec.write(loaded.snapshot()))) throw new AssertionError("Actual NBT round trip changed the task");
         System.out.println("AE key/NBT integration round trip passed: " + amount);
+        executorPersistence(plan, saved);
+        inventoryRevisionFilter(input, output);
+        if (codecOnly) return;
         loadingDoesNotTouchWorld(plan);
         pipelinePersistence(input, output);
         GraphDependencyCodecTest.run();
@@ -87,6 +155,7 @@ public final class GraphAeIntegrationTest {
         GraphBudgetConfigTest.run(input, output);
         GraphPlanReuseIntegrationTest.run(input, output);
         GraphConfirmationResumeTest.run(output);
+        if (args.length == 1 && args[0].equals("--next-integration")) return;
         wideQuantity(input, output, actualPattern);
         var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
         normalize.setAccessible(true);

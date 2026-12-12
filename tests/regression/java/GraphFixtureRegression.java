@@ -8,6 +8,11 @@ import java.util.*;
 
 /** Independent primitive-arc prefix checker; deliberately does not call SequenceSummary. */
 public final class GraphFixtureRegression {
+    static PlanningBudget budget(long milliseconds, long work) {
+        return new PlanningBudget(milliseconds, work, work, PlanningBudget.CACHE_PREPARATION_WORK,
+                256L << 20, () -> false, System::nanoTime, Boolean.getBoolean("cgse.test.next"));
+    }
+
     record Summary(Map<String, BigInteger> need, Map<String, BigInteger> delta) {}
 
     static Summary summary(PlanStep step, Map<String, GraphRecipe<String>> recipes, Map<PlanStep, Summary> memo) {
@@ -99,7 +104,7 @@ public final class GraphFixtureRegression {
                     recipes.add(recipe);
                     if (primitives.put(id, recipe) != null) throw new AssertionError(name + ": duplicate primitive " + id);
                 }
-                PlanningBudget budget = new PlanningBudget(Long.parseLong(args[1]), Long.parseLong(args[2]), 256L << 20, () -> false, System::nanoTime);
+                PlanningBudget budget = budget(Long.parseLong(args[1]), Long.parseLong(args[2]));
                 CountProof.Journal journal = args.length > 3 ? new CountProof.Journal(16L << 20) : null;
                 if (journal != null) budget.proofJournal(journal);
                 long start = System.nanoTime();

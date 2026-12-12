@@ -15,7 +15,32 @@ public final class StateReturnConcurrencyTest {
         olderFlightsReserveActualHeadroom();
         sameBatchSlotsReserveAggregateHeadroom();
         transientAlternativeSubscriptions();
+        for (var backend : GraphJobRuntime.Backend.values()) {
+            equivalentOwners(backend, 2);
+            equivalentOwners(backend, 4);
+        }
         System.out.println("StateReturnConcurrencyTest: " + assertions + " assertions passed");
+    }
+
+    /** Equal NBT does not let one return satisfy two different in-flight inputs. */
+    private static void equivalentOwners(GraphJobRuntime.Backend backend, int owners) {
+        var recipe = new GraphRecipe<>("wear", "wear", List.of(new GraphRecipe.Slot<>("tool", 1, 0)),
+                Map.of("product", 1L, "next", 1L));
+        var plan = new GraphPlan<>("product", owners, true, new PlanStep.Batch("wear", owners), Map.of("wear", recipe),
+                Map.of("tool", (long) owners), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
+        var adapter = new Adapter(runtime, List.of(choice(0, "next", Set.of("next", "tool"), 1)));
+        for (int tick = 0; tick < 4 && adapter.pushes < owners; tick++)
+            runtime.tick(adapter, tick, owners, () -> 0);
+        check(adapter.pushes == owners && runtime.snapshot().obligations().flights().size() == owners,
+                "Identical owners serialized before any return on " + backend);
+        check(runtime.owned().getOrDefault("tool", 0L) == 0, "Dispatched tool still owned");
+        runtime = new GraphJobRuntime<>(runtime.snapshot());
+        check(runtime.accept("tool", 1, false) == 1 && runtime.needsStateReplan() && runtime.pendingStateReturns(),
+                "One actual return released another owner's obligation");
+        check(runtime.accept("next", owners - 1, false) == owners - 1 && !runtime.pendingStateReturns(),
+                "Remaining physical owners failed to settle");
+        check(runtime.accept("tool", 1, false) == 0, "An extra tool return was accepted");
     }
 
     private static void olderFlightsReserveActualHeadroom() {

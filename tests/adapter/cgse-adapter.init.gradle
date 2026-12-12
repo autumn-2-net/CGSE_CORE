@@ -35,6 +35,8 @@ gradle.projectsEvaluated {
             if (engine != null) dependsOn engine.tasks.named('classes')
             classpath = adapterTests.runtimeClasspath
             mainClass = 'org.gtlcore.gtlcore.integration.ae2.graph.GraphAeIntegrationTest'
+            if (gradle.startParameter.projectProperties['cgseJobCodecsOnly'] == 'true') args '--job-codecs'
+            else if (gradle.startParameter.projectProperties['cgseNextIntegration'] == 'true') args '--next-integration'
             def output = layout.buildDirectory.dir('cgse-adapter-validation').get().asFile
             workingDir = output
             jvmArgs '-ea', '-Dfile.encoding=UTF-8', '-Djava.awt.headless=true',

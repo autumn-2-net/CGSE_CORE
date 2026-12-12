@@ -71,6 +71,7 @@ final class GraphPlanReuseIntegrationTest {
             var handed = refresh.getClass().getDeclaredMethod("candidate");
             handed.setAccessible(true);
             check(handed.invoke(refresh) == candidate.invoke(current.plan), "confirmation refresh carries exactly this plan's handle");
+            changedBeforePublication(input, output, currentBinding);
             System.out.println("GraphPlanReuseIntegrationTest: PASS");
         } finally { ConfigHolder.INSTANCE = priorConfig; }
     }
@@ -101,6 +102,43 @@ final class GraphPlanReuseIntegrationTest {
             check(budget.reservedBytes() == 0, "adapter request leaked memory");
             if (!result.simulation()) PlanVerifier.verify(result.graph());
             return new Run(result, budget);
+        }
+    }
+
+    /** An initially absent ingredient arrives while a negative result is being computed. */
+    @SuppressWarnings("unchecked")
+    private static void changedBeforePublication(AEKey input, AEKey output, IPatternDetails binding) throws Exception {
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var id = PatternFingerprint.of(binding);
+        var recipe = new GraphRecipe<AEKey>("make", id, List.of(new GraphRecipe.Slot<>(input, 2, 0)), Map.of(output, 1L));
+        var compiler = new GraphCompiler<>(List.of(recipe));
+        var catalog = new CapturedPatternCatalog(List.of(), 1);
+        var prepared = CapturedPatternCatalog.class.getDeclaredField("prepared");
+        prepared.setAccessible(true);
+        prepared.set(catalog, new CapturedPatternCatalog.Prepared(compiler, Map.of(id, binding), null));
+        var structure = new GtlPatternCatalog.Structure(catalog, Set.of(input, output), Set.of(), Set.of(), false, Map.of(), 0);
+        var initial = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L), Set.of(), 0, false);
+        var updated = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 6L), Set.of(), 0, true);
+        var constructor = requestType.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        var work = (PlanningScheduler.Work<ICraftingPlan>) constructor.newInstance(null,
+                CompletableFuture.completedFuture(initial), output, 3L, CalculationStrategy.REPORT_MISSING_ITEMS, budget,
+                null, true, new GraphPlanningRequest(budget), null);
+        var review = requestType.getDeclaredField("publicationCheck");
+        review.setAccessible(true);
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.BiConsumer<GtlPatternCatalog.Snapshot, CompletableFuture<GtlPatternCatalog.Snapshot>> refresh =
+                (basis, reply) -> {
+                    check(basis == initial && checks.incrementAndGet() == 1, "Unexpected duplicate publication check");
+                    reply.complete(updated);
+                };
+        review.set(work, refresh);
+        try (var scheduler = new PlanningScheduler(1, 4, 128, 2_000_000)) {
+            var plan = (AeGraphPlan) scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
+            check(checks.get() == 1 && !plan.simulation() && plan.usedItems().get(input) == 6,
+                    "Stale shortage published after stock arrived");
+            check(plan.useJit() && budget.reservedBytes() == 0, "Lost executor selection or leaked request memory");
+            PlanVerifier.verify(plan.graph());
         }
     }
 

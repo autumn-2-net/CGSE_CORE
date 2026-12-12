@@ -107,9 +107,9 @@ public final class DumpManager {
         synchronized (HISTORY) { prune(); }
     }
     private static long weight(CaptureRecord r) {
-        if (!r.network.isDone()) return (1L << 20) + r.keys.estimatedBytes * 2;
-        if (r.network.isCompletedExceptionally()) return 1L << 20;
-        return Math.max(1L << 20, r.network.join().estimatedBytes * 2 + r.keys.resources.size() * 256L);
+        if (!r.network.isDone()) return r.symbolicBytes + (1L << 20) + r.keys.estimatedBytes * 2;
+        if (r.network.isCompletedExceptionally()) return r.symbolicBytes + (1L << 20);
+        return r.symbolicBytes + Math.max(1L << 20, r.network.join().estimatedBytes * 2 + r.keys.resources.size() * 256L);
     }
     private static void prune() {
         long cutoff = System.currentTimeMillis() - DumpConfig.minutes.get() * 60_000L;
