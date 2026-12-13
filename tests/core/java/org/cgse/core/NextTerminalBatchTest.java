@@ -127,8 +127,11 @@ public final class NextTerminalBatchTest {
     private static void storage() {
         var inputs = Collections.nCopies(9, slot(2, "a", "b", "c"));
         var b = new PlanningBudget(0, 131072, 131072, 8192, 6400, () -> false, System::nanoTime, true);
-        try (var trial = new CapturedTerminalMatching<>(entry("T", 1, inputs).recipe(), Map.of(), Map.of(),
-                Map.of(), Set.of(), "T", GraphMode.FULL, b)) {
+        var recipe = entry("T", 1, inputs).recipe();
+        try (var domain = recipe.domain(budget());
+             var trial = new CapturedTerminalMatching<>(Map.<String, Long>of(), Map.of(), Map.of("T", List.of(0)),
+                     Set.of(), "T", 1, true, GraphMode.FULL, b)) {
+            trial.addSource(0, recipe, domain);
             while (!trial.step()) {}
             if (!"storage".equals(trial.declined())) throw new AssertionError("unbudgeted terminal proposal");
         }

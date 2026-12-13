@@ -141,12 +141,77 @@ final class GraphAeAdapterTest {
         check(!context.of(pattern).equals(fingerprint), "same context still observes effective FOA-style output changes");
         check(adapter.resolve(recipe) == null, "effective multiplier changes cannot reuse the prior execution binding");
         pattern.getOutputs()[0] = savedOutput;
+        bindingProfileAndRetry(host, service, energy, energyLimit, recipe);
         System.out.println("Actual AE/GTL adapter: batch, slots, fluid units, energy, preflight and rejection tests passed");
+    }
+
+    private static void bindingProfileAndRetry(GraphCpuHost host, TestService service, IEnergyService energy,
+                                               double[] energyLimit, GraphRecipe<AEKey> recipe) throws Exception {
+        String property = "gtlcore.cgse.profileBindings";
+        String previous = System.setProperty(property, "true");
+        GtlExecutionAdapter adapter;
+        try {
+            adapter = new GtlExecutionAdapter(host, null);
+        } finally {
+            if (previous == null) System.clearProperty(property);
+            else System.setProperty(property, previous);
+        }
+        adapter.services(service, energy);
+        TestProvider provider = service.provider;
+        provider.busy = true;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "initial outage cannot depend on output");
+        provider.busy = false;
+        check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                "profiled dispatch succeeds");
+        provider.busy = true;
+        check(adapter.capacity(recipe, 1) == 0 && adapter.retryOnOutput(), "same single provider busy permits early recheck");
+        var field = GtlExecutionAdapter.class.getDeclaredField("profile");
+        field.setAccessible(true);
+        var profile = (BindingProfile) field.get(adapter);
+        check(profile.toString().contains("probes={count=3, fingerprints=3, resolve_ns=") &&
+                profile.toString().contains("accepted={count=1, fingerprints=1, resolve_ns=") &&
+                profile.toString().contains("per_accepted={fingerprints=1.0") &&
+                profile.toString().contains("resolve_bytes="), "profile separates capacity probes and accepted pushes");
+
+        provider.busy = false;
+        provider.reject = true;
+        check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED &&
+                profile.toString().contains("accepted={count=1,"), "a rejected push never counts as accepted");
+        provider.reject = false;
+        energyLimit[0] = 0;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "energy denial clears previous hint");
+        energyLimit[0] = Double.MAX_VALUE;
+        provider.room = 0;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "ambiguous zero capacity cannot imply busy");
+        provider.room = Long.MAX_VALUE;
+        provider.busy = true;
+        service.generation++;
+        adapter.services(service, energy);
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "provider refresh forgets accepted identity");
+        check(profile.toString().contains("generation_evictions=1"), "generation change counted");
+        provider.busy = false;
+        check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                "provider accepts again after refresh");
+        service.other = new TestProvider(provider.pattern);
+        provider.busy = service.other.busy = true;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "ambiguous multi-provider return");
+        service.other = null;
+        var saved = provider.pattern.getOutputs()[0];
+        provider.pattern.getOutputs()[0] = new GenericStack(saved.what(), saved.amount() - 1);
+        try {
+            check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput() &&
+                    profile.toString().contains("REMAINDER_OR_OUTPUT_CHANGED=1"), "unannounced mutation counted and rejected");
+        } finally {
+            provider.pattern.getOutputs()[0] = saved;
+        }
+        System.out.println("AE binding profile and provider retry checks passed " + profile);
     }
 
     private static final class TestService extends CraftingService implements IMaxFastCraftingProviderVersion, GraphRequestTracker {
 
         final TestProvider provider;
+        TestProvider other;
+        long generation;
         boolean requested;
 
         TestService(IStorageService storage, IEnergyService energy, TestProvider provider) {
@@ -170,14 +235,20 @@ final class GraphAeAdapterTest {
         }
 
         @Override
+        public long gtlcore$graphProviderGeneration() {
+            return generation;
+        }
+
+        @Override
         public Iterable<ICraftingProvider> getProviders(IPatternDetails pattern) {
-            return List.of(provider);
+            return other == null ? List.of(provider) : List.of(provider, other);
         }
     }
 
     private static final class TestProvider implements ICraftingProvider, IAutoExpandSettings, IPatternProviderAutoExpand, GraphDispatchPreflight {
 
         final IPatternDetails pattern;
+        boolean busy;
         boolean toolsPresent = true, expanded = true, reject, mutateOnReject, missingTool;
         Map<AEKey, Long> preflightInputs;
         int calls;
@@ -196,7 +267,7 @@ final class GraphAeAdapterTest {
 
         @Override
         public boolean isBusy() {
-            return false;
+            return busy;
         }
 
         @Override

@@ -31,16 +31,46 @@ an individual machine. ae2JitGraphTemplates defaults to true. Setting it
 to false retains synchronous JIT dispatch. An explicit false in an older
 configuration remains in effect.
 
-One shared worker compacts period constraints and can combine repeated
-occurrences of the same recipe. The worker receives immutable bindings
-and a period of up to 64 blocks and 512 ports. Each job may submit one
-task at a time. Dispatch continues while that task runs or the queue is
-full. The owner checks current quantities and both prefix and peak bounds
-before it can use a different order. It still needs real inputs, a fresh
-provider grant and room for the returns. A smaller grant leaves the exact
-unpaid suffix in the save. Cancellation and suffix replacement retire
-outstanding work. Diagnostic logs report submitted, installed, applied,
-regrouped, discarded, rejected and failed counts for the current suffix.
+The execution graph starts with the selected bindings, exact counts and
+verified steps of the final plan. The server thread recognizes short
+periods and keeps an ordered cursor for each harder region. Independent
+short loops can run while a neighboring provider is busy. Crossing a
+region requires proof of private circulation, funded shared inputs and
+room for all shared outputs. Calls to the provider stay on the server
+thread. A single attributable return can wake a busy provider early.
+A failed early probe retains the original retry deadline.
+
+ae2JitGraphAdvanced defaults to true. When templates are enabled, it
+adds sliced long-period analysis, exact factorization and alternative
+orders for short periods. With advanced analysis off, short templates
+remain available. The 64-block and 512-port thresholds select a cheap
+synchronous certificate. Larger loops can still be analyzed in the
+background. The job keeps executing while results are pending.
+
+ae2JitGraphWorkers controls the shared low-priority pool. The default
+uses up to two workers and reserves two logical processors when possible.
+Restart the server after changing this value. Different orders and
+separate regions of one order can be analyzed concurrently. Work is
+rotated under load and yields to planning. Workers requeue unfinished
+slices at the tail without waiting for a crafting CPU update. When the
+pool is full or busy, the next owner submission resumes that analysis
+from its saved position. Workers read immutable program
+data and balance bounds. Structure-only cache entries require the exact
+program and bindings. Job-specific bounds stay with the originating job.
+
+The owner checks the active suffix, prefix and capacity constraints
+before dispatch. Every push needs physical inputs, a fresh provider
+grant and space for its returns. Partial grants leave an exact unpaid
+suffix. Saves contain only that work and the physical obligations.
+Suspension, cancellation, unload and replacement discard pending
+optimizations. No calculation or reservation needs to be restored.
+
+Diagnostic logging reports region reasons, dispatches, installed and
+used candidates, memory estimates, queue and compute times. Enable
+-Dgtlcore.cgse.profileBindings=true to sample binding resolutions,
+fingerprints and allocation counters. Shared return timing cannot
+identify an individual machine. Compare actual dispatches and job
+duration using the same workload before drawing performance conclusions.
 
 When a tool returns in a different state, JIT waits for all uncertain
 returns to settle. For a single linear chain of selected tool states it
@@ -109,15 +139,24 @@ An incomplete domain cannot prove full-model infeasibility. A verified
 primary supply preview ends the request. FULL and ACYCLIC use separate
 accounts with the same configured limits. Only FULL solves production loops.
 
-For one firing of a single terminal recipe, NEXT can match indivisible
-slots of equal size before expanding more concrete choices. The matching
-deducts reserves and fixed costs first. Each extra stack consumes the
-remainder of one exact key. Leftovers of different keys cannot be pooled.
-The proposal covers up to 64 slots and 4096 structural entries. Upstream
-producers, returns and tool states stay on their existing paths. ACYCLIC
-excludes self-dependencies before matching. Both modes resolve the original
-slot ordinal and verify the physical plan and exact shortage. A restricted
-shortage can only be a conditional preview.
+Before expanding a wide substitution domain, NEXT can count a fixed
+dependency DAG with a single producer per output. It aggregates downstream
+demand before rounding shared upstream batches. Both modes deduct explicit
+reserves and fixed inputs first. Flexible leaves sharing a key must use the
+same stack size. Capacity and partial stacks are tracked per exact key.
+An alternating path can move an earlier choice to free stock for a later
+slot. Direct remainders can be consumed together when no better exchange
+exists. The matcher works in counts, including repeated and mixed inputs.
+
+The proposal admits up to 512 single-output sources and 256 inputs each,
+subject to the request's work and storage budgets. ACYCLIC removes self
+edges before matching. Cyclic dependencies, alternative producers, state
+changes and returns remain with the normal planning paths. Both modes
+recover the original binding ordinals and firing counts, schedule the
+physical plan and check delivery, reserves and shortages. A refill witness
+uses only the inventory keys in its bindings and obligations. Its bill is
+checked against the original stock. A restricted shortage can only be a
+conditional preview.
 
 FULL allocation and feedback
 ----------------------------
@@ -128,15 +167,16 @@ Its own output cannot pay for the first firing. Zero firings impose no
 startup requirement. A stock-blocked projection may still suggest binding
 ordinals for a refill. Its counts carry no execution or proof authority.
 
-Wide patterns may leave ordinary single-unit choices in the integral
-inventory matcher. Each connected group has a separate balance in the
-same count model. Fixed uses, reserves and competing upstream production
-remain in the resource rows. A failed subset contributes a constraint
-over all adjacent keys, including currently empty sources. One round
-collects all failed groups before retrying. Counts and matching share the
-local search allowance. Only this immutable positive projection sees these
-constraints. Tools, returns, mixed units and indivisible multi-item inputs
-keep their original contracts.
+Wide patterns can separate equal-size choices from the count model. Each
+component counts whole stacks per exact key. For a dynamic balance that
+does not divide evenly, two linear bounds constrain an integer capacity to
+the quotient rounded down. Fixed uses, reserves and upstream supply remain
+in the same resource rows. Inactive slots need no matching matrix entries.
+A failed subset contributes a constraint over all its neighboring keys,
+including sources with no stock at the current counts. One round collects
+failed groups before retrying. Feedback is local to this projection and
+shares its search allowance. Different stack sizes on a shared key keep
+their individual consumption constraints.
 
 If a recovered pair of variants cannot start, NEXT can exchange one whole
 slot between equal numbers of firings once. The per-slot quantities and
@@ -228,5 +268,9 @@ subset includes GraphFuzzySnapshotTest for large substitution families.
 NextFixedToolTest checks exact returns, competing tool slots and stock
 changes. NextTerminalBatchTest checks alternate orderings, shared inputs,
 partial overlaps and the production cycle boundary.
+NextRepeatedBatchTest and NextSharedBatchTest verify the original firing
+counts, per-key deficits, shared producers and both graph modes.
+CapturedStackMatchingTest covers competing residues. CapturedActiveSlotsTest
+checks dynamic capacities, active subsets and count feedback.
 WidePairAllocationTest checks the bounded integer balance search and its
 handoff to the other count searches.

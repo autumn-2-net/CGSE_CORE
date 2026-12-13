@@ -87,6 +87,11 @@ final class GraphBudgetConfigTest {
                   ae2GraphDiagnosticLogging: false
                 """;
         var mixed = load("mixed", migrate(old));
+        check(mixed.ae.ae2JitGraphAdvanced, "Existing YAML did not enable advanced optimization by default");
+        var shortOnly = load("short-jit", migrate("ae2JitGraphAdvanced: false\nae2JitGraphWorkers: 3\n"));
+        check(!shortOnly.ae.ae2JitGraphAdvanced && shortOnly.ae.ae2JitGraphTemplates && shortOnly.ae.ae2JitGraph &&
+                shortOnly.ae.ae2JitGraphWorkers == 3,
+                "Advanced opt-out must leave short templates enabled");
         check(mixed.ae.ae2GraphIntelligentScheduling, "Existing YAML did not enable intelligent scheduling by default");
         check(mixed.ae.ae2CgseNext && mixed.ae.ae2JitGraph && mixed.ae.ae2JitGraphTemplates,
                 "Existing YAML did not receive the NEXT defaults");

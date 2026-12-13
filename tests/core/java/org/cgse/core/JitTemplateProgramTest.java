@@ -75,11 +75,14 @@ public final class JitTemplateProgramTest {
         var back = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("c", 1)), Map.of("a", 1L));
         var grow = new GraphRecipe<>("g", "g", List.of(new GraphRecipe.Slot<>("a", 2), new GraphRecipe.Slot<>("b", 3)),
                 Map.of("c", 3L, "a", 1L));
-        var recipes = Map.of("r", back, "g", grow);
+        // A distinct binding on the last G keeps this a nonprimitive-fold
+        // test even when ordinary (RG)^10 is reduced before compilation.
+        var last = new GraphRecipe<>("g2", "g2", grow.slots(), grow.outputs());
+        var recipes = Map.of("r", back, "g", grow, "g2", last);
         var parts = new ArrayList<PlanStep>();
         for (int i = 0; i < 10; i++) {
             parts.add(new PlanStep.Batch("r", 1));
-            parts.add(new PlanStep.Batch("g", 1));
+            parts.add(new PlanStep.Batch(i == 9 ? "g2" : "g", 1));
         }
         var stock = Map.of("c", 81L, "a", 1L, "b", 1380L);
         var plan = new GraphPlan<>("c", 920, true, new PlanStep.Repeat(new PlanStep.Sequence(parts), 46), recipes,
@@ -91,14 +94,21 @@ public final class JitTemplateProgramTest {
             throw new AssertionError("Reused an unfunded merged window");
         scheduler.accepted(1);
         if (scheduler.metrics().regrouped() != 0) throw new AssertionError("Stale choice after shrinking inventory");
+        parts.set(19, new PlanStep.Batch("g", 1));
+        var primitive = new PlanStep.Repeat(new PlanStep.Sequence(parts), 46);
+        scheduler = new JitGraphScheduler<>(plan, primitive);
+        if (scheduler.poll(0).runs() != 460 || scheduler.limit(81, stock::get) != 81)
+            throw new AssertionError("Lost the last funded primitive period");
     }
 
     private static void shrinkAndRestore() {
         var grow = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("a", 1)), Map.of("b", 1L));
         var back = new GraphRecipe<>("g", "g", List.of(new GraphRecipe.Slot<>("b", 1)), Map.of("a", 1L, "out", 1L));
-        var recipes = Map.of("r", grow, "g", back);
+        // Keep the alternative regrouping path distinct from exact factoring.
+        var last = new GraphRecipe<>("g2", "g2", back.slots(), back.outputs());
+        var recipes = Map.of("r", grow, "g", back, "g2", last);
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch("r", 1), new PlanStep.Batch("g", 1),
-                new PlanStep.Batch("r", 1), new PlanStep.Batch("g", 1)));
+                new PlanStep.Batch("r", 1), new PlanStep.Batch("g2", 1)));
         var plan = new GraphPlan<>("out", 40, true, new PlanStep.Repeat(body, 20), recipes,
                 Map.of("a", 12L), Map.of("a", 12L), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
         var scheduler = new JitGraphScheduler<>(plan, null);
