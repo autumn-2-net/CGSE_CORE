@@ -68,7 +68,7 @@ public final class NextAllocationFeedbackTest {
             } else {
                 var plan = new CapturedCatalog<>(entries).plan("P", n, stock, false, true, budget).plan();
                 check(!plan.feasible() && !plan.missingExact().isEmpty(), "unfunded " + i);
-                check(plan.result() == GraphPlan.Result.MISSING_INPUT, "terminal bill marked as seed " + i);
+                check(plan.conditionalPreview(), "restricted bill claimed a full-model result " + i);
                 check(Set.of("B", "D", "raw").containsAll(plan.missingExact().keySet()), plan.missingExact());
                 // Each key must be necessary given the others. Do not price
                 // unlike materials or ask the planner for a second solution.
@@ -139,8 +139,10 @@ public final class NextAllocationFeedbackTest {
         var bill = new CapturedCatalog<>(entries).plan("P", 6, stock, false, true, b).plan();
         check(!bill.feasible() && !bill.missingExact().isEmpty(), "unfunded order accepted");
         // At least four fills plus six deliveries compete for 2B, 1C,
-        // 1D and 4 raw. Two more D suffice. The old verified bill used 5D.
-        check(bill.missingExact().equals(Map.of("D", BigInteger.TWO)), bill.missingExact());
+        // 1D and 4 raw. The old verified bill used 5D. Either two D or
+        // two raw attain the independent two-unit lower bound.
+        check(bill.conditionalPreview() && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+                bill.missingExact().equals(Map.of("raw", BigInteger.TWO))), bill.missingExact());
         check(b.diagnostics().contains("single-key improvement"), b.diagnostics());
         check(b.candidates().firstVerifiedElapsedNanos() < 0, "refill reported as stock-funded");
         PlanVerifier.initialExact(bill.steps(), bill.recipes(), "P", 6, bill.seeds()).forEach((key, amount) ->
@@ -149,9 +151,9 @@ public final class NextAllocationFeedbackTest {
         check(b.reservedBytes() == 0, "binding trial leak");
         var interrupted = budget();
         try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
-            while (!interrupted.diagnostics().contains("single-key trial")) check(!work.step(), "no refill trial");
+            while (!interrupted.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
             var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
-            check(retained.result() == bill.result() && retained.missingExact().equals(Map.of("D", BigInteger.valueOf(5))),
+            check(retained.result() == bill.result() && retained.missingExact().equals(bill.missingExact()),
                     "interruption lost the originally verified supply bill");
         }
         check(interrupted.reservedBytes() == 0, "interrupted trial leak");
@@ -169,26 +171,29 @@ public final class NextAllocationFeedbackTest {
         var stock = Map.of("A", 1L, "B", 1L, "C", 5L, "D", 5L, "raw", 7L);
         var b = budget();
         var plan = new CapturedCatalog<>(recipes).plan("P", 13, stock, false, true, b).plan();
-        check(plan.missingExact().equals(Map.of("D", BigInteger.TWO)), plan.missingExact());
+        check(plan.conditionalPreview() && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+                plan.missingExact().equals(Map.of("raw", BigInteger.TWO))), plan.missingExact());
         check(b.diagnostics().contains("verified_repeat") && b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
         check(b.reservedBytes() == 0, "period trial leak");
 
-        // When one of two loans can be reduced, an interrupted trial must
-        // still expose the complete original bill, never a partially edited one.
+        // Interrupt after verification but before publishing coverage. The
+        // handoff must keep all quantities of the accepted bill together.
         var mix = new ArrayList<>(recipes);
         mix.set(3, entry("grow", List.of(fixed("A", 3)), Map.of("A", 4L)));
         Collections.reverse(mix);
         var sparse = Map.of("B", 2L, "C", 1L, "D", 1L);
         b = budget();
+        GraphPlan<String> saved;
         try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
-            while (!b.diagnostics().contains("bounded trial")) check(!work.step(), "no multi-key trial");
-            var saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
-            check(saved.missingExact().equals(Map.of("B", BigInteger.ONE, "raw", BigInteger.TWO)), saved.missingExact());
-            check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
+            while (!b.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
+            saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
+            check(saved.conditionalPreview(), saved.result());
         }
         check(b.reservedBytes() == 0, "interrupted multi-key trial leak");
         b = budget();
         var less = new CapturedCatalog<>(mix).plan("P", 3, sparse, false, true, b).plan();
+        check(saved.missingExact().equals(less.missingExact()) && saved.initialExact().equals(less.initialExact()),
+                "interrupted publication changed the bill");
         // Either choice strictly reduces the old bill. Neither dominates the other.
         check(less.missingExact().equals(Map.of("raw", BigInteger.TWO)) ||
                 less.missingExact().equals(Map.of("B", BigInteger.ONE, "raw", BigInteger.ONE)), less.missingExact());

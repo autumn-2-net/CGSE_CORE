@@ -101,7 +101,7 @@ public final class NextSupportTest {
                 " expanded=" + scope.expanded() + " additional=" + scope.additional() + " result=" + answer.plan().result());
         if (!answer.plan().feasible() || !stock.equals(answer.plan().initial()) || b.reservedBytes() != 0)
             throw new AssertionError("Missing final candidate");
-        if (next && (!scope.expanded().equals(BigInteger.ONE) || !scope.additional().equals(List.of(last))))
+        if (next && (scope.expanded().signum() != 0 || !scope.additional().equals(List.of(last))))
             throw new AssertionError("Lost sparse ordinal");
         PlanVerifier.verify(answer.plan());
     }

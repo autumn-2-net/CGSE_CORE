@@ -132,31 +132,35 @@ remaining state search allowance and runs before filtering stock by a
 previous plan. A miss leaves the original choices available. An unlimited
 capacity estimate alone cannot establish that a charged tool stays intact.
 
-NEXT retains slot domains and materializes bindings as needed. Simple exact
-catalogs keep a warm concrete compiler. Terminal flow allocation and cycle
-period scheduling propose witnesses that still pass physical verification.
-An incomplete domain cannot prove full-model infeasibility. A verified
-primary supply preview ends the request. FULL and ACYCLIC use separate
-accounts with the same configured limits. Only FULL solves production loops.
+NEXT discovers upstream producers through all candidate edges. A singleton
+can enter the compiler directly. Flexible inputs retain their original
+slots and candidate indices throughout the search. Only selected assignments
+reach a temporary verification catalog. A rejected assignment releases its
+bindings. Only the compatibility Graph route grows a contiguous prefix.
 
-Before expanding a wide substitution domain, NEXT can count a fixed
-dependency DAG with a single producer per output. It aggregates downstream
-demand before rounding shared upstream batches. Both modes deduct explicit
-reserves and fixed inputs first. Flexible leaves sharing a key must use the
-same stack size. Capacity and partial stacks are tracked per exact key.
-An alternating path can move an earlier choice to free stock for a later
-slot. Direct remainders can be consumed together when no better exchange
-exists. The matcher works in counts, including repeated and mixed inputs.
+For fixed demand on a single-producer DAG, both modes aggregate consumers
+before rounding shared upstream batches. Explicit reserves and fixed uses
+come out of the same inventory as alternative inputs. Equal stack sizes
+use augmenting paths. If a connected group shares a key at different
+prices, integer counts assign whole stacks to original slots. Each exact
+key has one balance, even across several prices. A mixed slot counts
+individual copies. An indivisible slot counts whole firings. LEGACY uses
+the mixing rule captured with the recipe.
 
-The proposal admits up to 512 single-output sources and 256 inputs each,
-subject to the request's work and storage budgets. ACYCLIC removes self
-edges before matching. Cyclic dependencies, alternative producers, state
-changes and returns remain with the normal planning paths. Both modes
-recover the original binding ordinals and firing counts, schedule the
-physical plan and check delivery, reserves and shortages. A refill witness
-uses only the inventory keys in its bindings and obligations. Its bill is
-checked against the original stock. A restricted shortage can only be a
-conditional preview.
+For a homogeneous component the matcher can bound total shortage, trying
+a funded assignment first. When units differ it tests zero shortage and
+can retain a conditional assignment with separate bills. No conversion
+between item counts and fluid volumes is assumed. Every binding is restored
+by its original ordinal and checked against physical consumption, returns,
+delivery and reserves. The reusable structural index contains no inventory,
+counts, loans or order-dependent choices.
+
+Coverage.expanded is the contiguous prefix length for a source. Flexible
+domains report zero and list explicitly restored ordinals in additional.
+candidate_symbolic reports candidate edges, trials, discarded bindings,
+retained ordinals, retries and temporary binding storage. Fingerprints
+only count possible repeated trials. They cannot prune a branch. Restricted
+coverage cannot prove full-model infeasibility or optimality.
 
 FULL allocation and feedback
 ----------------------------
@@ -164,8 +168,8 @@ FULL allocation and feedback
 NEXT uses first-firing conditions on fixed inputs in the captured count
 model. A growth recipe can use initial stock and gains of other sources.
 Its own output cannot pay for the first firing. Zero firings impose no
-startup requirement. A stock-blocked projection may still suggest binding
-ordinals for a refill. Its counts carry no execution or proof authority.
+startup requirement. Multiple producers, coproducts and variable choices
+share quantity rows. Balance alone never certifies an execution order.
 
 Wide patterns can separate equal-size choices from the count model. Each
 component counts whole stacks per exact key. For a dynamic balance that
@@ -178,10 +182,15 @@ failed groups before retrying. Feedback is local to this projection and
 shares its search allowance. Different stack sizes on a shared key keep
 their individual consumption constraints.
 
-If a recovered pair of variants cannot start, NEXT can exchange one whole
-slot between equal numbers of firings once. The per-slot quantities and
-pattern counts remain fixed. All variants are resolved by original ordinal
-and the new order must pass physical replay.
+FULL prefers a payable first firing when recovering positive slot counts.
+A rejected pairing can be changed while preserving those counts. Separate
+local branches can try a different producer or slot allocation. Failure
+of a branch has no authority over other pairings, orders or quantities.
+For non-additive inputs the ordinary planner can check a sparse support
+reached from the order. State and startup checks still use the original
+capture. Monotone wear requires a return certificate and isolation from
+production. Simultaneous tools must be individually available. Explicit
+final stock obligations remain in force.
 
 When a single feedback component depends on upstream production, the
 period scheduler can place those earlier recipes in dependency order.
@@ -208,9 +217,9 @@ NEXT orients structural components using confirmed downstream demand,
 stock, supply and explicit final obligations. For every admitted binding,
 every physical output must follow every required input. Physical returns
 and coproducts participate in this check. Logical reusable configuration
-returns remain read-only. Certain self-edges can be excluded before
-enumerating slot combinations. The original binding ordinal and actual
-coverage are retained. New candidates trigger a fresh projection.
+returns remain read-only. ACYCLIC excludes direct physical self-edges from
+the assignment and checks the selected support before replay. An unused
+cyclic alternative cannot exclude an otherwise legal direction.
 
 ae2CgseNextUnitFlow defaults to true. It is used only for NEXT acyclic
 compilation. The optional proposal covers a closed, strongly connected
@@ -236,15 +245,14 @@ an executable program once supplied. Ordinary submission still requires
 stock. Explicit missing orders credit only received supplies, keeping
 outstanding quantities in the waiting and deferred ledgers.
 
-For a completed FULL capture with flexible slots, NEXT can revisit a
-verified bill of up to 16 terminal materials in one bounded allocation.
-The original deficit of each material caps its own supply variable.
-The count search tries smaller values first. Shared slots and upstream
-recipes draw from the same stock and supply rows. Replaying the selected
-word determines the actual bill. It can replace the saved bill only if
-at least one deficit falls and no other deficit rises. A limit leaves the
-saved bill intact. A hypothetical arrival does not count as a stock-funded
-first solution. The search does not prove a globally minimal bill.
+An unfunded joint allocation may be rebuilt from the original choices
+with one supply column per eligible raw key. A first credit assignment
+bounds a second pass that tries smaller credits without increasing any
+other key. Only physical replay can publish a bill. Deficits are recomputed
+against the original stock. A verified primary preview ends the request.
+An interruption during publication preserves the verified quantities.
+A hypothetical arrival does not count as a stock-funded first solution.
+The search does not prove a globally minimal bill.
 
 If the added production steps cover an earlier missing seed, NEXT reports
 ordinary missing inputs once every remaining deficit is a known terminal

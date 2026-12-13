@@ -13,6 +13,8 @@ import static org.cgse.core.CapturedRecipeDomainTest.*;
 public final class CapturedFlowAllocationTest {
 
     public static void main(String[] args) throws Exception {
+        symbolicPairing();
+        jointSupply();
         differentialFlows();
         wideUpstream();
         longUpstream();
@@ -20,6 +22,68 @@ public final class CapturedFlowAllocationTest {
         goalsAndUnsupportedSemantics();
         recoveryAndBounds();
         System.out.println("CapturedFlowAllocationTest passed: 600 exhaustive flow comparisons, 24 wide upstream permutations");
+    }
+
+    private static PlanningBudget nextBudget() {
+        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
+                () -> false, System::nanoTime, true);
+    }
+
+    private static CapturedRecipe.Input<String> either(String first, String second) {
+        return new CapturedRecipe.Input<>(1, List.of(candidate(first, 1, null), candidate(second, 1, null)));
+    }
+
+    private static void symbolicPairing() {
+        for (int order = 0; order < 8; order++) {
+            var first = (order & 1) == 0 ? either("A", "B") : either("B", "A");
+            var second = (order & 2) == 0 ? either("C", "D") : either("D", "C");
+            var p = entry("P", new CapturedRecipe<>(List.of(first, second), List.of(
+                    new CapturedRecipe.Amount<>("T", 1), new CapturedRecipe.Amount<>("U", 1)), false, false));
+            var q = entry("Q", new CapturedRecipe<>(List.of(single("U", 1)), List.of(
+                    new CapturedRecipe.Amount<>("B", 1), new CapturedRecipe.Amount<>("C", 1)), false, false));
+            var entries = order < 4 ? List.of(p, q) : List.of(q, p);
+            var stock = Map.of("A", 1L, "D", 1L);
+            var budget = nextBudget();
+            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "T", 2,
+                    stock, Set.of(), Map.of(), true, budget).symbolic(GraphMode.FULL, true)) {
+                GraphPlan<String> plan;
+                do {
+                    while (!flow.step()) {}
+                    plan = witness(entries, flow.results(), "T", 2, stock, Set.of(), Map.of(), false, true, budget);
+                } while (plan == null && flow.retry());
+                check(plan != null && flow.refill().isEmpty(), flow.results() + " " + budget.diagnostics());
+                verifyStock(plan, stock, Set.of());
+                check(flow.retry(), "missing alternate pairing");
+                while (!flow.step()) {}
+                check(flow.results().size() == 3 && witness(entries, flow.results(), "T", 2, stock,
+                        Set.of(), Map.of(), false, true, budget) == null, "deadlocked pairing accepted");
+            }
+            check(budget.reservedBytes() == 0, "pairing workspace leaked");
+        }
+    }
+
+    private static void jointSupply() {
+        var entries = List.of(
+                entry("finish", recipe(List.of(either("A", "B"), single("C", 1)), "T", 1, false)),
+                entry("shared", new CapturedRecipe<>(List.of(single("X", 2)), List.of(
+                        new CapturedRecipe.Amount<>("A", 1), new CapturedRecipe.Amount<>("C", 1)), false, false)),
+                entry("other", recipe(List.of(single("X", 3)), "A", 1, false)));
+        for (var mode : GraphMode.values()) for (int shortage = 0; shortage <= 2; shortage++) {
+            var seeds = shortage == 2 ? Map.of("X", 1L) : Map.<String, Long>of();
+            long needed = 4L + seeds.getOrDefault("X", 0L);
+            var stock = Map.of("X", needed - shortage);
+            var budget = nextBudget();
+            try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "T", 2, stock,
+                    Set.of(), seeds, true, budget).symbolic(mode, true)) {
+                while (!flow.step()) {}
+                check(flow.refill().equals(shortage == 0 ? Map.of() : Map.of("X", BigInteger.valueOf(shortage))), budget.diagnostics());
+                var funded = Map.of("X", needed);
+                var plan = witness(entries, flow.results(), "T", 2, funded, Set.of(), seeds, false, true, budget, mode);
+                check(plan != null && plan.initial().equals(funded), budget.diagnostics());
+                verifyStock(plan, funded, Set.of());
+            }
+            check(budget.reservedBytes() == 0, "supply workspace leaked");
+        }
     }
 
     /** Independent acyclic oracle: enumerate downstream firings, then ceil exact upstream deficits. */
@@ -325,6 +389,12 @@ public final class CapturedFlowAllocationTest {
     private static GraphPlan<String> witness(List<CapturedCatalog.Entry<String>> entries, List<CapturedFlowAllocation.Variant> selected,
             String target, long amount, Map<String, Long> stock, Set<String> external, Map<String, Long> seeds,
             boolean preserve, boolean force, PlanningBudget budget) {
+        return witness(entries, selected, target, amount, stock, external, seeds, preserve, force, budget, GraphMode.FULL);
+    }
+
+    private static GraphPlan<String> witness(List<CapturedCatalog.Entry<String>> entries, List<CapturedFlowAllocation.Variant> selected,
+            String target, long amount, Map<String, Long> stock, Set<String> external, Map<String, Long> seeds,
+            boolean preserve, boolean force, PlanningBudget budget, GraphMode mode) {
         var recipes = new ArrayList<GraphRecipe<String>>(); var counts = new LinkedHashMap<String, BigInteger>();
         var domains = new ArrayList<CapturedRecipeDomain<String>>();
         try {
@@ -333,7 +403,7 @@ public final class CapturedFlowAllocationTest {
                 var resolved = domain.resolve(choice.ordinal()); String id = entry.id() + "#" + choice.ordinal();
                 recipes.add(new GraphRecipe<>(id, entry.binding(), resolved.slots(), resolved.outputs())); counts.put(id, choice.firings());
             }
-            try (var witness = new CapturedFlowWitness<>(recipes, counts, target, amount, stock, external, seeds, preserve, force, budget)) {
+            try (var witness = new CapturedFlowWitness<>(recipes, counts, target, amount, stock, external, seeds, preserve, force, budget, mode)) {
                 while (!witness.step()) {} return witness.result();
             }
         } finally { for (var domain : domains) domain.close(); }

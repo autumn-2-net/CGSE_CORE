@@ -53,6 +53,14 @@ binding ordinals, mixed inputs and the scope of inventory proofs.
 and delivery orders, 72 slot pairings, simultaneous subset deficits,
 wide binding recovery, per-key refill limits and retention on interruption.
 Its closed-form oracle also checks every funded deficit for removable units.
+`CapturedEdgeCountsTest` compares mixed stack sizes to an independent exhaustive
+oracle on 512 small inventories. `NextBindingSessionTest` checks cold and
+warm orders, cancellation, budget handoff, portable witness replay, two
+firings and a billion firings on nine slots of 64 keys each. It also checks
+eight cyclic pairing permutations and their acyclic boundaries.
+`NextSparseGuardsTest` covers choice-aware startup and proposal repair.
+`NextWearRefillTest` checks single and simultaneous tools, including an
+explicit final reserve and a real repair route.
 `NextPeriodTest` covers a one-time upstream prefix before a feedback loop,
 including shared fuel, missing startup ingredients, coproducts and reversed
 registration order. It replays the primitive counts on the original stock.

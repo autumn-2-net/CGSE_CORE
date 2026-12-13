@@ -83,7 +83,38 @@ public final class NextWearRefillTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked " + budget.reservedBytes());
     }
 
+    private static void startupBoundary(boolean reserve, boolean repair) {
+        var slot = new Input<>(1, List.of(tool(NEW), tool(WORN)), InputMode.MIXED);
+        var hull = new Input<>(1, List.of(new Candidate<>(new Amount<>("hull", 1), null, false)));
+        var entries = new ArrayList<CapturedCatalog.Entry<String>>();
+        entries.add(new CapturedCatalog.Entry<>("T", "T", new CapturedRecipe<>(
+                List.of(slot, slot, hull), List.of(new Amount<>("T", 1)), false, false)));
+        if (repair) {
+            // Real product feedback can recreate a tool. With only 123 hulls
+            // the order cannot also spend a delivered T on this repair.
+            var product = new Input<>(1, List.of(new Candidate<>(new Amount<>("T", 1), null, false)));
+            entries.add(new CapturedCatalog.Entry<>("repair", "repair", new CapturedRecipe<>(
+                    List.of(product), List.of(new Amount<>(WORN, 1)), false, false)));
+        }
+        var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        Map<String, Long> seeds = reserve ? Map.of(WORN, 1L) : Map.of();
+        try (var work = new CapturedStatePlanning<>(entries, "T", 123, Map.of(NEW, 1L, WORN, 1L, "hull", 123L),
+                Set.of(), seeds, true, true, budget)) {
+            while (!work.step()) {}
+            var plan = work.result();
+            if ((plan == null) != (reserve || repair)) throw new AssertionError("Startup boundary " + reserve + "/" + repair);
+            if (plan != null) {
+                PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Startup storage");
+    }
+
     public static void main(String[] args) throws Exception {
+        startupBoundary(false, false);
+        startupBoundary(true, false);
+        startupBoundary(false, true);
         var normal = catalog(false, false, false);
         var worn = Map.of(WORN, 1L);
         verify(normal, 246, worn, Map.of());
@@ -104,7 +135,15 @@ public final class NextWearRefillTest {
         for (int i = 0; i < 3600; i++) stock.put("unrelated" + i, 1L);
         verify(catalog(false, false, true, 4900), 400, stock, Map.of(NEW, 1L), 67_108_864);
         // Two simultaneous slots cannot share one physical tool on the same run.
-        verify(catalog(false, true, false), 1, Map.of(), Map.of(NEW, 2L));
+        for (boolean reverse : List.of(false, true)) {
+            var pair = catalog(reverse, true, false);
+            verify(pair, 1, Map.of(), Map.of(NEW, 2L));
+            verify(pair, 1, worn, Map.of(NEW, 1L));
+            verify(pair, 123, worn, Map.of(NEW, 1L));
+            // 246 + 256 covers 494 uses on paper. The worn tool cannot
+            // participate in firing 247, which still needs two entities.
+            verify(pair, 247, worn, Map.of(NEW, 2L));
+        }
         System.out.println("NextWearRefillTest PASS");
     }
 }

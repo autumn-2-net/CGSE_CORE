@@ -56,7 +56,9 @@ public final class NextFrontendTest {
             });
             funded++;
         } else if (!possible) {
-            if (plan.missingExact().isEmpty() || !result.coverage().complete())
+            if (plan.missingExact().isEmpty() || !result.coverage().complete() &&
+                    !(next && plan.conditionalPreview() && result.coverage().domains().stream().allMatch(
+                            d -> d.total().equals(BigInteger.ONE) || d.expanded().signum() == 0)))
                 throw new AssertionError("Lost covered refill " + name);
             var needed = PlanVerifier.initialExact(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds());
             needed.forEach((key, count) -> {
