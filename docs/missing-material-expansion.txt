@@ -45,13 +45,74 @@ Within backward expansion, two ordinary single-output sources that consume the
 same material can share an exact batch-count calculation. Whole downstream
 requirements select the batches, including mixed bulk runs and their remainder.
 Only the expensive source's residues within one output exchange period need
-enumeration. At most 128 residues are admitted, independent of requested count;
-otherwise normal backward proposals remain available, with no leaf/proof learned.
+consideration. The original engine admits at most 128 residues. For longer
+periods it keeps the normal backward proposals and learns no leaf or proof.
+
+NEXT scans up to 32 residues directly. Above that threshold, let A and B
+be the two output quantities, D the total deficit and t the number of runs
+of the less efficient source B. Evaluate the all-B endpoint separately if
+present. The remaining A count is ceil(D/A) - floor((B*t+h)/A), where
+h = A*ceil(D/A) - D. Splitting B into quotient and remainder gives the
+cost up to a constant as p*t + q*z, with z = floor((r*t+h)/A), 0 <= r < A.
+Each constant-z interval has a linear cost. Only its first point for p >= 0
+or last point for p < 0 can be necessary. Excluding one boundary point,
+these endpoints have the same floor form with divisor r and slope A mod r.
+Euclidean reduction takes logarithmically many rounds in the batch sizes,
+independent of demand. Each round charges four work units and at most eight
+rounds run per step. Equal costs keep the lowest expensive-source count.
+
 Counts use exact integers and the pair still receives normal rank, binding,
 requirement-vector and verification checks. The finite two-count oracle covers
 3200 cost/output/order combinations. Seven units now need 7 raw instead of the
 old 101; with a 2-raw single recipe and 100-raw/64-output bulk recipe, 65 units
 use a mixture requiring 102 raw rather than two bulk runs requiring 200.
+Local checks cover 4096 additional ordered covers, wide counts,
+interruption and both request domains. For example, a demand of 25701 with
+200 raw per 257 output and 1 raw per single output needs 20001 raw using
+100 bulk runs and one single. This local minimum does not prove a globally
+minimal supply bill.
+
+For three or more ordinary producers of a noncyclic key with one common
+input, NEXT can combine batches by a shortest path. Divide all outputs by
+their gcd, rounding demand D up to the same unit. Choose a batch using p
+input for m output at the best unit price. Every other batch consuming c
+for a output adds nonnegative cost m*c - p*a to the path over residues
+modulo m. A unit of discarded surplus costs p. Since discards commute
+with the batches, one final edge suffices for the remaining surplus.
+
+Among equal distances keep the smaller net output. If the winning path
+reaches D modulo m with net output N <= D, add (D-N)/m anchor batches.
+This attains the local lower bound. If N > D, search finite quantities
+up to D with excess folded into D. A small demand can start there directly.
+Both searches allocate reached states only and share one eighth of the
+remaining work and one quarter of available storage. A stopped search
+leaves single-source proposals available. The combined plan still passes
+binding, requirement, physical ordering and original inventory checks.
+Local checks include large moduli, shuffled recipes and a
+31-unit demand where outputs 15, 10 and 6 jointly cost 30 raw.
+
+When the current bill needs just one material, NEXT can try a further
+allocation after the existing source trials. Group ordinary recipes by
+ingredient. For each ingredient already in stock, a funded single recipe
+gives a lower bound on achievable output. The best fractional production
+rate gives an upper bound. Between these bounds, binary search for the
+largest demand whose integer cover fits this ingredient's stock. Minimum
+input is monotone because a cover for more units also covers fewer.
+Use the purchase group for any remaining demand. The original bill stays
+available until the whole replacement is verified and improves it.
+Local checks compare small groups with exhaustive enumeration
+and exercise both graph modes through the public entry point.
+
+Two verified previews can require different materials. When publication
+retains the original single-material bill in NEXT, it can try to reduce that
+purchase once more. The trial uses direct ordinary producers in the compiled
+domain with terminal inputs. Bound each other input's contribution by its
+best fractional rate over the shared inventory. Round the remaining cost
+up to a multiple of the gcd of purchase sizes and account for existing
+stock and reserves. If improvement is still possible, run the integer cover
+for that material and replay the whole candidate before publication.
+Local checks exercise this choice with stock and final reserves.
+
 An exact same-input pair cannot be displaced by a locally funded partial batch
 that makes the remaining whole demand more expensive. Single-hop alternatives
 also participate in source discovery. Ordinary one-input/one-output words first

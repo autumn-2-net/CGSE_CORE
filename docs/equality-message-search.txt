@@ -2,43 +2,131 @@ Bounded messages for sparse integer equalities
 =============================================
 
 CountMessageSearch is an optional candidate search for finite, narrow domains
-and paired equality rows. Its floating-point messages choose branching order.
-CountEqualitySupport removes values using exact integer supports; a returned
+with an equality core. NEXT also admits one-sided capacities and intervals
+alongside those equalities. Floating-point messages choose branching order.
+CountMessagePaths removes values using exact integer supports. A returned
 candidate must satisfy the original BigInteger bounds and every original row.
 Neither a numerical failure nor an exhausted local search produces a negative
 proof for the original model.
 
-The main portfolio admits this search late, after at least 16,777,216 request
-work units, for supported views with more than 128 variables. It captures one
+The main portfolio normally admits this search after 16,777,216 request work
+units for eligible views with more than 128 variables. After the first
+successful support-search admission, a view can qualify earlier if a majority
+of its rows each has more value combinations than a maximum portfolio slice.
+The estimate stops multiplying when it passes that threshold. No combinations
+are generated. The ordinary late attempt is still available after an early
+refusal. A successfully admitted search captures one
 nonrenewable completion allowance, leaving part of the remaining request work
 for other algorithms. The retained continuation owns its own work accounting;
 worker handoff and competing algorithms cannot renew its allowance. Root
 warmup, child warmup, exact propagation, cancellation and memory reservation
 remain part of the continuation.
 
-Each normalized equality has nonnegative contributions with total possible
-span R and target T. After k variables, the possible prefix span is P[k]. A
-prefix value s can contribute to T only when
+Integer intervals in NEXT
+-------------------------
 
-    max(0, T - (R - P[k])) <= s <= min(P[k], T).
+For a row a*x <= b, divide the coefficients by their positive gcd g and
+round b/g down, including for negative b. Keep the tightest upper bound
+for each reduced coefficient vector. The opposite vector gives a lower
+bound after negation. The first occurrence determines the iteration order.
+Intersect the two bounds with the attainable box after translation. This
+needs no slack variable or enumeration of combinations. An empty interval
+declines the candidate search and leaves the main proof state unchanged.
 
-For a transition of size d, both s and s+d must lie in their corresponding
-prefix windows. Forward convolution and the reverse derivative pass therefore
-visit the intersection of those two windows. Every omitted term is outside
-the target's support. Retained additions keep their original order; coefficient
-signs are already represented by reversed value offsets. Bounds and original
-model arithmetic remain exact, including translated and scaled integer rows.
+From the first step every row participates in exact domain filtering,
+trial propagation and final verification. Only numerical messages have
+different start times. At the root, the equalities get a warmup before
+two-sided bands join. One-sided capacities join after a second warmup.
+This avoids biasing early proposals towards the many ways of leaving
+slack in a capacity. Branches use all factors.
 
-The reusable arrays are still cleared over their full active spans. This
-avoids stale values when changing factors, revisiting a branch or narrowing a
-domain. Window construction and retained cells are charged to the same request
-budget. Scratch memory and the maximum amount of work in one step do not grow.
+NEXT can also split an equality whose translated sum is too wide. First
+subtract fixed contributions from b. For each candidate batch size d from
+coefficient magnitudes and their pairwise gcds, write a = d*q + r using
+the nearest multiple. Compute the minimum and maximum of r*x over the
+variable bounds, taking signs into account. If exactly one integer t in
+that interval satisfies t = b modulo d, the original equality is equivalent
+to r*x = t together with q*x = (b-t)/d. Both smaller rows must fit after
+exact gcd reduction. If two carries remain possible, that split is skipped.
+The final check still uses the original rows. Local checks verify the
+equivalence by enumerating small translated boxes.
 
-This optimization does not change damping, variable scoring, warmup lengths,
-local/request limits or the main portfolio's admission rules. Faster message
-updates can provide more search within a fixed allowance, but do not by
-themselves guarantee that another difficult equality system becomes solvable.
+Sum paths
+---------
+
+NEXT counts the supported sum transitions during exact filtering. On the
+first numerical pass it can store their source sums in order, grouped by
+term and value. The shift determines the destination. Both directions of
+later sweeps can reuse these lists while the domains match. A changed row
+releases its lists before filtering again, including on branch restoration.
+If the optional reservation fails, the passes read the bitsets directly.
+
+After translating variable bounds and reversing negative contributions, each
+term has a nonnegative contribution d(v). Terms with the same coefficient
+magnitude share a stride. A group with total width W reaches at most W+1 sums.
+The largest groups go to the ends of the factor so that both passes can use
+this property. Only the private calculation order changes. Original variable
+indices, rows, bounds, recipe order and the physical checks remain intact.
+
+Let F[k] contain reachable sums before term k. Start F[0] at {0}. For every
+allowed value v, OR the left shift F[k] << d(v) into F[k+1]. Set L[n] to
+the interval of accepted integer totals, a singleton for an equality.
+Traverse the terms in reverse. Keep the sums
+
+    E[k,v] = F[k] AND (L[k+1] >> d(v))
+    L[k]   = union of E[k,v] over the current domain.
+
+Every bit of E[k,v] has a prefix from zero and a suffix to an accepted total. The row
+has distinct variables, so these two partial assignments concatenate. An empty
+intersection removes v for this row. Every nonempty intersection has a whole
+path of supported values. The support pass can overwrite F with L in place.
+At the next visit, reuse the layers only if every domain mask agrees, including
+holes. Rebuild changed factors even when backtracking restores a wider domain.
+
+Forward weighted convolution and reverse differentiation iterate the same
+edges by intersecting successive live layers. The terminal adjoint is one
+on the whole accepted interval. The last forward convolution can be skipped
+because only the earlier prefixes enter the derivatives. No floating-point comparison
+removes a value. Scratch outside a live interval is never read. A numerical
+slice visits at most 2049 cells. A sweep reuses the collected logarithms when
+the domains and messages have not changed. Each branch collects again.
+Domain filtering, bitset storage, numerical work and the final exact checks
+share the original continuation's accounting.
+
+Joint rounding in NEXT
+----------------------
+
+Logarithmic damping interpolates the old and new log messages with weights
+0.35 and 0.65. The per-edge constant cancels in the normalized probabilities.
+After each half warmup, a private trial picks the variable with the largest
+conditional probability difference between its two leading values. It fixes
+the top value, enqueues incident equations, and propagates exact supports
+until no affected domains change. Only changed coordinates need new scores.
+The trial owns its masks and reuses a separate layer buffer across equations.
+A contradiction abandons that trial. A complete assignment goes through
+the same original integer bounds and row checks as any other proposal.
+
+At the root, monitor the sum of total variation distances between successive
+marginals. Below one unit of movement after warmup, try reinforcing the
+aggregate log belief, sharing one extra copy over the mean number of other
+terms per equation. Each violated equation needs at least one change from
+the rounded modes. If the sum of marginal change probabilities over those
+equations falls below their count, switch to branching. A second stationary
+phase also ends reinforcement. These decisions only schedule search. No
+floating score proves a contradiction or excludes a value. After reinforcement
+the original arithmetic messages resume from uniform priors on the same exact
+root domains, without renewing the budget. Without reinforcement the current
+logarithmic messages can feed branching immediately.
 
 Tests check messages against an independent dense convolution/derivative
 reference and small tuple enumeration, in addition to original-row witness
-validation and the existing lifecycle and whole-pipeline regressions.
+validation and the existing lifecycle and whole-pipeline regressions. The
+bitset oracle poisons inactive scratch with NaNs, restores holes across
+branches, and checks 63/64/65-bit shifts and the 2048 endpoint. Two additional
+generated 144-variable instances with seven terms per equality now produce
+verified execution prefixes within 60M work.
+The NEXT pipeline also exercises 144- and 257-variable instances and a
+separate control requiring recovery from an unsuccessful reinforced trial.
+Mixed cases add three stock limits or three pairs of differently scaled
+faces. Exhaustive checks cover signed rounding, intervals across word
+boundaries, unary rows, gaps in the attainable sums and restored domains.

@@ -10,10 +10,10 @@ solution even when the LP seed was useful. Retrying the same domain did not
 cover the omitted combinations.
 
 The additional domains keep fractional rounding independent of the ordinary
-exchange radius. They use the existing exact CountPackingExchange join:
+exchange radius. CountPackingExchange visits the three stages in order.
 
   coordinates    ordinary changes in left / right half
-       64                       2 / 2
+       64                       2 / 2 plus selected 1 / 3 exchanges
        40                       3 / 3
        40                       4 / 2
 
@@ -22,6 +22,38 @@ ordinary-change bound applies only to the remaining coordinates. Admission
 requires 6..10 fractional and 64..128 active coordinates, so the wide face
 covers at least half the active model. Each half is limited to 65,536 points.
 Models outside this shape retain their existing search sequence.
+
+Transferring one ordinary change
+--------------------------------
+CountPackingCore puts fractional coordinates first, then orders the others
+by increasing absolute LP reduced cost. Odd ranks go to the indexed left
+half and even ranks to the streamed right half, starting at rank zero.
+The first ordinary right coordinate therefore has the lowest absolute
+reduced cost on that side. Denote its flip by t.
+
+The 64-coordinate stage keeps all ordinary left subsets of size at most
+two. For each left subset of size zero or one, it also indexes a copy with
+t flipped. Both versions include all fractional roundings. The right stream
+still permits at most two ordinary changes. A match must have disjoint
+flip masks, so two copies of t can never supply twice the activity of a
+single recipe. A right-side bound computed over all right pairs remains
+safe for the smaller set of disjoint pairs.
+
+This covers right triples containing t paired with up to one ordinary left
+change. Triples excluding t and arbitrary left triples remain outside this
+extension. For five fractional and 27 ordinary coordinates per side, the
+extra table has 32 * (1 + 27) = 896 points above the original 12,128 before
+filtering. If the enlarged table exceeds the point limit or its reservation
+fails, the search retains the original 2 / 2 domain with its own storage
+width. If neither table fits, the usual optional-stage refusal applies.
+Traversal order and work may change, so a time or work limit can still
+interrupt the search before it visits every pair.
+
+Each of the three expanded stages checks the capacities and demand directly.
+Their nonnegative integer combination divided by a common coefficient
+divisor and rounded down on the right follows from those same constraints
+on integer points. Omitting that redundant index dimension preserves every
+feasible point. The original certificate remains available to other stages.
 
 Ownership and validation
 ------------------------
@@ -100,7 +132,7 @@ The later outer completion service recovers mknapcb4_00_bks at 45,446,090
 charged work under the same 60M request cap. Its exact point and primitive
 execution are checked independently; it is not claimed as a native reference
 success. The previously recovered balanced-neighborhood case 13 also remains
-solvable, and case 19 remains unresolved. Observation work is charged explicitly,
+solvable, and case 19 remained unresolved at that stage. Observation work is charged explicitly,
 so some existing requests can incur a small accounting overhead.
 
 CountPackingRoundingTest independently exhausts 648 small signed domains,
@@ -119,3 +151,30 @@ CountPackingCompletionTest exercises the two outer scheduling layers with a
 live expanded search from the same public fixture. It checks retained branch
 identity across worker dispatch, charged work, independent service ledgers,
 stale queue observations, proof exclusion, deadline expiry and cancellation.
+
+NEXT transfer comparison
+------------------------
+The targeted 0.5.0 comparison used the original recipe orders, 60M work,
+256 MiB tracked memory, no clock limit and one serial solver. The six
+requests went from five to six independently replayed solutions.
+
+  mknapcb4 case    previous work     expanded exchange work
+       19          search limit           18,971,369
+       00           45,436,629            26,842,186
+       13           32,241,895            25,963,407
+       04           10,788,670            10,788,670
+       07           13,095,688            13,095,688
+       24            1,638,482             1,638,482
+
+Case 19 needs four ordinary changes in the recovered witness. Three fall
+on the right and one of those lies beyond the 40-coordinate stages.
+An independent two-half search and the planner selected the same 53 recipes.
+Exact replay funded every input and delivered 41,207 units. The earlier
+SCIP run on this case reached its time limit. It supplied no witness.
+The comparison covers these six orders only. It measures the transfer and
+redundant-axis removal together.
+
+Local checks compare 256 signed neighborhoods against exhaustive
+enumeration. They also exercise a 64-bit mask, a transferred coefficient
+outside the compact integer range, duplicate flips, fallback to the original
+table under tight memory, outright refusal, cancellation and release.

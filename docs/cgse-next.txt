@@ -147,6 +147,45 @@ key has one balance, even across several prices. A mixed slot counts
 individual copies. An indivisible slot counts whole firings. LEGACY uses
 the mixing rule captured with the recipe.
 
+For one terminal choice group in a common unit, allocate every free stack
+first. A leftover stock balance can discount at most one further stack per
+key. Use discounted stacks in order of increasing cost while they beat the
+cheapest full price, then take that full price for any remaining demand.
+
+For two groups sharing stock C with stack sizes a and b, let g = gcd(a,b).
+The exact fills of the usable capacity form an integer interval with step
+(b/g, -a/g). If all shared keys have the same reduced ratio and the stock
+is tight, adding these intervals preserves every possible exchange count.
+With slack or differing ratios, the construction can still propose a funded
+assignment. Only a zero-deficit replay accepts it. A miss leaves the ordinary
+integer search available and cannot establish a shortage.
+
+For several groups, allocate stacks from keys exclusive to each group.
+Divide the remaining vector of counts by its greatest common divisor g.
+One copy of the resulting vector has a known cost on each key accepted by
+all remaining groups. Assign up to g copies across those keys. For a funded
+proposal round capacity down. When the shortage lower bound is positive,
+also try covering the stock on each key by rounding capacity up. Replay
+the original edges and retain an improvement only. This construction can
+miss solutions with disjoint choices or relatively prime residual counts.
+
+For overlapping choices, try factoring each stack price into a group
+weight times a key scale. Each group then demands its count times its
+weight in a bipartite flow. Divide each stock by its scale and round down
+to a multiple of the gcd of incident weights. This removes unusable tails.
+An augmenting path can now redistribute stock without a key accepted by
+every group. Accept only when each flow is divisible by its group weight
+and replaying all original prices gives zero deficit. Otherwise retain
+the incumbent and continue the integer search.
+
+When local gcd scaling fails, NEXT propagates ratios through shared keys.
+For two groups using the same key, their weights must have the same ratio
+as their stack costs. Reduce these fractions exactly and clear denominators
+within the component. If the resulting flow splits just one or two groups
+into fractional choices, keep the integral groups and solve the remaining
+groups against the unused physical stock. Conflicting ratios and failed
+repairs leave the general search available.
+
 For a homogeneous component the matcher can bound total shortage, trying
 a funded assignment first. When units differ it tests zero shortage and
 can retain a conditional assignment with separate bills. No conversion
@@ -198,6 +237,35 @@ They run once at their assigned counts. The cycle starts with the net
 inventory after that prefix. The complete word, including all repetitions
 and later consumers, is checked against the original inventory. A failed
 proposal leaves the ordinary schedule search available.
+
+In FULL, a cyclic region may have one internally consumed product per
+recipe and additional products used only downstream. The reverse schedule
+follows the internal product. For each demanded side output with one
+producer, its uncovered amount gives a minimum firing count. The largest
+of these minima and the internal firing count cover all products of that
+recipe together. The original outputs stay in the replay, including
+surplus, downstream deliveries and final obligations. Shared shortages
+and multiple feedback outputs still go through general count search.
+
+For a small peeled suffix in FULL, NEXT also checks whether an initially
+funded recipe splits into two paths which rejoin and return an input.
+A breadth-first traversal keeps the first shortest path to each key.
+Work backwards from the join, rounding each arm up to whole batches.
+The larger arm requirement determines how often to run their common
+producer. Each prefix balance varies linearly with the repetition index,
+so checking its minimum at the first or last copy covers the whole run.
+The restored counts and the complete program still pass the original
+verification. A different path or join may work if this proposal fails.
+
+For a peeled target in FULL, NEXT can also search for synchronized exchanges
+of several catalysts. The state records one bit per participating key,
+including side products absent from the backward projection. A transition
+spends its input tokens and puts its output tokens in free positions.
+An unproduced feed spent at a common rate bounds the path length after
+reserving the suffix. Breadth-first search expands the smaller frontier
+one layer at a time from the initial and required states. A meeting gives
+a candidate whose original recipe counts and execution order are replayed.
+Failure to find a collision-free path leaves other schedules open.
 
 Dual-mode requests and refill selection
 ---------------------------------------
@@ -282,3 +350,8 @@ CapturedStackMatchingTest covers competing residues. CapturedActiveSlotsTest
 checks dynamic capacities, active subsets and count feedback.
 WidePairAllocationTest checks the bounded integer balance search and its
 handoff to the other count searches.
+
+Additional local checks cover indivisible stacks, overlapping choices,
+rational weights and recovered bindings in both graph modes. FULL checks
+include unequal paths, synchronized exchanges, feed limits, side products
+and startup stock on repeated schedules.
