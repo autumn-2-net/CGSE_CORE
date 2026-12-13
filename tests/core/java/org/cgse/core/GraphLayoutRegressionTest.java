@@ -19,6 +19,7 @@ public final class GraphLayoutRegressionTest {
                 recipe("back",Map.of("goal",1L),"shared"));
         var topology = new PlanTopology<>(recipes);
         branchAndLoopLayouts(topology);
+        trackRouting();
         var layout = new PlanDependencyLayout<>(topology);
         int root = topology.nodes().stream().filter(n -> "goal".equals(n.resource())).findFirst().orElseThrow().id();
         var view = layout.focus(root,0);
@@ -139,6 +140,73 @@ public final class GraphLayoutRegressionTest {
         var longLoop = new PlanGraphLayout<>(graph);
         check(longLoop.rings().size() == 1 && longLoop.points().size() == deep.size(), "Deep loop lost nodes");
         check(longLoop.visibleNodes(new PlanGraphLayout.Box(0, 0, 360, 240)).size() < 16, "Deep loop not culled");
+    }
+
+    // Each string names one producer followed by the consumers of its output.
+    private static PlanTopology<String> network(String... rows) {
+        Map<String,Map<String,Long>> inputs = new LinkedHashMap<>();
+        for (String row : rows) inputs.put(row.substring(0, 1), new LinkedHashMap<>());
+        for (String row : rows) for (int i = 1; i < row.length(); i++)
+            inputs.get(row.substring(i, i + 1)).put(row.substring(0, 1), 1L);
+        return new PlanTopology<>(inputs.entrySet().stream().map(e -> recipe(e.getKey(), e.getValue(), e.getKey())).toList());
+    }
+
+    private static void trackRouting() {
+        var fork = network("ABCH", "BDE", "CF", "DG", "EG", "FI", "GJ", "HJ", "IJ", "JA");
+        var join = network("ABEF", "BCFG", "CDG", "DE", "EF", "FG", "GA");
+        var dag = network("ABCDG", "BF", "CEG", "DF", "EG", "FG", "G");
+        var mixed = network("ABCDG", "BF", "CEG", "DF", "EG", "FBG", "G");
+        var fan = network("RABCDE", "ABCDE", "BFT", "CFT", "DFT", "EFT", "FAT", "T");
+        for (var graph : List.of(fork, join, dag, mixed, fan)) for (var view : List.of(graph, graph.recipesOnly())) {
+            var layout = new PlanGraphLayout<>(view);
+            var tips = new HashSet<PlanGraphLayout.Point>();
+            int crossings = 0;
+            for (int i = 0; i < layout.links().size(); i++) {
+                var link = layout.links().get(i);
+                var path = link.path();
+                check(link.edge().equals(view.edges().get(i)), "Changed link identity");
+                check(tips.add(path.get(path.size() - 1)), "Stacked arrow tips");
+                for (int s = 1; s < path.size(); s++) {
+                    var a = path.get(s - 1);
+                    var b = path.get(s);
+                    check(layout.bounds().intersects(new PlanGraphLayout.Box(b.x(), b.y(), 0, 0)), "Track cropped");
+                    for (var node : view.nodes()) {
+                        if (node.id() == link.edge().from() || node.id() == link.edge().to()) continue;
+                        var p = layout.points().get(node.id());
+                        if (Math.min(a.x(), b.x()) > p.x() + 11 || Math.max(a.x(), b.x()) < p.x() - 11) continue;
+                        double dx = b.x() - a.x(), dy = b.y() - a.y();
+                        double t = ((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / (dx * dx + dy * dy);
+                        t = Math.min(1, Math.max(0, t));
+                        check(Math.hypot(a.x() + t * dx - p.x(), a.y() + t * dy - p.y()) > 11, "Line through another slot");
+                    }
+                    for (int j = 0; j < i; j++) {
+                        var other = layout.links().get(j);
+                        for (int k = 1; k < other.path().size(); k++) {
+                            var c = other.path().get(k - 1);
+                            var d = other.path().get(k);
+                            if (a.y() == b.y() && c.y() == a.y() && d.y() == a.y())
+                                check(disjoint(a.x(), b.x(), c.x(), d.x()), "Shared horizontal track");
+                            if (a.x() == b.x() && c.x() == a.x() && d.x() == a.x())
+                                check(disjoint(a.y(), b.y(), c.y(), d.y()), "Shared vertical turn");
+                            if (side(a,b,c) * side(a,b,d) < 0 && side(c,d,a) * side(c,d,b) < 0) {
+                                crossings++;
+                                check(other.edge().to() != link.edge().to(), "Crossed incoming links " + other.edge() + " and " + link.edge() +
+                                        " at " + a + " -> " + b + " and " + c + " -> " + d);
+                            }
+                        }
+                    }
+                }
+            }
+            if (graph == fork || graph == dag) check(crossings == 0, "Avoidable branch crossing");
+        }
+    }
+
+    private static boolean disjoint(double a, double b, double c, double d) {
+        return Math.max(Math.min(a,b), Math.min(c,d)) >= Math.min(Math.max(a,b), Math.max(c,d));
+    }
+
+    private static double side(PlanGraphLayout.Point a, PlanGraphLayout.Point b, PlanGraphLayout.Point c) {
+        return (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x());
     }
 
     private static PlanGraphLayout<String> verifyGeometry(PlanTopology<String> topology) {
