@@ -172,7 +172,14 @@ public final class RefillReallocationTest {
         recipes.set(0, r("X0", Map.of("raw", 100L), Map.of("X0", 1L, "G", 9L)));
         old = mixed(recipes, 1, BigInteger.TWO, BigInteger.ONE, Map.of());
         answer = refine(recipes, old, Map.of("G", 100L), Set.of(), Set.of(), true, budget());
-        check(SequenceSummary.of(answer.steps(), answer.recipes()).delta("G").compareTo(BigInteger.valueOf(19)) >= 0, "Lost original forced production");
+        // The old word makes 18 extra G from X0. The request still forces
+        // one new G even with 100 in storage. Three Y0 cover it exactly.
+        check(SequenceSummary.of(old.steps(), old.recipes()).delta("G").equals(BigInteger.valueOf(19)),
+                "Expected an overproducing incumbent");
+        check(answer.amount() == 1 && SequenceSummary.of(answer.steps(), answer.recipes()).delta("G").equals(BigInteger.ONE),
+                "Lost requested production or preserved incidental excess");
+        check(answer.missing().equals(Map.of("raw", 3L)) && !answer.initialExact().containsKey("G"),
+                "Reallocation must fund the complete replacement without stored target: " + answer.missing());
         literal(answer, Map.of("G", 100L));
     }
     private static void exactCounts() {
@@ -191,9 +198,12 @@ public final class RefillReallocationTest {
                 PlanStep.batch("Y0", n.multiply(BigInteger.TWO)), PlanStep.batch("useY", n.multiply(BigInteger.TWO)),
                 PlanStep.batch("finish", n)));
         raw = n.multiply(BigInteger.valueOf(102));
-        old = new GraphPlan<>("G", 1, false, producing, bindings, Map.of("raw", raw), Map.of(), Map.of("raw", raw),
+        // Give all n products an actual obligation. A request for only one
+        // G could legally drop the other n-1 and would never test wide counts.
+        old = new GraphPlan<>("G", 7, true, producing, bindings, Map.of("raw", raw), Map.of("G", Long.MAX_VALUE), Map.of("raw", raw),
                 GraphPlan.Result.MISSING_INPUT, 0, 0);
         answer = refine(recipes, old, Map.of(), Set.of(), Set.of(), true, budget());
+        check(answer.amount() == 7 && answer.seeds().equals(old.seeds()), "Lost explicit target reserve");
         check(answer.missingExact().equals(Map.of("raw", n.multiply(BigInteger.valueOf(3)))), "Clipped large replacement counts");
         // Closed-form conservation for these unary routes is independent of
         // the verifier's fold: n forced G require precisely 3n cheap raw.

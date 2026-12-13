@@ -14,6 +14,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.world.item.Items;
 
 import java.lang.reflect.Method;
+import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -72,6 +73,7 @@ final class GraphPlanReuseIntegrationTest {
             handed.setAccessible(true);
             check(handed.invoke(refresh) == candidate.invoke(current.plan), "confirmation refresh carries exactly this plan's handle");
             changedBeforePublication(input, output, currentBinding);
+            alternateStockBeforePublication(input, output, currentBinding);
             System.out.println("GraphPlanReuseIntegrationTest: PASS");
         } finally { ConfigHolder.INSTANCE = priorConfig; }
     }
@@ -142,11 +144,90 @@ final class GraphPlanReuseIntegrationTest {
         }
     }
 
+    /** The previous preview used two ingots. Three logs can fund the same output independently. */
+    @SuppressWarnings("unchecked")
+    private static void alternateStockBeforePublication(AEKey input, AEKey output, IPatternDetails binding) throws Exception {
+        AEKey log = AEItemKey.of(Items.OAK_LOG), unrelated = AEItemKey.of(Items.STICK);
+        var second = pattern(log, 3, output);
+        var firstId = PatternFingerprint.of(binding);
+        var secondId = PatternFingerprint.of(second);
+        var compiler = new GraphCompiler<>(List.of(
+                new GraphRecipe<>("first", firstId, List.of(new GraphRecipe.Slot<>(input, 2, 0)), Map.of(output, 1L)),
+                new GraphRecipe<>("second", secondId, List.of(new GraphRecipe.Slot<>(log, 3, 0)), Map.of(output, 1L))));
+        var catalog = new CapturedPatternCatalog(List.of(), 2);
+        var prepared = CapturedPatternCatalog.class.getDeclaredField("prepared");
+        prepared.setAccessible(true);
+        prepared.set(catalog, new CapturedPatternCatalog.Prepared(compiler, Map.of(firstId, binding, secondId, second), null));
+        var structure = new GtlPatternCatalog.Structure(catalog, Set.of(input, log, output), Set.of(), Set.of(), false, Map.of(), 0);
+        var initial = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 1L), Set.of(), 0, false);
+        var enough = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 3L), Set.of(), 0, true);
+        var partial = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 2L), Set.of(), 0, true);
+        var noise = new GtlPatternCatalog.Snapshot(structure, Map.of(input, 1L, log, 1L, unrelated, 9L), Set.of(), 0, true);
+        var preview = new GraphPlan<>(output, 1, true, new PlanStep.Sequence(List.of()), Map.of(),
+                Map.of(input, 2L), Map.of(), Map.of(input, 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        check(initial.sameSources(enough) && initial.affectsPreview(enough, preview), "existing alternative grew from 1 to 3");
+        check(!enough.affectsPreview(initial, preview) && !initial.affectsPreview(noise, preview), "unselected shrink or noise");
+        var shared = new GraphPlan<>(output, 1, true, new PlanStep.Sequence(List.of()), Map.of(),
+                Map.of(input, 2L, log, 1L), Map.of(), Map.of(input, 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        check(initial.affectsPreview(enough, shared) && !enough.affectsPreview(initial, shared),
+                "the second route needs more of the same already-funded input");
+        var max = BigInteger.valueOf(Long.MAX_VALUE);
+        var wide = new GtlPatternCatalog.Snapshot(structure, PlanningInventory.exactSnapshot(
+                Map.of(input, BigInteger.ONE, log, max.add(BigInteger.ONE))), Set.of(), 0, true);
+        var wider = new GtlPatternCatalog.Snapshot(structure, PlanningInventory.exactSnapshot(
+                Map.of(input, BigInteger.ONE, log, max.add(BigInteger.TWO))), Set.of(), 0, true);
+        check(wide.stock().equals(wider.stock()) && wide.affectsPreview(wider, preview) &&
+                !wider.affectsPreview(wide, preview), "saturated long views hid the exact stock change");
+
+        var constructor = requestType.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        var review = requestType.getDeclaredField("publicationCheck");
+        review.setAccessible(true);
+        var retries = requestType.getDeclaredField("publicationRetries");
+        retries.setAccessible(true);
+        try (var scheduler = new PlanningScheduler(1, 4, 128, 2_000_000)) {
+            for (var update : List.of(enough, noise, partial)) {
+                var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+                var work = (PlanningScheduler.Work<ICraftingPlan>) constructor.newInstance(null,
+                        CompletableFuture.completedFuture(initial), output, 1L, CalculationStrategy.REPORT_MISSING_ITEMS, budget,
+                        null, true, new GraphPlanningRequest(budget), null);
+                var checks = new java.util.concurrent.atomic.AtomicInteger();
+                java.util.function.BiConsumer<GtlPatternCatalog.Snapshot, CompletableFuture<GtlPatternCatalog.Snapshot>> refresh =
+                        (basis, reply) -> {
+                            int pass = checks.incrementAndGet();
+                            check(work.activeBudget() == budget, "stock refresh replaced the FULL budget");
+                            check(pass == 1 ? basis == initial : pass == 2 && update == partial && basis == partial,
+                                    "publication review waited for inventory to settle");
+                            reply.complete(pass == 1 ? update : enough);
+                        };
+                review.set(work, refresh);
+                var plan = (AeGraphPlan) scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
+                check(!plan.fallback() && budget.reservedBytes() == 0, "unexpected fallback or memory leak");
+                check(retries.getInt(work) == (update == noise ? 0 : 1) && checks.get() == (update == partial ? 2 : 1),
+                        "stock must trigger at most one retry and unrelated changes none");
+                if (update == enough) {
+                    check(!plan.simulation() && plan.usedItems().get(log) == 3 && plan.usedItems().get(input) == 0,
+                            "old bill survived a funded alternative");
+                    PlanVerifier.verify(plan.graph());
+                } else {
+                    check(plan.simulation() && plan.graph().missingExact().size() == 1 &&
+                            plan.graph().missingExact().containsValue(BigInteger.ONE), "lost the one-item shortage");
+                    if (update == noise) check(plan.missingItems().get(input) == 1, "initial bill must miss an ingot");
+                }
+            }
+        }
+        System.out.println("NEXT preview stock passed, alternate=1->3, unrelated=0 retries, churn=1 retry, exact wide amounts");
+    }
+
     private static IPatternDetails pattern(AEKey input, AEKey output) {
+        return pattern(input, 2, output);
+    }
+
+    private static IPatternDetails pattern(AEKey input, long count, AEKey output) {
         var nbt = new CompoundTag();
         var inputs = new ListTag();
         var outputs = new ListTag();
-        inputs.add(GenericStack.writeTag(new GenericStack(input, 2)));
+        inputs.add(GenericStack.writeTag(new GenericStack(input, count)));
         outputs.add(GenericStack.writeTag(new GenericStack(output, 1)));
         nbt.put("in", inputs);
         nbt.put("out", outputs);

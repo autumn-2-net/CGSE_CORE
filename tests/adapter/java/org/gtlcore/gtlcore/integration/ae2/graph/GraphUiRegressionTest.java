@@ -137,7 +137,28 @@ public final class GraphUiRegressionTest {
         var proof=new GraphPlan.SeedOptimality(0,1,false,false,false,true);
         var contents=(TranslatableContents)GraphSeedStatus.tooltip(proof).get(0).getContents();
         check(contents.getKey().equals("gtlcore.ae.graph.seed_types_unproven"),"Displayed vacuous zero lower bound as evidence");
+        refillTooltips();
         System.out.println("UI packet: "+checks+" checks passed; 80 shared levels => 163 rows; exact 2^120+1 amounts");
+    }
+
+    public static void refillTooltips() {
+        int cycle = 1 << GraphPlan.MissingSource.CYCLE_BOUNDARY.ordinal();
+        int terminal = 1 << GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE.ordinal();
+        check(GraphMissingStatus.tooltip(0).isEmpty(), "Invented refill diagnostics");
+        var sources = GraphMissingStatus.tooltip(cycle | terminal).stream()
+                .map(line -> ((TranslatableContents) line.getContents()).getKey()).toList();
+        check(sources.size() == 2 && sources.contains("gtlcore.ae.graph.cycle_source") &&
+                sources.contains("gtlcore.ae.graph.terminal_refill"), "Source cycle was lost or treated as a startup deficit");
+        check(GraphSeedStatus.retentionTooltip(0, false, true).isEmpty(), "Ordinary refill acquired a reserve");
+        var stock = GraphSeedStatus.retentionTooltip(1, false, false);
+        check(stock.size() == 1 && ((TranslatableContents) stock.get(0).getContents()).getKey().equals("gtlcore.ae.graph.preserved_seed"),
+                "Funded reserve showed a refill");
+        var fluid = GraphSeedStatus.retentionTooltip(3_000_000_001L, true, true);
+        var amount = (TranslatableContents) fluid.get(0).getContents();
+        check(amount.getKey().equals("gtlcore.ae.graph.preserved_fluid") && amount.getArgs()[0].equals("3,000,000,001"),
+                "Fluid reserve unit or exact quantity lost");
+        check(fluid.size() == 2 && ((TranslatableContents) fluid.get(1).getContents()).getKey().equals("gtlcore.ae.graph.refill_includes_reserve"),
+                "A refill and an end reserve cannot establish a startup deficit");
     }
 
     public static void cyclePreview(AEKey a, AEKey b, AEKey target) {

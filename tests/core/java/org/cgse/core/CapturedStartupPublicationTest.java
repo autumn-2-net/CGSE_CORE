@@ -16,6 +16,7 @@ public final class CapturedStartupPublicationTest {
         hiddenMaterialProducer();
         stockedTarget();
         interruptedGuard();
+        longProjectedAncestry();
         publication(false);
         publication(true);
         System.out.println("CapturedStartupPublicationTest PASS: " + checks + " checks");
@@ -148,6 +149,30 @@ public final class CapturedStartupPublicationTest {
         var forge = entry("forge", List.of(candidate("G")), "tool:8192", 1);
         eq(false, verify(List.of(use, forge), plan, true), "product-to-tool feedback ignored");
     }
+    private static void longProjectedAncestry() {
+        var entries = new ArrayList<CapturedCatalog.Entry<String>>();
+        entries.add(entry("finish", List.of(candidate("A")), "G", 1));
+        String key = "A";
+        for (int i = 0; i < 270; i++) {
+            String raw = "raw" + i;
+            entries.add(entry("source" + i, List.of(candidate(raw)), key, 1));
+            key = raw;
+        }
+        // A collapsed tool projection has no dynamic states, yet its
+        // ordinary ancestry must still be checked all the way to the end.
+        for (boolean hiddenCycle : List.of(false, true)) {
+            if (hiddenCycle) entries.add(entry("return", List.of(candidate("A")), key, 2));
+            var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 128L << 20,
+                    () -> false, System::nanoTime, true);
+            try (var check = new CapturedStartupVerification<>(entries, producers(entries), proposal(true, 0),
+                    Map.of("A", 1L), Set.of(), budget, false)) {
+                while (!check.step()) {}
+                eq(!hiddenCycle, check.accepted(), "long startup ancestry " + check.reason());
+            }
+            eq(0L, budget.reservedBytes(), "long startup ancestry leaked");
+        }
+    }
+
     private static void interruptedGuard() {
         var entries = List.of(entry("finish", List.of(candidate("A")), "G", 1), entry("grow", List.of(candidate("A")), "A", 2));
         for (int steps : List.of(0, 1, 2, 8, 20, 40)) {

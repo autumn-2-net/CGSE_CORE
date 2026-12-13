@@ -80,7 +80,15 @@ public final class RefillQualityTest {
         var grow = r("grow", Map.of("A", 10L, "raw", 1L), Map.of("A", 11L, "G", 1L));
         var f = r("finish", Map.of("A", 11L), Map.of("G", 1L));
         var p = expand(List.of(grow, f), suffix(f, 0, Map.of()), Map.of());
-        check(p.patternTimesExact().get("grow").equals(BigInteger.valueOf(11)), "Dominance discarded distinct forced target credit");
+        // The one forced G is itself a coproduct. One funded growth step
+        // already delivers it, so the old finish word can be removed.
+        check(p.amount() == 1 && p.patternTimesExact().equals(Map.of("grow", BigInteger.ONE)),
+                "Failed to credit direct target production: " + p.patternTimesExact());
+        check(p.missing().equals(Map.of("A", 10L, "raw", 1L)), "Incorrect growth startup: " + p.missing());
+        check(SequenceSummary.of(p.steps(), p.recipes()).delta("G").equals(BigInteger.ONE),
+                "The replacement must produce the requested target");
+        PlanVerifier.verify(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
+                p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
     }
     private static void lifecycle() {
         var grow = r("grow", Map.of("A", 10L, "raw", 1L), Map.of("A", 11L));

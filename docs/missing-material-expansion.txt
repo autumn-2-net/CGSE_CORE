@@ -1002,7 +1002,9 @@ Native supply-boundary compilation and damaged-loop coverage:
   remain incomplete.
   Very small work-scaled preview allowances can still
   retain the old flat bill; recognizing blocks does not increase that quota.
-  Existing forced production credit is retained even if it is surplus.
+  Local repeat pruning retains the incumbent's production credit, including
+  surplus. Whole-route replacement only has to preserve requested production
+  and final inventory obligations (see refill-joint-sources.txt).
 - A bounded alternative pass covers stock-funded producer mixtures that the
   single-source proposals miss, with whole-bill dominance guarding acceptance.
   Its hints and greedy allocation are incomplete. Root main planning now tries

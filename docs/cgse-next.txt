@@ -1,10 +1,12 @@
-CGSE 0.4 – NEXT planning and JIT-Graph execution
+CGSE 0.5 – NEXT planning and JIT-Graph execution
 ================================================
 
 GTLCore selects a planner for each new GRAPH request. Both available
-planners ship in CGSE 0.4. The host and the standalone Forge diagnostic
-mod each bundle a 0.4 engine. Remove older external engine jars when
-upgrading. The compatible engine range is [0.4.0,0.5.0).
+planners ship in CGSE 0.5. GTLCore and the standalone Forge diagnostic
+mod each bundle a 0.5 engine. Update or remove older standalone mods
+before upgrading. The compatible engine range is [0.5.0,0.6.0).
+The host requires API 0.5 for tool state continuation. Existing JIT
+orders keep the same on-disk format.
 
 GTLCore configuration
 ---------------------
@@ -40,6 +42,13 @@ unpaid suffix in the save. Cancellation and suffix replacement retire
 outstanding work. Diagnostic logs report submitted, installed, applied,
 regrouped, discarded, rejected and failed counts for the current suffix.
 
+When a tool returns in a different state, JIT waits for all uncertain
+returns to settle. For a single linear chain of selected tool states it
+can then reuse the existing stock and bindings. Every batch must be paid
+before its outputs are credited. The next binding must still be available.
+If any of these checks fails, the ordinary replan remains available.
+Jobs with external supply or seed obligations keep the ordinary path.
+
 The interaction category contains ae2CgseNextProgressMs (500 by default)
 and ae2CgseNextRateDelayMs (500 by default). The planning page shows the
 loaded server version, current stage, elapsed time, compilation and search
@@ -65,6 +74,15 @@ can invalidate capture. NEXT checks negative answers again on the server.
 A changed model may trigger one fresh calculation on the same work account.
 Persistent changes are reported as unresolved.
 
+NEXT scans a published substitution family incrementally, including on a
+catalog cache hit and when rechecking a compacted inventory. A publication
+during the scan cannot change the keys in the pinned view.
+Each scan releases its temporary inventory index when the scan ends.
+Before publishing a FULL shortage the host checks for a change in the
+actual shortfall or an increase in a queried input. An alternative may
+require more of a key that was already sufficient for the first route.
+Only the first review can restart planning. Unrelated inventory is ignored.
+
 The account that produced a verified supply preview stays open through
 the host's source check, even when the solver retained that preview at a
 work limit. Review costs count against the same account. A real cancellation
@@ -77,12 +95,29 @@ On a repeated single-tool operation, NEXT may use an identical spare already
 in stock when the parallelism policy allows it. Partial orders, suffix
 replanning and single-lane policies do not request an optional spare.
 
+FULL can first try stocked tools whose captured return and state transition
+both preserve the exact key. The state planner still allocates one physical
+object per simultaneous slot. The attempt uses at most a quarter of the
+remaining state search allowance and runs before filtering stock by a
+previous plan. A miss leaves the original choices available. An unlimited
+capacity estimate alone cannot establish that a charged tool stays intact.
+
 NEXT retains slot domains and materializes bindings as needed. Simple exact
 catalogs keep a warm concrete compiler. Terminal flow allocation and cycle
 period scheduling propose witnesses that still pass physical verification.
 An incomplete domain cannot prove full-model infeasibility. A verified
 primary supply preview ends the request. FULL and ACYCLIC use separate
 accounts with the same configured limits. Only FULL solves production loops.
+
+For one firing of a single terminal recipe, NEXT can match indivisible
+slots of equal size before expanding more concrete choices. The matching
+deducts reserves and fixed costs first. Each extra stack consumes the
+remainder of one exact key. Leftovers of different keys cannot be pooled.
+The proposal covers up to 64 slots and 4096 structural entries. Upstream
+producers, returns and tool states stay on their existing paths. ACYCLIC
+excludes self-dependencies before matching. Both modes resolve the original
+slot ordinal and verify the physical plan and exact shortage. A restricted
+shortage can only be a conditional preview.
 
 FULL allocation and feedback
 ----------------------------
@@ -188,3 +223,10 @@ Run the core Next*, Jit*, request handoff and runtime tests using the Java
 for the integration subset and -PcgseJobCodecsOnly=true for the codec subset.
 Use tests/adapter/cgse-adapter.init.gradle with the host checkout and set
 -PcgseRoot to the engine checkout. The full suite is separate.
+JitStateChainTest covers variable tool returns and recovery. The adapter
+subset includes GraphFuzzySnapshotTest for large substitution families.
+NextFixedToolTest checks exact returns, competing tool slots and stock
+changes. NextTerminalBatchTest checks alternate orderings, shared inputs,
+partial overlaps and the production cycle boundary.
+WidePairAllocationTest checks the bounded integer balance search and its
+handoff to the other count searches.

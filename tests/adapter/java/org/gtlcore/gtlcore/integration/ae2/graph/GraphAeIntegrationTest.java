@@ -155,6 +155,7 @@ public final class GraphAeIntegrationTest {
         GraphBudgetConfigTest.run(input, output);
         GraphPlanReuseIntegrationTest.run(input, output);
         GraphConfirmationResumeTest.run(output);
+        GraphFuzzySnapshotTest.run();
         if (args.length == 1 && args[0].equals("--next-integration")) return;
         wideQuantity(input, output, actualPattern);
         var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);

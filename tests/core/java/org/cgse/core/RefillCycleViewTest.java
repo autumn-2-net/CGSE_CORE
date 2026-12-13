@@ -109,6 +109,88 @@ public final class RefillCycleViewTest {
         var grow = List.of(finish, r("grow", Map.of("A", 1L), Map.of("A", 2L, "B", 1L)));
         cyclic(topology(annotate(grow, partial(finish), Set.of(), budget()), grow), "A");
     }
+    private static void alternatives() {
+        var recipes = pair();
+        var other = r("other", Map.of("c0", 1L), Map.of("G", 1L));
+        var raw = r("plain", Map.of("ore", 1L), Map.of("G", 1L));
+        recipes.add(other);
+        recipes.add(raw);
+        for (int i = 0; i < 60; i++)
+            recipes.add(r("link" + i, Map.of("c" + ((i + 1) % 60), 1L), Map.of("c" + i, 1L)));
+        var main = partial(recipes.get(0));
+        var large = partial(other);
+        var terminal = partial(raw);
+        var original = main.withAlternatives(List.of(large, terminal));
+        var compiler = new GraphCompiler<>(recipes);
+        for (boolean limited : List.of(false, true)) {
+            var b = budget();
+            var analysis = budget();
+            if (limited) for (int i = 0; i < 16320; i++) check(b.tryRefillCycleView(), "view precharge");
+            try (var order = new RefillProducerOrder<>(compiler, List.of("A", "c0", "ore"), Set.of(), Set.of(), analysis);
+                    var d = new RefillBoundaryDiagnostics<>(original, compiler, order, b)) {
+                while (!order.step()) {}
+                boolean done;
+                do {
+                    long before = b.refillDiagnosticWork();
+                    done = d.step();
+                    check(b.refillDiagnosticWork() - before <= 64, "Choice overran diagnostic turn");
+                } while (!done);
+                var result = d.result();
+                cyclic(topology(result, recipes), "A");
+                check(result.refillCycles().size() == 1 && result.refillCycles().get(0).size() == 2, "Wrong primary trace");
+                check(result.alternatives().size() == 2 && result.steps() == main.steps(), "Reordered primary");
+                var alt = result.alternatives().get(0);
+                var plain = result.alternatives().get(1);
+                check(alt.steps() == large.steps() && alt.initialExact() == large.initialExact() &&
+                        alt.missingExact() == large.missingExact() && alt.recipes() == large.recipes() &&
+                        plain.steps() == terminal.steps() && plain.refillCycles().isEmpty(), "Changed or mixed up bills");
+                check(alt.missingBoundary("c0").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Missing alternative source");
+                check(plain.missingBoundary("ore").source() == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE,
+                        "Tracing consumed the classification allowance");
+                if (limited) {
+                    check(alt.refillCycles().isEmpty() && !b.tryRefillCycleView(), "Published a partial or over-budget trace");
+                } else {
+                    var groups = topology(alt, recipes).groups().stream().filter(PlanTopology.Group::cyclic).toList();
+                    check(groups.size() == 1 && groups.get(0).nodes().size() == 120, "Wrong alternative cycle");
+                }
+                check(b.searchWork() == 0 && b.compilationWork() == 0 && b.cachePreparationWork() == 0, "Spent solver work");
+            }
+            check(b.reservedBytes() == 0 && analysis.reservedBytes() == 0, "Choice display leak");
+            check(large.refillCycles().isEmpty() && main.refillCycles().isEmpty(), "Mutated archived plans");
+        }
+    }
+
+    /** An earlier search may use up both explanatory counters. Only the
+     * selected policy receives a fresh allowance, shared with its options. */
+    private static void selectedPreview() {
+        var recipes = pair();
+        var compiler = new GraphCompiler<>(recipes);
+        var b = budget();
+        while (b.tryRefillDiagnostic()) {}
+        while (b.tryRefillCycleView()) {}
+        long before = b.refillDiagnosticWork();
+        int[] attempts = {0};
+        var work = new CatalystPlanningWork<String>(new CatalystPolicy(16, 10), b, policy -> {
+            check(b.refillDiagnosticWork() == before, "Traced a discarded policy");
+            attempts[0]++;
+            return new GraphPlanningWork<>(compiler, "G", 2147483647L, Map.of(), false, true, b).catalysts(policy);
+        });
+        try {
+            while (!work.step()) {}
+            var result = work.result();
+            check(attempts[0] == 3, "Did not exercise the catalyst portfolio");
+            check(!result.refillCycles().isEmpty(), "Lost the selected preview's source witness");
+            cyclic(topology(result, recipes), "A");
+            check(result.missingExact().keySet().stream().anyMatch(key ->
+                            result.missingBoundary(key).source() == GraphPlan.MissingSource.CYCLE_BOUNDARY),
+                    "Lost final boundary classification");
+            check(b.refillDiagnosticWork() > before && b.refillDiagnosticWork() <= before + 2048 + 16_384,
+                    "Final display did not use one independent allowance");
+            check(!b.tryRefillDiagnostic() && !b.tryRefillCycleView(), "Reopened the shared counters");
+        } finally { work.close(); }
+        check(b.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Retained source index leaked");
+    }
+
     private static void limits() {
         var recipes = pair(); var p = partial(recipes.get(0));
         // The view allowance is independent of classification and cannot publish a broken cycle.
@@ -163,7 +245,8 @@ public final class RefillCycleViewTest {
     }
 
     public static void main(String[] args) {
-        publicPaths(); scopesAndCopies(); limits(); lossySourceReferences();
+        publicPaths(); scopesAndCopies(); alternatives(); limits(); lossySourceReferences();
+        selectedPreview();
         System.out.println("RefillCycleViewTest: assertions=" + checks);
     }
 }

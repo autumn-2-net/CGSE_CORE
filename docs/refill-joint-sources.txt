@@ -36,8 +36,10 @@ for unlike materials or a global supply objective.
 Both actual batch orders are eligible trials. Their summaries retain input
 startup, returned tools, complete net deltas and physical recipe bindings.
 The ordinary backward expansion then supplies their inputs. The whole word
-must pass verification, preserve original forced-production credit and final
+must pass verification, preserve the requested forced production and final
 seeds, and strictly improve the missing-supply vector component by component.
+The new route may drop incidental target surplus from the old batches.
+Stored target cannot satisfy a request for fresh production.
 Incomparable/equal bills retain the incumbent. A fully funded earlier source
 still has priority. One used preference consumes its finite rank exception.
 

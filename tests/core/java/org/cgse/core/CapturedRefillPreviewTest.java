@@ -53,7 +53,62 @@ public final class CapturedRefillPreviewTest {
             }
         }
         laterCandidate(); limitHandoff(); durabilityRefills(); interruptedRecovery();
+        recoveredSources(); rejectedSources();
         System.out.println("CapturedRefillPreviewTest: assertions=" + checks);
+    }
+
+    private static void recoveredSources() {
+        var tool = new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool:3", 1), "tool:2", false, false, new Worn())));
+        var entries = List.of(entry("idle", List.of(tool), "unrelated"),
+                entry("finish", List.of(input("A", 2)), "book"),
+                entry("make", List.of(input("B", 1)), "A"),
+                entry("back", List.of(input("A", 1)), "B"));
+        for (var mode : GraphMode.values()) for (long amount : new long[]{1, Long.MAX_VALUE}) {
+            var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            try (var work = new CapturedCatalog<>(entries).begin("book", amount, Map.of("tool:3", 1L), true, true, b)
+                    .graphMode(mode).conditionalPreviews(true)) {
+                while (!work.step()) {}
+                var p = work.result().plan();
+                var view = new PlanRingView<>(p, p.patternTimesExact().keySet());
+                var references = view.rows().stream().filter(r -> r.kind() == PlanRingView.Kind.RECIPE &&
+                        r.count().signum() == 0).map(PlanRingView.Row::id).toList();
+                if (mode == GraphMode.ACYCLIC) {
+                    check(references.isEmpty() && !b.diagnostics().contains("state_refill_verified"), "Restored ACYCLIC sources");
+                    continue;
+                }
+                check(b.diagnostics().contains("state_refill_verified") && p.conditionalPreview(), "Missed the physical retry");
+                check(p.missingExact().equals(Map.of("B", BigInteger.valueOf(amount).multiply(BigInteger.TWO))) &&
+                        p.missingBoundary("B").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Lost physical refill boundary");
+                check(references.equals(List.of("back#0")) && p.refillCycles().size() == 1,
+                        "A renamed execution appeared as a second source " + references);
+                check(PlanVerifier.initialExact(p.steps(), p.recipes(), "book", amount, p.seeds()).equals(p.initialExact()),
+                        "Reference changed the physical word");
+            }
+            check(b.reservedBytes() == 0, "Recovered source workspace leak");
+        }
+    }
+
+    private static void rejectedSources() {
+        var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("B", 1)), Map.of("A", 1L));
+        var back = new GraphRecipe<>("back", "back", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("B", 1L));
+        var original = new GraphPlan<>("A", 1, false, new PlanStep.Batch("make", 1), Map.of("make", make),
+                make.inputs(), Map.of(), make.inputs(), GraphPlan.Result.MISSING_INPUT, 0, 0)
+                .withMissingSources(GraphPlan.MissingSource.CYCLE_BOUNDARY, Map.of()).withRefillCycles(List.of(List.of(make, back)));
+        for (String reason : List.of("key", "amount", "slot", "output", "collision", "quota", "memory")) {
+            var b = new PlanningBudget(0, 4_000_000, reason.equals("memory") ? 192 : 64L << 20, () -> false, System::nanoTime);
+            if (reason.equals("quota")) while (b.tryRefillCycleView()) {}
+            String id = reason.equals("collision") ? "back" : "renamed";
+            var replacement = new GraphRecipe<>(id, "make", List.of(new GraphRecipe.Slot<>(reason.equals("key") ? "ore" : "B",
+                    reason.equals("amount") ? 2 : 1, reason.equals("slot") ? 3 : -1)), Map.of("A", reason.equals("output") ? 2L : 1L));
+            var retry = new GraphPlan<>("A", 1, false, new PlanStep.Batch(id, 1), Map.of(id, replacement), replacement.inputs(),
+                    Map.of(), replacement.inputs(), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+            try (var sources = new CapturedRefillSources<>(original, retry, b)) {
+                while (!sources.step()) {}
+                check(sources.result() == retry && retry.refillCycles().isEmpty(), "Invalid remap " + reason);
+            }
+            check(b.reservedBytes() == 0 && b.searchWork() == 0 && b.compilationWork() == 0, "Metadata spent solver quota");
+        }
     }
 
     private static void laterCandidate() {
