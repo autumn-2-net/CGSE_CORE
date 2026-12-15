@@ -24,6 +24,7 @@ public final class JitSharedPoolSweepTest {
     private enum Order { STAGE, REVERSE, SHUFFLE }
 
     public static void main(String[] args) {
+        if (args.length == 0) slotOrder();
         long first = 20261215L;
         int seeds = 1;
         boolean large = false, trace = false;
@@ -158,11 +159,42 @@ public final class JitSharedPoolSweepTest {
                 Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
     }
 
+    private static void slotOrder() {
+        // The return and the retry alarm contend for p0 at tick 234.
+        var cross = new JitSharedPoolSweepTest(20261250, Layout.CROSS, false);
+        var result = cross.checkJoin(Order.SHUFFLE, 356, List.of(3L, 3L));
+        long idle = result.machines().values().stream().mapToLong(JitMachineSimulation.Machine::idle).sum();
+        check(result.probes() <= 165 && idle <= 377, "extra probing or idle time at the shared slot");
+
+        // A premature upstream push would split its last two runs and take 415 ticks.
+        for (var order : Order.values()) {
+            new JitSharedPoolSweepTest(935465, Layout.FORK, false)
+                    .checkJoin(order, 398, List.of(1L, 1L, 1L, 1L, 1L, 1L));
+        }
+        // A one-push budget exposes another split after the earlier release won.
+        new JitSharedPoolSweepTest(20273052, Layout.CROSS, false)
+                .checkJoin(Order.SHUFFLE, 414, List.of(1L, 2L, 2L, 2L));
+    }
+
+    private JitMachineSimulation.Result checkJoin(Order order, int ticks, List<Long> expected) {
+        var host = new JitMachineSimulation(plan(order), Backend.JIT_GRAPH, providers);
+        var log = host.traceDispatches();
+        var result = simulate(host);
+        var lots = log.stream().filter(d -> d.recipe().equals("join")).map(Dispatch::runs).sorted().toList();
+        check(result.refunds().isEmpty() && result.ticks() <= ticks && lots.equals(expected),
+                "S" + seed + "_" + layout + "_" + order + " ticks=" + result.ticks() + " join=" + lots);
+        return result;
+    }
+
+    private JitMachineSimulation.Result simulate(JitMachineSimulation host) {
+        return host.run(budget, 100 + 40 * recipes.size() * runs, restore, true,
+                JitMachineSimulation.Costs.ZERO, Pump.AFTER, workerDelay);
+    }
+
     private void run(String name, GraphPlan<String> plan, Backend backend, boolean trace) {
         var host = new JitMachineSimulation(plan, backend, providers);
         var log = host.traceDispatches();
-        var r = host.run(budget, 100 + 40 * recipes.size() * runs, restore, true,
-                JitMachineSimulation.Costs.ZERO, Pump.AFTER, workerDelay);
+        var r = simulate(host);
         String label = "case=" + name + " backend=" + backend;
         check(r.refunds().isEmpty() && r.dispatches() == log.size() && r.machines().size() == slots.length,
                 label + " settlement");

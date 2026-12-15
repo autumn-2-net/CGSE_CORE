@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 
 /** Shared capacity is a wake hint. Only a fresh preflight can authorize a push. */
 public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String> {
@@ -40,6 +41,11 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         for (Hint mode : Hint.values()) new JitProviderPoolTest(mode, 2).completion();
         new JitProviderPoolTest(Hint.SHARED, 512).competition();
         fairness();
+        alarms();
+        collision(true);
+        collision(false);
+        funding();
+        completedLot();
         mixed();
         System.out.println("JitProviderPoolTest PASS");
     }
@@ -53,6 +59,92 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
             queue.add(128 + i, 100);
         }
         check(queue.pollProvider() == 0, "oldest binding starved under sustained load");
+    }
+
+    private static void alarms() {
+        var queue = new JitFlowQueue();
+        queue.add(1, 1);
+        queue.add(2, 3);
+        queue.add(3, 2);
+        check(queue.peek(true) == 2 && queue.peek(false) == 1 && queue.poll(true) == 2, "preview changed rank");
+        check(queue.peek(true) == 1 && queue.poll(true) == 1 && queue.poll(true) == 3, "FIFO turn lost");
+        check(queue.peek(true) == -1, "empty preview");
+
+        var pool = new Object();
+        var retries = new JitRetryQueue();
+        retries.schedule(1, 0, 5, 0, pool, 10);
+        retries.schedule(2, 0, 5, 0, pool, 1);
+        check(retries.poolReturned(40, pool) == 1 && retries.nextOnReleasedPool(1) == 2, "wrong release");
+        retries.schedule(3, 1, 6, 0, pool, 2);
+        check(retries.nextOnReleasedPool(1) == -1 && retries.due(5) == -1, "stale release after renewal");
+        check(retries.due(6) == 3 && !retries.releasedOnDuePool(1), "renewed alarm inherited priority");
+        check(retries.due(6) == 2 && !retries.watchingPools(), "lost waiter");
+
+        retries.schedule(4, 6, 11, 0, pool, 10);
+        retries.schedule(5, 6, 11, 0, pool, 2);
+        check(retries.poolReturned(41, pool) == 4 && retries.promoteNext(4) == 5, "missing producer");
+        retries.selected(5, 7);
+        retries.schedule(5, 7, 12, 0, pool, 2);
+        check(!retries.watchingPools() && retries.due(10) == -1 && retries.due(11) == 5,
+                "rejected early producer lost its original retry");
+    }
+
+    private static void collision(boolean intelligent) {
+        var source = new GraphRecipe<>("source", "a", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("feed", 1L));
+        var join = new GraphRecipe<>("join", "b", List.of(new GraphRecipe.Slot<>("feed", 1),
+                new GraphRecipe.Slot<>("side", 1)), Map.of("out", 1L));
+        var steps = new PlanStep.Sequence(List.of(new PlanStep.Batch("source", 1), new PlanStep.Batch("join", 2)));
+        var stock = Map.of("feed", 1L, "raw", 1L, "side", 2L);
+        var plan = new GraphPlan<>("out", 2, false, steps, Map.of("source", source, "join", join),
+                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        ToLongFunction<String> held = key -> stock.getOrDefault(key, 0L);
+        var scheduler = new JitGraphScheduler<>(plan, steps, plan.patternTimesExact(), held);
+        scheduler.timing.tick(0, intelligent);
+        scheduler.seedWindows(Map.of(), Map.of(), Map.of(), key -> key.equals("side") ? 0 : held.applyAsLong(key));
+        var pool = new Object();
+        check(scheduler.poll(0, held, held).recipe().equals("source"), "initial probe");
+        scheduler.retryPool(5, pool, 1);
+        scheduler.resourceChanged("side");
+        check(scheduler.poll(0, held, held).recipe().equals("join"), "join did not wake");
+        scheduler.retryPool(5, pool, 1);
+        scheduler.poolReturned(99, pool);
+        check(scheduler.poll(5, held, held).recipe().equals(intelligent ? "source" : "join"), "wrong slot winner");
+        scheduler.retry(10);
+        check(scheduler.poll(5, held, held).recipe().equals(intelligent ? "join" : "source"), "refusal lost peer");
+        scheduler.retry(10);
+        check(scheduler.poll(5, held, held) == null, "duplicate release");
+    }
+
+    private static void funding() {
+        var source = new GraphRecipe<>("source", "a", List.of(new GraphRecipe.Slot<>("side", 2)), Map.of("feed", 3L));
+        var join = new GraphRecipe<>("join", "b", List.of(new GraphRecipe.Slot<>("feed", 4),
+                new GraphRecipe.Slot<>("side", 1)), Map.of("out", 1L));
+        check(JitGraphScheduler.growsJoin(source, 2, join, 4, "feed", Map.of("feed", 5L, "side", 6L)::get, false),
+                "partial input remainder ignored");
+        check(!JitGraphScheduler.growsJoin(source, 2, join, 4, "feed", Map.of("feed", 5L, "side", 5L)::get, false),
+                "same stock paid twice");
+        check(!JitGraphScheduler.growsJoin(source, 1, join, 3, "feed", Map.of("feed", 5L, "side", 6L)::get, true),
+                "one payment cannot finish the lot");
+        check(!JitGraphScheduler.growsJoin(source, 1, join, Long.MAX_VALUE, "feed",
+                Map.of("feed", Long.MAX_VALUE, "side", Long.MAX_VALUE)::get, false), "full output buffer");
+        check(JitGraphScheduler.growsJoin(source, 1, join, 2, "feed", Map.of("feed", 5L, "side", 4L)::get, true),
+                "affordable final lot");
+        check(!JitGraphScheduler.growsJoin(source, Long.MAX_VALUE, join, 4, "feed",
+                Map.of("feed", 5L, "side", Long.MAX_VALUE)::get, false), "producer cost overflow");
+    }
+
+    private static void completedLot() {
+        var timing = new JitPoolTiming<String>();
+        timing.tick(1, true);
+        var out = Map.of("out", 2L);
+        timing.confirmed(out, out, 0, 2, 4);
+        check(!timing.completedLot("out", 0, 2), "unfinished batch");
+        timing.drained("out");
+        check(timing.completedLot("out", 0, 2) && !timing.completedLot("out", 1, 2), "wrong stage profile");
+        timing.confirmed(out, out, 0, 1, 3);
+        timing.confirmed(out, out, 0, 1, 2);
+        timing.drained("out");
+        check(!timing.completedLot("out", 0, 2), "two grants treated as one");
     }
 
     private int tick(int tick) {
