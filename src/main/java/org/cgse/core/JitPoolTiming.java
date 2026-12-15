@@ -5,20 +5,34 @@ package org.cgse.core;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 
 /** Job-local output-pool busy intervals. Neither FIFO tickets nor admission sizes
  * identify a machine. These estimates cannot change physical authorization. */
 final class JitPoolTiming<K> {
     private final Map<K, Pool> pools = new HashMap<>();
     private boolean enabled, ticking;
+    private JitShadowPlanner shadow;
     private long previousTick, now;
 
     private static final class Pool {
         long start = -1, mean;
         int samples;
+        boolean single;
+        long waitUntil;
+        int ordinal;
+        long runs, remaining, previousLatency, previousBand, generation;
     }
 
+    void shadow(JitShadowPlanner planner) { shadow = planner; }
+
     boolean enabled() { return enabled; }
+
+    void advanceIdle(long last, long count) {
+        if (!enabled) return;
+        previousTick = last;
+        now += Math.min(Long.MAX_VALUE - now, count);
+    }
 
     void tick(long tick, boolean enabled) {
         if (!enabled && this.enabled) pools.clear();
@@ -33,10 +47,25 @@ final class JitPoolTiming<K> {
 
     /** Start only on confirmed dispatch. Immediate synchronous receipts have duration zero. */
     void confirmed(Map<K, Long> outputs, Map<K, Long> outstanding) {
+        confirmed(outputs, outstanding, -1, 0, 0);
+    }
+
+    void confirmed(Map<K, Long> outputs, Map<K, Long> outstanding, int ordinal, long runs, long remaining) {
         if (!enabled) return;
         for (K key : outputs.keySet()) {
             var pool = pools.computeIfAbsent(key, ignored -> new Pool());
-            if (pool.start == -1) pool.start = now;
+            if (pool.start == -1) {
+                pool.single = runs > 0;
+                pool.waitUntil = 0;
+                pool.start = now;
+                pool.ordinal = ordinal;
+                pool.runs = runs;
+            } else {
+                pool.single = false;
+                if (pool.ordinal != ordinal) pool.ordinal = -1;
+                pool.runs = JitShadowPlanner.plus(pool.runs, runs);
+            }
+            pool.remaining = remaining;
             if (!outstanding.containsKey(key)) drained(key);
         }
     }
@@ -49,6 +78,36 @@ final class JitPoolTiming<K> {
         pool.start = -1;
         pool.samples = Math.min(4, pool.samples + 1);
         pool.mean += (duration - pool.mean) / pool.samples;
+        if (shadow != null && duration > 0 && pool.ordinal >= 0 && pool.remaining > 0) {
+            long waves = 1 + (pool.remaining - 1) / pool.runs;
+            // A decrement on a million-run order need not copy an unchanged
+            // observation. Refresh when the remaining wave count halves.
+            long band = Long.highestOneBit(waves);
+            long latency = Math.max(1, pool.mean);
+            if (!shadow.needsSample(latency, pool.runs)) return;
+            if (pool.generation != shadow.generation()) {
+                pool.generation = shadow.generation();
+                pool.previousLatency = pool.previousBand = 0;
+            }
+            if (shadow.observe(pool.ordinal, latency, waves, pool.previousLatency, pool.previousBand)) {
+                pool.previousLatency = latency;
+                pool.previousBand = band;
+            }
+        }
+    }
+
+    boolean gather(K output, K input, long batch, long left, long unit, ToLongFunction<K> forecast) {
+        var own = pools.get(output);
+        if (own == null || !own.single || own.samples < 2 || own.start >= 0 ||
+                own.runs <= batch || left % own.runs != 0) return false;
+        var source = pools.get(input);
+        if (source == null || !source.single || source.start < 0 || source.samples < 2) return false;
+        long eta = source.mean - (now - source.start);
+        if (eta < 0 || eta >= GraphJobRuntime.PROVIDER_RETRY_TICKS || eta >= own.mean ||
+                forecast.applyAsLong(input) / unit < own.runs) return false;
+        // Partial receipts and new upstream flights cannot renew the window.
+        if (own.waitUntil == 0) own.waitUntil = JitShadowPlanner.plus(now, eta + 1);
+        return now < own.waitUntil;
     }
 
     long score(GraphRecipe<K> recipe) {

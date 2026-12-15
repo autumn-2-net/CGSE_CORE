@@ -163,6 +163,8 @@ final class GraphAeAdapterTest {
         provider.busy = false;
         check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
                 "profiled dispatch succeeds");
+        Object slot = adapter.providerPool();
+        check(slot != null && slot != provider, "opaque single provider identity");
         provider.busy = true;
         check(adapter.capacity(recipe, 1) == 0 && adapter.retryOnOutput(), "same single provider busy permits early recheck");
         var field = GtlExecutionAdapter.class.getDeclaredField("profile");
@@ -173,28 +175,36 @@ final class GraphAeAdapterTest {
                 profile.toString().contains("per_accepted={fingerprints=1.0") &&
                 profile.toString().contains("resolve_bytes="), "profile separates capacity probes and accepted pushes");
 
+        var equivalent = new GraphRecipe<AEKey>("other", "alternate-encoding", recipe.slots(), recipe.outputs());
+        check(adapter.capacity(equivalent, 1) == 0 && adapter.providerPool() == slot && adapter.retryOnOutput(),
+                "a busy direct provider shares slots across distinct bindings");
+
         provider.busy = false;
         provider.reject = true;
         check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED &&
                 profile.toString().contains("accepted={count=1,"), "a rejected push never counts as accepted");
         provider.reject = false;
         energyLimit[0] = 0;
-        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "energy denial clears previous hint");
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
+                "energy denial clears previous hint");
         energyLimit[0] = Double.MAX_VALUE;
         provider.room = 0;
-        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "ambiguous zero capacity cannot imply busy");
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
+                "ambiguous zero capacity cannot imply busy");
         provider.room = Long.MAX_VALUE;
         provider.busy = true;
         service.generation++;
         adapter.services(service, energy);
         check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "provider refresh forgets accepted identity");
-        check(profile.toString().contains("generation_evictions=1"), "generation change counted");
+        check(profile.toString().contains("generation_evictions=2"), "refresh evicts both registered bindings");
         provider.busy = false;
         check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
                 "provider accepts again after refresh");
+        check(adapter.providerPool() != null && adapter.providerPool() != slot, "stale provider epoch");
         service.other = new TestProvider(provider.pattern);
         provider.busy = service.other.busy = true;
-        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "ambiguous multi-provider return");
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
+                "ambiguous multi-provider return");
         service.other = null;
         var saved = provider.pattern.getOutputs()[0];
         provider.pattern.getOutputs()[0] = new GenericStack(saved.what(), saved.amount() - 1);

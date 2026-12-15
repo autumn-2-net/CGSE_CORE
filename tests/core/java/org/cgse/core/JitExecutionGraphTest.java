@@ -90,7 +90,7 @@ public final class JitExecutionGraphTest {
                         new PlanStep.Batch("long", 1), new PlanStep.Batch("finish", 1))),
                 Map.of("short", recipe("short", "a", "side"), "long", recipe("long", "raw", "b"),
                         "finish", recipe("finish", "b", "out")), Map.of("raw", 1L, "a", 1L));
-        var q = new JitGraphScheduler<>(branched, branched.steps(), false, branched.patternTimesExact(),
+        var q = new JitGraphScheduler<>(branched, branched.steps(), branched.patternTimesExact(),
                 k -> branched.initial().getOrDefault(k, 0L));
         q.seedWindows(Map.of(), Map.of(), Map.of(), k -> branched.initial().getOrDefault(k, 0L));
         q.timing.tick(0, true);
@@ -125,7 +125,7 @@ public final class JitExecutionGraphTest {
         var count = BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.TEN);
         var recipe = new GraphRecipe<String>("unit", "unit", List.of(), Map.of("out", 1L));
         var p = plan(PlanStep.batch("unit", count), Map.of("unit", recipe), Map.of());
-        var q = new JitGraphScheduler<>(p, p.steps(), false, p.patternTimesExact(), k -> 0L);
+        var q = new JitGraphScheduler<>(p, p.steps(), p.patternTimesExact(), k -> 0L);
         q.seedWindows(Map.of(), Map.of(), Map.of(), k -> 0L);
         check(q.poll(0).runs() == Long.MAX_VALUE, "batch lost width");
         q.accepted(7, k -> 0L);
@@ -144,7 +144,7 @@ public final class JitExecutionGraphTest {
         PlanStep word = new PlanStep.Sequence(parts);
         for (int i = 0; i < 101; i++) word = new PlanStep.Repeat(word, Long.MAX_VALUE);
         var p = plan(word, recipes, Map.of());
-        var q = new JitGraphScheduler<>(p, word, false, p.patternTimesExact(), k -> 0L);
+        var q = new JitGraphScheduler<>(p, word, p.patternTimesExact(), k -> 0L);
         var snapshot = q.snapshot();
         check(PlanCountComputation.of(snapshot).equals(p.patternTimesExact()), "shared exponents lost precision");
         int nodes = 0;

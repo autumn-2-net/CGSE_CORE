@@ -33,24 +33,76 @@ configuration remains in effect.
 
 NEXT prepares an immutable execution graph for the final verified plan
 within its cache allowance. It uses the selected bindings, exact counts,
-material dependencies and downstream path lengths. A cache miss or a
-loaded save can rebuild the same index from the plan. Each job checks its
-own remaining counts, owned stock, promised returns and buffer space.
+material dependencies and downstream path lengths. The first dispatch
+order estimates unit service time along each path and the remaining
+waves at its busiest stage. A cache miss or a loaded save can rebuild
+the same index from the plan. Reload prices the remaining runs and
+removes completed routes and unused channels from the worker graph.
+Each job checks owned stock, promised returns and buffer space.
 
 Independent acyclic regions run as pipelines across repeat boundaries.
 Ordinary configuration inputs are paid per push. A reusable virtual input
-stays in the CPU. Closed token rings can overlap turns when each token has
-a single producer and consumer with matching quantities. The first delayed
-stage can occur anywhere in the ring. The saved suffix finishes the
+stays in the CPU. Readers can share it until the next physical payment.
+Closed token rings can overlap turns when each token has
+a single producer and consumer with matching quantities. A delayed or
+blocked handoff releases other funded stages, even after synchronous
+returns earlier in the ring. The saved suffix finishes the
 partially started turns before recording the remaining complete turns.
-Competing token uses, variable returns and unproven buffer space keep
-their order constraints. The server thread authorizes each physical push.
+
+Open rings, nested repeats and other connected subgraphs use a common
+material index. A binding can spend available stock whenever the next
+competing use and the free output space allow it. Only contested inputs
+and output space require ordering. Their indices track the next occurrence
+of each binding in the verified plan, even across repeated subprograms.
+When saving, paid prefixes are removed from that plan without expanding
+the repeats. Deferred supply and variable returns can leave individual
+consumers waiting. Independent stages remain eligible. The server thread
+authorizes each physical push.
 
 Actual receipts wake subscribed stages alongside ordinary ready work.
 Oldest-first turns alternate with priority based on the downstream path,
-waiting consumers and observed busy intervals. For a single-source pool,
-one complete return can trigger a capacity probe while other batches are
-still running. A failed early probe retains the original retry deadline.
+waiting consumers and observed busy intervals. A material that releases
+several branches gets a turn between individual arrivals. Independent
+lines retain arrival order. For single-source products a completed batch
+can trigger a capacity probe while other batches are still running.
+For multiple outputs the last outstanding key releases that probe.
+Ambiguous and external returns provide no such hint.
+The last batch of a branch can also prompt a blocked
+sibling using the same single feed to probe, subject to the host's veto.
+The probe grants no capacity. A failed probe keeps its retry deadline.
+
+Adapter.providerPool() may return an opaque identity token after capacity().
+GTLCore identifies a single direct provider within its current generation.
+An explicit busy signal can cover several bindings. They share one retry
+alarm. Priority uses path length, service cost and payable batch size.
+At a terminal stage on a single feed only the service score applies.
+After ceil(sqrt(queue size)) priority turns the oldest binding gets
+the next turn. The last receipt of a known
+batch can release one waiter early. Mixed-provider keys and external supply
+do not identify a slot. Relay, pattern-specific and energy failures supply
+no pool signal. Tokens are local to the live job and disappear on reload.
+Older adapters keep the individual retry behavior.
+
+On a private leg feeding a join, a partial lot may wait for a confirmed
+incoming shipment that would fill the previous lot. The estimated wait
+must be shorter than the measured service and the provider retry interval.
+The first deadline remains fixed across split or late receipts. Each
+attempt rechecks inventory and negotiates a new grant.
+
+Advanced analysis can update the priority of competing DAG stages after
+dispatch begins. Workers use a numeric copy of the chosen routes and
+changes in observed service time and outstanding waves. Each material
+has one channel even when many recipes produce and consume it. Workers
+claim independent components of the same order and compute their costs
+in reverse topological order. Branches feeding a join prioritize the next
+arrival. Other lines prioritize estimated completion of the last wave.
+The owner drains completed slices and swaps score buffers only after all
+components finish. New queue entries use the latest scores. A refused
+memory reservation waits for space before allocating worker state.
+Identical parallel lines reuse the initial ranking until
+service times or grants diverge. Delayed work never blocks a dispatch.
+Suspension, replan, cancellation and reload discard pending rankings.
+These estimates do not change inventory, remaining counts or the witness.
 
 ae2JitGraphAdvanced defaults to true. When templates are enabled, it
 adds sliced long-period analysis, exact factorization and alternative
@@ -357,8 +409,32 @@ the first batch.
 Run individual org.cgse.core main classes with the Java 17 test classpath.
 JitPipelineTest covers delayed lines and shared providers.
 JitFeedbackPipelineTest covers closed token rings.
+JitOpenRingTest varies upstream and downstream stages, repeat encoding,
+token counts, blocked neighbours and in-flight reloads.
+JitWideGrowthTest checks doubling transfers along a 65-stage feedback
+path with one initial token and 255 turns, including in-flight reload.
+JitMultiOutputWakeTest splits and reorders receipts across active batches.
+JitMachineContentionTest audits eight competing lines on one or two
+shared pools with different recipe times and batch limits.
+JitSharedPoolSweepTest --seeds=12 covers 108 competing orders on two to
+four pools. Use --large to increase width and demand. Replay one instance
+with --case=S20261220_FORK_STAGE --trace to inspect the slot timeline.
+JitProviderPoolTest checks 512 bindings, stale probes and mixed providers.
+JitRemainingPriorityTest compares restored work with the same fresh suffix.
+JitSharedReadTest checks virtual reads on each side of a physical payment.
+JitBatchCoalescingTest checks late, split and multi-output deliveries.
+JitMaterialFrontierTest [firstSeed] [cases] replays the exact unpaid
+suffix after each dispatch. JitRunPositionsTest and JitResidualWordTest
+exercise compressed indices, large counts and shared subprograms.
 JitWakeLatencyTest measures checks from receipt to dispatch.
 JitWideWakeTest --large covers deep chains and wide subscriptions.
+JitResourceScheduleTest --large --profiles permutes branch order, compares
+shared providers and tests worker timing with a slow short branch.
+JitResourceScheduleTest --sweep=96 samples 96 networks in three orders each.
+JitShadowPlannerTest checks four real workers across 256 components,
+reverse completion, overlapping updates, queue rejection, invalidation,
+speed changes, joins and a channel with 8192 producers and 8192 consumers.
+JitVirtualClockTest checks the event clock against ordinary owner ticks.
 JitScaleTest --large covers width, depth, fork/join and sustained throughput.
 JitScaleTest --stress --seeds=6 generates 72 networks of at least 1,024
 stages with the same combinations as the small matrix. Keep --stress
@@ -367,6 +443,24 @@ JitScaleTest --seed=20261215 --seeds=64 generates 4,608 deterministic
 combinations of shape, timing, configuration and encoding. Replay a
 single row with --seed and --case from its INPUT line.
 
+Use --events to advance across idle spans without sleeping. Receipts,
+retry deadlines, periodic probes, reloads and worker handoffs still run.
+--compare-clock runs both clocks and compares all logical counters and
+per-machine results. Prefer small graphs or --pump=off for this comparison
+because real worker slices for wide graphs depend on wall time.
+--pump=before|after|off places the owner pump around dispatch or disables it.
+--workers=N models N concurrent worker slots (default 1). Each submitted
+task occupies one slot through tick t + --worker-delay, then runs in the
+simulator. Use JitShadowPlannerTest for operating-system thread races.
+--costs supplies synthetic nanoseconds per tick, check, capacity probe,
+dispatch, returned key and worker task, in that order. Dispatch costs
+affect the runtime deadline. Costs of skipped ticks still count. These
+values model a chosen host profile and do not measure server performance.
+
+  JitScaleTest --events --network=parallel,32,128,8 --delay=100 --budget=32
+  JitScaleTest --compare-clock --pump=after --workers=4 --worker-delay=1 --seeds=8
+  JitScaleTest --events --costs=500,1200,2200,18000,1000,35000
+
 Use --report-only on historical pipeline, ring or scale runs to record
 missed timing targets with all physical checks active. Compare traces
 from the same scenarios and test sources across engine builds.
@@ -374,8 +468,11 @@ from the same scenarios and test sources across engine builds.
   python tests/core/analyze_jit.py old.log new.log --csv machines.csv
   python tests/core/analyze_jit.py old.log new.log --workloads --csv scale.csv
 
-The second form accepts ring and scale traces. Both require complete
-logs and matching Graph controls. The analyzer reports JIT makespan increases relative
+The second form accepts open and closed ring, resource, contention and
+scale traces. Contention totals count each order once, with individual
+pool statistics in the POOL lines of the log. Both forms require complete
+logs and matching Graph controls. Extended scale traces also require matching
+clock settings and consistent simulated costs. The analyzer reports JIT makespan increases relative
 to the baseline. Pass --report-only to inspect those increases without
 failing the comparison.
 

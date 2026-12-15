@@ -144,8 +144,8 @@ public final class JitPeriodExtractorTest {
         check(PlanCountComputation.of(scheduler.snapshot()).get("g").equals(BigInteger.ONE.shiftLeft(120)), "DAG count");
 
         var order = new PlanStep.Repeat(pairs(64), 4);
-        scheduler = new JitGraphScheduler<>(plan(order, RECIPES), null, true);
-        check(scheduler.periodMetrics().reason().equals("SERIAL_ONLY") && scheduler.poll(0).equals(R), "serial");
+        scheduler = new JitGraphScheduler<>(plan(order, RECIPES), null);
+        check(scheduler.periodMetrics().firstPeriods() == 256 && scheduler.poll(0).runs() == 256, "nested wave");
         var variants = new HashMap<>(RECIPES);
         variants.put("r", new GraphRecipe<>("r", "config", List.of(new GraphRecipe.Slot<>("a", 1, 0, true)),
                 Map.of("b", 1L)));

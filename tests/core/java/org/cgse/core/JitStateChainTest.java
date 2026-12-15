@@ -18,6 +18,7 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
     private long delivered;
     private int continuations;
     private boolean reject;
+    private final List<String> rejectedBindings = new ArrayList<>();
 
     public static void main(String[] args) {
         for (int n : new int[]{2, 7, 33}) {
@@ -122,7 +123,10 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
         var held = job.owned();
         reject = true;
         job.tick(this, 8, 1, () -> 0);
-        check(job.rejections() == 1 && job.owned().equals(held), "rejected grant");
+        // Both physical tool states are available after resumption. A rejected
+        // offer on one must not block the other or debit either tool.
+        check(job.rejections() == 2 && rejectedBindings.size() == 2 &&
+                rejectedBindings.containsAll(List.of("r0", "r1")) && job.owned().equals(held), "rejected grants " + rejectedBindings);
         job.cancel();
         for (int tick = 9; tick < 14 && !job.finished(); tick++) job.tick(this, tick, 16, () -> 0);
         check(job.state() == GraphJobRuntime.State.CANCELLED && refunds.equals(held), "cancel refund");
@@ -185,7 +189,10 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
     }
 
     public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long n, Map<String, Long> inputs) {
-        if (reject) return GraphJobRuntime.Outcome.REJECTED;
+        if (reject) {
+            rejectedBindings.add(recipe.id());
+            return GraphJobRuntime.Outcome.REJECTED;
+        }
         check(n == 1 && inputs.equals(Map.of("part", 2L, "w" + recipe.id().substring(1), 1L)), "inexact payment");
         paid.merge(recipe.id(), n, Math::addExact);
         return GraphJobRuntime.Outcome.ACCEPTED;

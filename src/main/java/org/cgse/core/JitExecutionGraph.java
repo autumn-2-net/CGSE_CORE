@@ -21,19 +21,23 @@ import java.util.function.ToLongFunction;
  * Never build the Cartesian product of its producers and consumers.
  */
 final class JitExecutionGraph<K> {
-    record Stage(String recipe, int region, int depth) {}
+    record Stage(String recipe, int region, int depth, int ordinal, long priority) {}
     record Ring<K>(PlanStep.Repeat word, List<Stage> stages, List<K> inputs) {}
-    record Projection<K>(List<Stage> stages, PlanStep residual, List<Ring<K>> rings) {}
+    record Projection<K>(List<Stage> stages, PlanStep residual, List<Ring<K>> rings,
+                         JitShadowPlanner.Network network) {}
 
     private final List<Stage> stages;
     private final Map<K, Integer> buffers;
     private final Map<K, BigInteger> production;
     private final Set<K> singleSource;
+    private final Set<K> feeds;
     private final List<Ring<K>> rings;
+    final JitShadowPlanner.Network network;
     private final int selected;
 
     private JitExecutionGraph(List<Stage> stages, Map<K, Integer> buffers,
-                              Map<K, BigInteger> production, Set<K> singleSource, List<Ring<K>> rings, int selected) {
+                              Map<K, BigInteger> production, Set<K> singleSource, List<Ring<K>> rings, int selected,
+                              JitShadowPlanner.Network network, Set<K> feeds) {
         // Transfer the private builders. Rehashing all keys into compact
         // open-addressed tables can be quadratic for strided material ids.
         this.stages = Collections.unmodifiableList(stages);
@@ -42,14 +46,22 @@ final class JitExecutionGraph<K> {
         this.singleSource = Collections.unmodifiableSet(singleSource);
         this.rings = Collections.unmodifiableList(rings);
         this.selected = selected;
+        this.network = network;
+        this.feeds = Collections.unmodifiableSet(feeds);
     }
 
     boolean singleSource(K key) { return singleSource.contains(key); }
 
+    boolean sharedFeed(K key) { return feeds.contains(key); }
+
+    boolean hasForks() { return !feeds.isEmpty(); }
+
     private static final class Port {
         final List<Integer> users = new ArrayList<>();
         int writer = -1, writers, sources, depth;
-        boolean conserved = true, reads;
+        int channel = -1;
+        long peak;
+        boolean conserved = true, reads, feedsJoin;
         BigInteger produced = BigInteger.ZERO;
     }
 
@@ -84,18 +96,20 @@ final class JitExecutionGraph<K> {
         long reserved = 0;
         try {
             if (budget != null) {
-                long bytes = 256L * counts.size();
+                long bytes = 352L * counts.size();
                 if (!budget.tryCacheScan(counts.size()) || !budget.tryReserve(bytes)) return null;
                 reserved = bytes;
             }
             var ids = new ArrayList<>(counts.keySet());
             var ports = new HashMap<K, Port>();
             var regions = new Regions(ids.size());
+            boolean repeated = false;
             for (int i = 0; i < ids.size(); i++) {
                 var recipe = plan.recipes().get(ids.get(i));
+                repeated |= counts.get(ids.get(i)).compareTo(BigInteger.ONE) > 0;
                 if (budget != null) {
                     int size = Math.addExact(recipe.inputs().size(), recipe.executionOutputs().size());
-                    long bytes = 320L * size;
+                    long bytes = 336L * size;
                     if (!budget.tryCacheScan(size) || !budget.tryReserve(bytes)) return null;
                     reserved += bytes;
                 }
@@ -157,26 +171,60 @@ final class JitExecutionGraph<K> {
             boolean[] coupled = new boolean[ids.size()];
             for (int i = 0; i < ids.size(); i++) if (incoming[i] != 0) coupled[regions.find(i)] = true;
             var buffers = new HashMap<K, Integer>();
+            var feeds = new HashSet<K>();
             var production = new HashMap<K, BigInteger>();
             var stages = new ArrayList<Stage>();
+            var routes = new ArrayList<JitShadowPlanner.Route>();
+            int channels = 0, longest = 0, rootDepth = 0;
+            long commonRuns = 0;
+            boolean uniform = true;
             for (int pos = order.size() - 1; pos >= 0; pos--) {
                 if (budget != null && (pos & 127) == 0) budget.checkpoint();
                 int i = order.get(pos), region = regions.find(i);
                 if (coupled[region]) continue;
                 var recipe = plan.recipes().get(ids.get(i));
-                int depth = 1;
+                int depth = 1, written = 0, read = 0;
+                boolean feedsJoin = false;
+                long runs = ExactAmounts.capped(counts.get(ids.get(i)));
+                long peak = runs;
+                if (commonRuns == 0) commonRuns = runs;
+                uniform &= commonRuns == runs;
+                int[] outputs = repeated ? new int[recipe.executionOutputs().size()] : null;
                 for (K key : recipe.executionOutputs().keySet()) {
                     var p = ports.get(key);
                     if (p.conserved || p.users.isEmpty()) continue;
                     buffers.put(key, region);
+                    feedsJoin |= p.feedsJoin;
+                    if (p.users.size() > 1) feeds.add(key);
                     production.put(key, p.produced);
                     depth = Math.max(depth, p.depth + 1);
+                    peak = Math.max(peak, p.peak);
+                    if (repeated) outputs[written++] = p.channel;
+                    uniform &= p.users.size() == 1 && p.sources == 1;
                 }
+                int[] inputs = repeated ? new int[recipe.inputs().size()] : null;
                 for (K key : recipe.inputs().keySet()) {
                     var p = ports.get(key);
+                    if (p.conserved || p.sources == 0) continue;
+                    if (repeated) {
+                        if (p.channel == -1) p.channel = channels++;
+                        inputs[read++] = p.channel;
+                    }
                     p.depth = Math.max(p.depth, depth);
+                    p.peak = Math.max(p.peak, peak);
                 }
-                stages.add(new Stage(ids.get(i), region, depth));
+                if (read == 0 && rootDepth == 0) rootDepth = depth;
+                uniform &= read <= 1 && written <= 1 && (read != 0 || depth == rootDepth);
+                // Unit service estimate for the first wave plus the busiest
+                // stage's remaining waves. This affects priority only.
+                stages.add(new Stage(ids.get(i), region, depth, repeated ? routes.size() : -1,
+                        JitShadowPlanner.plus(depth - 1L, peak)));
+                if (repeated) {
+                    feedsJoin |= read > 1;
+                    if (feedsJoin) for (K key : recipe.inputs().keySet()) ports.get(key).feedsJoin = true;
+                    routes.add(new JitShadowPlanner.Route(inputs, read, outputs, written, runs, feedsJoin));
+                }
+                longest = Math.max(longest, depth);
             }
             Collections.reverse(stages);
             var rings = new ArrayList<Ring<K>>();
@@ -193,7 +241,28 @@ final class JitExecutionGraph<K> {
                     }
                 }
             }
-            return new JitExecutionGraph<>(stages, buffers, production, singleSource, rings, ids.size());
+            // A single chain or a single wave supplies no competing future
+            // routes on which to use measured service times.
+            JitShadowPlanner.Network network = null;
+            if (repeated && longest < routes.size() && channels > 0) {
+                // Every channel belongs to one union-find component. Link
+                // reverse-topological chains once, before publishing the plan.
+                int[] heads = new int[ids.size()], next = new int[stages.size()];
+                java.util.Arrays.fill(heads, -1);
+                int components = 0;
+                for (var stage : stages) {
+                    if (budget != null && (stage.ordinal & 127) == 0) budget.checkpoint();
+                    if (heads[stage.region] < 0) components++;
+                    next[stage.ordinal] = heads[stage.region];
+                    heads[stage.region] = stage.ordinal;
+                }
+                int[] starts = new int[components];
+                int cursor = 0;
+                for (int first : heads) if (first >= 0) starts[cursor++] = first;
+                network = new JitShadowPlanner.Network(routes.toArray(JitShadowPlanner.Route[]::new), channels,
+                        uniform, starts, next);
+            }
+            return new JitExecutionGraph<>(stages, buffers, production, singleSource, rings, ids.size(), network, feeds);
         } finally {
             if (reserved != 0) budget.release(reserved);
         }
@@ -206,14 +275,14 @@ final class JitExecutionGraph<K> {
      */
     Projection<K> project(PlanStep pending, Map<String, BigInteger> remaining,
                        Map<String, GraphRecipe<K>> recipes, ToLongFunction<K> forecast, boolean fresh) {
-        if (stages.isEmpty() && rings.isEmpty()) return new Projection<>(List.of(), pending, List.of());
+        if (stages.isEmpty() && rings.isEmpty()) return new Projection<>(List.of(), pending, List.of(), null);
         var coupled = new HashSet<Integer>();
         Map<K, BigInteger> outputs = production;
         if (!fresh) {
             outputs = new HashMap<>();
             for (Stage stage : stages) {
                 var count = remaining.get(stage.recipe);
-                if (count == null) continue;
+                if (count == null || count.signum() == 0) continue;
                 for (var e : recipes.get(stage.recipe).executionOutputs().entrySet())
                     if (buffers.containsKey(e.getKey()))
                         outputs.merge(e.getKey(), count.multiply(BigInteger.valueOf(e.getValue())), BigInteger::add);
@@ -223,7 +292,7 @@ final class JitExecutionGraph<K> {
             if (entry.getValue().compareTo(BigInteger.valueOf(Long.MAX_VALUE - forecast.applyAsLong(entry.getKey()))) > 0)
                 coupled.add(buffers.get(entry.getKey()));
         }
-        if (coupled.isEmpty() && stages.size() == selected) return new Projection<>(stages, null, List.of());
+        if (fresh && coupled.isEmpty() && stages.size() == selected) return new Projection<>(stages, null, List.of(), network);
         var lifted = new HashSet<String>();
         var pipelines = new ArrayList<Ring<K>>();
         for (var ring : rings) {
@@ -232,12 +301,143 @@ final class JitExecutionGraph<K> {
             if (!fresh) for (var stage : ring.stages) lifted.add(stage.recipe);
         }
         var safe = new ArrayList<Stage>();
-        for (Stage stage : stages) if (!coupled.contains(stage.region) && remaining.containsKey(stage.recipe)) {
+        for (Stage stage : stages) if (!coupled.contains(stage.region) &&
+                remaining.getOrDefault(stage.recipe, BigInteger.ZERO).signum() > 0) {
             lifted.add(stage.recipe);
             safe.add(stage);
         }
-        if (lifted.isEmpty()) return new Projection<>(List.of(), pending, pipelines);
-        return new Projection<>(safe, lifted.containsAll(remaining.keySet()) ? null : without(pending, lifted), pipelines);
+        if (lifted.isEmpty()) return new Projection<>(List.of(), pending, pipelines, null);
+        var projected = fresh && safe.size() == stages.size() ? network : rankRemaining(safe, remaining, recipes);
+        return new Projection<>(safe, lifted.containsAll(remaining.keySet()) ? null : without(pending, lifted),
+                pipelines, projected);
+    }
+
+    private static final class Rank {
+        int depth;
+        long peak;
+    }
+
+    /** Reuse the published topological order. A restored job has no timing samples,
+     * and both its initial queue and its first worker pass must price only unpaid runs. */
+    private JitShadowPlanner.Network rankRemaining(List<Stage> live, Map<String, BigInteger> remaining,
+                                                   Map<String, GraphRecipe<K>> recipes) {
+        if (live.isEmpty()) return null;
+        if (network == null) {
+            // Single waves, isolated bindings and unbranched chains have no worker index.
+            var downstream = new HashMap<K, Rank>();
+            for (int i = live.size() - 1; i >= 0; i--) {
+                var stage = live.get(i);
+                var recipe = recipes.get(stage.recipe);
+                int depth = 1;
+                long peak = ExactAmounts.capped(remaining.get(stage.recipe));
+                for (K key : recipe.executionOutputs().keySet()) {
+                    var next = downstream.get(key);
+                    if (next == null) continue;
+                    depth = Math.max(depth, next.depth + 1);
+                    peak = Math.max(peak, next.peak);
+                }
+                live.set(i, new Stage(stage.recipe, stage.region, depth, -1, JitShadowPlanner.plus(depth - 1L, peak)));
+                for (K key : recipe.inputs().keySet()) if (buffers.containsKey(key)) {
+                    var rank = downstream.computeIfAbsent(key, ignored -> new Rank());
+                    rank.depth = Math.max(rank.depth, depth);
+                    rank.peak = Math.max(rank.peak, peak);
+                }
+            }
+            return null;
+        }
+
+        // A producer may remain after its consumer has finished from initial stock,
+        // or a consumer may still be spending the last producer's return. Drop both
+        // dangling ends so no obsolete channel participates in a maximum or a join.
+        int[] channel = new int[network.channels()];
+        for (var stage : live) {
+            var route = network.routes()[stage.ordinal];
+            for (int i = 0; i < route.read(); i++) channel[route.inputs()[i]] |= 1;
+            for (int i = 0; i < route.written(); i++) channel[route.outputs()[i]] |= 2;
+        }
+        int channels = 0;
+        for (int i = 0; i < channel.length; i++) channel[i] = channel[i] == 3 ? channels++ : -1;
+        int[] depths = new int[channels];
+        long[] peaks = new long[channels];
+        boolean[] joins = new boolean[channels];
+        var routes = new JitShadowPlanner.Route[live.size()];
+        int[] ordinal = new int[network.routes().length];
+        java.util.Arrays.fill(ordinal, -1);
+        boolean uniform = true, repeated = false;
+        long common = 0, reads = 0, writes = 0;
+        int longest = 0, rootDepth = 0;
+        for (int i = live.size() - 1; i >= 0; i--) {
+            var stage = live.get(i);
+            var route = network.routes()[stage.ordinal];
+            int index = routes.length - i - 1;
+            ordinal[stage.ordinal] = index;
+            var inputs = channels(route.inputs(), route.read(), channel);
+            var outputs = channels(route.outputs(), route.written(), channel);
+            long runs = ExactAmounts.capped(remaining.get(stage.recipe)), peak = runs;
+            int depth = 1;
+            boolean join = inputs.length > 1;
+            for (int key : outputs) {
+                depth = Math.max(depth, depths[key] + 1);
+                peak = Math.max(peak, peaks[key]);
+                join |= joins[key];
+            }
+            for (int key : inputs) {
+                depths[key] = Math.max(depths[key], depth);
+                peaks[key] = Math.max(peaks[key], peak);
+                joins[key] |= join;
+            }
+            if (inputs.length == 0 && rootDepth == 0) rootDepth = depth;
+            if (common == 0) common = runs;
+            reads += inputs.length;
+            writes += outputs.length;
+            uniform &= common == runs && inputs.length <= 1 && outputs.length <= 1 &&
+                    (inputs.length != 0 || rootDepth == depth);
+            repeated |= runs > 1;
+            longest = Math.max(longest, depth);
+            live.set(i, new Stage(stage.recipe, stage.region, depth, index, JitShadowPlanner.plus(depth - 1L, peak)));
+            routes[index] = inputs == route.inputs() && outputs == route.outputs() && runs == route.runs() &&
+                    join == route.feedsJoin() ? route :
+                    new JitShadowPlanner.Route(inputs, inputs.length, outputs, outputs.length, runs, join);
+        }
+        if (!repeated || channels == 0 || longest == routes.length) return null;
+        // Each retained channel has at least one reader and writer. Any excess
+        // indicates a fork or merge, even when every route has just one port.
+        uniform &= reads == channels && writes == channels;
+        if (live.size() == stages.size())
+            return new JitShadowPlanner.Network(routes, channels, uniform, network.starts(), network.next());
+
+        // Compact the original disjoint component chains in their original order.
+        int[] starts = new int[network.starts().length], next = new int[routes.length];
+        int n = 0;
+        for (int head : network.starts()) {
+            int previous = -1;
+            for (int i = head; i >= 0; i = network.next()[i]) {
+                if (ordinal[i] < 0) continue;
+                if (previous < 0) starts[n++] = ordinal[i];
+                else next[previous] = ordinal[i];
+                previous = ordinal[i];
+            }
+            if (previous >= 0) next[previous] = -1;
+        }
+        return new JitShadowPlanner.Network(routes, channels, uniform, java.util.Arrays.copyOf(starts, n), next);
+    }
+
+    private static int[] channels(int[] keys, int count, int[] mapping) {
+        int kept = 0;
+        boolean unchanged = count == keys.length;
+        for (int i = 0; i < count; i++) {
+            int mapped = mapping[keys[i]];
+            unchanged &= mapped == keys[i];
+            if (mapped >= 0) kept++;
+        }
+        if (unchanged) return keys;
+        int[] result = new int[kept];
+        int index = 0;
+        for (int i = 0; i < count; i++) {
+            int mapped = mapping[keys[i]];
+            if (mapped >= 0) result[index++] = mapped;
+        }
+        return result;
     }
 
     // A closed marked graph has a private token between adjacent stages.
@@ -268,7 +468,7 @@ final class JitExecutionGraph<K> {
             }
             if (token == null) return null;
             inputs.add(token);
-            stages.add(new Stage(b.recipe(), -1, n - i));
+            stages.add(new Stage(b.recipe(), -1, n - i, -1, n - i));
         }
         for (int i = 0; i < n; i++) {
             var r = plan.recipes().get(stages.get(i).recipe);

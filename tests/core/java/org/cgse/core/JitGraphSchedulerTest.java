@@ -113,8 +113,8 @@ public final class JitGraphSchedulerTest {
         check(scheduler.poll(0).equals(batch("back", 31)));
         scheduler.accepted(31);
         check(scheduler.poll(1).equals(batch("r", MAX - 31)));
-        scheduler = new JitGraphScheduler<>(plan(loop), loop, true);
-        check(scheduler.poll(0).equals(batch("r", 1)));
+        scheduler = new JitGraphScheduler<>(plan(loop), loop);
+        check(scheduler.poll(0).equals(batch("r", MAX)) && scheduler.limit(1, key -> 1L) == 1);
 
         var nested = new PlanStep.Repeat(loop, MAX);
         scheduler = new JitGraphScheduler<>(plan(nested), nested);

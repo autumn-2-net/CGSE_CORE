@@ -1,6 +1,6 @@
 # Copyright (c) 2026 autumn
 # SPDX-License-Identifier: MPL-2.0
-"""Compare JitPipelineTest traces from two builds, including the Graph control.
+"""Compare physical simulation traces from two builds, including the Graph control.
 
 python tests/core/analyze_jit.py baseline.log candidate.log --csv machines.csv
 """
@@ -9,12 +9,21 @@ import csv
 import sys
 from pathlib import Path
 
+SUITES = {
+    "RING ": "JitFeedbackPipelineTest",
+    "OPEN ": "JitOpenRingTest",
+    "QUEUE ": "JitResourceScheduleTest",
+    "SCALE ": "JitScaleTest",
+    "CONTENTION ": "JitMachineContentionTest",
+    "POOLS ": "JitSharedPoolSweepTest",
+}
+
 
 def complete(lines, name, path):
     # Report-only historical runs still check every transfer. A killed run
     # can end on a perfectly valid pair of rows, even in both log files.
     for line in reversed(lines):
-        if line.startswith(("INPUT ", "SIM ", "RING ", "SCALE ", "SUMMARY ")):
+        if line.startswith(("INPUT ", "SIM ", "SUMMARY ", "CLOCK ", "POLICY ", "POOL ", "IMMEDIATE ", *SUITES)):
             break
         if line == name + " PASS" or (line.startswith(name + " timing ") and line.endswith("]")):
             return
@@ -78,20 +87,44 @@ def compare(base, candidate, csv_path):
     return regressions
 
 
-def workloads(path):
+def verify_clock(path, clock, row):
+    if not clock:
+        if "ownerNanos" in row:
+            raise ValueError(f"{path}: missing CLOCK header")
+        return
+    tick, check, probe, push, receipt, worker = map(int, clock["costs"].split(","))
+    owner = (row["ticks"] + 1) * tick + row["checks"] * check + row["probes"] * probe
+    owner += row["pushes"] * push + row["receipts"] * receipt
+    if (row["executed"] + row["skipped"] != row["ticks"] + 1 or row["skipped"] < 0 or
+            row["executed"] <= 0 or (clock["events"] == "false" and row["skipped"]) or
+            row["ownerNanos"] != owner or row["workerNanos"] != worker * row["workerTasks"]):
+        raise ValueError(f"{path}: inconsistent clock or cost counters")
+
+
+def workloads(path, clocks=None):
     """Retain scenario seeds because a shape name alone is not unique."""
     records = {}
     lines = path.read_text(encoding="utf-8").splitlines()
-    scale = any(line.startswith("SCALE ") for line in lines)
-    complete(lines, "JitScaleTest" if scale else "JitFeedbackPipelineTest", path)
+    suites = [tag for tag in SUITES if any(line.startswith(tag) for line in lines)]
+    if len(suites) != 1:
+        raise ValueError(f"{path}: expected one workload suite, got {suites}")
+    tag = suites[0]
+    scale = tag == "SCALE "
+    complete(lines, SUITES[tag], path)
+    clock = None
     scenario, summary = None, None
     seed = provider_seed = ""
     for line in lines:
-        if not line.startswith(("INPUT ", "SCALE ", "RING ", "SUMMARY ")):
+        if not line.startswith(("CLOCK ", "INPUT ", tag, "SUMMARY ")):
             continue
         data = dict(item.split("=", 1) for item in line.split()[1:])
         if summary is not None:
             raise ValueError(f"{path}: extra records after summary")
+        if line.startswith("CLOCK "):
+            if not scale or clock is not None or scenario is not None or records:
+                raise ValueError(f"{path}: unexpected clock header")
+            clock = data
+            continue
         if line.startswith("SUMMARY "):
             summary = data
             continue
@@ -101,16 +134,21 @@ def workloads(path):
             seed, provider_seed = data["seed"], data["providerSeed"]
             scenario = data["case"]
             continue
-        key = (seed, provider_seed, data.pop("case"), data.pop("backend"))
-        if scale != line.startswith("SCALE ") or (scale and key[2] != scenario):
+        label = data.pop("case")
+        if line.startswith("QUEUE "):
+            label += "/" + data.pop("order")
+        key = (seed, provider_seed, label, data.pop("backend"))
+        if scale and label != scenario:
             raise ValueError(f"{path}: workload does not match input {key}")
         if key in records:
             raise ValueError(f"{path}: duplicate workload {key}")
         records[key] = {k: int(v) for k, v in data.items()}
+        if scale:
+            verify_clock(path, clock, records[key])
         if scale and key[3] == "JIT_GRAPH":
             scenario = None
-    if not records:
-        raise ValueError(f"{path}: no SCALE or RING records")
+    if clocks is not None:
+        clocks.append((tag, clock))
     if scale:
         graph = [row for key, row in records.items() if key[3] == "GRAPH"]
         jit = [row for key, row in records.items() if key[3] == "JIT_GRAPH"]
@@ -132,7 +170,8 @@ def compare_workloads(base, candidate, csv_path):
         old, new = base[(*case, "JIT_GRAPH")], candidate[(*case, "JIT_GRAPH")]
         if graph != candidate[(*case, "GRAPH")]:
             raise ValueError(f"{case}: Graph control changed")
-        for field in ("nodes", "width", "depth", "lanes", "runs", "ideal"):
+        for field in ("nodes", "width", "depth", "lanes", "runs", "ideal", "pools",
+                      "slots", "budget", "restore", "workerDelay"):
             if old.get(field) != graph.get(field) or new.get(field) != graph.get(field):
                 raise ValueError(f"{case}: mismatched {field}")
         if new["ticks"] > old["ticks"]:
@@ -161,11 +200,17 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--csv", type=Path)
-    parser.add_argument("--workloads", action="store_true", help="compare JitScaleTest or JitFeedbackPipelineTest")
+    parser.add_argument("--workloads", action="store_true", help="compare scale, resource, contention or ring traces")
     parser.add_argument("--report-only", action="store_true", help="report slower JIT cases without failing the command")
     args = parser.parse_args()
-    read, analyze = (workloads, compare_workloads) if args.workloads else (traces, compare)
-    slower = analyze(read(args.baseline), read(args.candidate), args.csv)
+    if args.workloads:
+        clocks = []
+        baseline, candidate = workloads(args.baseline, clocks), workloads(args.candidate, clocks)
+        if clocks[0] != clocks[1]:
+            raise ValueError("different clocks, dispatch budgets, worker policies or service costs")
+        slower = compare_workloads(baseline, candidate, args.csv)
+    else:
+        slower = compare(traces(args.baseline), traces(args.candidate), args.csv)
     if slower:
         print(f"JIT slower than baseline on {len(slower)} cases, first is {slower[0]}", file=sys.stderr)
         if not args.report_only:

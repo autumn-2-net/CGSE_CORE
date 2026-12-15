@@ -17,6 +17,7 @@ public final class JitReturnWakeTest {
         falseHintsKeepDeadline();
         blockedHandoff();
         timerOnly();
+        deferredSupply();
         sharedPool();
         reloadAndCancel();
         System.out.println("JitReturnWakeTest PASS");
@@ -87,8 +88,8 @@ public final class JitReturnWakeTest {
         var multi = new Host(single(2, Map.of("out", 1L, "side", 1L), Map.of("raw", 2L)));
         multi.tick(0, 8, "a");
         multi.receive("out", 1);
-        multi.receive("side", 1);
-        assertTimer(multi, "multiple outputs");
+        // The side product is still outstanding, so the physical batch is incomplete.
+        assertTimer(multi, "partial multi-output receipt");
 
         var energy = new Host(single(2));
         energy.retryOnOutput = false;
@@ -107,13 +108,22 @@ public final class JitReturnWakeTest {
         graph.tick(0, 8, "a");
         graph.receive("out", 1);
         assertTimer(graph, "original Graph");
+    }
 
-        var serial = new Host(single(3));
-        serial.job = new GraphJobRuntime<>(serial.plan, Map.of("raw", 2L), Map.of(),
+    private static void deferredSupply() {
+        var h = new Host(single(3));
+        h.job = new GraphJobRuntime<>(h.plan, Map.of("raw", 2L), Map.of(),
                 Map.of("raw", BigInteger.ONE), GraphJobRuntime.Backend.JIT_GRAPH);
-        serial.tick(0, 8, "a");
-        serial.receive("out", 1);
-        assertTimer(serial, "forced serial JIT");
+        require(h.tick(0, 8, "a") == 1, "first funded dispatch");
+        h.receive("out", 1);
+        require(h.tick(1, 8, "a") == 1 && h.job.jitRetryMetrics().early() == 1, "unambiguous output wake");
+        h.receive("out", 1);
+        require(h.tick(2, 8, "a") == 0 && h.job.held("raw") == 0, "deferred supply cannot fund dispatch");
+        h.receive("raw", 1);
+        require(h.tick(3, 8, "a") == 1, "real supply funds last batch");
+        h.receive("out", 1);
+        h.tick(4, 8);
+        require(h.job.finished() && h.delivered == 3 && h.refunded == 0, "deferred settlement");
     }
 
     private static void assertTimer(Host h, String label) {
