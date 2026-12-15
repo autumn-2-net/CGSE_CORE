@@ -26,6 +26,16 @@ public final class HallCapacityTest {
             check(fits(relaxed.rows, witness), "Invalid independent neighbor witness");
             check(fits(solve(relaxed, 64L << 20, true), witness), "Missing pair was promoted to a clique");
         }
+        for (int order = 0; order < 3; order++) {
+            var m = coloring(13, 12, false, order);
+            var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
+            try (var hall = new CountHall(m.rows, m.low, m.high, budget)) {
+                while (!hall.step()) {}
+                check(hall.cuts().stream().anyMatch(r -> r.terms().isEmpty() && r.upper().signum() < 0),
+                        "Pair certificate did not fit the small request");
+            }
+            check(budget.reservedBytes() == 0, "Pair certificate retained memory");
+        }
         exhaustive();
         boundaries();
         System.out.println("Hall capacities: 30 deficits, 30 feasible missing-edge neighbors, 240 exhaustive models; original-premise certificates, serialization, low memory and cancellation passed");

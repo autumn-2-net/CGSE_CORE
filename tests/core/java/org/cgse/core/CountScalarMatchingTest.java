@@ -35,6 +35,7 @@ public final class CountScalarMatchingTest {
         }
         check(scalar >= 200 && sat >= 50 && unsat >= 30,
                 "Insufficient scalar/result coverage: scalar=" + scalar + "; SAT=" + sat + "; UNSAT=" + unsat);
+        reflectedMasks();
         continuation();
         limits();
         admission();
@@ -95,6 +96,44 @@ public final class CountScalarMatchingTest {
         }
         check(budget.reservedBytes() == 0, "Scalar workspace leaked");
         return result;
+    }
+
+    private static void reflectedMasks() {
+        // The unique solution needs the top bit of BOTH halves. A folded
+        // left mask must be restored, and the right half must not be folded
+        // unless the target is exactly half of the sum of all weights.
+        var low = new BigInteger[32];
+        var high = new BigInteger[32];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.ONE);
+        var a = new LinkedHashMap<Integer, BigInteger>();
+        var b = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < low.length; i++) {
+            BigInteger v = BigInteger.ONE.shiftLeft(i);
+            a.put(i, v);
+            b.put(i, v.negate());
+        }
+        BigInteger target = BigInteger.valueOf(0xC1234567L);
+        Model m = new Model(List.of(new ExactLinearProgram.Constraint(a, target),
+                new ExactLinearProgram.Constraint(b, target.negate())), low, high);
+        var budget = budget(1_000_000, 16L << 20);
+        long grant = CountMeetInMiddle.scoutWork(m.rows, low, high, budget);
+        check(grant > 0, "Folded 32-bit table not admitted");
+        try (var search = new CountMeetInMiddle(m.rows, low, high, budget, grant)) {
+            while (!search.step()) {}
+            check(valid(m, search.counts()), "Failed to restore a reflected left mask");
+        }
+        check(budget.reservedBytes() == 0, "Folded table retained memory");
+        // Two unit weights and multiples of four cannot make a target
+        // congruent to three modulo four. The total is twice the target.
+        a.put(1, BigInteger.ONE);
+        b.put(1, BigInteger.ONE.negate());
+        target = BigInteger.ONE.shiftLeft(31).subtract(BigInteger.ONE);
+        m = new Model(List.of(new ExactLinearProgram.Constraint(a, target),
+                new ExactLinearProgram.Constraint(b, target.negate())), low, high);
+        var result = solve(m, 1024, 211);
+        check(result.infeasible && result.counts == null && result.trace.contains("count_match_scalar"),
+                "Missed infeasible central target");
     }
 
     private static void continuation() {
