@@ -36,6 +36,16 @@ final class JitGraphScheduler<K> {
     private final Map<Wait<K>, ArrayDeque<Integer>> waiting = new LinkedHashMap<>();
     private long lastPoll, lastProbe;
     private final ArrayDeque<ArrayDeque<Integer>> waking = new ArrayDeque<>();
+    private final JitFlowQueue flow = new JitFlowQueue();
+    private final List<JitExecutionGraph.Stage> stages = new ArrayList<>();
+    private final Map<PlanStep, JitExecutionGraph.Ring<K>> candidates = new IdentityHashMap<>();
+    private final Map<Integer, Standby> standby = new LinkedHashMap<>();
+    private final Map<Integer, JitExecutionGraph.Ring<K>> pipelines = new LinkedHashMap<>();
+    private final Map<Integer, Integer> dormantNext = new HashMap<>();
+    private final int ringStart, mounted;
+    private final Map<Integer, BigInteger> large = new HashMap<>();
+    private final int flowStart;
+    private boolean preferWake = true, preferFlow = true;
     private final JitRetryQueue retries = new JitRetryQueue();
     private int head, active = -1;
     private PlanStep.Batch offered;
@@ -75,6 +85,8 @@ final class JitGraphScheduler<K> {
      */
     void seedWindows(Map<K, BigInteger> inputs, Map<K, BigInteger> outputs,
                      Map<K, Long> pendingReturns, ToLongFunction<K> owned) {
+        // Subscribe before the first receipt, including when restoring in-flight work.
+        for (int i = flowStart; i < mounted; i++) activate(i, owned);
         if (windows.isEmpty() || groups.isEmpty()) return;
         var queue = ready;
         boolean independent = independent(queue, inputs, outputs, pendingReturns, owned);
@@ -137,12 +149,27 @@ final class JitGraphScheduler<K> {
     }
 
     JitGraphScheduler(GraphPlan<K> plan, PlanStep pending, boolean serialOnly) {
+        this(plan, pending, serialOnly, null, null);
+    }
+
+    JitGraphScheduler(GraphPlan<K> plan, PlanStep pending, boolean serialOnly,
+                      Map<String, BigInteger> remaining, ToLongFunction<K> forecast) {
         recipes = plan.recipes();
         optimizer = new JitOptimizer<>(recipes);
         PlanStep root = pending == null ? plan.steps() : pending;
         var extractor = new JitPeriodExtractor();
+        List<JitExecutionGraph.Ring<K>> restored = List.of();
         if (serialOnly) ordered(root, "SERIAL_ONLY", false);
-        else flatten(root, extractor);
+        else if (remaining == null) flatten(root, extractor);
+        else {
+            boolean fresh = remaining == plan.patternTimesExact();
+            var projection = plan.executionGraph().project(root, remaining, recipes, forecast, fresh);
+            if (fresh) for (var ring : projection.rings()) candidates.put(ring.word(), ring);
+            else restored = projection.rings();
+            if (projection.residual() != null) flatten(projection.residual(), extractor);
+            candidates.clear();
+            for (var stage : projection.stages()) if (remaining.containsKey(stage.recipe())) stages.add(stage);
+        }
         if (periodReason == null) periodReason = extractor.reason;
         initialGroups = groups.size();
         if (!groups.isEmpty()) {
@@ -179,6 +206,99 @@ final class JitGraphScheduler<K> {
         optimizer.regions = ordered.size() + groups.size();
         rows.values().removeIf(row -> row.indices.size() == 1);
         rows.forEach((key, row) -> row.build(key));
+        flowStart = leaves.size();
+        // A serial snapshot places disjoint stages after the residual witness,
+        // in topological order. Runtime readiness is independent of this order.
+        for (var stage : stages) {
+            var count = remaining.get(stage.recipe());
+            if (count.compareTo(MAX) > 0) large.put(leaves.size(), count);
+            leaves.add(new PlanStep.Batch(stage.recipe(), ExactAmounts.capped(count)));
+        }
+        ringStart = leaves.size();
+        for (var ring : restored) {
+            pipelines.put(leaves.size(), ring);
+            for (var stage : ring.stages()) {
+                stages.add(stage);
+                long count = remaining.getOrDefault(stage.recipe(), ZERO).longValueExact();
+                leaves.add(new PlanStep.Batch(stage.recipe(), count));
+            }
+        }
+        mounted = leaves.size();
+        for (var cold : standby.values()) cold.mount();
+        advanceHead();
+    }
+
+    /** Mirror a certified ring's aggregate cursor until a real delayed handoff.
+     * The first delayed stage may be anywhere in the word. A dormant machine
+     * subscribes on its predecessor's first payment, never by a scan in push(). */
+    private final class Standby {
+        final JitExecutionGraph.Ring<K> ring;
+        final Map<String, Integer> positions = new HashMap<>();
+        final java.util.Set<Integer> fronts = new java.util.LinkedHashSet<>();
+        int base;
+
+        Standby(JitExecutionGraph.Ring<K> ring) { this.ring = ring; }
+
+        void mount() {
+            base = leaves.size();
+            fronts.add(base);
+            for (var stage : ring.stages()) {
+                int index = leaves.size();
+                positions.put(stage.recipe(), index);
+                dormantNext.put(index, index + 1);
+                stages.add(stage);
+                leaves.add(new PlanStep.Batch(stage.recipe(), ring.word().times()));
+            }
+            dormantNext.put(leaves.size() - 1, base);
+        }
+
+        boolean paid(long runs, ToLongFunction<K> owned, java.util.function.Predicate<K> inFlight) {
+            int i = positions.get(offered.recipe());
+            int next = i + 1 == base + ring.stages().size() ? base : i + 1;
+            var batch = leaves.get(i);
+            long left = batch.runs() - runs;
+            leaves.set(i, new PlanStep.Batch(batch.recipe(), left));
+            K input = ring.inputs().get(i - base);
+            if (left == 0 || owned.applyAsLong(input) < recipes.get(batch.recipe()).inputs().get(input))
+                fronts.remove(i);
+            if (leaves.get(next).runs() != 0) fronts.add(next);
+            if (!inFlight.test(ring.inputs().get(next - base))) return false;
+            pipelines.put(base, ring);
+            for (int at : fronts) {
+                dormantNext.remove(at == base ? base + ring.stages().size() - 1 : at - 1);
+                activate(at, owned);
+            }
+            return true;
+        }
+    }
+
+    private void activate(int index, ToLongFunction<K> owned) {
+        if (leaves.get(index).runs() == 0) return;
+        var recipe = recipes.get(leaves.get(index).recipe());
+        for (var input : recipe.inputs().entrySet()) {
+            if (owned.applyAsLong(input.getKey()) < input.getValue()) {
+                subscribe(index, input.getKey(), false);
+                return;
+            }
+        }
+        enqueue(index);
+    }
+
+    private void enqueue(int index) {
+        if (index < flowStart) {
+            ready.addLast(index);
+            return;
+        }
+        var stage = stages.get(index - flowStart);
+        var recipe = recipes.get(stage.recipe());
+        long priority = stage.depth() + timing.score(recipe);
+        for (var output : recipe.executionOutputs().keySet()) {
+            if (waiting.containsKey(new Wait<>(output, false))) {
+                priority += stage.depth();
+                break;
+            }
+        }
+        flow.add(index, priority);
     }
 
     private void ordered(PlanStep step, String reason, boolean allowAnalysis) {
@@ -199,6 +319,8 @@ final class JitGraphScheduler<K> {
         visit: while (!stack.isEmpty()) {
             var step = stack.pop();
             if (step instanceof PlanStep.Repeat repeat) {
+                var ring = candidates.get(repeat);
+                if (ring != null) standby.put(leaves.size(), new Standby(ring));
                 long n = repeat.times();
                 var body = repeat.body();
                 while (n > 0) {
@@ -332,25 +454,31 @@ final class JitGraphScheduler<K> {
             lastProbe = tick;
             var key = waiting.keySet().iterator().next();
             var group = waiting.remove(key);
-            ready.addLast(group.removeFirst());
+            enqueue(group.removeFirst());
             if (!group.isEmpty()) waiting.put(key, group);
         }
         // Drain a bounded share of each event source per poll, even with a busy ready queue.
         int due = retries.due(tick);
-        if (due >= 0) ready.addLast(due);
-        if (!waking.isEmpty()) {
+        if (due >= 0) enqueue(due);
+        boolean idle = ready.isEmpty() && flow.isEmpty();
+        boolean wake = !waking.isEmpty() && (idle || preferWake);
+        if (wake) {
             var group = waking.removeFirst();
-            ready.addLast(group.removeFirst());
+            active = group.removeFirst();
             if (!group.isEmpty()) waking.addLast(group);
+        } else if (!flow.isEmpty() && (preferFlow || ready.isEmpty())) {
+            active = flow.poll(timing.enabled());
+            preferFlow = false;
+        } else {
+            if (ready.isEmpty()) return null;
+            boolean preferLast = !fifoTurn && ready.size() > 1 &&
+                    timing.score(recipes.get(leaves.get(ready.getLast()).recipe())) >
+                    timing.score(recipes.get(leaves.get(ready.getFirst()).recipe()));
+            fifoTurn = preferLast;
+            active = preferLast ? ready.removeLast() : ready.removeFirst();
+            preferFlow = true;
         }
-        if (ready.isEmpty()) return null;
-        // Never let a timing hint displace FIFO twice in a row. Both choices still
-        // go through the same prefix proof and the same one-shot host preflight.
-        boolean preferLast = !fifoTurn && ready.size() > 1 &&
-                timing.score(recipes.get(leaves.get(ready.getLast()).recipe())) >
-                timing.score(recipes.get(leaves.get(ready.getFirst()).recipe()));
-        fifoTurn = preferLast;
-        active = preferLast ? ready.removeLast() : ready.removeFirst();
+        preferWake = !wake;
         retries.selected(active, tick);
         Group selected = groups.get(active);
         if (selected != null && selected.unpaid == null && selected.template == null &&
@@ -382,6 +510,7 @@ final class JitGraphScheduler<K> {
     long limit(long requested, ToLongFunction<K> forecast) {
         if (offered == null || requested <= 0) return 0;
         long runs = Math.min(requested, offered.runs());
+        if (active >= flowStart) return runs;
         var local = ordered.get(active);
         if (local != null) return local.limit(runs, forecast, stockCeiling);
         Group group = groups.get(active);
@@ -551,12 +680,48 @@ final class JitGraphScheduler<K> {
         }
     }
 
-    void accepted(long runs) {
+    void accepted(long runs) { accepted(runs, null); }
+
+    void accepted(long runs, ToLongFunction<K> owned) {
+        accepted(runs, owned, key -> false);
+    }
+
+    void accepted(long runs, ToLongFunction<K> owned, java.util.function.Predicate<K> inFlight) {
         if (offered == null || runs <= 0 || runs > offered.runs()) throw new IllegalArgumentException("Invalid dispatch");
         dispatches++;
         for (K key : recipes.get(offered.recipe()).inputs().keySet()) wake(key, true);
         var local = ordered.get(active);
-        if (local != null) {
+        var cold = standby.get(active);
+        if (cold != null && cold.paid(runs, owned, inFlight)) {
+            // A real in-flight first stage. Preserve the fast aggregate path for
+            // immediate returns, but let every funded machine run across turns.
+            if (local != null) {
+                local.close();
+                ordered.remove(active);
+            }
+            var group = groups.remove(active);
+            leaves.set(active, new PlanStep.Batch(offered.recipe(), 0));
+            if (group != null) {
+                optimizer.retire(group.slot);
+                for (K key : group.keys) update(key);
+            }
+            standby.remove(active);
+        } else if (active >= flowStart) {
+            long left = offered.runs() - runs;
+            BigInteger count = large.get(active);
+            if (count != null) {
+                count = count.subtract(BigInteger.valueOf(runs));
+                if (count.compareTo(MAX) > 0) large.put(active, count);
+                else large.remove(active);
+                left = ExactAmounts.capped(count);
+            }
+            leaves.set(active, new PlanStep.Batch(offered.recipe(), left));
+            if (left > 0) activate(active, owned);
+            if (active >= mounted) {
+                Integer next = dormantNext.remove(active);
+                if (next != null) activate(next, owned);
+            }
+        } else if (local != null) {
             local.accepted(runs);
             var next = local.current();
             if (next != null) {
@@ -588,9 +753,13 @@ final class JitGraphScheduler<K> {
             }
             if (leaves.get(active).runs() > 0) ready.addLast(active);
         }
+        advanceHead();
+        clear(true);
+    }
+
+    private void advanceHead() {
         while (head < leaves.size() && leaves.get(head).runs() == 0) head++;
         if (!windows.isEmpty() && windows.getFirst().start == head) ready = windows.removeFirst().queue;
-        clear(true);
     }
 
     private void update(K key) {
@@ -630,7 +799,13 @@ final class JitGraphScheduler<K> {
 
     void providerReturned(long ticket) {
         int node = retries.returned(ticket);
-        if (node >= 0) ready.addLast(node);
+        if (node >= 0) {
+            // A producer freed a slot in the same return wave as its consumers.
+            // Keep its chronological position among those notifications.
+            var notification = new ArrayDeque<Integer>(1);
+            notification.add(node);
+            waking.addLast(notification);
+        }
     }
 
     GraphJobRuntime.JitRetryMetrics retryMetrics() { return retries.metrics(); }
@@ -641,9 +816,13 @@ final class JitGraphScheduler<K> {
     private void waitFor(K missing, boolean capacity) {
         if (active < 0) return;
         if (declineAdvance()) return;
-        if (waiting.isEmpty()) lastProbe = lastPoll;
-        waiting.computeIfAbsent(new Wait<>(missing, capacity), ignored -> new ArrayDeque<>()).addLast(active);
+        subscribe(active, missing, capacity);
         clear();
+    }
+
+    private void subscribe(int index, K missing, boolean capacity) {
+        if (waiting.isEmpty()) lastProbe = lastPoll;
+        waiting.computeIfAbsent(new Wait<>(missing, capacity), ignored -> new ArrayDeque<>()).addLast(index);
     }
 
     void resourceChanged(K key) { wake(key, false); }
@@ -660,11 +839,51 @@ final class JitGraphScheduler<K> {
 
     PlanStep snapshot() {
         var result = new ArrayList<PlanStep>();
-        for (int i = head; i < leaves.size(); i++) if (leaves.get(i).runs() > 0) {
+        List<List<PlanStep>> powers = new ArrayList<>();
+        for (int i = head; i < ringStart; i++) if (leaves.get(i).runs() > 0) {
+            if (large.containsKey(i)) {
+                // Over-long stages cannot have an intermediate buffer edge:
+                // its gross production would have failed the headroom proof.
+                // Factor the shared powers once across all independent stages.
+                BigInteger count = large.get(i);
+                for (int power = 0; count.signum() > 0; power++) {
+                    if (powers.size() == power) powers.add(new ArrayList<>());
+                    long runs;
+                    if (count.compareTo(MAX) <= 0) {
+                        runs = count.longValueExact();
+                        count = ZERO;
+                    } else {
+                        var digits = count.divideAndRemainder(MAX);
+                        count = digits[0];
+                        runs = digits[1].longValueExact();
+                    }
+                    if (runs != 0) powers.get(power).add(new PlanStep.Batch(leaves.get(i).recipe(), runs));
+                }
+                continue;
+            }
             Group group = groups.get(i);
             var local = ordered.get(i);
             result.add(local != null ? local.snapshot() : group == null ? leaves.get(i) : group.snapshot());
         }
+        PlanStep high = null;
+        for (int power = powers.size() - 1; power >= 0; power--) {
+            var parts = powers.get(power);
+            if (high != null) parts.add(new PlanStep.Repeat(high, Long.MAX_VALUE));
+            high = parts.size() == 1 ? parts.get(0) : new PlanStep.Sequence(parts);
+        }
+        if (high != null) result.add(high);
+        // At stage i>0, tokens held or in flight equal remaining[i] -
+        // remaining[i-1]. Discharge that debt in order, then serialize the
+        // common complete turns without expanding a single iteration.
+        pipelines.forEach((base, ring) -> {
+            long turns = leaves.get(base).runs();
+            for (int i = 1; i < ring.stages().size(); i++) {
+                var batch = leaves.get(base + i);
+                long extra = batch.runs() - turns;
+                if (extra > 0) result.add(new PlanStep.Batch(batch.recipe(), extra));
+            }
+            if (turns > 0) result.add(new PlanStep.Repeat(ring.word().body(), turns));
+        });
         return result.size() == 1 ? result.get(0) : new PlanStep.Sequence(result);
     }
 

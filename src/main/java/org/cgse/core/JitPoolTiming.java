@@ -7,9 +7,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** Job-local output-pool busy intervals. Neither FIFO tickets nor admission sizes
- * identify a machine. Scores only break ties in the speculative ready queue. */
+ * identify a machine. These estimates cannot change physical authorization. */
 final class JitPoolTiming<K> {
-    private static final int MAX_POOLS = 256;
     private final Map<K, Pool> pools = new HashMap<>();
     private boolean enabled, ticking;
     private long previousTick, now;
@@ -18,6 +17,8 @@ final class JitPoolTiming<K> {
         long start = -1, mean;
         int samples;
     }
+
+    boolean enabled() { return enabled; }
 
     void tick(long tick, boolean enabled) {
         if (!enabled && this.enabled) pools.clear();
@@ -32,12 +33,12 @@ final class JitPoolTiming<K> {
 
     /** Start only on confirmed dispatch. Immediate synchronous receipts have duration zero. */
     void confirmed(Map<K, Long> outputs, Map<K, Long> outstanding) {
-        if (!enabled || outputs.size() != 1) return;
-        K key = outputs.keySet().iterator().next();
-        if (pools.size() == MAX_POOLS && !pools.containsKey(key)) return;
-        var pool = pools.computeIfAbsent(key, ignored -> new Pool());
-        if (pool.start == -1) pool.start = now;
-        if (!outstanding.containsKey(key)) drained(key);
+        if (!enabled) return;
+        for (K key : outputs.keySet()) {
+            var pool = pools.computeIfAbsent(key, ignored -> new Pool());
+            if (pool.start == -1) pool.start = now;
+            if (!outstanding.containsKey(key)) drained(key);
+        }
     }
 
     void drained(K key) {
@@ -51,8 +52,12 @@ final class JitPoolTiming<K> {
     }
 
     long score(GraphRecipe<K> recipe) {
-        if (!enabled || recipe.outputs().size() != 1) return 0;
-        var pool = pools.get(recipe.outputs().keySet().iterator().next());
-        return pool == null || pool.samples < 2 || pool.start >= 0 ? 0 : pool.mean;
+        if (!enabled) return 0;
+        long slowest = 0;
+        for (K key : recipe.executionOutputs().keySet()) {
+            var pool = pools.get(key);
+            if (pool != null && pool.samples >= 2 && pool.start < 0) slowest = Math.max(slowest, pool.mean);
+        }
+        return slowest;
     }
 }

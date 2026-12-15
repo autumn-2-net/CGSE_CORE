@@ -120,7 +120,8 @@ public final class GraphJobRuntime<K> {
         this.owned = new ResourceLedger<>(initial);
         if (backend == Backend.JIT_GRAPH) {
             serialJit = !deferred.isEmpty();
-            jit = new JitGraphScheduler<>(plan, plan.steps(), serialJit);
+            jit = new JitGraphScheduler<>(plan, plan.steps(), serialJit, plan.patternTimesExact(),
+                    key -> plan.initial().getOrDefault(key, 0L));
         } else {
             dag = DagScheduler.create(plan, Map.of());
             pipeline = dag == null ? new DependencyScheduler<>(plan, plan.steps(), adaptive) : null;
@@ -186,7 +187,7 @@ public final class GraphJobRuntime<K> {
             throw new IllegalArgumentException("Cursor and accepted batch counts disagree");
         if (backend == Backend.JIT_GRAPH) {
             serialJit = !deferredExternal.isEmpty() || obligations.hasChoices() || saved.needsStateReplan();
-            jit = new JitGraphScheduler<>(plan, pending, serialJit);
+            jit = new JitGraphScheduler<>(plan, pending, serialJit, remainingCounts, this::forecast);
         } else if (dag == null) pipeline = new DependencyScheduler<>(plan, pending, adaptive);
         remainingDelivery = CheckedAmounts.nonNegative(saved.remainingDelivery());
         if (remainingDelivery > plan.amount()) throw new IllegalArgumentException("Invalid delivery remainder");
@@ -597,7 +598,9 @@ public final class GraphJobRuntime<K> {
                 obligations.confirm(preparingOwner);
                 adaptive.confirm(preparingOwner);
                 recoveryStage = CheckedAmounts.add(recoveryStage, 1);
-                if (selection != null) selection.accepted(batch);
+                if (selection != null) selection.accepted(batch,
+                        key -> CheckedAmounts.add(owned.get(key), synchronousReturns.getOrDefault(key, 0L)),
+                        key -> preparedOutputs.getOrDefault(key, 0L) > 0);
                 else if (dag == null) pipeline.accepted(batch);
                 else dag.accepted(batch);
                 acceptedRuns.merge(recipe.id(), BigInteger.valueOf(batch), BigInteger::add);
@@ -654,7 +657,7 @@ public final class GraphJobRuntime<K> {
     private long retryTicket(GraphRecipe<K> recipe, Adapter<K> adapter) {
         if (serialJit || !intelligentScheduling() || recipe.executionOutputs().size() != 1) return 0;
         K key = recipe.executionOutputs().keySet().iterator().next();
-        long ticket = obligations.soleOutputTicket(key, recipe.id());
+        long ticket = obligations.outputProbeTicket(key, recipe.id(), Long.MAX_VALUE, plan.executionGraph().singleSource(key));
         if (ticket == 0) return 0;
         try {
             return adapter.retryOnOutput() ? ticket : 0;
@@ -700,7 +703,7 @@ public final class GraphJobRuntime<K> {
         // results and callbacks during a provider handoff cannot wake a retry.
         long ticket = jit != null && preparedOutputs == null && jit.watchingProvider() &&
                 state == State.RUNNING && !suspended && !replanning && !needsStateReplan &&
-                intelligentScheduling() && accepted == waiting(key) ? obligations.soleOutputTicket(key, null) : 0;
+                intelligentScheduling() ? obligations.outputProbeTicket(key, null, accepted, plan.executionGraph().singleSource(key)) : 0;
         var receipt = obligations.receive(key, accepted, preparingOwner, adaptive.observing() ? returnObserver : null);
         K predicted = receipt.predicted();
         long left = waiting(predicted) - accepted;
@@ -714,8 +717,8 @@ public final class GraphJobRuntime<K> {
             synchronousExpectedReturns.merge(predicted, accepted, CheckedAmounts::add);
             preparingReturned |= receipt.preparingAmount() > 0;
         }
-        if (jit != null && preparedOutputs == null && left == 0) {
-            jit.timing.drained(predicted);
+        if (jit != null && preparedOutputs == null) {
+            if (left == 0) jit.timing.drained(predicted);
             if (ticket != 0 && !receipt.changed()) jit.providerReturned(ticket);
         }
         if (receipt.changed()) {
@@ -959,7 +962,8 @@ public final class GraphJobRuntime<K> {
         acceptedRuns.forEach((id, count) -> history.merge(id, count, BigInteger::add));
         var newDag = jit == null ? DagScheduler.create(replacement, Map.of()) : null;
         var newPipeline = jit == null && newDag == null ? new DependencyScheduler<>(replacement, replacement.steps(), adaptive) : null;
-        var newJit = jit == null ? null : new JitGraphScheduler<>(replacement, replacement.steps(), obligations.hasChoices());
+        var newJit = jit == null ? null : new JitGraphScheduler<>(replacement, replacement.steps(), obligations.hasChoices(),
+                replacement.patternTimesExact(), key -> projected.getOrDefault(key, 0L));
         owned.restore(extraHeld);
         obligations.addExternal(extraExternal);
         // These were unreceived requests for the old suffix, not held items or

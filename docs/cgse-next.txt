@@ -31,14 +31,26 @@ an individual machine. ae2JitGraphTemplates defaults to true. Setting it
 to false retains synchronous JIT dispatch. An explicit false in an older
 configuration remains in effect.
 
-The execution graph starts with the selected bindings, exact counts and
-verified steps of the final plan. The server thread recognizes short
-periods and keeps an ordered cursor for each harder region. Independent
-short loops can run while a neighboring provider is busy. Crossing a
-region requires proof of private circulation, funded shared inputs and
-room for all shared outputs. Calls to the provider stay on the server
-thread. A single attributable return can wake a busy provider early.
-A failed early probe retains the original retry deadline.
+NEXT prepares an immutable execution graph for the final verified plan
+within its cache allowance. It uses the selected bindings, exact counts,
+material dependencies and downstream path lengths. A cache miss or a
+loaded save can rebuild the same index from the plan. Each job checks its
+own remaining counts, owned stock, promised returns and buffer space.
+
+Independent acyclic regions run as pipelines across repeat boundaries.
+Ordinary configuration inputs are paid per push. A reusable virtual input
+stays in the CPU. Closed token rings can overlap turns when each token has
+a single producer and consumer with matching quantities. The first delayed
+stage can occur anywhere in the ring. The saved suffix finishes the
+partially started turns before recording the remaining complete turns.
+Competing token uses, variable returns and unproven buffer space keep
+their order constraints. The server thread authorizes each physical push.
+
+Actual receipts wake subscribed stages alongside ordinary ready work.
+Oldest-first turns alternate with priority based on the downstream path,
+waiting consumers and observed busy intervals. For a single-source pool,
+one complete return can trigger a capacity probe while other batches are
+still running. A failed early probe retains the original retry deadline.
 
 ae2JitGraphAdvanced defaults to true. When templates are enabled, it
 adds sliced long-period analysis, exact factorization and alternative
@@ -333,6 +345,39 @@ incomplete and non-replayable.
 
 Focused checks
 --------------
+
+JitMachineSimulation drives GraphJobRuntime with finite provider slots,
+processing delays and partial grants. Receipts precede dispatch each
+logical tick. Zero delay models a synchronous callback. The simulator
+checks its own stock and outstanding transfers against the job, including
+at save and reload. Idle counts unused slot ticks between a machine's
+first start and last return. First-start times expose delays before
+the first batch.
+
+Run individual org.cgse.core main classes with the Java 17 test classpath.
+JitPipelineTest covers delayed lines and shared providers.
+JitFeedbackPipelineTest covers closed token rings.
+JitWakeLatencyTest measures checks from receipt to dispatch.
+JitWideWakeTest --large covers deep chains and wide subscriptions.
+JitScaleTest --large covers width, depth, fork/join and sustained throughput.
+JitScaleTest --stress --seeds=6 generates 72 networks of at least 1,024
+stages with the same combinations as the small matrix. Keep --stress
+when replaying one of these rows.
+JitScaleTest --seed=20261215 --seeds=64 generates 4,608 deterministic
+combinations of shape, timing, configuration and encoding. Replay a
+single row with --seed and --case from its INPUT line.
+
+Use --report-only on historical pipeline, ring or scale runs to record
+missed timing targets with all physical checks active. Compare traces
+from the same scenarios and test sources across engine builds.
+
+  python tests/core/analyze_jit.py old.log new.log --csv machines.csv
+  python tests/core/analyze_jit.py old.log new.log --workloads --csv scale.csv
+
+The second form accepts ring and scale traces. Both require complete
+logs and matching Graph controls. The analyzer reports JIT makespan increases relative
+to the baseline. Pass --report-only to inspect those increases without
+failing the comparison.
 
 Run the core Next*, Jit*, request handoff and runtime tests using the Java
 17 test classpath. The adapter init script supports -PcgseNextIntegration=true

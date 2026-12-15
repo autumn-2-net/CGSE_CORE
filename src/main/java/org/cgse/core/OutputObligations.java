@@ -259,12 +259,13 @@ public final class OutputObligations<K> {
         return external.getOrDefault(key, 0L);
     }
 
-    // A hint must refer to one confirmed physical dispatch. FIFO accounting
-    // alone cannot attribute a shared output pool to a particular machine.
-    long soleOutputTicket(K key, String recipe) {
+    // A single-source pool may free one slot before the entire pool drains.
+    // Crossing a complete ledger entry warrants a probe, never a capacity grant.
+    long outputProbeTicket(K key, String recipe, long receipt, boolean singleSource) {
         var queue = byKey.get(key);
-        if (queue == null || queue.size() != 1 || external.containsKey(key)) return 0;
+        if (queue == null || !singleSource && queue.size() != 1 || external.containsKey(key)) return 0;
         var ticket = queue.getFirst();
+        if (receipt < ticket.remaining.get(key)) return 0;
         if (ticket.ambiguous || !ticket.choices.isEmpty() || recipe != null && !recipe.equals(ticket.recipe)) return 0;
         return ticket.id;
     }
