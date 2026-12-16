@@ -20,6 +20,11 @@ public final class CountMessagePipelineTest {
                          BigInteger[] upper, BigInteger[] planted) {}
 
     public static void main(String[] args) throws Exception {
+        // One case needs a productive LCG frontier to keep its slice.
+        // The smaller kernel needs that time for the arithmetic handoff.
+        for (var file : List.of("message-sparse-144-arity5-0.txt", "message-sparse-48-2.txt"))
+            run(file, read(file), true, 1_000_000);
+        if (args.length > 0 && args[0].equals("handoff")) return;
         for (int seed = 0; seed < 2; seed++) {
             String name = "message-sparse-144-" + seed + ".txt";
             run(name, read(name));
@@ -108,16 +113,25 @@ public final class CountMessagePipelineTest {
     }
 
     private static void run(String name, Model model) {
-        // The input's independently planted point establishes SAT; it
+        run(name, model, false);
+    }
+
+    private static void run(String name, Model model, boolean next) {
+        run(name, model, next, WORK);
+    }
+
+    private static void run(String name, Model model, boolean next, long work) {
+        // The checked fixture point establishes SAT. It
         // is never passed to the solver or used to choose its branches.
         verify(model.rows, model.lower, model.upper, model.planted);
-        var budget = new PlanningBudget(0, WORK, 256L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, work, work, PlanningBudget.CACHE_PREPARATION_WORK,
+                256L << 20, () -> false, System::nanoTime, next);
         // The replay additionally checks primitive recipe prefixes and
         // the produced target before restoring original coordinates.
-        var result = CountModelReplay.solve("main-counts", model.rows, model.lower, model.upper, budget, WORK);
+        var result = CountModelReplay.solve("main-counts", model.rows, model.lower, model.upper, budget, work);
         check(!result.infeasible() && result.counts() != null, name + " lost its feasible plan");
         verify(model.rows, model.lower, model.upper, result.counts());
-        check(budget.nodes() <= WORK, name + " exceeded the matched work budget");
+        check(budget.nodes() <= work, name + " exceeded the matched work budget");
         check(budget.reservedBytes() == 0, name + " leaked portfolio ownership");
         System.out.println("Message main pipeline " + name + ": original rows and primitive prefixes passed; work=" + budget.nodes());
     }

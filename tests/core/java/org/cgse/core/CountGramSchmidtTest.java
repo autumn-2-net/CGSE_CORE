@@ -32,6 +32,8 @@ public final class CountGramSchmidtTest {
             before += reference.work;
             after += candidate.work;
         }
+        borrowedSupport();
+        reducedPrefix();
         BigInteger large = BigInteger.ONE.shiftLeft(400);
         var huge = List.of(new BigInteger[] {large, BigInteger.ONE, BigInteger.ZERO},
                 new BigInteger[] {large.add(BigInteger.ONE), BigInteger.ONE, BigInteger.ONE});
@@ -79,6 +81,68 @@ public final class CountGramSchmidtTest {
         long previous = work[0];
         check(factor.step() && work[0] == previous, "Completed factorization charged again");
         return new Factors(factor.mu(), factor.norms(), work[0]);
+    }
+
+    private static void borrowedSupport() {
+        var basis = new ArrayList<BigInteger[]>();
+        var supports = new ArrayList<long[]>();
+        for (int i = 0; i < 67; i++) {
+            var vector = new BigInteger[129];
+            Arrays.fill(vector, BigInteger.ZERO);
+            vector[i] = BigInteger.valueOf(i % 2 == 0 ? -2 : 1);
+            vector[128] = BigInteger.ONE;
+            basis.add(vector);
+            var words = new long[3];
+            words[i >>> 6] = 1L << (i & 63);
+            words[2] = 1;
+            supports.add(words);
+        }
+        var frozen = supports.stream().map(long[]::clone).toArray(long[][]::new);
+        var expected = vectors(basis);
+        var actual = new CountGramSchmidt(basis, supports, () -> {});
+        while (!actual.step()) {}
+        check(!actual.dependent() && Arrays.deepEquals(expected.mu, actual.mu()) &&
+                Arrays.equals(expected.norms, actual.norms()), "Borrowed masks lost a projection across bit 64");
+        check(Arrays.deepEquals(frozen, supports.toArray()), "Factorization modified the owner's support masks");
+    }
+
+    private static void reducedPrefix() {
+        var basis = new ArrayList<BigInteger[]>();
+        var supports = new ArrayList<long[]>();
+        for (int i = 0; i < 6; i++) {
+            var v = new BigInteger[70];
+            Arrays.fill(v, BigInteger.ZERO);
+            v[63 + i] = BigInteger.ONE;
+            if (i >= 2) v[63] = BigInteger.valueOf(i);
+            basis.add(v);
+            supports.add(new long[]{v[63].signum() == 0 ? 0 : Long.MIN_VALUE, i == 0 ? 0 : 1L << (i - 1)});
+        }
+        var projection = new CountGramSchmidt(basis, supports, () -> {});
+        for (int n : new int[]{2, 4}) {
+            while (projection.completedRows() < n) check(!projection.step(), "Premature completion");
+            // Swap support references, then create and cancel a nonzero
+            // projection. Rebuild just the prefix with the vector oracle.
+            Collections.swap(basis, 0, 1);
+            Collections.swap(supports, 0, 1);
+            basis.get(1)[n == 2 ? 64 : 63] = BigInteger.TWO;
+            if (n == 2) supports.get(1)[1] |= 1;
+            else {
+                supports.get(1)[0] |= Long.MIN_VALUE;
+                basis.get(2)[63] = BigInteger.ZERO;
+                supports.get(2)[0] = 0;
+            }
+            var prefix = vectors(basis.subList(0, n));
+            for (int i = 0; i < n; i++) {
+                projection.norms()[i] = prefix.norms[i];
+                System.arraycopy(prefix.mu[i], 0, projection.mu()[i], 0, n);
+            }
+            projection.changedFrom(1);
+            projection.changedFrom(0);
+        }
+        while (!projection.step()) {}
+        var expected = vectors(basis);
+        check(!projection.dependent() && Arrays.deepEquals(expected.mu, projection.mu()) &&
+                Arrays.equals(expected.norms, projection.norms()), "Projection used a stale reduced prefix");
     }
 
     private static void sparse() {

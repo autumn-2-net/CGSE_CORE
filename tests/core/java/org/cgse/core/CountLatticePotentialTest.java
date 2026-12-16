@@ -36,8 +36,13 @@ public final class CountLatticePotentialTest {
         try {
             for (int seed = 0; seed < 24; seed++) {
                 var input = basis(5 + seed % 5, 1000 + seed);
-                var whole = reduce(input, Long.MAX_VALUE, null);
-                var sliced = reduce(input, 7, seed % 2 == 0 ? executor : null);
+                var whole = reduce(input, Long.MAX_VALUE, null, false);
+                var sliced = reduce(input, 7, seed % 2 == 0 ? executor : null, false);
+                var next = reduce(input, Long.MAX_VALUE, null, true);
+                var nextSliced = reduce(input, 7, seed % 2 == 0 ? executor : null, true);
+                check(Arrays.deepEquals(whole.basis.toArray(), next.basis.toArray()), "Early swap changed reduced basis");
+                check(Arrays.deepEquals(next.basis.toArray(), nextSliced.basis.toArray()), "NEXT handoff changed basis");
+                check(next.work == nextSliced.work && next.progress == nextSliced.progress, "NEXT handoff changed work/progress");
                 check(Arrays.deepEquals(whole.basis.toArray(), sliced.basis.toArray()), "Handoff changed basis");
                 check(whole.work == sliced.work && whole.progress == sliced.progress, "Handoff changed work/progress");
                 check(determinant(input).abs().equals(determinant(whole.basis).abs()), "Reduction changed lattice determinant");
@@ -52,7 +57,7 @@ public final class CountLatticePotentialTest {
         reuse();
         rounding();
         System.out.println("Lattice potential: 96 determinant-oracle bases; choices=" + choices +
-                "; 24 whole/sliced reductions, deep swaps=" + swaps + "; pauses=" + pauses +
+                "; 24 paired old/NEXT whole/sliced reductions, old deep swaps=" + swaps + "; pauses=" + pauses +
                 "; exact factor updates, thread handoff, cancellation, precision and memory limits passed");
     }
 
@@ -126,11 +131,11 @@ public final class CountLatticePotentialTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static Reduced reduce(List<BigInteger[]> input, long quantum, ExecutorService executor) throws Exception {
+    private static Reduced reduce(List<BigInteger[]> input, long quantum, ExecutorService executor, boolean next) throws Exception {
         int n = input.size(), pauses = 0, swaps = 0;
         var low = new BigInteger[n]; Arrays.fill(low, BigInteger.ZERO);
         var high = new BigInteger[n]; Arrays.fill(high, BigInteger.TEN);
-        var budget = budget(8_000_000, 2L << 20);
+        var budget = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 2L << 20, () -> false, System::nanoTime, next);
         var basis = input.stream().map(BigInteger[]::clone).toList();
         var factors = factors(basis);
         BigInteger insertionPotential = null;
@@ -335,6 +340,13 @@ public final class CountLatticePotentialTest {
     }
 
     private static void rounding() throws Exception {
+        var nearest = CountAffineLattice.class.getDeclaredMethod("nearestInteger", ExactRational.class);
+        nearest.setAccessible(true);
+        var half = new ExactRational(BigInteger.ONE, BigInteger.TWO);
+        for (int d = 1; d <= 32; d++) for (int n = -128; n <= 128; n++) {
+            var value = new ExactRational(BigInteger.valueOf(n), BigInteger.valueOf(d));
+            check(nearest.invoke(null, value).equals(value.add(half).floor()), "Rounding differs on " + n + "/" + d);
+        }
         var factors = factors(basis(3, 15));
         var budget = budget(100000, 1L << 20);
         var up = CountLatticePotential.class.getDeclaredMethod("up", BigInteger.class);
