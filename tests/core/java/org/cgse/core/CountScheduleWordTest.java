@@ -13,15 +13,18 @@ public final class CountScheduleWordTest {
     private static int jumps, assertions, schedules;
 
     public static void main(String[] args) {
-        randomWords();
+        randomWords(false);
+        int denseJumps = jumps;
+        randomWords(true);
+        check(jumps == 2 * denseJumps, "Sparse and dense schedules differ");
         for (int length : new int[]{3, 7, 31}) for (int order = 0; order < 6; order++)
             for (BigInteger n : List.of(BigInteger.valueOf(96), BigInteger.valueOf(1_000_000_000L), BigInteger.TEN.pow(24).add(BigInteger.ONE)))
                 ring(length, order, n);
         rejectedWitness(); finiteResources(); limits();
-        System.out.println("Count scan words: random=4000; jumps=" + jumps + "; schedules=" + schedules + "; assertions=" + assertions);
+        System.out.println("Count scan words: random=2x4000; jumps=" + jumps + "; schedules=" + schedules + "; assertions=" + assertions);
     }
 
-    private static void randomWords() {
+    private static void randomWords(boolean sparse) {
         Random random = new Random(9016);
         for (int sample = 0; sample < 4000; sample++) {
             var recipes = new ArrayList<GraphRecipe<String>>();
@@ -40,7 +43,8 @@ public final class CountScheduleWordTest {
             BigInteger[] remaining = new BigInteger[4];
             for (int i = 0; i < 4; i++) remaining[i] = BigInteger.valueOf(5 + random.nextInt(30));
             var budget = budget(100_000);
-            try (var word = new CountScheduleWord<>(actions, remaining, budget)) {
+            var fired = sparse ? new BitSet() : null;
+            try (var word = new CountScheduleWord<>(actions, remaining, budget, fired)) {
                 for (int pass = 0; pass < 15; pass++) {
                     var steps = new ArrayList<PlanStep>(); var used = zeros(4);
                     for (int i = 0; i < 1 + random.nextInt(6); i++) {
@@ -51,6 +55,10 @@ public final class CountScheduleWordTest {
                     }
                     if (steps.isEmpty()) continue;
                     var body = new PlanStep.Sequence(steps);
+                    if (sparse) {
+                        fired.clear();
+                        for (int i = 0; i < used.length; i++) if (used[i].signum() != 0) fired.set(i);
+                    }
                     var jump = word.observe(body, SequenceSummary.of(body, byId), used, remaining, stock, external);
                     if (jump == null) continue;
                     var ids = flatten(jump.body()); var actual = zeros(4);
