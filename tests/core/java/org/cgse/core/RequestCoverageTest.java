@@ -268,26 +268,35 @@ public final class RequestCoverageTest {
                     new CapturedRecipe<>(List.of(input), List.of(new CapturedRecipe.Amount<>("x" + i, 1)), true, false)));
         }
         var catalog = new CapturedCatalog<>(entries);
-        boolean proofSeen = false, resourceLimitSeen = false;
-        // The faster shared constructor leaves a 24-unit proof-only window;
-        // a 32-unit stride can skip it entirely while all outcomes are correct.
-        for (int allowance = 64; allowance <= 768; allowance += 8) {
-            var b = budget(allowance);
-            var request = domainRequest(chain(), catalog, 1, Map.of(), Set.of(), null, false, b);
-            try {
-                var plan = run(request, b);
-                check(plan.result() == GraphPlan.Result.MISSING_INPUT, "Complete catalog returned wrong negative preview");
-            } catch (ExecutionException failure) {
-                var result = PlanningFailure.result(failure);
-                check(result == GraphPlan.Result.INFEASIBLE || result == GraphPlan.Result.SEARCH_LIMIT,
-                        "Complete captured proof lost its scope: " + result);
-                proofSeen |= result == GraphPlan.Result.INFEASIBLE;
-                resourceLimitSeen |= result == GraphPlan.Result.SEARCH_LIMIT;
+        boolean proofSeen = false;
+        // Keep the original equal-budget sweep. A faster verifier can finish
+        // the preview at the very first allowance that admits compilation.
+        // Independently tighten search to exercise the proof-only handoff.
+        for (int divisor : new int[] {1, 2}) {
+            boolean resourceLimitSeen = false, previewSeen = false;
+            for (int allowance = 64; allowance <= 768; allowance += 8) {
+                var b = divisor == 1 ? budget(allowance) :
+                        new PlanningBudget(0, allowance / divisor, allowance, PlanningBudget.CACHE_PREPARATION_WORK,
+                                64L << 20, () -> false, System::nanoTime);
+                var request = domainRequest(chain(), catalog, 1, Map.of(), Set.of(), null, false, b);
+                try {
+                    var plan = run(request, b);
+                    check(plan.result() == GraphPlan.Result.MISSING_INPUT, "Complete catalog returned wrong negative preview");
+                    check(plan.missing().equals(Map.of("x4", 1L)), "Completed chain returned the wrong bill");
+                    previewSeen = true;
+                } catch (ExecutionException failure) {
+                    var result = PlanningFailure.result(failure);
+                    check(result == GraphPlan.Result.INFEASIBLE || result == GraphPlan.Result.SEARCH_LIMIT,
+                            "Complete captured proof lost its scope: " + result);
+                    proofSeen |= divisor == 2 && result == GraphPlan.Result.INFEASIBLE;
+                    resourceLimitSeen |= result == GraphPlan.Result.SEARCH_LIMIT;
+                }
+                check(b.reservedBytes() == 0, "Limited captured request leaked ownership");
             }
-            check(b.reservedBytes() == 0, "Limited captured request leaked ownership");
+            check(resourceLimitSeen, "Unfinished proof was incorrectly promoted at budget handoff");
+            check(previewSeen, "Complete catalog lost its preview");
         }
         check(proofSeen, "Completed complete-domain proof was discarded at budget handoff");
-        check(resourceLimitSeen, "Unfinished proof was incorrectly promoted at budget handoff");
 
         // A larger craft-less probe can finish a negative proof just as it
         // reaches the budget. That must not overwrite an earlier funded amount.

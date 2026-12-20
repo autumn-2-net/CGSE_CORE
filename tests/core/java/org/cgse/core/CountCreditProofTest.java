@@ -1,0 +1,133 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static java.math.BigInteger.*;
+
+public final class CountCreditProofTest {
+    private static int checks;
+
+    public static void main(String[] args) {
+        coupled();
+        sources();
+        interrupted();
+        System.out.println("CountCreditProofTest passed " + checks + " checks");
+    }
+
+    private static BalancedFlow.Material<String> row(List<BalancedFlow.Material<String>> rows, String key,
+                                                       long... values) {
+        var m = new BalancedFlow.Material<>(key);
+        m.index = rows.size();
+        for (int i = 0; i < values.length; i++) if (values[i] != 0) m.term(i, valueOf(values[i]));
+        rows.add(m);
+        return m;
+    }
+
+    private static PlanningBudget budget(long memory, AtomicBoolean stopped) {
+        return new PlanningBudget(0, 300_000, 300_000, 8192, memory, stopped::get, System::nanoTime, true);
+    }
+
+    private static boolean certify(List<BalancedFlow.Material<String>> rows, Map<String, Long> stock,
+                                   BigInteger target, BigInteger debt, BigInteger... counts) {
+        var b = budget(16L << 20, new AtomicBoolean());
+        var original = counts.clone();
+        boolean result;
+        try (var proof = new CountCreditProof<>(rows, 1, stock, target, debt, counts, b)) {
+            while (!proof.done()) {
+                b.check();
+                proof.advance();
+            }
+            result = proof.proved();
+        }
+        check(Arrays.equals(counts, original), "modified candidate");
+        check(b.reservedBytes() == 0, "proof leak");
+        return result;
+    }
+
+    // One R buys two A, one R buys three B, or two R buy both lots.
+    // Giving either product the entire value of the joint column
+    // fails. With target one the unique prices are 1/2 and 1/3.
+    private static List<BalancedFlow.Material<String>> market() {
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        row(rows, "T", 0, 0, 0, 1);
+        row(rows, "R", -2, -1, -1).raw = true;
+        row(rows, "A", 2, 2, 0, -2);
+        row(rows, "B", 3, 0, 3, -3);
+        return rows;
+    }
+
+    private static void coupled() {
+        var m = market();
+        check(certify(m, Map.of(), ONE, TWO, ONE, ZERO, ZERO, ONE), "fractional split");
+        var large = valueOf(Long.MAX_VALUE);
+        check(certify(m, Map.of("R", Long.MAX_VALUE), large, large, large, null, null, large),
+                "exact charge beyond long range");
+        check(!certify(m, Map.of("T", 1L), ONE, TWO, ONE, ZERO, ZERO, ONE), "ignored target stock");
+        check(!certify(m, Map.of("A", 2L), ONE, TWO, ONE, ZERO, ZERO, ONE), "ignored prepaid lot");
+        m.get(1).perPush = true;
+        check(!certify(m, Map.of(), ONE, TWO, ONE, ZERO, ZERO, ONE), "priced configuration");
+        m.get(1).perPush = false;
+        row(m, "S", 0, 0, 0, 0, -1).raw = true;
+        m.get(2).term(4, TWO);
+        check(!certify(m, Map.of(), ONE, TWO, ONE, ZERO, ZERO, ONE, ZERO), "unused cheaper column");
+    }
+
+    private static void sources() {
+        // A token can also be bought from another terminal. Pricing
+        // the chosen binding alone would overcharge the first one.
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        row(rows, "T", 1);
+        row(rows, "R", 0, -2, -3).raw = true;
+        row(rows, null, -1, 1, 1);
+        check(certify(rows, Map.of(), ONE, TWO, ONE, ONE, ZERO), "token fee");
+        check(!certify(rows, Map.of(), ONE, valueOf(3), ONE, ZERO, ONE), "cheap binding lost");
+        row(rows, "X", 0, 0, 0, -5).raw = true;
+        rows.get(2).term(3, ONE);
+        check(!certify(rows, Map.of(), ONE, TWO, ONE, ONE, ZERO, ZERO), "alternative payment");
+
+        var rng = new Random(41896500);
+        for (int n = 0; n < 512; n++) {
+            // A unit target requires a lot of each good. Costs of the
+            // three physical ways to obtain it are independent of pricing.
+            int a = 1 + rng.nextInt(20), b = 1 + rng.nextInt(20);
+            int joint = 1 + rng.nextInt(10), p = 1 + rng.nextInt(6), q = 1 + rng.nextInt(6);
+            int cheap = 1 + rng.nextInt(14);
+            var r = new ArrayList<BalancedFlow.Material<String>>();
+            row(r, "T", 0, 0, 0, 1, 1);
+            row(r, "R", -joint, -p, -q, 0, -cheap).raw = true;
+            row(r, "A", a, a, 0, -a);
+            row(r, "B", b, 0, b, -b);
+            check(certify(r, Map.of(), ONE, valueOf(joint), ONE, ZERO, ZERO, ONE, ZERO)
+                    == (joint <= Math.min(p + q, cheap)), "joint cost " + n);
+        }
+    }
+
+    private static void interrupted() {
+        for (var stop : new int[]{0, 2, 11, 25, 48, 65}) {
+            var cancelled = new AtomicBoolean();
+            var b = budget(16L << 20, cancelled);
+            try (var p = new CountCreditProof<>(market(), 1, Map.of(), ONE, TWO,
+                    new BigInteger[]{ONE, ZERO, ZERO, ONE}, b)) {
+                for (int j = 0; !p.done(); j++) {
+                    if (j == stop) cancelled.set(true);
+                    b.check();
+                    p.advance();
+                }
+            } catch (CancellationException expected) {
+                check(cancelled.get(), "unexpected cancellation");
+            }
+            check(b.reservedBytes() == 0, "interrupted proof leak");
+        }
+    }
+
+    private static void check(boolean ok, String reason) {
+        checks++;
+        if (!ok) throw new AssertionError(reason);
+    }
+}

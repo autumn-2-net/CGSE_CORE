@@ -1,0 +1,193 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static java.math.BigInteger.valueOf;
+import static org.cgse.core.CapturedRecipe.*;
+
+/** Exact raw bills with shuffled slots, directed exchanges and shared imports. */
+public final class CapturedBatchRoutesTest {
+    private static Candidate<String> material(String key, long n) {
+        return new Candidate<>(new Amount<>(key, n), null, false);
+    }
+
+    @SafeVarargs
+    private static Input<String> slot(Candidate<String>... choices) {
+        return new Input<>(1, List.of(choices));
+    }
+
+    private static Input<String> take(String key, long quantity) {
+        return slot(material(key, quantity));
+    }
+
+    private static CapturedCatalog.Entry<String> rule(String id, List<Input<String>> inputs, String key, long n) {
+        return new CapturedCatalog.Entry<>(id, id, new CapturedRecipe<>(inputs, List.of(new Amount<>(key, n)), false, false));
+    }
+
+    private static PlanningBudget budget(long bytes, AtomicBoolean stop) {
+        return new PlanningBudget(0, 60_000, 60_000, 8192, bytes, stop::get, System::nanoTime, true);
+    }
+
+    private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
+                              Map<String, BigInteger> expected, String method) {
+        var budget = budget(16L << 20, new AtomicBoolean());
+        try (var work = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, budget)
+                .conditionalPreviews(true)) {
+            while (!work.step()) {}
+            var plan = work.result().plan();
+            if (!budget.diagnostics().contains(method) || plan.feasible() != expected.isEmpty() ||
+                    !expected.equals(plan.missingExact()) || plan.steps() == null)
+                throw new AssertionError(expected + " vs " + plan.missingExact() + " " + budget.diagnostics());
+            var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds());
+            var bill = new LinkedHashMap<String, BigInteger>();
+            initial.forEach((k, v) -> {
+                var gap = v.subtract(valueOf(stock.getOrDefault(k, 0L)));
+                if (gap.signum() > 0) bill.put(k, gap);
+            });
+            if (!bill.equals(expected)) throw new AssertionError("physical gap " + bill);
+            var paid = new GraphPlan<>("T", amount, plan.preserveSeeds(), plan.steps(), plan.recipes(),
+                    plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            PlanVerifier.verify(paid);
+            PlanVerifier.verifyRuntimeInventory(paid);
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("live reservation");
+    }
+
+    // Exhaustive min-cost cover of an independent group. Every import can
+    // reach every other material in the group by unit moves. Nothing else
+    // increases the group's total. Both groups must pay before T can fire.
+    private static long group(List<CapturedCatalog.Entry<String>> entries, List<Input<String>> sink,
+                              Map<String, Long> stock, String raw, String[] keys, int n, Random rng) {
+        int debit = 1 + rng.nextInt(3);
+        int opening = rng.nextInt(4);
+        if (opening != 0) stock.put(keys[rng.nextInt(keys.length)], (long) opening);
+        int[] lots = new int[keys.length], prices = new int[keys.length];
+        var options = new ArrayList<Candidate<String>>();
+        for (int i = 0; i < keys.length; i++) {
+            String k = keys[i], next = keys[(i + 1) % keys.length];
+            prices[i] = (1 + rng.nextInt(11)) * 4;
+            lots[i] = 1 + rng.nextInt(6);
+            entries.add(rule("buy" + k, List.of(take(raw, prices[i])), k, lots[i]));
+            entries.add(rule("move" + k, List.of(slot(material(next, 2), material(k, 1))), next, 1));
+            options.add(material(k, debit));
+        }
+        Collections.shuffle(options, rng);
+        sink.add(new Input<>(1, options));
+        long[] costs = new long[debit * n - opening + 1];
+        for (int j = 1; j < costs.length; j++) {
+            costs[j] = Long.MAX_VALUE;
+            for (int i = 0; i < lots.length; i++)
+                costs[j] = Math.min(costs[j], prices[i] + costs[Math.max(0, j - lots[i])]);
+        }
+        return costs[costs.length - 1];
+    }
+
+    private static void shuffledMarkets() {
+        var rng = new Random(3971276);
+        for (int k = 0; k < 144; k++) {
+            var entries = new ArrayList<CapturedCatalog.Entry<String>>();
+            var sink = new ArrayList<Input<String>>();
+            var stock = new LinkedHashMap<String, Long>();
+            int n = 6 + rng.nextInt(31);
+            var spend = new LinkedHashMap<String, Long>();
+            spend.put("r", group(entries, sink, stock, "r", new String[]{"A", "B", "C"}, n, rng));
+            String second = k % 5 == 0 ? "r" : "s";
+            spend.merge(second, group(entries, sink, stock, second, new String[]{"D", "E", "F"}, n, rng), Long::sum);
+            entries.add(rule("goal", sink, "T", 1));
+            entries.add(rule("costlier", List.of(take("A", 4), take("F", 5)), "T", 1));
+            Collections.shuffle(entries, rng);
+            var gaps = new LinkedHashMap<String, BigInteger>();
+            for (var e : spend.entrySet()) {
+                long missing = k % 3 == 2 || k % 3 == 1 && e.getKey().equals("r") ? 1 + rng.nextInt(3) : 0;
+                if (missing != 0) gaps.put(e.getKey(), valueOf(missing));
+                stock.put(e.getKey(), e.getValue() - missing);
+            }
+            check(entries, stock, n, gaps, "exchange");
+        }
+    }
+
+    private static void coldInputs() {
+        var entries = List.of(
+                rule("T1", List.of(slot(material("B", 1), material("A", 1)), take("D", 1)), "T", 1),
+                rule("T2", List.of(take("B", 1), take("D", 2)), "T", 1),
+                rule("coldB", List.of(take("C", 1)), "B", 1),
+                rule("coldC", List.of(take("B", 1)), "C", 1),
+                rule("into", List.of(take("D", 1), take("C", 1)), "B", 1),
+                rule("first", List.of(take("r", 1000)), "A", 1),
+                rule("second", List.of(take("s", 1)), "D", 1));
+        long n = 1_000_000_013L;
+        check(entries, Map.of("r", n * 1000 - 1, "s", n), n, Map.of("r", BigInteger.ONE), "certified");
+    }
+
+    private static CapturedDemandClosure<String> projection(List<CapturedCatalog.Entry<String>> entries,
+                                                             PlanningBudget budget) {
+        var indices = new LinkedHashSet<Integer>();
+        var producers = new HashMap<String, List<Integer>>();
+        for (int i = 0; i < entries.size(); i++) {
+            indices.add(i);
+            for (var o : entries.get(i).recipe().outputs())
+                producers.computeIfAbsent(o.what(), ignored -> new ArrayList<>()).add(i);
+        }
+        return new CapturedDemandClosure<>(entries, indices, producers, Map.of(), Set.of(), "T", 50_003, budget);
+    }
+
+    private static void guards() {
+        var a = rule("a", List.of(take("r", 1)), "A", 1);
+        var b = rule("b", List.of(take("r", 1)), "B", 1);
+        var f = rule("f", List.of(take("A", 1)), "B", 1);
+        var g = rule("g", List.of(take("B", 1)), "A", 1);
+        var goal = rule("goal", List.of(slot(material("A", 1), material("B", 1))), "T", 1);
+        var second = rule("pair", List.of(take("r", 1)), "B", 2);
+        var joint = new CapturedCatalog.Entry<>("both", "both", new CapturedRecipe<>(
+                List.of(take("r", 1)), List.of(new Amount<>("A", 1), new Amount<>("B", 1)), false, false));
+        for (var entries : List.of(
+                // The second producer is twice as cheap. A one-way exchange
+                // cannot be treated as a reversible pool.
+                List.of(goal, a, f, second),
+                // A positive coproduct can invalidate both prices at once.
+                List.of(goal, a, b, joint),
+                // An unseen cheaper source invalidates a putative raw bound.
+                List.of(goal, a, b, f, g, rule("extra", List.of(take("z", 1)), "B", 1)),
+                // Negative net payment if a circulating commodity grows.
+                List.of(goal, a, b, f, g, rule("grow", List.of(take("A", 1)), "B", 2)))) {
+            var budget = budget(16L << 20, new AtomicBoolean());
+            try (var probe = projection(entries, budget)) {
+                while (!probe.step()) {}
+                if (!probe.path().isEmpty()) throw new AssertionError("uncertified batch " + budget.diagnostics());
+            }
+            if (budget.reservedBytes() != 0) throw new AssertionError("decline leak");
+        }
+        var large = new ArrayList<>(List.of(a, b, f, g, goal));
+        for (int i = 0; i < 90; i++) large.add(rule("extra" + i, List.of(take("r", i + 2)), "A", 1));
+        for (int ticks : new int[]{0, 3, 9, 13, 16}) {
+            var stop = new AtomicBoolean();
+            var budget = budget(16L << 20, stop);
+            try (var probe = projection(large, budget)) {
+                for (int i = 0; i < ticks; i++) if (probe.step()) throw new AssertionError("short test");
+                stop.set(true);
+                while (!probe.step()) {}
+                throw new AssertionError("ignored cancellation");
+            } catch (CancellationException expected) {
+                if (budget.reservedBytes() != 0) throw new AssertionError("cancel leak");
+            }
+        }
+        var small = budget(4096, new AtomicBoolean());
+        try (var probe = projection(large, small)) {
+            while (!probe.step()) {}
+            if (!probe.path().isEmpty()) throw new AssertionError("partial word");
+        }
+        if (small.reservedBytes() != 0) throw new AssertionError("storage leak");
+    }
+
+    public static void main(String[] args) {
+        shuffledMarkets();
+        coldInputs();
+        guards();
+        System.out.println("144 shuffled import markets, cold sources, unsafe contractions, cancellation and storage passed");
+    }
+}

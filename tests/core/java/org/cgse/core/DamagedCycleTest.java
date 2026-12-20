@@ -11,6 +11,12 @@ public final class DamagedCycleTest {
     private static final BigInteger ZERO = BigInteger.ZERO, ONE = BigInteger.ONE;
 
     public static void main(String[] args) {
+        exercise(false);
+        exercise(true);
+        System.out.println("DamagedCycleTest PASS: checks=" + checks);
+    }
+
+    private static void exercise(boolean next) {
         for (int size : new int[] {3, 8, 32, 96, 256}) for (boolean reverse : List.of(false, true)) {
             var recipes = ring(size);
             if (reverse) Collections.reverse(recipes);
@@ -18,29 +24,28 @@ public final class DamagedCycleTest {
             var seeds = Map.of("k0", 1L);
             for (long fuel : new long[] {8, 7, 0, 8}) {
                 var stock = Map.of("k0", 1L, "fuel", fuel);
-                var p = solve(compiler, stock, seeds);
+                var p = solve(next, compiler, stock, seeds);
                 verify(p, stock);
                 check(p.missingExact().equals(fuel == 8 ? Map.of() : Map.of("fuel", BigInteger.valueOf(8 - fuel))),
                         "Changed fuel must reach its conservation shortage: n=" + size + "; fuel=" + fuel + "; " + p.missingExact());
                 check(p.feasible() == (fuel == 8), "Warm structural reuse ignored changed stock");
             }
             var noSeed = Map.of("fuel", 8L);
-            var p = solve(compiler, noSeed, seeds);
+            var p = solve(next, compiler, noSeed, seeds);
             verify(p, noSeed);
             check(!p.feasible() && p.missingExact().keySet().stream().anyMatch(k -> k.startsWith("k")), "Unseeded cycle invented a startup");
             var broken = new ArrayList<>(recipes);
             String removed = "turn" + size / 2;
             broken.removeIf(r -> r.id().equals(removed));
             var missingLink = "k" + (size / 2 + 1);
-            p = solve(new GraphCompiler<>(broken), Map.of("k0", 1L, "fuel", 8L), seeds);
+            p = solve(next, new GraphCompiler<>(broken), Map.of("k0", 1L, "fuel", 8L), seeds);
             verify(p, Map.of("k0", 1L, "fuel", 8L));
             check(p.missingExact().containsKey(missingLink), "Deleted producer was silently reused");
             check(p.missingExact().keySet().stream().allMatch(k -> broken.stream().noneMatch(r -> r.outputs().containsKey(k))),
                     "Broken acyclic chain stopped at a producible intermediate: " + p.missingExact());
-            p = solve(compiler, Map.of("k0", 1L, "fuel", 8L), seeds);
+            p = solve(next, compiler, Map.of("k0", 1L, "fuel", 8L), seeds);
             check(p.feasible(), "Repair did not restore the original executable cycle");
         }
-        System.out.println("DamagedCycleTest PASS: checks=" + checks);
     }
 
     private static ArrayList<GraphRecipe<String>> ring(int size) {
@@ -50,8 +55,9 @@ public final class DamagedCycleTest {
         recipes.add(r("finish", Map.of("k0", 1L), Map.of("G", 1L)));
         return recipes;
     }
-    private static GraphPlan<String> solve(GraphCompiler<String> compiler, Map<String, Long> stock, Map<String, Long> seeds) {
-        var budget = new PlanningBudget(0, 2_000_000, 32L << 20, () -> false, System::nanoTime);
+    private static GraphPlan<String> solve(boolean next, GraphCompiler<String> compiler, Map<String, Long> stock, Map<String, Long> seeds) {
+        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, PlanningBudget.CACHE_PREPARATION_WORK,
+                32L << 20, () -> false, System::nanoTime, next);
         GraphPlan<String> result;
         var work = new GraphPlanningWork<>(compiler, "G", 8, stock, Set.of(), seeds, true, true, budget).catalysts(CatalystPolicy.MINIMAL);
         try {

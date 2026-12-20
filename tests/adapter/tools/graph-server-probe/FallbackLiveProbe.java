@@ -55,7 +55,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
             public void getAvailableStacks(KeyCounter out){stock.forEach(out::add);}
             public long extract(AEKey k,long n,Actionable mode,IActionSource src){check(mode==Actionable.SIMULATE,"preview extracted real stock"); return Math.min(n,stock.getOrDefault(k,0L));}
         });
-        var c=ConfigHolder.INSTANCE;
+        var c=ConfigHolder.INSTANCE.ae;
         oldEngine=c.ae2CraftingEngine; oldSteps=c.ae2GraphPlannerMaxSteps; oldTimeout=c.ae2GraphPlannerTimeoutMs;
         oldFallback=c.ae2GraphFallback; oldByproducts=c.ae2GraphDiscoverByproducts;
         c.ae2CraftingEngine=AECraftingEngine.GRAPH; c.ae2GraphPlannerMaxSteps=100_000; c.ae2GraphPlannerTimeoutMs=10_000;
@@ -78,7 +78,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
                 check(((PlanningBudget.Exhausted)cause).limit()==PlanningBudget.Limit.SEARCH_LIMIT,"wrong original limit "+cause);
                 System.out.println("[Fallback Live] PASS disabled preserves SEARCH_LIMIT");
             }
-            ConfigHolder.INSTANCE.ae2GraphFallback=true; future=calculate(); phase=1; return false;
+            ConfigHolder.INSTANCE.ae.ae2GraphFallback=true; future=calculate(); phase=1; return false;
         }
         var plan=future.get(); check(plan instanceof AeGraphPlan,"wrong engine result"); var graph=(AeGraphPlan)plan;
         check(graph.fallback(),"actual router lost fallback marker"); check(graph.simulation(),"expected conservative missing preview");
@@ -90,7 +90,7 @@ public final class FallbackLiveProbe implements ICraftingProvider {
         System.out.println("[Fallback Live] PASS enabled real snapshot/router/packet missing_keys="+p.missingExact().size()+" recipes="+p.recipes().size()+" feasible_claim=false");
         return true;
     }
-    void close(){if(future!=null&&!future.isDone())future.cancel(false); providers.removeProvider(node); network.getStorageService().removeGlobalStorageProvider(store); var c=ConfigHolder.INSTANCE; c.ae2CraftingEngine=oldEngine; c.ae2GraphPlannerMaxSteps=oldSteps; c.ae2GraphPlannerTimeoutMs=oldTimeout; c.ae2GraphFallback=oldFallback; c.ae2GraphDiscoverByproducts=oldByproducts;}
+    void close(){if(future!=null&&!future.isDone())future.cancel(false); providers.removeProvider(node); network.getStorageService().removeGlobalStorageProvider(store); var c=ConfigHolder.INSTANCE.ae; c.ae2CraftingEngine=oldEngine; c.ae2GraphPlannerMaxSteps=oldSteps; c.ae2GraphPlannerTimeoutMs=oldTimeout; c.ae2GraphFallback=oldFallback; c.ae2GraphDiscoverByproducts=oldByproducts;}
     public List<IPatternDetails> getAvailablePatterns(){return patterns;}
     public boolean isBusy(){return false;}
     public boolean pushPattern(IPatternDetails pattern,KeyCounter[] inputs){throw new AssertionError("read-only preview dispatched pattern");}

@@ -33,6 +33,15 @@ workspace = output.parent
 workspace.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=workspace) as temporary:
     temporary = Path(temporary)
+    # javac cannot resolve the host's nested CGSE library from the outer JAR.
+    with zipfile.ZipFile(core) as host:
+        engines = [n for n in host.namelist() if n.startswith("META-INF/jars/cgse-engine-") and n.endswith(".jar")]
+        if len(engines) > 1:
+            parser.error("Host bundles multiple CGSE engines")
+        if engines:
+            engine = temporary / "engine.jar"
+            engine.write_bytes(host.read(engines[0]))
+            classpath.insert(1, engine)
     classes = temporary / "classes"
     classes.mkdir()
     arguments = temporary / "javac.args"

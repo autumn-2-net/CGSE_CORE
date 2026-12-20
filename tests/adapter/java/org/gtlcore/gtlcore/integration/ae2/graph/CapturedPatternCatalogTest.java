@@ -130,17 +130,20 @@ final class CapturedPatternCatalogTest {
         }
         var cacheOwner = new GtlPatternCatalog();
         var rootsType = Class.forName(GtlPatternCatalog.class.getName() + "$Roots");
-        var rootsConstructor = rootsType.getDeclaredConstructor(AEKey.class, Set.class, boolean.class);
+        var rootsConstructor = rootsType.getDeclaredConstructor(AEKey.class, Set.class, boolean.class, boolean.class);
         rootsConstructor.setAccessible(true);
         var cacheField = GtlPatternCatalog.class.getDeclaredField("cache");
         cacheField.setAccessible(true);
         @SuppressWarnings("unchecked")
         var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(cacheOwner);
-        cache.put(rootsConstructor.newInstance(output, Set.of(), true), new GtlPatternCatalog.Structure(catalog,
-                Set.of(output), Set.of(), Set.of(), false, Map.of(), 0));
+        for (boolean next : new boolean[] {false, true}) {
+            cache.put(rootsConstructor.newInstance(output, Set.of(), true, next), new GtlPatternCatalog.Structure(catalog,
+                    Set.of(output), Set.of(), Set.of(), false, Map.of(), 0));
+        }
+        if (cache.size() != 2) throw new AssertionError("GRAPH and NEXT shared a catalog key");
         cacheOwner.invalidateBinding("absent");
         catalog.checkValid();
-        if (cache.isEmpty()) throw new AssertionError("Unrelated binding failure evicted a valid catalog");
+        if (cache.size() != 2) throw new AssertionError("Unrelated binding failure evicted a valid catalog");
         cacheOwner.invalidateBinding(binding);
         if (!cache.isEmpty()) throw new AssertionError("Disproved binding retained in cache");
         try (var scheduler = new PlanningScheduler(1, 4, 32, 100_000L)) {

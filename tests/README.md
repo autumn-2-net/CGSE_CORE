@@ -704,6 +704,12 @@ conclusions and executable prefixes passed their checks; inspect result distribu
 for budget limits. It does not mean that all inputs were solved or that a speedup was
 established.
 
+## Composable physical benchmarks
+
+[Physical model benchmarks](benchmarks/physical_models.md) covers certified
+workload generation, counterexample search, shrinking, held-out comparisons
+and virtual machine tests across the two execution backends.
+
 ## Known limits and historical material
 
 The standard suite includes `LargeSourceSelectionTest` (9,002-source catalogs,

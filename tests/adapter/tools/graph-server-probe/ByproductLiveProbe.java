@@ -31,7 +31,7 @@ public final class ByproductLiveProbe {
         for (int x = 100; x < 122; x++) for (int y = 65; y < 88; y++) for (int z = 0; z < 22; z++)
             if (MetaMachine.getMachine(level, new BlockPos(x, y, z)) instanceof TransfiniteComputationArrayMachine a) array = a;
         check(array != null && array.isOperational(), "formed array required");
-        original = ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts;
+        original = ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts;
         fixture = new ReturnRoutingProbe(array);
         fixture.patterns.clear();
         Map<AEKey, Long> outputs = new LinkedHashMap<>();
@@ -43,14 +43,14 @@ public final class ByproductLiveProbe {
             var service = (CraftingService) fixture.grid.getCraftingService();
             check(service.getCraftingFor(fixture.target).isEmpty(), "fixture side output was primary registered");
             var catalog = new GtlPatternCatalog();
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = false;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = false;
             check(capture(catalog, level).structure().catalog().size() == 0, "default path unexpectedly discovered side output");
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = true;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = true;
             check(capture(catalog, level).structure().catalog().size() == 1, "enabled discovery lost whole recipe");
             check(capture(catalog, level).cacheHit(), "enabled catalog not cached");
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = false;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = false;
             check(capture(catalog, level).structure().catalog().size() == 0, "enabled cache leaked across toggle");
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = true;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = true;
             fixture.registry.removeProvider(fixture.mounted);
             check(capture(catalog, level).structure().catalog().size() == 0, "removed side source cached");
             fixture.registry.addProvider(fixture.mounted);
@@ -68,7 +68,7 @@ public final class ByproductLiveProbe {
         } catch (Throwable error) {
             fixture.remove();
             fixture = null;
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = original;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = original;
             throw error;
         }
     }
@@ -85,14 +85,14 @@ public final class ByproductLiveProbe {
         if (fixture == null) return;
         try {
             if (!turnedOff && fixture.orders.size() == 16 && fixture.orders.stream().allMatch(o -> o.link != null)) {
-                ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = false;
+                ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = false;
                 turnedOff = true;
             }
             if (fixture.advance()) {
                 check(turnedOff, "live toggle coverage absent");
                 fixture.remove();
                 fixture = null;
-                ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = original;
+                ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = original;
                 ReturnRoutingProbe.log("[Byproduct Live] ALL PASS: 16 orders, primary+side returns, NBT, retained tasks after disabling discovery");
             }
         } catch (Throwable error) {
@@ -103,7 +103,7 @@ public final class ByproductLiveProbe {
                 fixture.remove();
             } catch (Exception ignored) {}
             fixture = null;
-            ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts = original;
+            ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts = original;
         }
     }
 }

@@ -264,6 +264,8 @@ public final class CountCyclicStockSearchTest {
             if (order == 1) Collections.reverse(recipes);
             if (order == 2) Collections.shuffle(recipes, new Random(20261024));
             var compiler = new GraphCompiler<>(recipes);
+            boolean affine = false;
+            boolean residual = false;
             for (long amount : new long[]{4, 16}) {
                 var budget = budget(16_000_000, 128L << 20);
                 try (var search = new CountCyclicStockSearch<>(compiler, "goal", amount, stock, Set.of(),
@@ -277,10 +279,16 @@ public final class CountCyclicStockSearchTest {
                             "A stock-supported branch lost every startup token");
                     check(budget.diagnostics().contains("projected=" + (2 * chains - 2)),
                             "Wide control no longer exercises the intended free coordinates");
+                    // The feedback shortcut must coexist with the wide
+                    // numerical model. Exercise both at each width/order.
+                    String width = "variables=" + recipes.size() + "; projected=" + (2 * chains - 2);
+                    affine |= budget.diagnostics().contains("compiled; " + width);
+                    residual |= budget.diagnostics().contains("verified; feedback residual origin; " + width);
                     witnesses++;
                 }
                 check(budget.reservedBytes() == 0, "Wide projection retained workspace");
             }
+            check(affine && residual, "Lost one of the two stock projection paths");
             // Widening a numerical proposal does not invent the missing first
             // token, revive a removed producer, or override memory admission.
             var emptySeed = new LinkedHashMap<>(stock); emptySeed.put("a0", 0L);

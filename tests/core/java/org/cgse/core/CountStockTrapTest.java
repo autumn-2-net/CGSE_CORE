@@ -1,0 +1,103 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+package org.cgse.core;
+
+import java.util.*;
+import java.util.concurrent.CancellationException;
+
+/** Check separation against every subset of the candidate empty places. */
+public final class CountStockTrapTest {
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 50_000, 50_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+    }
+
+    private static boolean closed(int subset, int[] inputs, int[] outputs) {
+        for (int t = 0; t < inputs.length; t++)
+            if ((inputs[t] & subset) != 0 && (outputs[t] & subset) == 0) return false;
+        return true;
+    }
+
+    private static int separate(int places, int funded, int[] in, int[] out, int synthetic, boolean cancel) {
+        var b = budget();
+        try (var trap = new CountStockTrap(in.length, b)) {
+            for (int p = 0; p < places; p++) {
+                int bit = 1 << p;
+                if (!trap.begin((synthetic & bit) != 0 ? -1 : p, (funded & bit) != 0))
+                    throw new AssertionError("Admission");
+                for (int t = 0; t < in.length; t++) {
+                    int sign = Integer.compare(out[t] & bit, in[t] & bit);
+                    if (!trap.arc(t, sign)) throw new AssertionError("Arc");
+                }
+            }
+            if (cancel) b.cancel();
+            while (!trap.step()) {}
+            if (cancel) throw new AssertionError("Ignored cancellation");
+            int mask = 0, used = 0;
+            for (var cut : trap.cuts()) {
+                int part = 0;
+                for (int p : cut) {
+                    if (p < 0 || (used & 1 << p) != 0) throw new AssertionError("Invalid or overlapping cut");
+                    part |= 1 << p;
+                    used |= 1 << p;
+                }
+                boolean valid = false;
+                for (int s = part; s < 1 << places; s++) {
+                    if ((s & ~synthetic) == part && (s & funded) != 0 && closed(s, in, out)) valid = true;
+                }
+                if (!valid || part == 0) throw new AssertionError("Unproved individual cut");
+                if (mask == 0) mask = part;
+            }
+            return mask;
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Cut memory leak");
+        }
+    }
+
+    private static void subsets() {
+        var rng = new Random(914619);
+        int cuts = 0;
+        for (int i = 0; i < 4096; i++) {
+            int n = 1 + rng.nextInt(9), m = 1 + rng.nextInt(11), size = 1 << n;
+            int[] in = new int[m], out = new int[m];
+            int seed = rng.nextInt(size), temporary = rng.nextInt(size) & ~seed;
+            for (int j = 0; j < m; j++) {
+                in[j] = rng.nextInt(size);
+                out[j] = rng.nextInt(size) & ~in[j];
+            }
+            int cut = separate(n, seed, in, out, temporary, false);
+            boolean exists = false, valid = false;
+            for (int s = 1; s < size; s++) {
+                if ((s & seed) == 0 || !closed(s, in, out)) continue;
+                exists = true;
+                if ((s & ~temporary) == cut) valid = true;
+            }
+            if (exists != (cut != 0) || exists && !valid) throw new AssertionError("Bad separation " + i);
+            if (exists) cuts++;
+        }
+        if (cuts == 0 || cuts == 4096) throw new AssertionError("Vacuous");
+    }
+
+    public static void main(String[] args) {
+        subsets();
+        var b = budget();
+        try (var trap = new CountStockTrap(4, b)) {
+            for (int i = 0; i < 4; i++) {
+                if (!trap.begin(i, i % 2 == 0) || !trap.arc(i, -1) || !trap.arc(i ^ 1, 1))
+                    throw new AssertionError("admission");
+            }
+            while (!trap.step()) {}
+            if (trap.cuts().size() != 2) throw new AssertionError("missed disjoint trap");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("workspace");
+        // Raw token -> selected slot -> intermediate -> raw token.
+        int[] in = {1, 2, 4}, out = {2, 4, 1};
+        if (separate(3, 1, in, out, 2, false) != 5) throw new AssertionError("Slot surplus escaped");
+        out[1] = 0;
+        if (separate(3, 1, in, out, 2, false) != 0) throw new AssertionError("Open drain");
+        try {
+            separate(3, 1, in, out, 2, true);
+            throw new AssertionError("Not cancelled");
+        } catch (CancellationException expected) {}
+        System.out.println("CountStockTrapTest PASS");
+    }
+}

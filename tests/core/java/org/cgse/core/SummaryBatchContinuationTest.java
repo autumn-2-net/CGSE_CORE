@@ -49,7 +49,7 @@ public final class SummaryBatchContinuationTest {
         var exact = compute(huge, large, budget()); var squared = BigInteger.valueOf(Long.MAX_VALUE).pow(2);
         check(exact.required("raw").equals(squared) && exact.delta("product").equals(squared) && exact.peak("mid").equals(squared), "Narrowed wide prefix");
         check(exact.required("mid").signum() == 0 && exact.delta("mid").signum() == 0, "Invented intermediate shortage");
-        identityWrappers(); limits();
+        wideReturns(); identityWrappers(); limits();
         System.out.println("SummaryBatchContinuationTest: cases=" + cases + "; assertions=" + checks);
     }
 
@@ -84,6 +84,30 @@ public final class SummaryBatchContinuationTest {
 
     private static SequenceSummary<String> compute(PlanStep word, Map<String, GraphRecipe<String>> recipes, PlanningBudget budget) {
         try (var computation = new SummaryComputation<>(word, recipes, budget)) { while (!computation.step()) {} return computation.result(); }
+    }
+
+    private static void wideReturns() {
+        var width = BigInteger.valueOf(Long.MAX_VALUE);
+        var runs = width.multiply(width).add(BigInteger.valueOf(7));
+        var recipe = recipe("exchange", Map.of("loss", Long.MAX_VALUE, "tool", 2L, "gain", 3L),
+                Map.of("loss", 3L, "tool", 2L, "gain", Long.MAX_VALUE));
+        var setup = recipe("setup", Map.of("raw", 1L), Map.of("loss", 2L, "gain", 1L, "tool", 1L));
+        var recipes = Map.of("setup", setup, "exchange", recipe);
+        PlanStep span = new PlanStep.Sequence(List.of(
+                new PlanStep.Repeat(new PlanStep.Batch("exchange", Long.MAX_VALUE), Long.MAX_VALUE),
+                new PlanStep.Batch("exchange", 7)));
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("setup", 1), span, span));
+        var b = budget();
+        var s = compute(word, recipes, b);
+        var net = runs.shiftLeft(1).multiply(width.subtract(BigInteger.valueOf(3)));
+        check(s.delta("loss").equals(BigInteger.TWO.subtract(net)), "Lost a debit above long");
+        check(s.required("loss").equals(net.add(BigInteger.ONE)), "Did not fund the last debit");
+        check(s.peak("loss").equals(BigInteger.TWO), "Setup peak disappeared");
+        check(s.required("gain").equals(BigInteger.TWO), "Used a later return for the first firing");
+        check(s.peak("gain").equals(net.add(BigInteger.ONE)), "Narrowed the final return");
+        check(s.required("tool").equals(BigInteger.ONE) && s.delta("tool").equals(BigInteger.ONE),
+                "Zero-net tool multiplicity changed");
+        check(b.reservedBytes() == 0, "Wide returns retained memory");
     }
 
     private static void identityWrappers() {

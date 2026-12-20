@@ -104,7 +104,7 @@ public final class PreviewConsistencyProbe {
         return new AeGraphPlan(graph,Map.of("r",pattern),Set.of(),Map.of(raw,used));
     }
     static void menu(ServerLevel level,IGrid grid,MEStorage storage,IActionSource source)throws Exception {
-        var cfg=org.gtlcore.gtlcore.config.ConfigHolder.INSTANCE;
+        var cfg=org.gtlcore.gtlcore.config.ConfigHolder.INSTANCE.ae;
         boolean previousLock=cfg.enableAe2ManualCraftingInventoryLock;
         boolean previousMissing=cfg.enableAe2MissingCrafting;
         var player=net.minecraftforge.common.util.FakePlayerFactory.getMinecraft(level);

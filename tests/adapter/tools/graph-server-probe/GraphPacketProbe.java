@@ -44,7 +44,7 @@ import org.leodreamer.wildcard_pattern.gui.GenericGTTag;
 import org.leodreamer.wildcard_pattern.wildcard.WildcardPatternLogic;
 import org.leodreamer.wildcard_pattern.wildcard.impl.TagIOComponent;
 import org.leodreamer.wildcard_pattern.wildcard.impl.SimpleIOComponent;
-import org.leodreamer.wildcard_pattern.wildcard.impl.SimpleFilterComponent;
+import org.leodreamer.wildcard_pattern.wildcard.WildcardPatternData;
 
 /** Opt-in test mod for an isolated production Forge server. Never included in Core. */
 @Mod("gtlgraphprobe")
@@ -152,12 +152,30 @@ public final class GraphPacketProbe {
         return true;
     }
 
+    private static TagIOComponent tag(TagPrefix prefix, long count) {
+        return new TagIOComponent(new GenericGTTag(prefix, null), count);
+    }
+
+    private static WildcardPatternData dustToIngot(AEKey fuel, int output) {
+        return new WildcardPatternData(List.of(tag(TagPrefix.dust, 1), new SimpleIOComponent(fuel, 1)),
+                List.of(tag(TagPrefix.ingot, output)), java.util.Set.of());
+    }
+
+    private static IPatternDetails ironPattern(WildcardPatternLogic logic, Level level) {
+        var data = logic.getData();
+        var excluded = logic.getMaterialPatterns(false).stream()
+                .map(pattern -> pattern.material()).filter(material -> !material.equals(GTMaterials.Iron))
+                .collect(java.util.stream.Collectors.toSet());
+        logic.setData(new WildcardPatternData(data.inputs(), data.outputs(), excluded));
+        var iron = logic.generateAllPatterns(level).toList();
+        check(iron.size() == 1, "Expected exactly one iron wildcard pattern");
+        return iron.get(0);
+    }
+
     public static void installWildcard(org.gtlcore.gtlcore.integration.wildcard.MEWildcardPatternBufferPartMachine machine,
             ItemStack stack, AEKey fuel, int output) {
         var logic = WildcardPatternLogic.on(stack);
-        logic.setIOComponents(WildcardPatternLogic.IO.IN, List.of(new TagIOComponent(GenericGTTag.item(TagPrefix.dust), 1),
-                new SimpleIOComponent(new GenericStack(fuel, 1))));
-        logic.setIOComponents(WildcardPatternLogic.IO.OUT, List.of(new TagIOComponent(GenericGTTag.item(TagPrefix.ingot), output)));
+        logic.setData(dustToIngot(fuel, output));
         machine.getTerminalPatternInventory().setItemDirect(0, stack);
         check(machine.getAvailablePatterns().size() > 10, "Real buffer did not expand wildcard");
         System.out.println("[Graph Probe] real wildcard buffer expanded=" + machine.getAvailablePatterns().size() + " output_each=" + output);
@@ -233,11 +251,7 @@ public final class GraphPacketProbe {
     /** Real addon expansion, not a hand-written replacement for wildcard semantics. */
     public static void wildcards(Level level, ItemStack wildcard, AEKey fuel, AEKey product) throws Exception {
         var logic = WildcardPatternLogic.on(wildcard);
-        logic.setIOComponents(WildcardPatternLogic.IO.IN, List.of(
-                new TagIOComponent(GenericGTTag.item(TagPrefix.dust), 1),
-                new SimpleIOComponent(new GenericStack(fuel, 1))));
-        logic.setIOComponents(WildcardPatternLogic.IO.OUT, List.of(
-                new TagIOComponent(GenericGTTag.item(TagPrefix.ingot), 1)));
+        logic.setData(dustToIngot(fuel, 1));
         var outward = logic.generateAllPatterns(level).toList();
         check(outward.size() > 10, "Wildcard did not expand registered materials");
         var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class,
@@ -265,17 +279,15 @@ public final class GraphPacketProbe {
             check(variants.size() == 1, "Concrete wildcard processing pattern was not normalized");
             recipes.addAll(variants);
         }
-        logic.setFilterComponents(List.of(new SimpleFilterComponent(GTMaterials.Iron, true)));
-        var ironForward = logic.generateAllPatterns(level).findFirst().orElseThrow();
+        var ironForward = ironPattern(logic, level);
         AEKey dust = ironForward.getInputs()[0].getPossibleInputs()[0].what();
         // Input condensation need not preserve slot order: find the material input.
         for (var input : ironForward.getInputs()) for (var possible : input.getPossibleInputs())
             if (!possible.what().equals(fuel)) dust = possible.what();
         AEKey ingot = ironForward.getOutputs()[0].what();
-        logic.setIOComponents(WildcardPatternLogic.IO.IN, List.of(new TagIOComponent(GenericGTTag.item(TagPrefix.ingot), 1)));
-        logic.setIOComponents(WildcardPatternLogic.IO.OUT, List.of(
-                new TagIOComponent(GenericGTTag.item(TagPrefix.dust), 1), new SimpleIOComponent(new GenericStack(product, 1))));
-        var back = logic.generateAllPatterns(level).findFirst().orElseThrow();
+        logic.setData(new WildcardPatternData(List.of(tag(TagPrefix.ingot, 1)),
+                List.of(tag(TagPrefix.dust, 1), new SimpleIOComponent(product, 1)), java.util.Set.of()));
+        var back = ironPattern(logic, level);
         String oldBinding = PatternFingerprint.of(back);
         @SuppressWarnings("unchecked")
         var returning = (List<GraphRecipe<AEKey>>) normalize.invoke(null, back, oldBinding, new KeyCounter(), level);
@@ -291,8 +303,8 @@ public final class GraphPacketProbe {
         check(plan.seeds().get(dust) == 1, "Wildcard catalyst was not preserved");
         var unseeded = planner.plan(product, 100, Map.of(fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, () -> false));
         check(!unseeded.feasible(), "Wildcard cycle created a seed from future output");
-        logic.setIOComponents(WildcardPatternLogic.IO.OUT, List.of(new TagIOComponent(GenericGTTag.item(TagPrefix.dust), 2)));
-        var changed = logic.generateAllPatterns(level).findFirst().orElseThrow();
+        logic.setData(new WildcardPatternData(logic.getData().inputs(), List.of(tag(TagPrefix.dust, 2)), java.util.Set.of()));
+        var changed = ironPattern(logic, level);
         check(!oldBinding.equals(PatternFingerprint.of(changed)), "Changing wildcard output reused stale binding");
         System.out.println("[Graph Probe] PASS: real wildcard expansion (" + outward.size() + " entries, " +
                 fingerprints.size() + " distinct patterns, " + duplicates + " identical aliases), distinct semantic fingerprints, " +

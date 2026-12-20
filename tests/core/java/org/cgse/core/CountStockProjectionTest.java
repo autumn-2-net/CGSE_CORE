@@ -19,6 +19,7 @@ public final class CountStockProjectionTest {
         exactCapacities();
         coproductAndSources();
         numericalStockRelaxation();
+        competingStockBranches();
         optionalFailure();
         limits();
         cancellationAndRetry();
@@ -122,6 +123,29 @@ public final class CountStockProjectionTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= MEMORY,
                     "Numerical stock relaxation retained workspace");
+        }
+    }
+
+    private static void competingStockBranches() {
+        // The request needs two units on each branch. Each carries enough
+        // opening stock, but the raw pool could fund at most one new unit.
+        // Preserving every opening balance makes the projected LP fail.
+        int first = LENGTH + 1, branches = 24, extra = first + branches;
+        var rows = new ArrayList<>(chain(BigInteger.TWO, BigInteger.valueOf(4), BigInteger.TWO));
+        var pool = new TreeMap<Integer, Integer>();
+        for (int i = first; i < extra; i++) {
+            rows.add(row(Map.of(0, 1, i, -1), 2));
+            pool.put(i, 1);
+        }
+        pool.put(extra, 1);
+        rows.add(row(pool, 1));
+        var known = filled(extra + 1, BigInteger.ZERO);
+        known[0] = BigInteger.TWO;
+        for (int order = 0; order < 3; order++) {
+            var model = reordered(rows, known, order);
+            check(valid(model.rows, model.known), "Invalid independent stock-branch witness");
+            var counts = solve(model.known.length, model.rows, 200_000, MEMORY);
+            check(counts != null && valid(model.rows, counts), "Shared-capacity branches failed, order=" + order);
         }
     }
 

@@ -57,6 +57,34 @@ public final class JitMaterialFrontierTest {
         h.run();
         check(h.order.equals(List.of("a", "open", "b")), "output headroom " + h.order);
 
+        // Releasing space must also wake writers waiting on one another,
+        // even when the consumer returns a different key. Exercise both
+        // the small and tree-backed queues without a reload before the wake.
+        releasedHeadroom(1);
+        releasedHeadroom(9);
+
+        // Two different debits of a circulating input. With five units,
+        // the blocked first machine need not keep the second one idle.
+        var split = Map.of(
+                "first", new GraphRecipe<>("first", "first", List.of(new GraphRecipe.Slot<>("x", 2)),
+                        Map.of("a", 1L, "x", 1L)),
+                "later", new GraphRecipe<>("later", "later", List.of(new GraphRecipe.Slot<>("x", 3)),
+                        Map.of("b", 1L)),
+                "join", new GraphRecipe<>("join", "join",
+                        List.of(new GraphRecipe.Slot<>("a", 1), new GraphRecipe.Slot<>("b", 1)),
+                        Map.of("x", 4L, "out", 1L)));
+        var turns = new PlanStep.Repeat(sequence("first", "later", "join"), 7);
+        h = new Host(split, turns, Map.of("x", 5L), "first", 0);
+        h.run();
+        check(h.first == 0 && h.order.get(0).equals("later"), "funded sibling stalled " + h.order);
+
+        // With four, "later" is affordable in isolation but would remove
+        // the sole way to get the fifth unit. Check every residual after a
+        // partial grant and across a reload with the first output in flight.
+        h = new Host(split, turns, Map.of("x", 4L), "first", 0);
+        h.run();
+        check(h.first >= 4 && h.order.get(0).equals("first"), "spent an unpaid prefix " + h.order);
+
         var read = new GraphRecipe<>("read", "read", List.of(new GraphRecipe.Slot<>("raw", 1, 0),
                 new GraphRecipe.Slot<>("tool", 1, 1, true, true)), Map.of("tool", 1L, "out", 1L));
         var mixed = Map.of("read", read, "consume", recipe("consume", "tool", Map.of("out", 1L)));
@@ -64,6 +92,33 @@ public final class JitMaterialFrontierTest {
         h = new Host(mixed, word, Map.of("raw", 5L, "tool", 1L), "read", 0);
         h.run();
         check(h.partial > 0 && h.order.get(h.order.size() - 1).equals("consume"), "read token was spent early");
+    }
+
+    private static void releasedHeadroom(int peers) {
+        var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
+        var stock = new LinkedHashMap<>(Map.of("token", 1L, "bin", Long.MAX_VALUE - 9));
+        var steps = new ArrayList<PlanStep>();
+        recipes.put("first", recipe("first", "token", Map.of("part", 1L, "bin", 9L)));
+        recipes.put("drain", new GraphRecipe<>("drain", "drain",
+                List.of(new GraphRecipe.Slot<>("bin", 2L * peers)), Map.of("out", 1L)));
+        steps.add(new PlanStep.Batch("first", 1));
+        steps.add(new PlanStep.Batch("drain", 1));
+        stock.put("part", (long) peers);
+        for (int i = 0; i < peers; i++) {
+            String id = "peer" + i;
+            recipes.put(id, recipe(id, "part", Map.of("bin", 2L, "token", 1L)));
+            steps.add(new PlanStep.Batch(id, 1));
+        }
+        var host = new Host(recipes, new PlanStep.Sequence(steps), stock, "first", 0);
+        host.run(2);
+        check(host.order.get(0).equals("drain") && host.order.get(1).startsWith("peer"),
+                "freed output space did not unblock competing writers " + host.order);
+
+        var refused = new Host(recipes, new PlanStep.Sequence(steps), stock, "first", 0);
+        refused.rejectOnce = "drain";
+        refused.run(2);
+        check(refused.rejectOnce == null && !refused.order.get(0).startsWith("peer"),
+                "a rejected debit freed output space " + refused.order);
     }
 
     private static GraphRecipe<String> recipe(String id, String input, Map<String, Long> outputs) {
@@ -166,6 +221,7 @@ public final class JitMaterialFrontierTest {
         final List<Flight> flights = new ArrayList<>();
         final List<String> order = new ArrayList<>();
         final String blocked;
+        String rejectOnce;
         final Random random;
         GraphJobRuntime<String> job;
         int now, first = -1, partial;
@@ -211,9 +267,12 @@ public final class JitMaterialFrontierTest {
         }
 
         void run() {
+            run(blocked == null ? 1 + random.nextInt(recipes.size()) : 1);
+        }
+
+        void run(int restoreAfter) {
             audit();
             boolean restored = false;
-            int restoreAfter = blocked == null ? 1 + random.nextInt(recipes.size()) : 1;
             for (; now < 2000 && !job.finished(); now++) {
                 flights.removeIf(flight -> {
                     if (flight.due != now) return false;
@@ -249,6 +308,10 @@ public final class JitMaterialFrontierTest {
 
         public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs) {
             check(runs > 0 && runs <= grant, "grant");
+            if (recipe.id().equals(rejectOnce)) {
+                rejectOnce = null;
+                return GraphJobRuntime.Outcome.REJECTED;
+            }
             var payment = new LinkedHashMap<String, Long>();
             var products = new LinkedHashMap<>(recipe.outputs());
             for (var slot : recipe.slots()) {

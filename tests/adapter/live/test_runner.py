@@ -11,6 +11,15 @@ spec.loader.exec_module(runner)
 
 
 class RollbackTest(unittest.TestCase):
+    def test_preserve_options_section(self):
+        for header, indent in [('', ''), ('ae:\n', '  ')]:
+            key = 'ae2GraphPlannerMaxSteps'
+            self.assertEqual(runner.set_option(header + indent + key + ': 1\n', key, 2),
+                             header + indent + key + ': 2\n')
+        for before in ['', 'key: 1\nae:\n  key: 1']:
+            with self.assertRaises(RuntimeError):
+                runner.set_option(before, 'key', 2)
+
     def test_replacement_deletion_and_new_file_restore(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

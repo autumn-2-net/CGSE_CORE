@@ -9,6 +9,7 @@ import java.util.*;
 public final class CountCycleEliminationTest {
     private static int checks;
     public static void main(String[] args) {
+        expandingIntermediate();
         for (int n : new int[] {3, 4, 6, 8}) for (int variant = 0; variant < 12; variant++) {
             var scale = variant % 3 == 0 ? BigInteger.ONE.shiftLeft(96) : BigInteger.valueOf(1 + variant);
             var rows = new ArrayList<ExactLinearProgram.Constraint>();
@@ -52,6 +53,35 @@ public final class CountCycleEliminationTest {
             throw new AssertionError("Cancellation was swallowed");
         } catch (java.util.concurrent.CancellationException expected) { checks++; }
         System.out.println("CountCycleEliminationTest PASS: checks=" + checks);
+    }
+    private static void expandingIntermediate() {
+        var one = BigInteger.ONE;
+        var rows = new ArrayList<>(List.of(
+                new ExactLinearProgram.Constraint(Map.of(1, BigInteger.valueOf(3), 2, one.negate(), 3, one.negate()), BigInteger.ZERO),
+                new ExactLinearProgram.Constraint(Map.of(2, one, 4, one, 5, BigInteger.TWO.negate()), BigInteger.valueOf(4)),
+                new ExactLinearProgram.Constraint(Map.of(0, one, 1, one.negate(), 5, one), BigInteger.ZERO)));
+        // Every pivot creates a wider row. Adding the first two rows and
+        // three times the last gives 3x0 - x3 + x4 + x5 <= 4.
+        for (int order = 0; order < 6; order++) {
+            for (int cap : new int[] {2, 3}) {
+                var low = new BigInteger[6]; Arrays.fill(low, BigInteger.ZERO);
+                low[0] = one; low[5] = BigInteger.valueOf(4);
+                var high = new BigInteger[6]; high[3] = BigInteger.valueOf(cap);
+                var budget = new PlanningBudget(0, 200_000, 32L << 20, () -> false, System::nanoTime);
+                try (var search = new CountLcg(rows, low, high, budget, 150_000, true)) {
+                    while (!search.step()) {}
+                    if (cap == 2) {
+                        check(search.infeasible(), "Unbounded growth survived a joint contradiction");
+                        check(CountProof.verify(search.certificate(), 1_000_000) == CountProof.Verdict.VERIFIED,
+                                "Invalid proof for a widened intermediate");
+                    } else {
+                        check(search.counts() != null && !search.infeasible(), "Lost [1,5,12,3,0,4]");
+                    }
+                }
+                check(budget.reservedBytes() == 0, "Side-term workspace leaked");
+            }
+            Collections.swap(rows, order % 2, order % 2 + 1);
+        }
     }
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
 }

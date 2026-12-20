@@ -18,6 +18,7 @@ public final class JitExecutionGraphTest {
         orderAndBinding();
         guards();
         hugeCount();
+        exactHeadroom();
         sharedPowers();
         System.out.println("JitExecutionGraphTest PASS");
     }
@@ -131,6 +132,27 @@ public final class JitExecutionGraphTest {
         q.accepted(7, k -> 0L);
         check(PlanCountComputation.of(q.snapshot()).get("unit").equals(count.subtract(BigInteger.valueOf(7))),
                 "exact count truncated");
+    }
+
+    private static void exactHeadroom() {
+        // Running the whole chain one unit at a time is legal. Grouping
+        // producers ahead of all consumers depends on buffer occupancy.
+        var recipes = Map.of("make", new GraphRecipe<String>("make", "make", List.of(), Map.of("y", 1L)),
+                "use", recipe("use", "y", "out"));
+        var unit = new PlanStep.Sequence(List.of(new PlanStep.Batch("make", 1), new PlanStep.Batch("use", 1)));
+        var many = new PlanStep.Repeat(unit, Long.MAX_VALUE);
+        var full = plan(many, recipes, Map.of());
+        check(projection(full).stages().size() == 2, "exact fit rejected");
+        var occupied = plan(many, recipes, Map.of("y", 1L));
+        check(projection(occupied).stages().isEmpty(), "long headroom off by one");
+
+        var wide = plan(new PlanStep.Sequence(List.of(many, unit)), recipes, Map.of());
+        check(projection(wide).stages().isEmpty(), "wide total truncated");
+        for (long live : List.of(0L, 1L)) {
+            var saved = wide.executionGraph().project(many, full.patternTimesExact(), recipes,
+                    key -> key.equals("y") ? live : 0, false);
+            check(saved.stages().size() == (live == 0 ? 2 : 0), "stale total after restoring the suffix");
+        }
     }
 
     private static void sharedPowers() {

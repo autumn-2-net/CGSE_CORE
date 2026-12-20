@@ -41,6 +41,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
     private GtlPatternCatalog fallbackCatalog = new GtlPatternCatalog();
     private final String nonce = UUID.randomUUID().toString();
     private final Map<String,Object> saved = new HashMap<>();
+    private final boolean diagnostics = ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging;
     private final List<Sample> records = new ArrayList<>();
     private static final com.google.gson.Gson JSON = new com.google.gson.Gson();
     private record Recipe(String id, Map<String,Long> inputs, Map<String,Long> outputs) {}
@@ -69,16 +70,16 @@ public final class EnginePerfProbe implements ICraftingProvider {
     }
     private EnginePerfProbe(IGrid grid, Level level, IActionSource source, AEKey paper) throws Exception {
         this.grid=grid; this.level=level; this.source=source; this.paper=paper;
-        var c=ConfigHolder.INSTANCE;
+        var c=ConfigHolder.INSTANCE.ae;
         for (String name:List.of("ae2CraftingEngine","ae2CalculationMode","ae2GraphSeedPolicy","ae2GraphByteCostMode",
                 "ae2GraphPlannerMaxSteps","ae2GraphPlannerTimeoutMs","ae2GraphFallback","ae2GraphDiscoverByproducts",
-                "ae2GraphPlannerMemoryMiB","ae2GraphDiagnosticLogging")) {
+                "ae2GraphPlannerMemoryMiB")) {
             saved.put(name,c.getClass().getField(name).get(c));
         }
         c.ae2CraftingEngine=AECraftingEngine.GRAPH; c.ae2CalculationMode=AE2CalculationMode.MAX_FAST;
         c.ae2GraphSeedPolicy=AEGraphSeedPolicy.PRESERVE; c.ae2GraphByteCostMode=CraftingCostModel.Mode.LEGACY;
         c.ae2GraphPlannerMaxSteps=20_000_000; c.ae2GraphPlannerTimeoutMs=0; c.ae2GraphFallback=true;
-        c.ae2GraphDiscoverByproducts=false; c.ae2GraphPlannerMemoryMiB=128; c.ae2GraphDiagnosticLogging=false;
+        c.ae2GraphDiscoverByproducts=false; c.ae2GraphPlannerMemoryMiB=128; ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging=false;
         System.out.println("[Engine Perf] JVM="+System.getProperty("java.version")+" workers="+c.ae2GraphPlannerThreads+
                 " heap="+Runtime.getRuntime().maxMemory()+" cpu="+Runtime.getRuntime().availableProcessors());
         chain(32,1,false); chain(256,1,false); chain(1024,1,false);
@@ -141,9 +142,9 @@ public final class EnginePerfProbe implements ICraftingProvider {
     }
     private void install(Fixture f) throws Exception {
         remove(); fixture=f; keys.clear(); stock.clear(); patterns.clear(); originals.clear(); fallbackCatalog=new GtlPatternCatalog();
-        ConfigHolder.INSTANCE.ae2GraphDiscoverByproducts=f.byproducts;
-        ConfigHolder.INSTANCE.ae2GraphPlannerMaxSteps=f.name.endsWith("limit10k")?10_000:20_000_000;
-        ConfigHolder.INSTANCE.ae2GraphDiagnosticLogging=f.name.endsWith("_profile");
+        ConfigHolder.INSTANCE.ae.ae2GraphDiscoverByproducts=f.byproducts;
+        ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps=f.name.endsWith("limit10k")?10_000:20_000_000;
+        ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging=f.name.endsWith("_profile");
         f.stock.forEach((k,n)->stock.put(key(k),n));
         for(var recipe:f.recipes){
             GenericStack[] in=recipe.inputs.entrySet().stream().map(e->new GenericStack(key(e.getKey()),e.getValue())).toArray(GenericStack[]::new);
@@ -294,7 +295,19 @@ public final class EnginePerfProbe implements ICraftingProvider {
         Summary s=new Summary(Map.of(),Map.of());for(var child:((PlanStep.Sequence)step).children())s=compose(s,summary(child,p));return s;
     }
     private void remove(){if(providers!=null&&node!=null)providers.removeProvider(node);if(store!=null)grid.getStorageService().removeGlobalStorageProvider(store);providers=null;node=null;store=null;}
-    private void close(){remove();fallbackScheduler.close();saved.forEach((k,v)->{try{ConfigHolder.INSTANCE.getClass().getField(k).set(ConfigHolder.INSTANCE,v);}catch(Exception ignored){}});}
+    private void close() {
+        remove();
+        fallbackScheduler.close();
+        var c = ConfigHolder.INSTANCE.ae;
+        ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging = diagnostics;
+        saved.forEach((key, value) -> {
+            try {
+                c.getClass().getField(key).set(c, value);
+            } catch (ReflectiveOperationException ex) {
+                throw new IllegalStateException("Failed to restore " + key, ex);
+            }
+        });
+    }
     public List<IPatternDetails> getAvailablePatterns(){return patterns;}
     public boolean isBusy(){return false;}
     public boolean pushPattern(IPatternDetails pattern,KeyCounter[] inputs){throw new AssertionError("Benchmark submitted production");}

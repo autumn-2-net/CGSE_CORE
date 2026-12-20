@@ -21,6 +21,16 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def set_option(text, key, value):
+    # The AE settings moved under the ae: section. Preserve indentation in
+    # both the current and the flat format and never update an ambiguous key.
+    text, count = re.subn(r'(?m)^([ \t]*)' + re.escape(key) + r':.*$',
+                          lambda match: match[1] + key + ': ' + str(value), text)
+    if count != 1:
+        raise RuntimeError('Missing or repeated host configuration: ' + key)
+    return text
+
+
 def ensure_stopped(server, port):
     try:
         import psutil
@@ -197,9 +207,7 @@ def main():
         config = server / 'config/gtlcore.yaml'
         text = config.read_text(encoding='utf-8')
         for key, value in {'ae2CraftingEngine': 'GRAPH', 'ae2GraphDiagnosticLogging': 'true', 'ae2GraphPlannerMaxSteps': args.work}.items():
-            text, count = re.subn(r'(?m)^' + key + r':.*$', key + ': ' + str(value), text)
-            if count != 1:
-                raise RuntimeError('Missing or repeated host configuration: ' + key)
+            text = set_option(text, key, value)
         changes.write(config, text.encode('utf-8'))
         changes.remember(server / 'config/aedump-common.toml')
         properties = server / 'server.properties'

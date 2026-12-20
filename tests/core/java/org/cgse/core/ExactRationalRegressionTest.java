@@ -63,6 +63,31 @@ public final class ExactRationalRegressionTest {
             pair(a, b, c, d);
             cases++;
         }
+        // Signed machine-word minimum has no positive long equivalent.
+        // Exercise it both before reduction and as the only common factor.
+        BigInteger min = BigInteger.valueOf(Long.MIN_VALUE);
+        for (var a : new BigInteger[]{min, min.negate(), min.negate().subtract(BigInteger.ONE), BigInteger.ZERO}) {
+            for (var b : new BigInteger[]{min, min.add(BigInteger.ONE), min.shiftLeft(5), BigInteger.valueOf(3)}) {
+                pair(a, b, min, BigInteger.valueOf(-5));
+                pair(min, BigInteger.valueOf(3), a.shiftLeft(900), b);
+                cases += 2;
+            }
+        }
+        // Nested denominators. The signed result can lose a proper part of
+        // the smaller denominator, all of it, or none of it.
+        for (int bits : new int[]{61, 63, 64, 127, 511, 1023, 2043}) {
+            var small = BigInteger.ONE.shiftLeft(bits);
+            for (int ratio : new int[]{3, 4, 5, 11}) {
+                var factor = BigInteger.valueOf(ratio);
+                var large = small.multiply(factor);
+                for (var a : new BigInteger[]{BigInteger.ONE, small.subtract(factor), small.negate().subtract(factor)}) {
+                    pair(a, large, BigInteger.ONE, small);
+                    pair(BigInteger.ONE, small, a, large);
+                    pair(a, large.negate(), BigInteger.ONE, small);
+                    cases += 3;
+                }
+            }
+        }
         BigInteger boundary = BigInteger.ONE.shiftLeft(2048);
         pair(boundary.subtract(BigInteger.ONE), BigInteger.ONE, BigInteger.ONE, BigInteger.ONE);
         pair(boundary.negate(), BigInteger.ONE, BigInteger.ONE.negate(), BigInteger.ONE);
@@ -73,7 +98,39 @@ public final class ExactRationalRegressionTest {
         zeroDivision(() -> ExactRational.ZERO.divide(ExactRational.ZERO));
         zeroDivision(() -> ExactRational.ONE.divide(ExactRational.ZERO));
         preparedProducts();
+        linearSums();
         System.out.println("Exact rationals: " + cases + " independent pairs, signs, cancellation and precision boundaries passed");
+    }
+
+    private static void linearSums() {
+        var random = new Random(921033);
+        var one = BigInteger.ONE;
+        for (int i = 0; i < 192; i++) {
+            var actual = new ExactRational.LinearSum();
+            var expected = new Fraction(BigInteger.ZERO, one);
+            var base = signed(random, 256).abs().add(one);
+            for (int j = 0; j < 12; j++) {
+                var n = signed(random, 96);
+                var d = switch (j % 4) {
+                    case 0 -> base;
+                    case 1 -> base.shiftLeft(i % 200);
+                    case 2 -> one;
+                    default -> signed(random, 160).abs().add(one);
+                };
+                var factor = signed(random, 128);
+                actual.add(factor, new ExactRational(n, d));
+                expected = expected.add(new Fraction(n.multiply(factor), d), false);
+            }
+            var pivot = signed(random, 128);
+            if (pivot.signum() == 0) pivot = one.negate();
+            var divisor = pivot;
+            check(() -> actual.divide(divisor), expected.divide(new Fraction(divisor, one)));
+        }
+        var sum = new ExactRational.LinearSum();
+        var scale = one.shiftLeft(1700);
+        sum.add(scale, new ExactRational(scale, one));
+        sum.add(one.negate(), ExactRational.ONE);
+        check(() -> sum.divide(scale.subtract(one)), new Fraction(scale.add(one), one));
     }
 
     private static void preparedProducts() {

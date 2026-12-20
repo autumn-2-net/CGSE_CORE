@@ -17,6 +17,7 @@ public final class CountLcgFiniteTest {
 
     public static void main(String[] args) throws Exception {
         boundaries();
+        openEndpoints();
         trajectories();
         require(fast > 100 && slow > 100 && resumptions > 0,
                 "missing path coverage: fast=" + fast + ", slow=" + slow + ", resumptions=" + resumptions);
@@ -72,6 +73,42 @@ public final class CountLcgFiniteTest {
             require(left.reservedBytes() == 0 && right.reservedBytes() == 0, "row reservation");
             boundaries++;
         }
+    }
+
+    // x starts without a ceiling. Its coefficient makes the minimum
+    // finite anyway. Tighten x, then reuse both endpoints in the reverse
+    // direction. Check the unsigned width MAX - MIN and the promotion of
+    // MAX + 1 without using the solver's primitive arithmetic.
+    private static void openEndpoints() throws Exception {
+        for (BigInteger start : List.of(MIN, MAX, BigInteger.ZERO, MAX.add(BigInteger.ONE)))
+            for (BigInteger cost : List.of(BigInteger.ONE, BigInteger.TWO, MAX, MAX.add(BigInteger.ONE)))
+                for (BigInteger slack : List.of(BigInteger.ZERO, BigInteger.ONE, MAX, MAX.add(BigInteger.ONE))) {
+                    var low = new BigInteger[] {start, MIN, MIN};
+                    var high = new BigInteger[] {null, MAX, MAX};
+                    var price = new ExactLinearProgram.Constraint(
+                            Map.of(0, cost, 1, BigInteger.ONE.negate(), 2, BigInteger.TWO),
+                            start.multiply(cost).subtract(MAX).add(MIN.shiftLeft(1)).add(slack));
+                    var reverse = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), start.negate());
+                    var b = budget();
+                    try (var search = new CountLcg(List.of(price, reverse), low, high, b, 100000)) {
+                        ACTIVITY.invoke(search, 1);
+                        PROPAGATE.invoke(search, 0);
+                        BigInteger cap = start.add(slack.divide(cost));
+                        require(Arrays.equals((BigInteger[]) HIGH.get(search),
+                                new BigInteger[] {cap, MAX, MIN.add(slack.divide(BigInteger.TWO))}), "open upper");
+                        require(Arrays.equals((BigInteger[]) LOW.get(search),
+                                new BigInteger[] {start, MAX.subtract(slack), MIN}), "open lower");
+                        int preceding = ((List<?>) TRAIL.get(search)).size();
+                        PROPAGATE.invoke(search, 1);
+                        require(((BigInteger[]) LOW.get(search))[0].equals(start), "reverse");
+                        require(((List<?>) TRAIL.get(search)).size() == preceding, "redundant implication");
+                        var activity = ACTIVITY.invoke(search, 1);
+                        Method minimum = activity.getClass().getDeclaredMethod("minimum");
+                        minimum.setAccessible(true);
+                        require(minimum.invoke(activity).equals(cap.negate()), "open row became bounded");
+                    }
+                    require(b.reservedBytes() == 0, "open row reservation");
+                }
     }
 
     private static void trajectories() throws Exception {

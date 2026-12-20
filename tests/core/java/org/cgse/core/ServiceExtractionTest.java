@@ -146,6 +146,8 @@ public final class ServiceExtractionTest {
         var less = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, true, false, false, budget());
         GraphPlan<String> reduced = run(less);
         check(reduced.feasible() && reduced.amount() == 4, "craft-less must retain largest feasible probe");
+        check(reduced.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "probe claimed a quantity proof");
+        check(less.work().limited(new PlanningBudget.Exhausted()) == reduced, "late limit replaced the reduced plan");
         var report = work(compiler, 10, Map.of("ore", 4L), Set.of(), null, false, false, false, budget());
         GraphPlan<String> missing = run(report);
         check(!missing.feasible() && missing.amount() == 10 && !missing.missingExact().isEmpty(), "report-missing must keep full order");

@@ -31,6 +31,7 @@ public final class JitResidualWordTest {
         invalid(twice, "b", 3);
         invalid(twice, "absent", 1);
         randomWords();
+        repeatedBatches();
         huge(pair);
         wide();
         System.out.println("JitResidualWordTest PASS");
@@ -65,6 +66,61 @@ public final class JitResidualWordTest {
             var result = JitResidualWord.remove(input, Map.copyOf(accepted));
             check(word(result).contentEquals(expected), "wrong order at sample " + sample);
         }
+    }
+
+    private static void repeatedBatches() {
+        var random = new Random(18290751);
+        for (int sample = 0; sample < 1200; sample++) {
+            var batches = new ArrayList<PlanStep>();
+            int width = 1 + random.nextInt(18);
+            for (int j = 0; j < width; j++) {
+                String id = String.valueOf((char) ('a' + random.nextInt(5)));
+                batches.add(new PlanStep.Batch(id, random.nextInt(6)));
+            }
+            var body = new PlanStep.Sequence(batches);
+            int turns = random.nextInt(16);
+            var cuts = new LinkedHashMap<String, BigInteger>();
+            for (PlanStep input : List.of(body, new PlanStep.Repeat(body, turns))) {
+                var text = word(input);
+                var retained = new StringBuilder();
+                int[] remaining = new int[5];
+                for (int i = 0; i < text.length(); i++) remaining[text.charAt(i) - 'a']++;
+                for (int i = 0; i < remaining.length; i++) {
+                    remaining[i] = random.nextInt(remaining[i] + 1);
+                    cuts.put(String.valueOf((char) ('a' + i)), BigInteger.valueOf(remaining[i]));
+                }
+                for (int i = 0; i < text.length(); i++) {
+                    char c = text.charAt(i);
+                    if (remaining[c - 'a']-- <= 0) retained.append(c);
+                }
+                var actual = JitResidualWord.remove(input, Map.copyOf(cuts));
+                check(word(actual).contentEquals(retained), "flat/repeated batch order " + sample);
+            }
+        }
+
+        long max = Long.MAX_VALUE;
+        var wide = new PlanStep.Batch("a", max);
+        var body = new PlanStep.Sequence(List.of(wide, B, wide, A, B));
+        var perTurn = BigInteger.valueOf(max).shiftLeft(1).add(BigInteger.valueOf(3));
+        var whole = new PlanStep.Repeat(body, max);
+        var allA = perTurn.multiply(BigInteger.valueOf(max));
+        var allB = BigInteger.valueOf(max).shiftLeft(1);
+        var tail = JitResidualWord.remove(whole, Map.of(
+                "a", allA.subtract(BigInteger.valueOf(4)), "b", allB.subtract(BigInteger.valueOf(3))));
+        check(word(tail).equals("bbaaaab"), "late cut through second wide batch");
+        var sparse = JitResidualWord.remove(whole, Map.of("a", allA));
+        check(PlanCountComputation.of(sparse).equals(Map.of("b", allB)) && nodes(sparse) < 10,
+                "retained all turns of just one binding");
+        check(word(JitResidualWord.remove(body, Map.of("a", perTurn))).equals("bb"), "wide flat cuts");
+        invalid(body, "absent", 1);
+        invalid(body, "b", 3);
+        invalid(new PlanStep.Repeat(body, 0), "a", 1);
+        invalid(new PlanStep.Repeat(body, 2), "b", 5);
+        invalid(new PlanStep.Repeat(body, 2), "absent", 1);
+        try {
+            JitResidualWord.remove(whole, Map.of("a", allA.add(BigInteger.ONE)));
+            throw new AssertionError("wide excess accepted");
+        } catch (IllegalArgumentException expected) { /* invalid prefix */ }
     }
 
     private static void huge(PlanStep pair) {

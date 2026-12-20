@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.TreeMap;
 import java.util.concurrent.Executor;
 import java.util.function.IntUnaryOperator;
 import java.util.function.LongSupplier;
@@ -75,13 +76,35 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
         int bindings;
         int first = -1, finish, active, peak, pushes, probes;
         long busy;
+        private TreeMap<Integer, Integer> capacity;
+        private int measuredAt;
+        private long idleSlots;
 
         Pool(Provider provider) {
             this.provider = provider;
         }
 
+        int slots(int tick) {
+            if (capacity == null) return provider.slots();
+            var bound = capacity.floorEntry(tick);
+            return bound == null ? provider.slots() : bound.getValue();
+        }
+
+        // Integrate at flight boundaries, including changes skipped by the
+        // event clock. A slot taken offline drains its original owner first.
+        void measure(int tick) {
+            if (capacity == null) return;
+            if (first < 0) measuredAt = tick;
+            while (measuredAt < tick) {
+                var change = capacity.higherKey(measuredAt);
+                int end = change == null ? tick : Math.min(change, tick);
+                idleSlots += (long) (end - measuredAt) * Math.max(0, slots(measuredAt) - active);
+                measuredAt = end;
+            }
+        }
+
         Machine metrics() {
-            long idle = (long) (finish - first) * provider.slots() - busy;
+            long idle = capacity == null ? (long) (finish - first) * provider.slots() - busy : idleSlots;
             return new Machine(first, finish, busy, idle, peak, pushes, probes);
         }
     }
@@ -95,6 +118,16 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
     private final Map<String, Pool> pools = new LinkedHashMap<>();
     private final Map<String, Route> routes = new LinkedHashMap<>();
     private List<Dispatch> trace;
+    private Meter meter;
+
+    /** Observe receipts, host probes, dispatch and worker admission separately from
+     * independent account checks, checkpointing and simulated worker execution. */
+    interface Meter {
+        void start();
+        void stop();
+    }
+
+    void measure(Meter meter) { this.meter = meter; }
     private final Map<String, Long> stock, waiting = new LinkedHashMap<>(), refunds = new LinkedHashMap<>();
     private final Map<String, Long> runsByRecipe = new LinkedHashMap<>();
     private GraphJobRuntime<String> job;
@@ -113,6 +146,15 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
             routes.put(id, new Route(pool, provider));
             pool.bindings++;
         }
+    }
+
+    /** Physical slot count from this tick onward until the next change. */
+    void slotsAt(String provider, int tick, int slots) {
+        var pool = pools.get(provider);
+        if (pool == null || tick < 0 || slots < 0 || slots > pool.provider.slots() || probes != 0)
+            throw new IllegalArgumentException("invalid capacity change");
+        if (pool.capacity == null) pool.capacity = new TreeMap<>();
+        pool.capacity.put(tick, slots);
     }
 
     /** Opt in before running a small fixture. Large simulations retain no per-push log. */
@@ -158,6 +200,7 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
                 check(job.backend() == backend, "backend changed on restore");
                 verifyAccounts();
             }
+            if (meter != null) meter.start();
             while (!flights.isEmpty() && flights.peek().due() == now) complete(flights.remove());
             boolean jit = job.backend() == GraphJobRuntime.Backend.JIT_GRAPH;
             if (jit && pump == Pump.BEFORE) admit(enqueue, workers - worker.size());
@@ -166,6 +209,7 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
             int sent = job.tick(this, now, budget, clock);
             check(sent == pushes - before && sent <= budget, "dispatch budget");
             if (jit && pump == Pump.AFTER) admit(enqueue, workers - worker.size());
+            if (meter != null) meter.stop();
             // Copying every accepted count on every tick is quadratic on deep lines.
             // Keep full audits at reload and completion, plus every tick for small fixtures.
             if (routes.size() <= 64 || job.finished()) verifyAccounts();
@@ -227,7 +271,7 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
         probes++;
         authorized = recipe.id();
         var p = route.provider();
-        grant = now < p.onlineAt() || pool.active == p.slots() ? 0 : Math.min(requested, p.maxBatch());
+        grant = now < p.onlineAt() || pool.active >= pool.slots(now) ? 0 : Math.min(requested, p.maxBatch());
         if (grant > 0 && grant < requested) partial++;
         return grant;
     }
@@ -237,7 +281,8 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
         var pool = route.pool();
         check(recipe.id().equals(authorized) && runs > 0 && runs <= grant, "invalid grant");
         authorized = null;
-        check(pool.active < pool.provider.slots() && now >= pool.provider.onlineAt(), "provider unavailable");
+        check(pool.active < pool.slots(now) && now >= pool.provider.onlineAt(), "provider unavailable");
+        pool.measure(now);
         var payment = new LinkedHashMap<String, Long>();
         for (var slot : recipe.slots()) {
             if (!slot.reusable()) payment.merge(slot.key(), slot.amount() * (slot.configuration() ? 1 : runs), Long::sum);
@@ -266,6 +311,7 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
     private void complete(Flight flight) {
         if (flight.sequence() < lastReturned) reordered++;
         lastReturned = Math.max(lastReturned, flight.sequence());
+        flight.pool().measure(now);
         flight.pool().active--;
         flight.pool().finish = now;
         flight.outputs().forEach((key, count) -> {

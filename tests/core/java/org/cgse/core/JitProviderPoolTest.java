@@ -42,6 +42,8 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         new JitProviderPoolTest(Hint.SHARED, 512).competition();
         fairness();
         alarms();
+        pausedSink(true);
+        pausedSink(false);
         collision(true);
         collision(false);
         funding();
@@ -87,6 +89,54 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         retries.schedule(5, 7, 12, 0, pool, 2);
         check(!retries.watchingPools() && retries.due(10) == -1 && retries.due(11) == 5,
                 "rejected early producer lost its original retry");
+    }
+
+    // Two unsuccessful timer probes give the oldest member the next
+    // release. Finishing a source ahead of a sink must neither lose the
+    // sink on refusal nor let both spend the single advertised slot.
+    private static void pausedSink(boolean accept) {
+        var finish = new GraphRecipe<>("finish", "P", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("out", 1L));
+        var source = new GraphRecipe<>("source", "Q", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("y", 1L));
+        var renew = new GraphRecipe<>("renew", "R", List.of(new GraphRecipe.Slot<>("y", 1)), Map.of("x", 2L));
+        var steps = new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("finish", 1),
+                new PlanStep.Batch("source", 1), new PlanStep.Batch("renew", 1))), 4);
+        var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
+        for (var rule : List.of(finish, source, renew)) recipes.put(rule.id(), rule);
+        var plan = new GraphPlan<>("out", 4, false, steps, recipes,
+                Map.of("x", 2L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        PlanVerifier.verify(plan);
+        PlanVerifier.verifyRuntimeInventory(plan);
+        var pool = new Object();
+        ToLongFunction<String> held = key -> key.equals("x") ? 2L : 0L;
+        var scheduler = new JitGraphScheduler<>(plan, steps, plan.patternTimesExact(), held);
+        scheduler.timing.tick(0, true);
+        scheduler.seedWindows(Map.of(), Map.of(), Map.of(), held);
+        check(scheduler.poll(0, held, held).recipe().equals("finish"), "wrong initial order");
+        scheduler.retryPool(5, pool, 1);
+        for (int tick : new int[]{0, 5, 10}) {
+            check(scheduler.poll(tick, held, held).recipe().equals("source"), "source not probed");
+            scheduler.retryPool(tick + 5, pool, 1);
+        }
+        scheduler.poolReturned(20, pool);
+        check(scheduler.poll(11, held, held).recipe().equals("source"), "producer lost the open slot");
+        if (accept) {
+            ToLongFunction<String> left = key -> key.equals("x") ? 1L : 0L;
+            scheduler.accepted(1, left);
+            check(scheduler.poll(11, left, left) == null, "release used twice");
+            scheduler.poolReturned(21, pool);
+            check(scheduler.poll(12, left, left).recipe().equals("finish"), "sink lost its turn");
+        } else {
+            scheduler.retryPool(16, pool, 1);
+            check(scheduler.poll(11, held, held).recipe().equals("finish"), "failed handoff left slot idle");
+            scheduler.retryPool(16, pool, 1);
+            check(scheduler.poll(14, held, held) == null, "duplicate handoff");
+            // Both probes inherit the original deadline. Ties use node order.
+            check(scheduler.poll(15, held, held).recipe().equals("finish"), "sink lost deadline");
+            scheduler.retry(20);
+            check(scheduler.poll(15, held, held).recipe().equals("source"), "source lost deadline");
+            scheduler.retry(20);
+            check(scheduler.poll(15, held, held) == null, "duplicate timer");
+        }
     }
 
     private static void collision(boolean intelligent) {

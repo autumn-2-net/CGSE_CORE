@@ -19,7 +19,7 @@ ServerEvents.commandRegistry(event => {
     });
     command('aedumpmigrationlimit', level => {
         if (dumpMigrationPending !== null) throw new Error('Capture probe already active');
-        var Config = Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE;
+        var Config = Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE.ae;
         var DumpConfig = Java.loadClass('org.gtlcore.aedump.DumpConfig');
         DumpConfig.enabled.set(true); DumpConfig.autoErrors.set(true);
         var Pos = Java.loadClass('net.minecraft.core.BlockPos');
@@ -43,7 +43,7 @@ ServerEvents.commandRegistry(event => {
 ServerEvents.tick(event => {
     var state = dumpMigrationPending;
     if (state === null) return;
-    var Config = Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE;
+    var Config = Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE.ae;
     try {
         if (++state.ticks > 2400) throw new Error('Automatic archive timed out');
         if (!state.future.isDone()) return;
