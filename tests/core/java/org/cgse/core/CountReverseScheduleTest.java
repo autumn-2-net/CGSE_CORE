@@ -16,7 +16,7 @@ public final class CountReverseScheduleTest {
         for (int order = 0; order < 8; order++) for (BigInteger n : List.of(BigInteger.valueOf(7),
                 BigInteger.valueOf(1_000_000_000L), BigInteger.TEN.pow(30).add(BigInteger.ONE)))
             large(order, n);
-        sourceAndExternal(); configurations(); randomOracle(); limits();
+        sourceAndExternal(); configurations(); endpoints(); randomOracle(); limits();
         System.out.println("Reverse count schedules: random=1200; witnessed=" + witnessed + "; checks=" + checks);
     }
 
@@ -98,6 +98,36 @@ public final class CountReverseScheduleTest {
         }
     }
 
+    private static void endpoints() {
+        // A read arc with any number of copies cannot fund the first two-token debit.
+        fixed(List.of(recipe("read", Map.of("tool", 1L), Map.of("tool", 1L, "x", 1L)),
+                        recipe("pay", Map.of("tool", 2L), Map.of("tool", 3L))),
+                Map.of("tool", BigInteger.ONE), Set.of(),
+                new BigInteger[]{BigInteger.TEN.pow(25), BigInteger.ONE}, false, true);
+        // Both debits are individually affordable. No last refund fits a final stock of one.
+        var actions = List.of(recipe("a", Map.of("r", 6L), Map.of("r", 4L)),
+                recipe("b", Map.of("r", 7L), Map.of("r", 3L)));
+        fixed(actions, Map.of("r", BigInteger.valueOf(7)), Set.of(), fill(2, BigInteger.ONE), false, true);
+        fixed(actions, Map.of("r", BigInteger.valueOf(9)), Set.of(), fill(2, BigInteger.ONE), true, true);
+    }
+
+    private static void fixed(List<GraphRecipe<String>> recipes, Map<String, BigInteger> stock,
+                              Set<String> external, BigInteger[] counts, boolean possible, boolean decisive) {
+        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        try (var input = CountScheduleInput.fixed(recipes, Map.of(), PlanningInventory.exactSnapshot(stock), external, budget);
+             var schedule = new CountSchedule<>(input, counts, budget)) {
+            while (!schedule.step()) {}
+            check(!decisive || schedule.result() != CountSchedule.Result.UNKNOWN, "Endpoint was inconclusive");
+            if (schedule.result() == CountSchedule.Result.DEAD)
+                check(!possible, "Rejected an executable multiset");
+            if (schedule.result() == CountSchedule.Result.WITNESS) {
+                check(possible, "Accepted an unreachable multiset");
+                verify(schedule.witness(), recipes, stock, external, counts);
+            }
+        }
+        check(budget.reservedBytes() == 0, "Fixed schedule leaked");
+    }
+
     private static void randomOracle() {
         var random = new Random(91218);
         for (int sample = 0; sample < 1200; sample++) {
@@ -117,6 +147,7 @@ public final class CountReverseScheduleTest {
             for (int i = 0; i < 4; i++) { remaining[i] = random.nextInt(3); counts[i] = BigInteger.valueOf(remaining[i]); }
             var external = sample % 3 == 0 ? Set.of("k0") : Set.<String>of();
             boolean possible = reachable(recipes, initial, external, remaining, new HashSet<>());
+            fixed(recipes, initial, external, counts, possible, false);
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of(), PlanningInventory.exactSnapshot(initial), external, budget);
                  var reverse = new CountReverseSchedule<>(model, counts, budget)) {

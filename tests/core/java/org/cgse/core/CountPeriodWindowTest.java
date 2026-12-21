@@ -42,11 +42,45 @@ public final class CountPeriodWindowTest {
         budgetChecks(recipes);
         disputedStock();
         recovery();
+        delayedEnablers();
         contestedOpenings();
         coupledSpans();
         paidOpening();
         fuzz();
         System.out.println("CountPeriodWindowTest passed " + checked + " checks");
+    }
+
+    // Each call first verifies the hand-written firing word, then hides
+    // its order and asks for the same counts under shuffled registration.
+    private static void delayedEnablers() {
+        // A and E both have competing consumers. Recycling four B is
+        // necessary before the last draw on E in the poorer second turn.
+        block(List.of(
+                recipe("a", Map.of("A", 1L), Map.of("B", 1L)),
+                recipe("b", Map.of("C", 1L, "A", 1L), Map.of("D", 1L, "B", 1L)),
+                recipe("c", Map.of("B", 4L), Map.of("E", 1L)),
+                recipe("d", Map.of("E", 1L), Map.of("C", 2L)),
+                recipe("e", Map.of("D", 1L), Map.of("F", 1L)),
+                recipe("f", Map.of("E", 1L, "G", 1L), Map.of("B", 1L, "A", 1L)),
+                recipe("g", Map.of("F", 1L), Map.of("G", 2L, "A", 1L))),
+                Map.of("E", 4L, "A", 1L), 2, 3, 1, 4, 6, 0, 5, 1, 2, 5);
+
+        // Paying either direct conversion at the start blocks the other
+        // withdrawals. The five-D batch and the single-D branch must be
+        // interleaved so the shared stock is restored before conversion.
+        block(List.of(
+                recipe("a", Map.of("B", 3L), Map.of("A", 1L)),
+                recipe("b", Map.of("A", 1L, "B", 1L), Map.of("E", 1L)),
+                recipe("c", Map.of("C", 1L), Map.of("F", 1L)),
+                recipe("d", Map.of("D", 1L), Map.of("G", 1L)),
+                recipe("e", Map.of("H", 1L, "A", 2L), Map.of("D", 1L)),
+                recipe("f", Map.of("D", 5L), Map.of("A", 2L)),
+                recipe("g", Map.of("A", 2L), Map.of("B", 3L)),
+                recipe("h", Map.of("A", 1L, "B", 2L), Map.of("C", 1L)),
+                recipe("i", Map.of("E", 1L), Map.of("H", 1L)),
+                recipe("j", Map.of("G", 1L), Map.of("A", 3L, "C", 1L)),
+                recipe("k", Map.of("F", 1L), Map.of("D", 5L))),
+                Map.of("A", 2L, "B", 3L), 1, 7, 2, 10, 5, 1, 8, 4, 3, 9, 6, 0);
     }
 
     // Both refine and recycle can spend the four initial coolant units.

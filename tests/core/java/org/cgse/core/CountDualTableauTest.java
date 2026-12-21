@@ -290,7 +290,7 @@ public final class CountDualTableauTest {
                 if (t.cuts() != 0) throw new AssertionError("Fractional pivot on a forced lot");
                 if (units.mod(valueOf(3)).signum() == 0) {
                     if (t.count(remaining).signum() != 0) throw new AssertionError("Initial surplus");
-                    t.requireTraps(List.of(List.of(remaining)));
+                    t.requireTraps(List.of(new CountStockTrap.Cut(List.of(remaining), -1)));
                     while (!t.step()) {}
                     lots = lots.add(ONE);
                     if (!t.attained() || !t.count(2).equals(lots) || !t.count(3).equals(paid.add(TWO))

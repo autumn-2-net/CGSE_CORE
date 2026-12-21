@@ -15,7 +15,7 @@ public final class CountSupplySearchTest {
     private static final long WORK = 60_000_000, MEMORY = 128L << 20;
     private static int checks;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         for (int n : new int[]{4, 217}) for (boolean preserve : new boolean[]{false, true}) {
             var recipes = loop(n);
             Collections.shuffle(recipes, new Random(4947 + n));
@@ -46,8 +46,43 @@ public final class CountSupplySearchTest {
         }
         blended();
         coProductConversion();
+        coupledShortages();
         limits();
         System.out.println("CountSupplySearchTest PASS checks=" + checks);
+    }
+
+    private static void coupledShortages() throws Exception {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 2; i++) {
+            for (int cost : new int[]{1, 5}) {
+                var in = new LinkedHashMap<>(Map.of("tool" + i, 2L, "ore" + i, (long) cost));
+                if (i > 0) in.put("m0", 1L);
+                recipes.add(recipe("enter" + i + "_" + cost, in, Map.of("hold" + i, 1L)));
+            }
+            recipes.add(recipe("release" + i, Map.of("hold" + i, 1L), Map.of("tool" + i, 2L, "m" + i, 1L)));
+        }
+        for (int i = 1; i <= 207; i++)
+            recipes.add(recipe("step" + i, Map.of("m" + i, 1L), Map.of("m" + (i + 1), 1L)));
+        recipes.add(recipe("finish", Map.of("m208", 1L, "a", 1L, "b", 1L), Map.of("G", 1L)));
+        // Both loops can turn eight times using the cheap inputs and
+        // returning both tools. Only the last step can make G.
+        try (var scheduler = new PlanningScheduler(1, 8, 128, 1_000_000)) {
+            for (long b : new long[]{7, 8}) {
+                var stock = Map.of("tool0", 2L, "tool1", 2L, "ore0", 8L, "ore1", 8L, "a", 7L, "b", b);
+                Collections.shuffle(recipes, new Random(121 + b));
+                var compiler = new GraphCompiler<>(recipes);
+                var budget = new PlanningBudget(0, 450000, 450000, 450000, MEMORY, () -> false, System::nanoTime, true);
+                var request = new RequestPlanningWork<>(compiler, "G", 8, stock, Set.of(), null, true, false,
+                        "REPORT_MISSING_ITEMS", new CatalystPolicy(16, 10), false, false,
+                        budget, () -> false, report -> { throw new AssertionError("Unexpected fallback"); });
+                var plan = scheduler.submit(request, budget).get(20, java.util.concurrent.TimeUnit.SECONDS);
+                var expected = b == 7 ? Map.of("a", ONE, "b", ONE) : Map.of("a", ONE);
+                check(plan.missingExact().equals(expected), "Wrong raw materials " + plan.missingExact());
+                verify(plan, stock, Set.of());
+                check(budget.diagnostics().contains("policy_independent_supply"), "Repeated supply " + budget.diagnostics());
+                check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Leaked request");
+            }
+        }
     }
 
     private static ArrayList<GraphRecipe<String>> loop(int n) {

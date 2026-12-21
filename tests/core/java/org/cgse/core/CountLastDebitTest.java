@@ -145,7 +145,7 @@ public final class CountLastDebitTest {
                     while (!trap.step()) {}
                     for (var cut : trap.cuts()) {
                         boolean paid = false;
-                        for (int p : cut) paid |= held[p] > goal[p];
+                        for (int p : cut.increases()) paid |= held[p] > goal[p];
                         if (!paid) throw new AssertionError("legal sequence rejected " + sample);
                         separated++;
                     }
@@ -156,7 +156,43 @@ public final class CountLastDebitTest {
         if (separated == 0) throw new AssertionError("no strict cut");
     }
 
+    // A gain of A still needs its first A. And a point spending both
+    // stocks down to zero has no possible last debit. A legal word after
+    // the two supplies is gain^4, recycle^8, use^4, finish^8 (6 A left).
+    private static void coupledRefunds() {
+        var routes = List.of(
+                recipe("gain", Map.of("A", 1L, "B", 7L), Map.of("A", 5L, "X", 1L)),
+                recipe("recycle", Map.of("A", 5L, "B", 4L), Map.of("A", 1L, "B", 1L, "Y", 1L)),
+                recipe("use", Map.of("A", 4L, "B", 2L), Map.of("A", 2L, "X", 1L)),
+                recipe("alternate", Map.of("A", 6L, "B", 3L), Map.of("A", 1L, "Y", 1L)));
+        var stock = Map.of("P", 30L, "Q", 60L);
+        for (int i = 0; i < 24; i++) {
+            var remaining = new ArrayList<>(routes);
+            var rules = new ArrayList<GraphRecipe<String>>();
+            int rank = i;
+            while (!remaining.isEmpty()) {
+                int n = remaining.size();
+                rules.add(remaining.remove(rank % n));
+                rank /= n;
+            }
+            rules.add(recipe("A", Map.of("P", 1L), Map.of("A", 1L)));
+            rules.add(recipe("B", Map.of("Q", 1L), Map.of("B", 1L)));
+            rules.add(recipe("finish", Map.of("X", 1L, "Y", 1L), Map.of("T", 1L)));
+            var b = budget();
+            var plan = new GraphPlanner<>(new GraphCompiler<>(rules)).plan("T", 8, stock, false, true, b);
+            if (!plan.feasible() || !plan.missingExact().isEmpty())
+                throw new AssertionError("lost permutation " + i + " " + b.diagnostics());
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
+            plan.initialExact().forEach((k, need) -> {
+                if (need.compareTo(valueOf(stock.getOrDefault(k, 0L))) > 0) throw new AssertionError(k);
+            });
+            if (b.reservedBytes() != 0) throw new AssertionError("permutation workspace");
+        }
+    }
+
     public static void main(String[] args) {
+        coupledRefunds();
         physicalBalances(new Random(7990203));
         turns(new Random(8837921));
         branches();

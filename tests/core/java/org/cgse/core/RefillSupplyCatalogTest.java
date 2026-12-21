@@ -10,6 +10,7 @@ public final class RefillSupplyCatalogTest {
     private static int checks;
 
     public static void main(String[] args) {
+        emptyProducerLists();
         for (int seed = 0; seed < 4; seed++) {
             verify(seed, true, Set.of("source"), true);
             verify(seed, false, Set.of("source"), false);
@@ -17,6 +18,21 @@ public final class RefillSupplyCatalogTest {
             verify(seed, true, Set.of("source", "growA"), false);
         }
         System.out.println("RefillSupplyCatalogTest PASS: " + checks + " checks");
+    }
+
+    private static void emptyProducerLists() {
+        var make = new GraphRecipe<>("make", "make", List.of(
+                new GraphRecipe.Slot<>("ore", 1),
+                new GraphRecipe.Slot<>("tool", 1, 1, true, true)), Map.of("T", 1L, "tool", 1L));
+        var automatic = new GraphCompiler<>(List.of(make));
+        var explicit = new GraphCompiler<>(List.of(make), Map.of(
+                "ore", List.of(), "tool", List.of(), "T", List.of(make)));
+        var derived = new GraphCompiler<String>(List.of(), GraphMode.ACYCLIC, explicit.verificationCatalog());
+        for (var compiler : List.of(automatic, explicit, derived)) {
+            if (!compiler.verificationProducerIndexAvailable() || !compiler.hasVerificationProducer("T") ||
+                    compiler.hasVerificationProducer("tool") || compiler.hasVerificationProducer("ore"))
+                throw new AssertionError("Verification must distinguish outputs, reusable inputs and empty lists");
+        }
     }
 
     private static void verify(int orderSeed, boolean preserve, Set<String> excluded, boolean protectA) {

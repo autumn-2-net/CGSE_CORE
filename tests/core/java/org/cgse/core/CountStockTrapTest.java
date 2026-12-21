@@ -35,7 +35,7 @@ public final class CountStockTrapTest {
             int mask = 0, used = 0;
             for (var cut : trap.cuts()) {
                 int part = 0;
-                for (int p : cut) {
+                for (int p : cut.increases()) {
                     if (p < 0 || (used & 1 << p) != 0) throw new AssertionError("Invalid or overlapping cut");
                     part |= 1 << p;
                     used |= 1 << p;
@@ -77,8 +77,73 @@ public final class CountStockTrapTest {
         if (cuts == 0 || cuts == 4096) throw new AssertionError("Vacuous");
     }
 
+    // Pick the support and ending bounds independently of a legal word.
+    // Every emitted disjunction must still admit that word. In particular,
+    // it may remove an active debit or introduce one absent from the point.
+    private static void conditional() {
+        var random = new Random(592133);
+        int guarded = 0, escaped = 0;
+        for (int sample = 0; sample < 4096; sample++) {
+            int n = 1 + random.nextInt(7), width = 1 + random.nextInt(8);
+            int[][] debit = new int[n][width], credit = new int[n][width];
+            boolean[] active = new boolean[width], fired = new boolean[width];
+            for (int j = 0; j < width; j++) {
+                active[j] = random.nextBoolean();
+                for (int p = 0; p < n; p++) {
+                    debit[p][j] = random.nextInt(5);
+                    credit[p][j] = random.nextInt(5);
+                }
+            }
+            int[] opening = new int[n], ending = new int[n], goal = new int[n];
+            int steps = 1 + random.nextInt(8);
+            for (int k = 0; k < steps; k++) {
+                int j = random.nextInt(width);
+                fired[j] = true;
+                for (int p = 0; p < n; p++) {
+                    int need = Math.max(0, debit[p][j] - ending[p]);
+                    opening[p] += need;
+                    ending[p] += need - debit[p][j] + credit[p][j];
+                }
+            }
+            var b = budget();
+            try (var trap = new CountStockTrap(width, b)) {
+                for (int p = 0; p < n; p++) {
+                    goal[p] = random.nextBoolean() ? ending[p] : random.nextInt(5);
+                    if (!trap.begin(width + p, opening[p] > goal[p], goal[p] == 0))
+                        throw new AssertionError("place");
+                    for (int j = 0; j < width; j++) {
+                        boolean returnsHere = credit[p][j] > goal[p];
+                        boolean ok = debit[p][j] > credit[p][j] ? trap.debit(j, active[j], returnsHere)
+                                : !returnsHere || trap.arc(j, 1);
+                        if (!ok) throw new AssertionError("arc");
+                    }
+                }
+                while (!trap.step()) {}
+                for (var cut : trap.cuts()) {
+                    if (cut.guard() >= 0) {
+                        if (!active[cut.guard()]) throw new AssertionError("inactive guard");
+                        guarded++;
+                        if (!fired[cut.guard()]) continue;
+                    }
+                    boolean raised = false, added = false;
+                    for (int id : cut.increases()) {
+                        if (id < width) {
+                            if (active[id]) throw new AssertionError("active exit");
+                            added |= fired[id];
+                        } else raised |= ending[id - width] > goal[id - width];
+                    }
+                    if (!raised && !added) throw new AssertionError("lost witness " + sample);
+                    if (!raised) escaped++;
+                }
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("workspace");
+        }
+        if (guarded == 0 || escaped == 0) throw new AssertionError("vacuous support checks");
+    }
+
     public static void main(String[] args) {
         subsets();
+        conditional();
         var b = budget();
         try (var trap = new CountStockTrap(4, b)) {
             for (int i = 0; i < 4; i++) {

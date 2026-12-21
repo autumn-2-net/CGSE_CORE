@@ -16,6 +16,7 @@ public final class CountCreditProofTest {
     public static void main(String[] args) {
         coupled();
         sources();
+        dormantRoutes();
         interrupted();
         System.out.println("CountCreditProofTest passed " + checks + " checks");
     }
@@ -105,6 +106,27 @@ public final class CountCreditProofTest {
             row(r, "B", b, 0, b, -b);
             check(certify(r, Map.of(), ONE, valueOf(joint), ONE, ZERO, ZERO, ONE, ZERO)
                     == (joint <= Math.min(p + q, cheap)), "joint cost " + n);
+        }
+    }
+
+    // Both routes make exactly one target. A cheaper alternative must
+    // disprove the claimed price even if the point never uses that route.
+    private static void dormantRoutes() {
+        var rng = new Random(7482901);
+        for (int i = 0; i < 256; i++) {
+            int direct = 2 + rng.nextInt(19);
+            int other = direct + i % 3 - 1;
+            int a = 1 + rng.nextInt(10), b = 1 + rng.nextInt(10);
+            var rows = new ArrayList<BalancedFlow.Material<String>>();
+            row(rows, "T", 1, 0, 0, 1);
+            row(rows, "R", -direct, -other).raw = true;
+            row(rows, "A", 0, a, -a);
+            row(rows, "B", 0, 0, b, -b);
+            var claimed = valueOf(direct);
+            check(certify(rows, Map.of(), ONE, claimed, ONE, null, ZERO, ZERO) == (direct <= other),
+                    "unselected conversion " + i);
+            check(!certify(rows, Map.of("A", (long) a), ONE, claimed, ONE, ZERO, ZERO, ZERO),
+                    "alternative already in stock " + i);
         }
     }
 

@@ -17,7 +17,42 @@ public final class CountLotExchangeTest {
         return new PlanningBudget(0, 300_000, 300_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
     }
 
+    // Three slots: X/Y, Y/Z, X/Y. The first two direct payments
+    // exhaust X and Y. The middle slot must be redirected to Z.
+    private static void residualFlow(boolean interrupt) {
+        var b = new PlanningBudget(0, 8_192, 8_192, 8192, 2L << 20, () -> false, System::nanoTime, true);
+        try (var mix = CountLotMix.create(6, 9, 18, b)) {
+            check(mix != null, "flow admission");
+            mix.preferActive(0);
+            for (int i = 0; i < 6; i += 2) {
+                for (var sign : List.of(ONE, ONE.negate())) {
+                    mix.begin(sign);
+                    mix.term(i, sign.negate());
+                    mix.term(i + 1, sign.negate());
+                    mix.end();
+                }
+            }
+            for (int[] columns : new int[][]{{0,4}, {1,2,5}, {3}}) {
+                mix.begin(ONE);
+                for (int column : columns) mix.term(column, ONE.negate());
+                mix.end();
+            }
+            boolean done = mix.step();
+            if (!interrupt) {
+                while (!done) done = mix.step();
+                check(mix.solved() && mix.count(3).equals(ONE), "displaced stock");
+                check(mix.count(0).add(mix.count(4)).equals(ONE), "duplicate X");
+                check(mix.count(1).add(mix.count(5)).equals(ONE), "duplicate Y");
+                for (int i = 0; i < 6; i += 2)
+                    check(mix.count(i).add(mix.count(i + 1)).equals(ONE), "slot sum");
+            }
+        }
+        check(b.reservedBytes() == 0, "residual graph leak");
+    }
+
     public static void main(String[] args) {
+        residualFlow(true);
+        residualFlow(false);
         for (int w : new int[]{6, 7, 8, 9, 11, 13, 17}) {
             for (int k = 1; k < w; k++) {
                 exchange(k, w, w);
@@ -235,6 +270,19 @@ public final class CountLotExchangeTest {
             while (!exchange.step()) {}
             check(Arrays.equals(exchange.result(), new BigInteger[]{valueOf(5), ONE, valueOf(4), valueOf(5)}),
                     "wrong slot total or competitor");
+        }
+        // Restoring omitted pool columns must allow a partial private
+        // payment, then use exactly the one remaining shared A.
+        for (boolean enough : List.of(true, false)) {
+            var opening = enough ? stock : Map.of("A", 6L, "B", 3L);
+            try (var exchange = new CountLotExchange<>(rows, List.of(slot), opening, valueOf(5),
+                    Map.of(), old, b, true)) {
+                while (!exchange.step()) {}
+                var result = exchange.result();
+                if (enough) check(Arrays.equals(result, new BigInteger[]{valueOf(5), ONE, valueOf(4), valueOf(5)}),
+                        "omitted supply must not erase a shared choice");
+                else check(result == null, "exchange invented a private unit");
+            }
         }
         check(b.reservedBytes() == 0, "slot leak");
     }

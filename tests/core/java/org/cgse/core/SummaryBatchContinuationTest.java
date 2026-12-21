@@ -49,7 +49,7 @@ public final class SummaryBatchContinuationTest {
         var exact = compute(huge, large, budget()); var squared = BigInteger.valueOf(Long.MAX_VALUE).pow(2);
         check(exact.required("raw").equals(squared) && exact.delta("product").equals(squared) && exact.peak("mid").equals(squared), "Narrowed wide prefix");
         check(exact.required("mid").signum() == 0 && exact.delta("mid").signum() == 0, "Invented intermediate shortage");
-        wideReturns(); identityWrappers(); limits();
+        wideReturns(); identityWrappers(); sharedPowers(); limits();
         System.out.println("SummaryBatchContinuationTest: cases=" + cases + "; assertions=" + checks);
     }
 
@@ -145,6 +145,32 @@ public final class SummaryBatchContinuationTest {
             try { work.step(); throw new AssertionError("Ignored wrapper cancellation"); } catch (CancellationException expected) { checks++; }
         }
         check(b.reservedBytes() == 0, "Cancelled wrapper fold leaked");
+    }
+
+    // One pair uses four P before the return and holds one U between
+    // firings. Compressed powers must preserve both extrema at any depth.
+    private static void sharedPowers() {
+        var recipes = Map.of("a", recipe("a", Map.of("A", 2L, "P", 4L), Map.of("P", 3L, "U", 1L)),
+                "b", recipe("b", Map.of("U", 1L), Map.of("P", 1L, "T", 1L)),
+                "c", recipe("c", Map.of("P", 1L), Map.of("P", 1L)));
+        for (boolean adjacent : new boolean[]{false, true}) {
+            PlanStep word = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1)));
+            for (int i = 0; i < 26; i++) {
+                word = new PlanStep.Sequence(adjacent ?
+                        List.of(new PlanStep.Repeat(word, 3), new PlanStep.Repeat(word, 4)) :
+                        List.of(word, new PlanStep.Batch("c", 1), word));
+            }
+            var n = BigInteger.valueOf(adjacent ? 7 : 2).pow(26);
+            for (long memory : new long[]{4096, 16384, 1L << 20}) {
+                var b = new PlanningBudget(0, 12000, 12000, 8192, memory, () -> false, System::nanoTime, true);
+                var q = compute(word, recipes, b);
+                check(q.required("A").equals(n.shiftLeft(1)) && q.delta("A").equals(n.shiftLeft(1).negate()), "Raw cost");
+                check(q.delta("T").equals(n) && q.peak("T").equals(n), "Lost product");
+                check(q.delta("P").signum() == 0 && q.required("P").equals(BigInteger.valueOf(4)), "Borrowed return");
+                check(q.delta("U").signum() == 0 && q.peak("U").equals(BigInteger.ONE), "Lost transient");
+                check(b.reservedBytes() == 0 && b.peakBytes() <= memory, "Unreleased fold cache");
+            }
+        }
     }
 
     private static void limits() {

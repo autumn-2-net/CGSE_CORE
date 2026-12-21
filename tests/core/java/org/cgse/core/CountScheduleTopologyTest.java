@@ -17,6 +17,7 @@ public final class CountScheduleTopologyTest {
         for (int i = 0; i < 1000; i++) randomGraph(random, i);
         longChain(8192);
         configurations();
+        paidOrdering();
         System.out.println("CountScheduleTopologyTest passed 1000 reachability graphs, deep chain and configuration inputs");
     }
 
@@ -95,6 +96,41 @@ public final class CountScheduleTopologyTest {
                 check((topology.result() != null) == (external || reusable), "configuration", 0);
             }
         }
+    }
+
+    private static void paidOrdering() {
+        var recipes = List.of(
+                new GraphRecipe<>("loss", "loss", List.of(new GraphRecipe.Slot<>("x", 2)), Map.of("y", 1L)),
+                new GraphRecipe<>("read", "read", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("x", 1L, "z", 1L)));
+        // Even if the loss exactly exhausts x, the subsequent read still
+        // needs one x. With one extra unit, either ordering is possible.
+        for (long stock : new long[]{2, 3, Long.MAX_VALUE}) {
+            for (BigInteger n : List.of(BigInteger.ONE, BigInteger.ONE.shiftLeft(62), BigInteger.ONE.shiftLeft(90))) {
+                var counts = new BigInteger[]{n, BigInteger.ONE};
+                var budget = budget();
+                try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of("x", stock), Set.of(), budget);
+                     var raw = new CountScheduleTopology<>(input, counts, budget);
+                     var ordered = new CountScheduleTopology<>(input, counts, budget).forOrdering()) {
+                    while (!raw.step()) { }
+                    while (!ordered.step()) { }
+                    boolean funded = n.shiftLeft(1).add(BigInteger.ONE).compareTo(BigInteger.valueOf(stock)) <= 0;
+                    check(raw.component("x") == raw.result()[1], "lost physical self loop", 0);
+                    check((ordered.component("x") != ordered.result()[1]) == funded, "incorrect funded debit", 0);
+                }
+                check(budget.reservedBytes() == 0, "ordering leak", 0);
+            }
+        }
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var budget = new PlanningBudget(0, 10000, 10000, 10000, 1L << 20, cancelled::get, System::nanoTime, true);
+        try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of("x", 3L), Set.of(), budget)) {
+            var topology = new CountScheduleTopology<>(input, new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, budget);
+            cancelled.set(true);
+            try {
+                topology.forOrdering();
+                throw new AssertionError("missed cancellation");
+            } catch (java.util.concurrent.CancellationException expected) { }
+        }
+        check(budget.reservedBytes() == 0, "cancelled ordering leak", 0);
     }
 
     private static void check(boolean value, String message, int sample) {
