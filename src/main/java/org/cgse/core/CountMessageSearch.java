@@ -15,7 +15,8 @@ final class CountMessageSearch implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     static final long LIMIT = 40_000_000;
     static final int MAX_WIDTH = 15;
-    private static final int MAX_TERMS = 12, MAX_RANGE = 2048;
+    static final int MAX_TERMS = 12;
+    private static final int MAX_RANGE = 2048;
     private static final int PROPAGATE = 0, COLLECT = 1, FACTOR = 2, BELIEF = 3,
             SELECT = 4, VERIFY = 5, ROUND = 6, RESET = 7;
     private static final int ROOT_SWEEPS = 8;
@@ -102,6 +103,14 @@ final class CountMessageSearch implements CountContinuation {
         original = rows; lower = low.clone(); upper = high.clone(); this.budget = budget;
     }
 
+    static long firstPass(CountModelViews.Shape shape) {
+        // Quote a full-width sweep for scheduling. Per variable collect,
+        // belief and normalization cost 1+3+2 passes. Per edge collect,
+        // incoming, normalization and output cost 1+4+2+1. Reverse faces
+        // can overestimate this, convolution can add work. No debit or bound.
+        return (MAX_WIDTH + 1L) * (6L * shape.variables() + 8L * shape.terms());
+    }
+
     // Prefer sum propagation after the first support scout if a majority
     // of rows has more value combinations than a full portfolio slice.
     // Creation still checks the equality core and every numerical bound.
@@ -127,9 +136,18 @@ final class CountMessageSearch implements CountContinuation {
         return false;
     }
 
+    static long workspaceBytes(int n, int rows, long terms) {
+        return 1_048_576L + 4096L * n + 1024L * terms + 512L * rows + 8L * n * n;
+    }
+
     /** Admission never depends on case identity, solution values or row names. */
     static CountMessageSearch create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                                      BigInteger[] upper, PlanningBudget budget, long quantum) {
+        return create(rows, lower, upper, budget, quantum, null);
+    }
+
+    static CountMessageSearch create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                                     BigInteger[] upper, PlanningBudget budget, long quantum, Runnable blocked) {
         if (budget.proofJournal() != null || quantum < 1 || lower.length < 2 || lower.length > 512 ||
                 upper.length != lower.length || rows.size() < 2 || rows.size() > 2048) return null;
         long terms = 0;
@@ -139,9 +157,11 @@ final class CountMessageSearch implements CountContinuation {
         // frame and convolution scratch. Each term contributes at most 33
         // words and each factor has one additional bitset layer. A one-sided
         // row may own its whole factor, including both numerical message arrays.
-        long bytes = 1_048_576L + 4096L * lower.length + 1024L * terms +
-                512L * rows.size() + 8L * lower.length * lower.length;
-        if (!budget.tryReserve(bytes)) return null;
+        long bytes = workspaceBytes(lower.length, rows.size(), terms);
+        if (!budget.tryReserve(bytes)) {
+            if (blocked != null) blocked.run();
+            return null;
+        }
         CountMessageSearch result = null;
         long before = budget.threadTicks();
         try {

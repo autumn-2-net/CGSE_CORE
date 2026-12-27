@@ -247,7 +247,7 @@ final class CountLcg implements AutoCloseable {
     private final List<CountLpLearning.Cut> sharedRows = new ArrayList<>();
     private boolean shareRows;
     private long allowance;
-    private final boolean admissionWorkLimited;
+    private final boolean admissionWorkLimited, admissionMemoryLimited;
     private List<Literal> conflict;
     private BigInteger[] counts;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
@@ -540,7 +540,8 @@ final class CountLcg implements AutoCloseable {
         admissionWorkLimited = !fits && allowance < 1024;
         boolean admitted = !admissionWorkLimited && (ordinary || sparse);
         long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
-        admitted = admitted && budget.tryReserve(bytes);
+        admissionMemoryLimited = admitted && !budget.tryReserve(bytes);
+        admitted &= !admissionMemoryLimited;
         memory = admitted ? bytes : 0;
         try {
             rootLow = admitted ? box.lower() : new BigInteger[0];
@@ -1303,12 +1304,14 @@ final class CountLcg implements AutoCloseable {
         }
     }
 
+    static long domainBytes(int variables) { return 512L + 512L * variables; }
+
     boolean supportDomains() {
         if (equalitySupport == null || differenceChecked || domainMasks != null)
             throw new IllegalStateException("Domains require a fresh private support search");
         // Include retained ArrayList capacity after undo as well as the
         // per-value reason pointers; popping a trail does not shrink its array.
-        long bytes = 512L + 512L * low.length;
+        long bytes = domainBytes(low.length);
         if (!budget.tryReserve(bytes)) return false;
         memory += bytes;
         domainMasks = new int[low.length];
@@ -2107,6 +2110,10 @@ final class CountLcg implements AutoCloseable {
     }
 
     // Distinct from workspace refusal, a propagation limit and a proof.
+    /** Constructor handoff only. A declined arm has no indexed domain. */
+    boolean indexed() { return memory != 0; }
+    boolean admissionMemoryLimited() { return admissionMemoryLimited; }
+
     boolean admissionWorkLimited() { return admissionWorkLimited; }
 
     boolean paused() {

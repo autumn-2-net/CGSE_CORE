@@ -131,9 +131,20 @@ public final class CountVectorCapacityTest {
         check(budget.reservedBytes() == 0, "Cancellation retained workspace");
         budget = budget(() -> false);
         var high = model.high.clone(); high[0] = model.low[0].add(BigInteger.ONE.shiftLeft(30));
-        check(CountVectorPartition.create(model.rows, model.low, high, budget, 4096) == null, "Unsupported width was truncated");
-        high[0] = null;
-        check(CountVectorPartition.create(model.rows, model.low, high, budget, 4096) == null, "Unbounded width invented");
+        // A positive uniform row bounds both shifted variables, even if
+        // the supplied box is wider or lacks an endpoint. Remove the row
+        // as a negative control. No endpoint may be invented in that case.
+        var unbounded = new ArrayList<>(model.rows);
+        unbounded.remove(0);
+        for (boolean open : new boolean[] {false, true}) {
+            if (open) high[0] = null;
+            var expanded = new Model(model.rows, model.low, high, null);
+            var recovered = solve(expanded, 4096, null);
+            check(recovered.counts != null && valid(model, recovered.counts), "Implied group capacity lost");
+            try (var refused = CountVectorPartition.create(unbounded, model.low, high, budget, 4096)) {
+                check(refused == null, "Unsupported endpoint truncated without a capacity row");
+            }
+        }
         long held = budget.availableBytes(); check(budget.tryReserve(held), "Reserve guard");
         check(CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096) == null, "Memory guard ignored");
         budget.release(held);
@@ -147,7 +158,7 @@ public final class CountVectorCapacityTest {
         var sum = BigInteger.ZERO; for (var term : terms.entrySet()) sum = sum.add(term.getValue().multiply(value[term.getKey()])); return sum;
     }
     private static boolean valid(Model model, BigInteger[] value) {
-        for (int i = 0; i < value.length; i++) if (value[i].compareTo(model.low[i]) < 0 || value[i].compareTo(model.high[i]) > 0) return false;
+        for (int i = 0; i < value.length; i++) if (value[i].compareTo(model.low[i]) < 0 || model.high[i] != null && value[i].compareTo(model.high[i]) > 0) return false;
         for (var row : model.rows) if (activity(row.terms(), value).compareTo(row.upper()) > 0) return false;
         return true;
     }

@@ -65,8 +65,17 @@ public final class CountPackingFixedColumnsTest {
                 }
                 verify(owner.restoreAndCheck(view, core.counts()));
             }
+            // Paying for fixed-column substitution no longer crosses an
+            // unrelated threshold between analysis and its first pivot.
+            var middle = new PlanningBudget(0, 524288, 1L << 20, () -> false, System::nanoTime);
+            try (var core = CountPackingCore.create(view, scope, middle, Long.MAX_VALUE)) {
+                if (core == null) throw new AssertionError("Affordable projection not admitted");
+                while (!core.step()) {}
+                verify(core.counts());
+            }
+            if (middle.reservedBytes() != 0) throw new AssertionError("Projection leaked");
             for (long memory : new long[] {1, 1L << 20}) {
-                var small = new PlanningBudget(0, memory == 1 ? 1_048_576 : 524288, memory, () -> false, System::nanoTime);
+                var small = new PlanningBudget(0, memory == 1 ? 1_048_576 : 1, memory, () -> false, System::nanoTime);
                 try (var refused = CountPackingStructure.create(view, scope, small)) {
                     if (refused != null) throw new AssertionError("Unfunded projection");
                 }

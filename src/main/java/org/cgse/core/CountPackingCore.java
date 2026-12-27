@@ -72,35 +72,35 @@ final class CountPackingCore implements CountContinuation {
         try {
             // This standalone entry has no portfolio to take the priced continuation.
             if (structure.span != null) return null;
-            var result = create(structure, budget, quantum, true);
+            var result = create(structure, budget, quantum, true, null);
             if (result != null) structure = null;
             return result;
         } finally { if (structure != null) structure.close(); }
     }
 
     static CountPackingCore create(CountPackingStructure structure, PlanningBudget budget, long quantum) {
-        return create(structure, budget, quantum, false);
+        return create(structure, budget, quantum, false, null);
     }
 
-    private static CountPackingCore create(CountPackingStructure structure, PlanningBudget budget, long quantum, boolean ownsStructure) {
-        if (budget.remainingWork() < 524288) return null;
-        int n = structure.columns.length, m = structure.matrix.length;
-        // Shifted boxes stop after pricing. No literal enumeration,
-        // conflict tables or exact price cut are allocated for them.
-        long bytes = structure.span == null ?
-                8192L + 128L * structure.lower.length + 64L * (m + 3) * (n + m + 2) :
-                4096L + 80L * n + 64L * m + 8L * m * (n + m);
-        if (!budget.tryReserve(bytes)) return null;
+    static CountPackingCore create(CountPackingStructure structure, PlanningBudget budget, long quantum,
+                                   boolean ownsStructure, CountPackingAdmission offer) {
+        var cost = CountPackingAdmission.warm(structure);
+        long available = budget.remainingWork(), normal = Math.min(ENUMERATION_LIMIT, available / 3);
+        var admission = offer == null ? new CountPackingAdmission() : offer;
+        if (!admission.ready(cost, available, normal, offer != null)) return null;
+        long bytes = cost.bytes();
+        if (!admission.reserve(budget, bytes, 0)) return null;
         long started = budget.threadSearchTicks();
         try {
-            var result = new CountPackingCore(structure, budget, quantum, bytes, ownsStructure);
+            var result = new CountPackingCore(structure, budget, quantum, bytes, ownsStructure, available, normal);
             result.work = result.charges.addSearch(budget, started);
             bytes = 0;
             return result;
         } finally { budget.release(bytes); }
     }
 
-    private CountPackingCore(CountPackingStructure structure, PlanningBudget budget, long quantum, long memory, boolean ownsStructure) {
+    private CountPackingCore(CountPackingStructure structure, PlanningBudget budget, long quantum, long memory, boolean ownsStructure,
+                             long available, long normal) {
         this.structure = structure; this.ownsStructure = ownsStructure;
         rows = structure.rows; lower = structure.lower; upper = structure.upper;
         columns = structure.columns; matrix = structure.matrix; rhs = structure.rhs;
@@ -108,9 +108,9 @@ final class CountPackingCore implements CountContinuation {
         this.budget = budget; this.memory = memory;
         // Capture every ceiling once. Phase changes and worker handoffs consume
         // the same request budget and cannot replenish these local allowances.
-        normalWork = Math.min(ENUMERATION_LIMIT, budget.remainingWork() / 3);
-        learningLimit = normalWork + Math.min(2_097_152, budget.remainingWork() / 16);
-        maximumWork = normalWork + Math.min(8_388_608, budget.remainingWork() / 4);
+        normalWork = normal;
+        learningLimit = normalWork + Math.min(2_097_152, available / 16);
+        maximumWork = normalWork + Math.min(8_388_608, available / 4);
         until = quantum;
         lp = new Relaxation(matrix, rhs, profit, budget);
     }
@@ -730,6 +730,14 @@ final class CountPackingCore implements CountContinuation {
     @Override public void resume(long quantum) { until = CountContinuation.deadline(work, quantum, budget); paused = false; }
     @Override public BigInteger[] counts() { return counts; }
     List<CountLpLearning.Cut> sharedRows() { return explanation == null ? List.of() : List.of(explanation); }
+    // Advisory only. Releasing an unserved tableau still forfeits its setup.
+    long unservedBytes() { return !complete && progress() == 0 ? memory : 0; }
+
+    CountPackingAdmission.State state() {
+        if (complete) return CountPackingAdmission.State.ENDED;
+        if (progress() == 0) return CountPackingAdmission.State.UNSERVED;
+        return paused ? CountPackingAdmission.State.PAUSED : CountPackingAdmission.State.ACTIVE;
+    }
     @Override public long work() { return work; }
     Phase phase() { return phase; }
     /** Existing early service is unchanged; a larger finite attempt can earn
@@ -801,7 +809,7 @@ final class CountPackingCore implements CountContinuation {
                 for (int i = 0; i < n; i++) tableau[r][i] = a[r][i] / scales[r];
                 tableau[r][n + r] = 1; point[n + r] = b[r] / scales[r]; basis[r] = n + r; basic[n + r] = true;
             }
-            budget.charge((long) m * (n + m) / 4 + n + m);
+            budget.charge(CountPackingAdmission.table(n, m));
         }
 
         double price(int row) { return -cost[n + row] * objectiveScale / scales[row]; }

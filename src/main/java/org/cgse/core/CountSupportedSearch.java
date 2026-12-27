@@ -9,6 +9,13 @@ import java.util.*;
 /** Bounded private LCG search with exact short-equality supports. No proof export. */
 final class CountSupportedSearch implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    static final long MIN_WORK = 16384;
+
+    static long workspaceBytes(int n, int rows, long terms, boolean domains) {
+        return CountEqualitySupport.workspaceBytes(n, rows, terms) + CountLcg.workspaceBytes(n, rows, terms) +
+                (domains ? CountLcg.domainBytes(n) : 0);
+    }
+
     private static final long LIMIT = 1_048_576, EXPAND_AFTER = LIMIT / 4;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -31,17 +38,31 @@ final class CountSupportedSearch implements CountContinuation {
 
     static CountSupportedSearch create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                        PlanningBudget budget, long quantum, boolean domains) {
+        return create(rows, lower, upper, budget, quantum, domains, null);
+    }
+
+    static CountSupportedSearch create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                                       PlanningBudget budget, long quantum, boolean domains, Runnable blocked) {
         // Its private discrete explanations do not have an exported proof
         // format. Proof tasks retain the existing independently checked arms.
-        if (budget.proofJournal() != null || quantum < 1024 || budget.remainingWork() < 16384) return null;
+        if (budget.proofJournal() != null || quantum < 1024 || budget.remainingWork() < MIN_WORK) return null;
         var result = new CountSupportedSearch(rows, lower, upper, budget);
         long before = budget.threadTicks();
         try {
-            result.support = CountEqualitySupport.create(rows, lower, upper, budget);
+            result.support = CountEqualitySupport.create(rows, lower, upper, budget, blocked);
             if (result.support == null) return null;
             result.search = new CountLcg(rows, lower, upper, budget, quantum);
+            if (!result.search.indexed()) {
+                if (blocked != null && result.search.admissionMemoryLimited()) blocked.run();
+                result.close();
+                return null;
+            }
             result.search.supportEqualities(result.support);
-            if (domains && !result.search.supportDomains()) { result.close(); return null; }
+            if (domains && !result.search.supportDomains()) {
+                if (blocked != null) blocked.run();
+                result.close();
+                return null;
+            }
             result.expandPending = domains;
             result.allowance = Math.min(LIMIT, quantum);
             result.paused = true;

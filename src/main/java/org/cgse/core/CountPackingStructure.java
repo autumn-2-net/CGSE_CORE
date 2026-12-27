@@ -9,8 +9,8 @@ import java.util.*;
 /** Immutable analysis of one declared compiler view. Prices only propose exact row combinations.
  * Fixed coordinates are substituted exactly; every omitted row is implied by that same box. */
 final class CountPackingStructure implements AutoCloseable {
-    private static final int MAX_COLUMNS = 512;
-    private static final long MIN_WORK = 524288;
+    private static final int MAX_COLUMNS = 512, MAX_CAPACITIES = 32;
+    final long entries;
     final List<ExactLinearProgram.Constraint> rows;
     final BigInteger[] lower, upper;
     final int[] columns, ranks;
@@ -29,19 +29,31 @@ final class CountPackingStructure implements AutoCloseable {
 
     static CountPackingStructure create(CountModelViews.View view, CountModelViews.Domains domains,
                                    PlanningBudget budget) {
-        var low = domains.lower(); var high = domains.upper();
-        int n = low.length;
-        if (n != view.lower().length || high.length != n) return null;
-        if (supportsSize(n)) {
-            if (!fitsRows(view) || budget.remainingWork() < MIN_WORK) return null;
-        } else if (!supportsProjection(view, budget)) return null;
+        return new CountPackingAdmission().resolve(view, domains, budget);
+    }
+
+    static boolean supports(CountModelViews.View view) {
+        return fitsRows(view) && (supportsSize(view.lower().length) || supportsProjection(view));
+    }
+
+    static CountPackingStructure compile(CountModelViews.View view, CountModelViews.Domains domains,
+                                         PlanningBudget budget, CountPackingAdmission admission) {
+        int n = domains.size();
+        if (n != view.lower().length) return null;
+        // A row violated by the declared zero corner cannot be box-redundant.
+        // Besides capacity rows there is one demand and, at most, a separate
+        // gross demand implied by the net one. A tightened box may differ.
+        if (domains.declaredLower(view) && view.shape().zeroCornerViolations() > MAX_CAPACITIES + 2) return null;
         // The view owns its sparse rows. Keep references, cloned bounds
         // and column maps here. Charge each retained dense row separately,
         // including sparse inputs with only one coefficient per row.
         long bytes = 1024L + 40L * n + 8L * view.rows().size();
         long scratch = 4096L + 96L * n;
-        if (!budget.tryReserve(bytes + scratch)) return null;
+        if (!admission.reserve(budget, bytes + scratch, 0)) return null;
         try {
+            // This pair of private copies becomes the retained box on success.
+            var low = domains.lower(); var high = domains.upper();
+            if (high.length != n) return null;
             var ids = new ArrayList<Integer>();
             boolean shifted = false;
             long wide = 0, maxWords = 1;
@@ -63,7 +75,7 @@ final class CountPackingStructure implements AutoCloseable {
             // the additional limbs of active coordinates and one row sum.
             long offsetBytes = wide + 48L * (maxWords - 1);
             if (offsetBytes != 0) {
-                if (!budget.tryReserve(offsetBytes)) return null;
+                if (!admission.reserve(budget, offsetBytes, bytes + scratch)) return null;
                 bytes += offsetBytes;
             }
             long[] span = shifted ? new long[ids.size()] : null;
@@ -96,7 +108,7 @@ final class CountPackingStructure implements AutoCloseable {
                 var bound = row.upper();
                 if (words(bound.bitLength()) > maxWords) {
                     long extra = 48L * (words(bound.bitLength()) - maxWords);
-                    if (!budget.tryReserve(extra)) return null;
+                    if (!admission.reserve(budget, extra, bytes + scratch)) return null;
                     scratch += extra;
                     maxWords = words(bound.bitLength());
                 }
@@ -125,7 +137,7 @@ final class CountPackingStructure implements AutoCloseable {
                 }
                 if (bound.compareTo(BigInteger.valueOf(max)) >= 0) continue;
                 if (max - min >= 1L << 50 || bound.compareTo(BigInteger.valueOf(min)) < 0) return null;
-                if (!budget.tryReserve(rowBytes)) return null;
+                if (!admission.reserve(budget, rowBytes, bytes + scratch)) return null;
                 bytes += rowBytes;
                 // A forced-production view can contain a gross demand in
                 // addition to the net production constraint. Keep it aside
@@ -139,10 +151,10 @@ final class CountPackingStructure implements AutoCloseable {
                     vector = null;
                     continue;
                 }
-                if (packed.size() == 33) return null;
+                if (packed.size() == MAX_CAPACITIES + 1) return null;
                 if (directions == null && min < 0) {
                     long extra = 768L + 24L * ids.size();
-                    if (!budget.tryReserve(extra)) return null;
+                    if (!admission.reserve(budget, extra, bytes + scratch)) return null;
                     scratch += extra;
                     directions = new Directions(ids.size());
                     for (int r = 0; r < packed.size(); r++)
@@ -157,7 +169,7 @@ final class CountPackingStructure implements AutoCloseable {
             boolean[] reversed = null;
             if (directions != null) {
                 if (gross != null && !directions.implies(packed, gross, threshold, budget)) {
-                    if (packed.size() == 33) return null;
+                    if (packed.size() == MAX_CAPACITIES + 1) return null;
                     budget.wordOperations(gross.length, gross.length);
                     for (int i = 0; i < gross.length; i++) gross[i] = -gross[i];
                     bounds.add(-threshold);
@@ -181,13 +193,11 @@ final class CountPackingStructure implements AutoCloseable {
                     if (epoch != 0) return null;
                 }
             }
-            if (gross == null || packed.isEmpty() || packed.size() > 32) return null;
+            if (gross == null || packed.isEmpty() || packed.size() > MAX_CAPACITIES) return null;
             var result = new CountPackingStructure(view.rows(), low, high,
                     ids.stream().mapToInt(Integer::intValue).toArray(), packed.toArray(long[][]::new),
                     bounds.stream().mapToLong(Long::longValue).toArray(), gross, threshold,
-                    sources.stream().mapToInt(Integer::intValue).toArray(), grossRow, span, reversed, budget, bytes);
-            // Avoid retaining a projection if setup crossed the core's work floor.
-            if (n > MAX_COLUMNS && budget.remainingWork() < MIN_WORK) return null;
+                    sources.stream().mapToInt(Integer::intValue).toArray(), grossRow, span, reversed, budget, bytes, view.shape().terms());
             bytes = 0;
             return result;
         } finally { budget.release(bytes + scratch); }
@@ -201,7 +211,7 @@ final class CountPackingStructure implements AutoCloseable {
      * must be a singleton sign on mixed incidences and cannot be one of
      * multiple incidences of the same sign. No sign pattern is enumerated. */
     private static final class Directions {
-        final long[] positive, negative, target = new long[33];
+        final long[] positive, negative, target = new long[MAX_CAPACITIES + 1];
         long possible = -1L;
         int source = -1;
         long sourceBound;
@@ -276,8 +286,9 @@ final class CountPackingStructure implements AutoCloseable {
     private CountPackingStructure(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                   int[] columns, long[][] matrix, long[] rhs, long[] profit, long target,
                                   int[] capacityRows, int demandRow, long[] span, boolean[] reversed,
-                                  PlanningBudget budget, long bytes) {
-        this.rows = List.copyOf(rows); this.lower = lower.clone(); this.upper = upper.clone();
+                                  PlanningBudget budget, long bytes, long entries) {
+        this.entries = entries;
+        this.rows = List.copyOf(rows); this.lower = lower; this.upper = upper;
         this.columns = columns; this.matrix = matrix; this.rhs = rhs; this.profit = profit; this.target = target;
         this.span = span;
         this.reversed = reversed;
@@ -292,11 +303,10 @@ final class CountPackingStructure implements AutoCloseable {
 
     // Keep the raw indexing limits. The dense packing matrix contains
     // only free columns. Recheck its actual width while constructing it.
-    static boolean supportsProjection(CountModelViews.View view, PlanningBudget budget) {
+    static boolean supportsProjection(CountModelViews.View view) {
         int n = view.lower().length, free = view.shape().unfixed();
         return n > MAX_COLUMNS && free >= 2 && free <= MAX_COLUMNS && fitsRows(view) &&
-                budget.remainingWork() >= MIN_WORK + n + view.shape().terms() &&
-                CountModelViews.admissible(n, view.rows().size(), view.shape().terms(), budget);
+                CountModelViews.representable(n, view.rows().size(), view.shape().terms());
     }
 
     static boolean supportsSize(int choices) {

@@ -32,9 +32,12 @@ final class CountViewSearch implements AutoCloseable {
     private boolean groupedPartitionAttempted;
     private boolean relaxationNeighborhoodAttempted;
     private boolean packingCoreAttempted;
+    private long packingRetryBytes;
     private CountModelViews.View projectedPacking;
     private boolean equalitySupportAttempted, equalityDomainsAttempted, equalityMessageAttempted;
     private boolean earlyEqualityMessage, sampledEqualityMessage;
+    private record WaitingEquality(CountModelViews.View view, Engine engine, boolean probe, long bytes) {}
+    private List<WaitingEquality> waiting;
     private record PartitionCheck(long version, int fixed, long pendingBytes) {}
     private final Map<CountModelViews.View, PartitionCheck> partitionViews = new IdentityHashMap<>();
     private long commonWork, reportedCommonWork, restorationWork;
@@ -374,7 +377,8 @@ final class CountViewSearch implements AutoCloseable {
         addGroupedPartition();
         // Once the compiler exposes finite original domains, a small packing
         // core need not wait for every unrelated representation to stall twice.
-        addPackingCore();
+        if (!addPackingCore() && waiting != null && !hasGroupedPartition() &&
+                searches.stream().noneMatch(this::pendingMessageCompletion)) retryEquality(true);
     }
 
     /** Observe an already owned, eligible frontier; do not construct a new scout. */
@@ -475,7 +479,11 @@ final class CountViewSearch implements AutoCloseable {
             // Root coordinates can use the publisher's count directly. In
             // an affine view x=2y, x<=1 can fix y even with x still free.
             int fixed = models.fixedColumns();
-            if (last != null && view.substitution() == null && fixed <= last.fixed()) continue;
+            boolean direct = view.substitution() == null && view.lower() == models.original().lower() &&
+                    view.upper() == models.original().upper();
+            if (last != null && direct && fixed <= last.fixed()) continue;
+            // Only shared boxes can reuse this count without a projection.
+            if (direct && view.shape().unfixed() - fixed > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
             // A memory refusal is not a structural rejection. If neither
             // engine fits, defer even the scan. If only one fits, recheck
             // once when the other workspace becomes affordable.
@@ -487,7 +495,7 @@ final class CountViewSearch implements AutoCloseable {
             long pending = Math.max(scalar, vector);
             var domains = models.domains(view);
             if (domains.version() == 0) fixed = 0;
-            else if (view.substitution() != null) {
+            else if (!direct) {
                 fixed = 0;
                 for (int i = 0; i < domains.size(); i++) {
                     budget.check();
@@ -499,7 +507,7 @@ final class CountViewSearch implements AutoCloseable {
             // Tightenings coalesce until this handoff. Only a change in
             // the free columns can re-open a declined structural probe.
             if (last != null && fixed <= last.fixed()) continue;
-            if (domains.version() == 0 && view.shape().unfixed() > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
+            if (view.shape().unfixed() - fixed > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
             var input = CountGroupedPartition.inspect(view.rows(), domains.lower(), domains.upper(),
                     budget, CountPortfolioPolicy.MIN_QUANTUM, true);
             if (input == null) continue;
@@ -840,7 +848,7 @@ final class CountViewSearch implements AutoCloseable {
             }
             boolean sampled = stalled || visits >= 2;
             // One representation can get several slices while others still
-            // have one. After every first visit, let sparse equation messages
+            // have one. After every first visit, let sparse equation searches
             // compete with that lead. Keep other scouts on their usual turn.
             boolean equations = visits == 1 && policy.selections(active.scheduling) > 1 &&
                     active.engine == Engine.LCG && policy.mode() == CountPortfolioPolicy.Mode.FIRST_WITNESS &&
@@ -851,10 +859,13 @@ final class CountViewSearch implements AutoCloseable {
                 long scoutStarted = budget.threadTicks();
                 boolean added;
                 try {
-                    added = projected && addPackingCore(active.view);
-                    if (!added && sampled) added = addIntegerLp() || addRelaxationNeighborhood() || addPackingCore() ||
-                            addEqualitySupport(false) || addEqualitySupport(true);
-                    if (!added && (sampled || equations)) added = addEqualityMessage();
+                    if (projected) {
+                        packingCoreAttempted = false;
+                        projectedPacking = null;
+                    }
+                    added = projected && addPackingCore();
+                    if (!added && sampled) added = addIntegerLp() || addRelaxationNeighborhood() || addPackingCore();
+                    if (!added && (sampled || equations)) added = addEqualityScout(sampled);
                     if (added || (sampled && addIntegerJump())) stalled = false;
                 } finally {
                     long addedTicks = budget.threadTicks() - scoutStarted;
@@ -900,9 +911,87 @@ final class CountViewSearch implements AutoCloseable {
         }
     }
 
+    // Only the failed memory reservation is resumable. No saved facts,
+    // guessed bounds or allowance survive an unsuccessful construction.
+    private boolean retryEquality(boolean activate) {
+        if (waiting == null || policy.mode() == CountPortfolioPolicy.Mode.PROOF ||
+                budget.proofJournal() != null || continuationGrant(1) == 0) return false;
+        // A competing worker can reserve memory after observation.
+        // Requeue via the allocator, but visit each original offer once.
+        for (int i = 0, n = waiting.size(); n-- > 0; ) {
+            var offer = waiting.get(i);
+            if (offer.bytes() > budget.availableBytes() ||
+                    offer.engine() != Engine.EQUALITY_MESSAGE && budget.remainingWork() < CountSupportedSearch.MIN_WORK) {
+                i++;
+                continue;
+            }
+            if (!activate) return true;
+            waiting.remove(i);
+            if (tryEquality(offer.view(), offer.engine(), offer.probe())) return true;
+        }
+        if (waiting.isEmpty()) waiting = null;
+        return false;
+    }
+
+    private boolean tryEquality(CountModelViews.View view, Engine engine, boolean probe) {
+        if (waiting != null) for (var other : waiting)
+            if (other.engine() == engine && other.view() == view) return false;
+        // Only the allocator can distinguish a memory refusal from a bad
+        // shape. It may recover a parked workspace during the attempt.
+        Runnable blocked = () -> {
+            int n = view.shape().variables(), rows = view.rows().size();
+            long terms = view.shape().terms();
+            long bytes = engine == Engine.EQUALITY_MESSAGE ? CountMessageSearch.workspaceBytes(n, rows, terms) :
+                    CountSupportedSearch.workspaceBytes(n, rows, terms, engine == Engine.EQUALITY_DOMAINS);
+            if (waiting == null) waiting = new ArrayList<>();
+            waiting.add(new WaitingEquality(view, engine, probe, bytes));
+        };
+        boolean added = engine == Engine.EQUALITY_MESSAGE ? launchMessage(view, probe, blocked) :
+                launchSupport(view, engine == Engine.EQUALITY_DOMAINS, blocked);
+        if (added && waiting != null) {
+            waiting.removeIf(offer -> offer.engine() == engine);
+            if (waiting.isEmpty()) waiting = null;
+        }
+        return added;
+    }
+
+    private long equalityWindow(long estimated) {
+        long remaining = budget.remainingWork();
+        return Math.min(estimated, remaining - remaining / 8);
+    }
+
+    private boolean addEqualityScout(boolean sampled) {
+        if (!models.compiledAlternatives() || policy.mode() == CountPortfolioPolicy.Mode.PROOF ||
+                budget.proofJournal() != null) return false;
+        // Possible capacity rows can overlap. Defer to an actual allocation
+        // search, and retain the shape hint only for ordering the scouts.
+        boolean hasSupport = false;
+        for (var search : searches) {
+            if (search.done || !search.scheduling.eligible) continue;
+            if (search.engine == Engine.GROUPED_PARTITION || pendingMessageCompletion(search)) return false;
+            if (search.engine == Engine.EQUALITY_SUPPORT) hasSupport = true;
+        }
+        var shape = models.original().shape();
+        // Initial models can contain many rows removed by normalization.
+        // Use the cheapest visible route when giving the existing message
+        // path a first visit. A quote carries no feasibility information.
+        long remaining = budget.remainingWork();
+        boolean costly = CountMessageSearch.firstPass(shape) > remaining;
+        if (costly && !equalityMessageAttempted && (!equalitySupportAttempted || hasSupport)) {
+            for (var view : models.available()) {
+                if (CountMessageSearch.firstPass(view.shape()) <= remaining) { costly = false; break; }
+            }
+        }
+        boolean hullFirst = shape.vectorAllocation() || costly;
+        if (hullFirst && addEqualitySupport(false)) return true;
+        if ((!costly || !hasSupport) && addEqualityMessage()) return true;
+        if (!hullFirst && addEqualitySupport(false)) return true;
+        return sampled && addEqualitySupport(true);
+    }
+
     private boolean addEqualitySupport(boolean discrete) {
         if ((discrete ? equalityDomainsAttempted : equalitySupportAttempted) || !models.compiledAlternatives() ||
-                work < (discrete ? 16_777_216 : 4_194_304) ||
+                (discrete ? work < 16_777_216 : work == 0) ||
                 policy.mode() == CountPortfolioPolicy.Mode.PROOF || budget.proofJournal() != null) return false;
         if (discrete) equalityDomainsAttempted = true;
         else equalitySupportAttempted = true;
@@ -912,21 +1001,31 @@ final class CountViewSearch implements AutoCloseable {
         var views = new ArrayList<>(models.available());
         views.sort(Comparator.comparingLong(view -> view.shape().cost()));
         for (var view : views) {
-            if (view.shape().variables() <= 128 || view.shape().variables() > 512 ||
-                    view.shape().terms() > 12L * view.shape().variables() || view.shape().vectorAllocation()) continue;
-            var domains = models.domains(view);
-            var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM, discrete);
-            if (search == null) continue;
-            // Interior-domain reasoning has a different cost and trajectory.
-            // Keep the successful hull frontier and add one later, bounded
-            // candidate instead of restarting or replacing that frontier.
+            if (!view.shape().weightedPair() || view.shape().variables() <= 128 || view.shape().variables() > 512 ||
+                    view.shape().terms() > 12L * view.shape().variables()) continue;
             Engine engine = discrete ? Engine.EQUALITY_DOMAINS : Engine.EQUALITY_SUPPORT;
-            Search arm = new Search(view, policy.add(view.shape().cost(), engine), engine);
-            arm.specialist = search; searches.add(arm);
-            if (!discrete) earlyEqualityMessage = true;
-            return true;
+            if (tryEquality(view, engine, false)) return true;
         }
         return false;
+    }
+
+    private boolean launchSupport(CountModelViews.View view, boolean discrete, Runnable blocked) {
+        var domains = models.domains(view);
+        var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM, discrete, blocked);
+        if (search == null) return false;
+        // Interior-domain reasoning has a different cost and trajectory.
+        // Keep the successful hull frontier and add one later, bounded
+        // candidate instead of restarting or replacing that frontier.
+        Engine engine = discrete ? Engine.EQUALITY_DOMAINS : Engine.EQUALITY_SUPPORT;
+        Search arm = new Search(view, policy.add(view.shape().cost(), engine), engine);
+        arm.specialist = search; searches.add(arm);
+        if (!discrete) {
+            earlyEqualityMessage = true;
+            // Spend at most the estimated first competing sweep as an
+            // initial preference. This is not an extra grant.
+            arm.continuationLimit = equalityWindow(CountMessageSearch.firstPass(view.shape()));
+        }
+        return true;
     }
 
     private boolean addEqualityMessage() {
@@ -946,33 +1045,37 @@ final class CountViewSearch implements AutoCloseable {
         // of arrival timing of shared facts; every result still passes restoration.
         for (var view : models.available()) {
             var shape = view.shape();
-            if (shape.variables() <= (probe ? 48 : 128) || shape.variables() > 512 ||
-                    shape.terms() > 12L * shape.variables() || shape.vectorAllocation()) continue;
+            if (!shape.messageRows() || shape.variables() <= (probe ? 48 : 128) || shape.variables() > 512 ||
+                    shape.terms() > 12L * shape.variables()) continue;
             if (probe) {
                 if (shape.unfixed() <= 48 || shape.terms() <= 2L * shape.unfixed() || shape.coefficientBits() > 16)
                     continue;
             } else if (early && !CountMessageSearch.wideEqualities(view, budget)) continue;
-            var candidate = CountMessageSearch.create(view.rows(), view.lower(), view.upper(), budget,
-                    CountPortfolioPolicy.MIN_QUANTUM);
-            if (candidate == null) continue;
-            equalityMessageAttempted = true;
-            Search arm = new Search(view, policy.add(view.shape().cost(), Engine.EQUALITY_MESSAGE), Engine.EQUALITY_MESSAGE);
-            arm.specialist = candidate;
-            long remaining = budget.remainingWork();
-            long priority = 33_554_432;
-            // Paired rows are an estimate of rank used only for scheduling.
-            // Hand small nearly determined systems back to the affine kernel
-            // early. The message frontier remains resumable.
-            if (probe && shape.variables() <= 128 && shape.unfixed() - view.rows().size() / 2 <= 48)
-                priority = Math.min(priority, Math.max(CountPortfolioPolicy.MIN_QUANTUM,
-                        8L * shape.cost() * shape.variables()));
-            arm.continuationLimit = Math.min(priority, remaining - remaining / 8);
-            searches.add(arm);
-            budget.note("count_message_completion", "view=" + view.name() + "; allowance=" + arm.continuationLimit +
-                    "; candidate_only; retained_exact_frontiers");
-            return true;
+            if (tryEquality(view, Engine.EQUALITY_MESSAGE, probe)) return true;
         }
         return false;
+    }
+
+    private boolean launchMessage(CountModelViews.View view, boolean probe, Runnable blocked) {
+        var shape = view.shape();
+        var candidate = CountMessageSearch.create(view.rows(), view.lower(), view.upper(), budget,
+                CountPortfolioPolicy.MIN_QUANTUM, blocked);
+        if (candidate == null) return false;
+        equalityMessageAttempted = true;
+        Search arm = new Search(view, policy.add(view.shape().cost(), Engine.EQUALITY_MESSAGE), Engine.EQUALITY_MESSAGE);
+        arm.specialist = candidate;
+        long priority = 33_554_432;
+        // Paired rows are an estimate of rank used only for scheduling.
+        // Hand small nearly determined systems back to the affine kernel
+        // early. The message frontier remains resumable.
+        if (probe && shape.variables() <= 128 && shape.unfixed() - view.rows().size() / 2 <= 48)
+            priority = Math.min(priority, Math.max(CountPortfolioPolicy.MIN_QUANTUM,
+                    8L * shape.cost() * shape.variables()));
+        arm.continuationLimit = equalityWindow(priority);
+        searches.add(arm);
+        budget.note("count_message_completion", "view=" + view.name() + "; allowance=" + arm.continuationLimit +
+                "; candidate_only; retained_exact_frontiers");
+        return true;
     }
 
     private boolean addRelaxationNeighborhood() {
@@ -992,24 +1095,38 @@ final class CountViewSearch implements AutoCloseable {
         return false;
     }
 
+    private boolean packingCanRetry() {
+        return packingRetryBytes > 0 && policy.mode() != CountPortfolioPolicy.Mode.PROOF &&
+                budget.availableBytes() >= packingRetryBytes && continuationGrant(1) > 0;
+    }
+
     private boolean addPackingCore() {
-        if (packingCoreAttempted || !models.compiledAlternatives() ||
-                policy.mode() == CountPortfolioPolicy.Mode.PROOF) return false;
+        if (!models.compiledAlternatives() || policy.mode() == CountPortfolioPolicy.Mode.PROOF ||
+                packingCoreAttempted && !packingCanRetry()) return false;
         packingCoreAttempted = true;
+        packingRetryBytes = 0;
         var views = new ArrayList<>(models.available());
         views.sort(Comparator.comparingLong(view -> view.shape().cost()));
         CountModelViews.View projected = null;
         for (var view : views) {
             if (CountPackingStructure.supportsSize(view.lower().length)) {
+                // Keep the cheap exact visit ahead of optional setup. A
+                // single integer arm has a different first-visit quantum.
+                if (searches.stream().anyMatch(s -> s.view == view && s.engine == Engine.PB) &&
+                        searches.stream().anyMatch(s -> s.view == view && s.engine == Engine.LCG &&
+                                !s.done && policy.selections(s.scheduling) == 0)) {
+                    projectedPacking = view;
+                    return false;
+                }
                 if (addPackingCore(view)) return true;
-            } else if (projected == null && CountPackingStructure.supportsProjection(view, budget))
+            } else if (projected == null && CountPackingStructure.supportsProjection(view))
                 projected = view;
         }
         // Protect the first LCG visit on this view. Its workspace might
         // already have been used before the alternatives were compiled.
         if (projected != null) for (var search : searches)
             if (search.engine == Engine.LCG && search.view == projected) {
-                if (search.done) return addPackingCore(projected);
+                if (search.done || policy.selections(search.scheduling) > 0) return addPackingCore(projected);
                 projectedPacking = projected;
                 break;
             }
@@ -1018,10 +1135,15 @@ final class CountViewSearch implements AutoCloseable {
 
     private boolean addPackingCore(CountModelViews.View view) {
         projectedPacking = null;
-        var structure = models.packingStructure(view);
-        if (structure == null) return false;
-        var core = CountPackingCore.create(structure, budget, CountPortfolioPolicy.MIN_QUANTUM);
-        if (core == null) return false;
+        var offer = models.packingOffer(view);
+        var core = models.packingStructure(view) == null ? null :
+                offer.start(budget, CountPortfolioPolicy.MIN_QUANTUM);
+        if (core == null) {
+            long needed = offer.retryBytes();
+            if (needed != 0 && (packingRetryBytes == 0 || needed < packingRetryBytes)) packingRetryBytes = needed;
+            return false;
+        }
+        packingRetryBytes = 0;
         Search search = new Search(view, policy.add(view.shape().cost(), Engine.PACKING_CORE), Engine.PACKING_CORE);
         search.specialist = core; searches.add(search);
         return true;
@@ -1136,8 +1258,8 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     private boolean pendingMessageCompletion(Search search) {
-        return !search.done && search.scheduling.eligible && search.engine == Engine.EQUALITY_MESSAGE &&
-                search.work < search.continuationLimit;
+        return !search.done && search.scheduling.eligible && (search.engine == Engine.EQUALITY_MESSAGE ||
+                search.engine == Engine.EQUALITY_SUPPORT) && search.work < search.continuationLimit;
     }
 
     private boolean pendingAllocationCompletion(Search search) {
@@ -1240,7 +1362,9 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     boolean retained() {
-        return searches.stream().anyMatch(search -> !search.done && search.scheduling.eligible) ||
+        // Exact arms may all have declined during the same memory shortage.
+        // Only advertise the deferred scout once its next reservation fits.
+        return packingCanRetry() || retryEquality(false) || searches.stream().anyMatch(search -> !search.done && search.scheduling.eligible) ||
                 models.available().stream().anyMatch(view -> searches.stream().noneMatch(search -> search.view == view));
     }
 
@@ -1248,6 +1372,7 @@ final class CountViewSearch implements AutoCloseable {
     public void close() {
         for (var search : searches) search.close();
         searches.clear();
+        waiting = null;
         dropJumpStart();
         active = null;
     }

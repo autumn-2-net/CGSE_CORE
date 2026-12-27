@@ -30,7 +30,12 @@ final class CountModelViews implements AutoCloseable {
     }
 
     record Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation, int resourceRow,
-                 boolean singleResource) {
+                 boolean singleResource, boolean weightedPair, boolean messageRows, int zeroCornerViolations) {
+
+        Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation,
+              int resourceRow, boolean singleResource) {
+            this(variables, terms, coefficientBits, unfixed, vectorAllocation, resourceRow, singleResource, true, true, 0);
+        }
 
         Shape(int variables, long terms, int coefficientBits, int unfixed) {
             // A manually supplied cost estimate has not ruled out this shape.
@@ -59,7 +64,7 @@ final class CountModelViews implements AutoCloseable {
     private View reduced;
     private final List<View> views = new ArrayList<>();
     private final List<View> auxiliaryViews = new ArrayList<>();
-    private final Map<View, CountPackingStructure> packingStructures = new IdentityHashMap<>();
+    private final Map<View, CountPackingAdmission> packingStructures = new IdentityHashMap<>();
     private boolean lightAttempted;
     private long memory;
     private BigInteger[] sharedLower, sharedUpper;
@@ -145,6 +150,7 @@ final class CountModelViews implements AutoCloseable {
         }
 
         int size() { return lower.length; }
+        boolean declaredLower(View view) { return lower == view.lower; }
         BigInteger lower(int i) { return lower[i]; }
         BigInteger upper(int i) { return upper[i]; }
         BigInteger[] lower() { return lower.clone(); }
@@ -197,7 +203,7 @@ final class CountModelViews implements AutoCloseable {
         return representable(variables, rows, terms) && 4L * variables + rows + terms <= budget.remainingWork();
     }
 
-    private static boolean representable(int variables, int rows, long terms) {
+    static boolean representable(int variables, int rows, long terms) {
         return variables <= 8192 && rows <= 32768 && terms <= 1_048_576;
     }
 
@@ -227,14 +233,13 @@ final class CountModelViews implements AutoCloseable {
     /** Demand-driven auxiliary analysis; scoped to the immutable declared view.
      * Learned bounds need not reshape a candidate neighborhood on every handoff.
      * A new inventory/request gets a new owner and recomputes its shifted rows. */
-    CountPackingStructure packingStructure(View view) {
+    CountPackingAdmission packingOffer(View view) {
         if (!views.contains(view)) throw new IllegalArgumentException("Foreign packing view");
-        if (packingStructures.containsKey(view)) return packingStructures.get(view);
-        var structure = CountPackingStructure.create(view, new Domains(view.lower, view.upper, 0), budget);
-        packingStructures.put(view, structure);
-        if (structure != null) budget.note("count_packing_analysis", "view=" + view.name + "; variables=" + view.lower.length +
-                "; free=" + structure.columns.length + "; rows=" + view.rows.size() + "->" + structure.matrix.length + "; scope=declared_view");
-        return structure;
+        return packingStructures.computeIfAbsent(view, ignored -> new CountPackingAdmission());
+    }
+
+    CountPackingStructure packingStructure(View view) {
+        return packingOffer(view).resolve(view, new Domains(view.lower, view.upper, 0), budget);
     }
 
     /** Integer-equivalent row simplification without changing variable coordinates. */
@@ -775,7 +780,8 @@ final class CountModelViews implements AutoCloseable {
         long terms = 0, unitTerms = 0;
         int bits = 1, unfixed = 0, possibleGroups = 0;
         int index = 0, resourceRow = -1, widest = 0, unitRows = 0, weightedRows = 0;
-        boolean uniformRows = true;
+        int weightedSizes = 0, violations = 0;
+        boolean uniformRows = true, weightedPair = false, messageRows = true;
         for (var row : rows) {
             int signs = 0, freeTerms = 0;
             BigInteger first = null;
@@ -793,6 +799,17 @@ final class CountModelViews implements AutoCloseable {
                     else equal &= first.equals(coefficient);
                 }
             }
+            // Opposite raw faces have equal arity and both include a
+            // non-unit term. Fixed terms are still in the declared row.
+            int size = row.terms().size();
+            if (row.upper().signum() < 0) violations++;
+            if (size >= 2 && size <= CountEqualitySupport.MAX_TERMS && (!unit || freeTerms != size)) {
+                int bit = 1 << size;
+                weightedPair |= (weightedSizes & bit) != 0;
+                weightedSizes |= bit;
+            }
+            // The message compiler checks all rows, including singletons.
+            messageRows &= size > 0 && size <= CountMessageSearch.MAX_TERMS;
             uniformRows &= signs != 3;
             if (signs == 1 && equal && freeTerms >= 2 && freeTerms <= 8) possibleGroups++;
             if (unit && freeTerms >= 2) {
@@ -806,7 +823,10 @@ final class CountModelViews implements AutoCloseable {
             }
             index++;
         }
-        for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) unfixed++;
+        for (int i = 0; i < low.length; i++) {
+            if (!low[i].equals(high[i])) unfixed++;
+            if (low[i].signum() != 0) violations = 0;
+        }
         // Four disjoint capacity groups of at least two coordinates are needed.
         // Counting possible rows only rejects impossible shapes; overlap and
         // exact capacities remain the specialist's admission responsibility.
@@ -815,12 +835,12 @@ final class CountModelViews implements AutoCloseable {
         // gives a weak relaxation of a dense packing problem.
         boolean price = unitRows >= 2 && unitTerms >= widest && (long) widest * widest > terms;
         return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 4 && unfixed >= 8,
-                price ? resourceRow : -1, price && weightedRows == 1);
+                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations);
     }
 
     @Override
     public void close() {
-        for (var structure : packingStructures.values()) if (structure != null) structure.close();
+        for (var structure : packingStructures.values()) structure.close();
         packingStructures.clear();
         if (cuts != null) cuts.close();
         cuts = null;
