@@ -46,6 +46,7 @@ final class CountPackingPopulation implements CountContinuation {
     private Member[] parked;
     private long parkedBytes, generationWork, walkCredit;
     private CountPackingWalk walk;
+    private CountPackingPairs pairs;
     private boolean attempted;
 
     // Preserve the correlations which a population restart discards.
@@ -97,6 +98,7 @@ final class CountPackingPopulation implements CountContinuation {
         }
         if (!walk.advance(walkCredit)) return false;
         boolean valid = walk.supply(child);
+        if (!valid) pairs = walk.takePairs();
         finishWalk();
         if (!valid) return false;
         score();
@@ -514,6 +516,23 @@ final class CountPackingPopulation implements CountContinuation {
                 proposed = true;
                 return exchange();
             }
+            if (pairs != null) {
+                proposed = true;
+                // No new priority grant. Join the best centers only during
+                // ordinary population turns. A suspended generation keeps
+                // its own service clock and its partially repaired child.
+                // All exchanges together may use at most the service
+                // already paid for by the population, even across resumes.
+                long spent = work - generationWork;
+                if (!pairs.step(generationWork - spent)) return false;
+                long gain = pairs.supply(child.bits, child.free);
+                pairs.close();
+                pairs = null;
+                if (gain < 0) return false;
+                child.gain = gain;
+                score();
+                return deliver();
+            }
             if (volume != null) {
                 if (!volume.advance(volumeUntil - generationWork)) return false;
                 counts = volume.result();
@@ -579,6 +598,7 @@ final class CountPackingPopulation implements CountContinuation {
 
     @Override public void close() {
         if (volume != null) { volume.close(); volume = null; }
+        if (pairs != null) { pairs.close(); pairs = null; }
         finishWalk();
         prior = null;
         budget.release(memory); memory = 0;

@@ -35,6 +35,7 @@ final class CountPackingWalk implements AutoCloseable {
 
     private enum Stage { ROW, COLUMN, ORDER, START, PRICE, NEIGHBOR, APPLY }
     private Stage stage = Stage.ROW;
+    private CountPackingPairs pairs;
 
     static CountPackingWalk create(CountPackingPopulation.Member[] parents, int size, long[][] load, long[] value,
             long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget,
@@ -110,7 +111,7 @@ final class CountPackingWalk implements AutoCloseable {
             case COLUMN -> 2L * size + 24;
             case ORDER -> 8L * n + 6L * d;
             case START -> 3L * n + 4L * d;
-            case PRICE -> 24L * extent + 24L * d;
+            case PRICE -> 24L * extent + 24L * d + bits.length + 64;
             case NEIGHBOR -> 4L * d + 16;
             case APPLY -> 8L * d + 32;
         };
@@ -120,7 +121,10 @@ final class CountPackingWalk implements AutoCloseable {
         switch (stage) {
             case ROW -> row();
             case COLUMN -> column();
-            case ORDER -> prepare();
+            case ORDER -> {
+                prepare();
+                pairs = CountPackingPairs.create(budget, load, value, target, rank, scale, radius, bits.length, room);
+            }
             case START -> start();
             case PRICE -> price();
             case NEIGHBOR -> evaluate(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
@@ -134,10 +138,9 @@ final class CountPackingWalk implements AutoCloseable {
         int r = cursor++;
         double sum = 0, ss = 0;
         for (int j = 0; j < n; j++) {
-            double x = r == d - 1 ? -value[j] :
-                load[j][r];
-                sum += x;
-                ss += x * x;
+            double x = r == d - 1 ? -value[j] : load[j][r];
+            sum += x;
+            ss += x * x;
         }
         double dev = Math.max(1., Math.sqrt(Math.max(0., ss / n - (sum / n) * (sum / n))));
         scale[r] = 1. / dev;
@@ -222,6 +225,7 @@ final class CountPackingWalk implements AutoCloseable {
             order[high] = r;
         }
         if (loss < record) {
+            if (pairs != null) pairs.observe(bits, slack, loss, key);
             record = loss;
             improve = steps;
         }
@@ -343,6 +347,12 @@ final class CountPackingWalk implements AutoCloseable {
         arithmetic += 2 * d + 8;
     }
 
+    CountPackingPairs takePairs() {
+        var pending = pairs;
+        pairs = null;
+        return pending;
+    }
+
     boolean supply(CountPackingPopulation.Member out) {
         if (!found) return false;
         System.arraycopy(bits, 0, out.bits, 0, bits.length);
@@ -354,6 +364,7 @@ final class CountPackingWalk implements AutoCloseable {
 
     @Override
     public void close() {
+        if (pairs != null) pairs.close();
         budget.release(memory);
         memory = 0;
     }
