@@ -13,11 +13,27 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedOptionDeadlineTest {
     static class Probe extends IllegalStateException {}
     static class Fatal extends Error {}
+    // The primary and each option pass through the same nonrecursive
+    // check. Many checkpoints can belong to a single bill. The option
+    // loop checkpoints between calls, before entering the next bill.
+    static final class BillVisits {
+        private final StackWalker walker = StackWalker.getInstance();
+        private boolean inside;
+        int count;
+
+        boolean entered(int cut) {
+            boolean paying = walker.walk(frames -> frames.anyMatch(f ->
+                    f.getMethodName().equals("checkedBill") && f.getClassName().contains("CapturedCatalog$")));
+            boolean start = paying && !inside;
+            inside = paying;
+            return start && ++count == cut;
+        }
+    }
+
     static class Clock implements LongSupplier {
         final int cut;
-        final StackWalker walker = StackWalker.getInstance();
+        final BillVisits bills = new BillVisits();
         PlanningBudget budget;
-        int deepest;
         boolean fired;
         final String mode;
         Clock(String mode) {
@@ -26,10 +42,7 @@ public final class CapturedOptionDeadlineTest {
         }
         public long getAsLong() {
             if (!fired && budget != null && budget.searchWork() > 0 && budget.diagnostics().contains("missing_preview@")) {
-                int depth = walker.walk(frames -> (int)frames.filter(f -> f.getMethodName().equals("checkedPreview") &&
-                        f.getClassName().contains("CapturedCatalog$")).count());
-                deepest = Math.max(deepest, depth);
-                fired = depth >= cut;
+                fired = bills.entered(cut);
                 if (fired) switch (mode) {
                     case "cut", "guard", "unpaid" -> { return 1_000_001L; }
                     case "wrapped" -> throw new CompletionException(new Probe());
@@ -87,7 +100,7 @@ public final class CapturedOptionDeadlineTest {
                 if (clock.fired && id.equals("fatal") && cause instanceof Fatal) return;
                 throw error;
             }
-            if (clock.deepest < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
+            if (clock.bills.count < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
             if (id.equals("cancel") || id.equals("fatal")) throw new AssertionError("Hard signal suppressed");
             if (plan.feasible()) throw new AssertionError("insufficient B+C");
             if (preserve || id.startsWith("unpaid")) {

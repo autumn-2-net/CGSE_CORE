@@ -12,9 +12,8 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedSourcePressureTest {
     static class Clock implements LongSupplier {
         final int cut;
-        final StackWalker walker = StackWalker.getInstance();
+        final CapturedOptionDeadlineTest.BillVisits bills = new CapturedOptionDeadlineTest.BillVisits();
         PlanningBudget budget;
-        int deepest;
         boolean fired;
         long held;
         boolean unpaid;
@@ -24,10 +23,7 @@ public final class CapturedSourcePressureTest {
         }
         public long getAsLong() {
             if (!fired && budget != null && budget.searchWork() > 0 && budget.diagnostics().contains("missing_preview@")) {
-                int depth = walker.walk(frames -> (int)frames.filter(f -> f.getMethodName().equals("checkedPreview") &&
-                        f.getClassName().contains("CapturedCatalog$")).count());
-                deepest = Math.max(deepest, depth);
-                fired = depth >= cut;
+                fired = bills.entered(cut);
                 if (fired && !unpaid) {
                     held = budget.availableBytes();
                     budget.reserve(held);
@@ -75,10 +71,10 @@ public final class CapturedSourcePressureTest {
                         PlanningBudget.Limit.MEMORY_LIMIT)) throw stop;
                 plan = work.limited(stop).plan();
             }
-            System.out.println(id + " depth=" + clock.deepest + " fired=" + clock.fired +
+            System.out.println(id + " bills=" + clock.bills.count + " fired=" + clock.fired +
                     " result=" + plan.result() + " missing=" + plan.missingExact() + " options=" + plan.alternatives().size() +
                     " work=" + b.searchWork() + "/" + b.compilationWork() + " notes=" + b.diagnostics());
-            if (clock.deepest < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
+            if (clock.bills.count < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
             if (plan.feasible()) throw new AssertionError("insufficient B+C");
             if (preserve || id.equals("unpaid")) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("escaped before validation");
