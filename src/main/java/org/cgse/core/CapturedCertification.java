@@ -59,7 +59,7 @@ final class CapturedCertification<K> implements AutoCloseable {
     private CapturedBounds<K>.Units units;
     private boolean direct, triedDirect, triedSupport, residual, propagated;
     private final Set<K> materials = new HashSet<>();
-    private long memory, references;
+    private long memory;
     private int at;
 
     CapturedCertification(List<CapturedCatalog.Entry<K>> entries, CapturedBounds.Order<K> order,
@@ -303,8 +303,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                         budget.check();
                         if (output.amount() < 0 || !admit(output.what())) return true;
                     }
-                    references += size;
-                    rules.add(recipe);
+                rules.add(recipe);
                     break;
                 }
                 if (word != null && bill.isEmpty()) phase = seedsThen(Phase.DONE);
@@ -430,8 +429,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                 // An LP must not take over the stock frontier's opportunity.
                 if (early) return true;
                 if (separation == null) {
-                    if (!reserve(1536L * references)) return true;
-                    separation = new CapturedPriceSearch<>(rules, order, bill, !claims.contains(ORIGINAL_INFEASIBLE), budget, bounds.activation());
+                    separation = new CapturedPriceSearch<>(rules, order, bill, !claims.contains(ORIGINAL_INFEASIBLE), budget, bounds.activation(), units);
                 }
                 if (!separation.step()) break;
                 price = separation.price();

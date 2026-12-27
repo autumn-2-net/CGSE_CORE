@@ -39,7 +39,7 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
         var input = admit(target, prior, new Guard(replayWork, replayBytes));
         latest = input.proof();
         initial = latest.evidence();
-        search = CapturedCertification.resume(input, account);
+        if (CapturedEnvelope.outstanding(latest, input.accounted())) search = CapturedCertification.resume(input, account);
     }
 
     public Certificate latest() { return latest; }
@@ -52,7 +52,10 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
     }
 
     public boolean step() {
-        if (search == null && envelope == null) return true;
+        if (search == null && envelope == null) {
+            account.checkCancellation();
+            return true;
+        }
         try {
             // Even a zero-charge transition can publish a completed claim.
             account.checkpoint();
@@ -85,12 +88,7 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
             Set<Integer> protectedKeys = search.startupKeys();
             search.close();
             search = null;
-            var e = latest.evidence();
-            var claims = e.claims();
-            boolean enough = latest.witness() != null || claims.contains(Claim.ORIGINAL_INFEASIBLE)
-                    && (e.bill().isEmpty() || claims.contains(Claim.REFILL_TYPES) && claims.contains(Claim.REFILL_PARETO));
-            if (enough && (protectedKeys == null || claims.contains(Claim.SEED_TYPES) && claims.contains(Claim.SEED_PARETO)))
-                return true;
+            if (!CapturedEnvelope.outstanding(latest, protectedKeys != null)) return true;
             envelope = new CapturedEnvelope.Search(latest, account, protectedKeys);
             return false;
         } catch (RuntimeException | Error stop) {

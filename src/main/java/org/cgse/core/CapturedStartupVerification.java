@@ -22,6 +22,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private final SummaryComputation<K> computation;
     private record StateUse<K>(int entry, int slot, StateFamily<K> family) {}
     private final boolean stateFamilies;
+    private final java.util.function.IntFunction<GraphRecipe<K>> fixed;
     private final Set<K> known = new LinkedHashSet<>();
     private final Set<K> ordinaryProducts = new LinkedHashSet<>();
     private final List<StateUse<K>> uses = new ArrayList<>();
@@ -71,6 +72,13 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
 
     CapturedStartupVerification(List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
             GraphPlan<K> plan, Map<K, Long> stock, Set<K> external, PlanningBudget budget, boolean stateFamilies) {
+        this(entries, producers, plan, stock, external, budget, stateFamilies, null);
+    }
+
+    CapturedStartupVerification(List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
+            GraphPlan<K> plan, Map<K, Long> stock, Set<K> external, PlanningBudget budget, boolean stateFamilies,
+            java.util.function.IntFunction<GraphRecipe<K>> fixed) {
+        this.fixed = stateFamilies ? null : fixed;
         this.entries = entries; this.producers = producers; this.plan = plan;
         this.stock = stock; this.external = external; this.budget = budget;
         this.stateFamilies = stateFamilies;
@@ -84,12 +92,16 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
-        // The remaining search grant is the only local limit for a stock
-        // delivery. Its producer scans are already charged to compilation.
-        // A conditional alternative must still leave room for another trial.
-        long used = plan.feasible() ? service.search() : service.work();
-        if (used >= allowance) return decline("local_work_limit");
+        // The local allowance was taken from remaining search work.
+        // Domain scans consume the independently bounded compilation grant,
+        // regardless of whether the word needs a conditional invoice.
+        if (service.search() >= allowance) return decline("local_work_limit");
         try (var measured = service.enter(budget)) {
+            if (phase == 7) {
+                budget.compilationScan();
+                inspectFixedSource();
+                return done;
+            }
             budget.check();
             if (phase == -2) prepareStates();
             else if (phase == -1) expandStates();
@@ -188,7 +200,15 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 if (family.accepts(key)) { produced = true; break; }
             }
             if (!produced) { thresholdRoot++; return; }
-            if (!stateFamilies) { requireAncestors(); return; }
+            if (!stateFamilies) {
+                if (fixed == null) requireAncestors();
+                else {
+                    sources = producers.get(key);
+                    source = 0;
+                    phase = 7;
+                }
+                return;
+            }
             thresholdFinal = summary.remaining(key, plan.target(), plan.amount(), stock, plan.seeds());
         }
         if (thresholdEntry == entries.size()) {
@@ -214,6 +234,27 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             thresholdRecipe = thresholdRecipe.add(thresholdSlot); thresholdSlot = BigInteger.ZERO;
             thresholdInput++; thresholdCandidate = 0;
         }
+    }
+
+    // A concrete source entirely paid in raw materials can replenish
+    // this debit even if it has cyclic alternatives. Visit exactly one
+    // index/port per turn. Failure still requires the full ancestor check.
+    private void inspectFixedSource() {
+        if (dependencies != null) {
+            if (dependencies.hasNext()) {
+                K input = dependencies.next();
+                if (producers.containsKey(input) && !external.contains(input)) dependencies = null;
+            } else {
+                dependencies = null;
+                thresholdRoot++;
+                phase = 4;
+            }
+        } else if (source < sources.size()) {
+            var action = fixed.apply(sources.get(source++));
+            if (action != null && action.configurationInputs().isEmpty() &&
+                    action.outputs().getOrDefault(consumed.get(thresholdRoot), 0L) > 0)
+                dependencies = action.inputs().keySet().iterator();
+        } else requireAncestors();
     }
 
     private void remember(K key) {
@@ -335,6 +376,14 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             int index = sources.get(source++);
             if (!selected.add(index)) return;
             if (!reserve(96)) return;
+            // Fixed sources in this request already own their complete
+            // physical binding. Keep the request's original memory charge.
+            var bound = fixed == null ? null : fixed.apply(index);
+            if (bound != null) {
+                available.add(bound);
+                dependencies = bound.inputs().keySet().iterator();
+                return;
+            }
             entry = entries.get(index);
             var captured = entry.recipe();
             if (stateChoices.containsKey(index)) {
@@ -407,7 +456,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 guard = new SeedStartupGuard<>(available, summary, stock, plan.seeds(), external,
                         plan.target(), plan.amount(), budget);
             } else {
-                closure = new CapturedStartupClosure<>(alternatives, available, consumed, plan, summary, stock, external, budget);
+                closure = new CapturedStartupClosure<>(alternatives, available, consumed, seen, plan, summary, stock, external, budget);
             }
             phase = 3;
         }

@@ -414,6 +414,12 @@ public final class PlanningBudget {
         return ticks;
     }
 
+    /** A small mixed loop pays for both sorts of operations at one checkpoint. */
+    void wordOperations(int integers, int scans) {
+        if ((integers | scans) < 0) throw new IllegalArgumentException("Negative operation count");
+        chargeTicks((long) integers * Operation.INTEGER.ticks + (long) scans * Operation.SCAN.ticks);
+    }
+
     private void chargeTicks(long ticks) {
         chargeTicks(ticks, false);
     }

@@ -25,7 +25,19 @@ public final class CountProof {
         private final int last, bits, hash;
 
         Terms(Map<Integer, BigInteger> source) {
-            var sorted = new TreeMap<>(source);
+            this(source, false);
+        }
+
+        // Only the decoder may transfer a private sorted tree or a frozen
+        // empty/singleton map. External inputs are always copied.
+        private Terms(Map<Integer, BigInteger> source, boolean owned) {
+            Map<Integer, BigInteger> sorted;
+            if (owned) sorted = source;
+            else if (source.isEmpty()) sorted = Map.of();
+            else if (source.size() == 1) {
+                var only = source.entrySet().iterator().next();
+                sorted = Collections.singletonMap(Objects.requireNonNull(only.getKey()), only.getValue());
+            } else sorted = new TreeMap<>(source);
             int max = -1, width = 0, digest = 0;
             for (var term : sorted.entrySet()) {
                 int id = term.getKey();
@@ -34,7 +46,7 @@ public final class CountProof {
                 max = id < 0 || v == null ? Integer.MAX_VALUE : Math.max(max, id);
                 if (v != null) width = Math.max(width, v.bitLength());
             }
-            entries = Collections.unmodifiableMap(sorted);
+            entries = sorted instanceof TreeMap ? Collections.unmodifiableMap(sorted) : sorted;
             last = max;
             bits = width;
             hash = digest;
@@ -695,14 +707,30 @@ public final class CountProof {
         /** Bound each copy before materializing it. These methods never
          * contribute premises to a solver or change its decision. */
         private List<Row> copyRows(List<ExactLinearProgram.Constraint> rows, long[] room) {
-            if (rows.size() > 65536 || 352L * rows.size() > room[0] ||
+            if (rows.size() > 65536 || 16L * rows.size() > room[0] ||
                     !budget.tryProofScans(rows.size())) throw new Declined();
+            // A previous cheap rejection might still fit through shared
+            // rows. Check references once before materializing any copies.
+            if (352L * rows.size() > room[0]) {
+                var staged = new ArrayList<ExactLinearProgram.Constraint>(rows.size());
+                long left = room[0];
+                ExactLinearProgram.Constraint last = null;
+                for (var source : rows) {
+                    int n = source.terms().size();
+                    left -= source == last ? 16L : 352L + 176L * n;
+                    if (n > 16384 || left < 0 || !budget.tryProofScans(1)) throw new Declined();
+                    staged.add(last = source);
+                }
+                rows = staged;
+            }
             List<Row> result = new ArrayList<>(rows.size());
+            ExactLinearProgram.Constraint previous = null;
             for (var source : rows) {
                 int terms = source.terms().size();
-                room[0] -= 352L + 176L * terms;
+                room[0] -= source == previous ? 16L : 352L + 176L * terms;
                 if (terms > 16384 || room[0] < 0 || !budget.tryProofScans(terms)) throw new Declined();
-                result.add(row(source));
+                result.add(source == previous ? result.get(result.size() - 1) : row(source));
+                previous = source;
             }
             return result;
         }
@@ -748,27 +776,34 @@ public final class CountProof {
         private <T> boolean record(List<T> entries, T proof,
                                    java.util.function.ToLongBiFunction<ArchiveSize, T> measure, Source source) {
             long room;
+            T prior;
             synchronized (journal) {
                 room = journal.exportRoom();
                 if (entries.size() >= MAX_PROOFS || room < MIN_ENTRY) {
                     journal.truncated = true;
                     return false;
                 }
+                prior = entries.isEmpty() ? null : entries.get(entries.size() - 1);
             }
             long bytes;
+            // Entries are append-only. The snapshot remains owned even if
+            // another writer publishes while this offer is being measured.
+            var sizing = new ArchiveSize(budget, room, prior);
             try {
-                bytes = ArchiveSize.add(32, measure.applyAsLong(new ArchiveSize(budget, room), proof));
+                bytes = ArchiveSize.add(32, measure.applyAsLong(sizing, proof));
             } catch (Declined declined) {
                 markIncomplete();
                 return false;
             }
             synchronized (journal) {
-                if (entries.size() >= MAX_PROOFS || bytes > journal.exportRoom()) {
+                if (entries.size() >= MAX_PROOFS || bytes > ProofArchive.MAX_FILE - 64 - journal.bytes ||
+                        !journal.fits(bytes, sizing.shared)) {
                     journal.truncated = true;
                     return false;
                 }
                 entries.add(proof);
                 journal.bytes += bytes;
+                journal.retained += bytes - sizing.shared;
             }
             // Mapping is optional work. Never call the catalog, charge scans
             // or invoke a cancellation callback under the publication lock.
@@ -797,7 +832,9 @@ public final class CountProof {
     public static final class Journal {
 
         private final long maximumBytes;
-        private long bytes;
+        // Expanded payload protects independent replay. Retained accounting
+        // can credit aliases, but keeps the wire cost of every occurrence.
+        private long bytes, retained;
         private boolean truncated;
         private final List<Certificate> entries = new ArrayList<>();
         private final List<CountRootProof.Leaf> candidates = new ArrayList<>();
@@ -814,13 +851,20 @@ public final class CountProof {
         private final List<CountAffineProof.Certificate> affine = new ArrayList<>();
         private final List<CountAffineConflictProof.Certificate> affineConflicts = new ArrayList<>();
 
+        /**
+         * Allowance for retained diagnostic entries. Shared immutable rows
+         * still consume a reference and wire space on every occurrence.
+         * Decode and file limits also apply to the expanded transcript.
+         */
         public Journal(long maximumBytes) {
             if (maximumBytes <= 0) throw new IllegalArgumentException("Nonpositive proof archive size");
             this.maximumBytes = maximumBytes;
         }
 
         public synchronized void add(Certificate certificate) {
-            if (!retain(ArchiveSize.MANUAL.certificate(certificate))) return;
+            var sizing = new ArchiveSize(null, 0, entries.isEmpty() ? null : entries.get(entries.size() - 1));
+            long size = sizing.certificate(certificate);
+            if (!retain(size, sizing.shared)) return;
             entries.add(certificate);
         }
 
@@ -951,7 +995,7 @@ public final class CountProof {
         // The retained-payload estimate bounds the encoded payload of each
         // automatic offer. Leave space for the version, flag and twelve counts.
         private synchronized long exportRoom() {
-            return Math.min(maximumBytes, ProofArchive.MAX_FILE - 64) - bytes;
+            return Math.min(maximumBytes - retained, ProofArchive.MAX_FILE - 64 - bytes);
         }
 
         boolean hasExportSpace() { return exportRoom() >= MIN_ENTRY; }
@@ -961,13 +1005,24 @@ public final class CountProof {
         }
 
         private boolean retain(long size) {
+            return retain(size, 0);
+        }
+
+        private boolean fits(long size, long shared) {
+            return size != Long.MAX_VALUE && shared >= 0 && shared <= size &&
+                    size - shared <= maximumBytes - retained &&
+                    size <= MAX_ARCHIVE_MEMORY - bytes;
+        }
+
+        private boolean retain(long size, long shared) {
             // Include the archive's growing entry array as well as its payload.
             size = ArchiveSize.add(size, 32);
-            if (size == Long.MAX_VALUE || size > maximumBytes - bytes) {
+            if (!fits(size, shared)) {
                 truncated = true;
                 return false;
             }
             bytes += size;
+            retained += size - shared;
             return true;
         }
 
@@ -1132,13 +1187,21 @@ public final class CountProof {
 
     /** Conservative retained payload estimates; shared values may be counted more than once. */
     static final class ArchiveSize {
-        static final ArchiveSize MANUAL = new ArchiveSize(null, 0);
+        static final ArchiveSize MANUAL = new ArchiveSize(null, 0, null);
+        private static final BigInteger MINUS_ONE = BigInteger.valueOf(-1);
         private final PlanningBudget budget;
-        private long room;
+        private final List<Row> priorRows;
+        private final List<Fraction> priorWeights;
+        private long room, shared;
+        private int constants;
 
-        private ArchiveSize(PlanningBudget budget, long room) {
+        private ArchiveSize(PlanningBudget budget, long room, Object previous) {
             this.budget = budget;
             this.room = room;
+            priorRows = previous instanceof Certificate p ? p.axioms :
+                    previous instanceof Rounding p ? p.axioms : previous instanceof Clique p ? p.axioms :
+                    previous instanceof Derivation p ? p.axioms : previous instanceof Divisibility p ? p.axioms : List.of();
+            priorWeights = previous instanceof Certificate p ? p.farkas : null;
         }
 
         private void require(boolean supported) {
@@ -1169,13 +1232,25 @@ public final class CountProof {
         }
 
         long integer(BigInteger value) {
+            return integer(value, false);
+        }
+
+        private long integer(BigInteger value, boolean alias) {
             // Include the integer object, its magnitude array and alignment.
             // One extra sign bit also covers negative powers of two, whose
             // bitLength is smaller than their unsigned magnitude length.
             if (value == null) return 0;
             int bits = value.bitLength();
             require(bits < 65536 * 8);
-            return add(80, multiply(((long) bits + 32) / 32, 4));
+            long bytes = add(80, multiply(((long) bits + 32) / 32, 4));
+            if (this != MANUAL) {
+                int bit = value == BigInteger.ZERO ? 1 : value == BigInteger.ONE ? 2 :
+                        value == MINUS_ONE ? 4 : value == BigInteger.TWO ? 8 : 0;
+                if (alias || (constants & bit) != 0)
+                    shared = add(shared, bytes - (5L + bits / 8));
+                constants |= bit;
+            }
+            return bytes;
         }
 
         long text(String value) {
@@ -1223,16 +1298,31 @@ public final class CountProof {
         }
 
         long row(Row row) {
+            return row(row, false);
+        }
+
+        private long row(Row row, boolean alias) {
             scan(row.terms.size(), 16384);
-            long result = sum(128, map(row.terms.size()), integer(row.upper));
-            for (var coefficient : row.terms.values()) result = add(result, integer(coefficient));
+            int n = row.terms.size();
+            long result = add(128, map(n));
+            if (alias) shared = add(shared, result - (4L + 4L * n));
+            result = add(result, integer(row.upper, alias));
+            for (var term : row.terms.entrySet()) result = add(result, integer(term.getValue(), alias));
             return result;
         }
 
         long rows(List<Row> rows) {
             scan(rows.size(), 65536);
             long result = list(rows.size());
-            for (var row : rows) result = add(result, row(row));
+            if (this != MANUAL && !rows.isEmpty() && rows == priorRows) shared = add(shared, result - 4);
+            Row previous = null;
+            int i = 0;
+            for (var row : rows) {
+                boolean alias = this != MANUAL && (row == previous || i < priorRows.size() && row == priorRows.get(i));
+                result = add(result, row(row, alias));
+                previous = row;
+                i++;
+            }
             return result;
         }
 
@@ -1257,8 +1347,10 @@ public final class CountProof {
             long result = sum(128, text(value.scope), rows(value.axioms), list(value.forbidden.size()),
                     list(value.farkas.size()), combinations(value.derived));
             for (var clause : value.forbidden) result = add(result, rows(clause));
+            boolean same = value.farkas == priorWeights && !value.farkas.isEmpty();
+            if (same) shared = add(shared, list(value.farkas.size()) - 4 + 64L * value.farkas.size());
             for (var fraction : value.farkas)
-                result = add(result, sum(64, integer(fraction.numerator), integer(fraction.denominator)));
+                result = add(result, sum(64, integer(fraction.numerator, same), integer(fraction.denominator, same)));
             return result;
         }
 
@@ -1765,6 +1857,7 @@ public final class CountProof {
         int size = length(in, 65536);
         if (size == 0) throw new IOException("Empty integer");
         reserve(in, 80L + 4L * ((size + 3) / 4));
+        if (size == 1) return BigInteger.valueOf(in.readByte());
         byte[] bytes = new byte[size];
         in.readFully(bytes);
         if (size > 1 && (bytes[0] == 0 && bytes[1] >= 0 || bytes[0] == -1 && bytes[1] < 0))
@@ -1802,12 +1895,19 @@ public final class CountProof {
         if (expected >= 0 && size != expected) throw new IOException("Unexpected proof row count");
         List<Row> rows = new ArrayList<>();
         for (int remaining = size; remaining > 0; remaining--) {
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            for (int count = items(in, 16384, 96); count > 0; count--) {
-                int key = in.readInt();
-                if (terms.put(key, integer(in)) != null) throw new IOException("Duplicate column");
+            int count = items(in, 16384, 96);
+            Map<Integer, BigInteger> terms;
+            if (count == 0) terms = Map.of();
+            else if (count == 1) terms = Collections.singletonMap(in.readInt(), integer(in));
+            else {
+                var sorted = new TreeMap<Integer, BigInteger>();
+                for (; count > 0; count--) {
+                    int key = in.readInt();
+                    if (sorted.put(key, integer(in)) != null) throw new IOException("Duplicate column");
+                }
+                terms = sorted;
             }
-            rows.add(new Row(terms, integer(in)));
+            rows.add(new Row(new Terms(terms, true), integer(in)));
         }
         return rows;
     }

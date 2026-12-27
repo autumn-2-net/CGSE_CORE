@@ -267,6 +267,27 @@ final class CapturedEnvelope {
     // or an absent cone that must be discharged during replay?
     private enum Probe { START, CANDIDATE, OMITTED }
 
+    // A target loan is a valid conditional word but has no refill
+    // objective. Keep the invoice intact and derive the questions from
+    // its mathematical scope in both the continuation and the checker.
+    private static EnumSet<Claim> objectives(Certificate current, boolean seeds) {
+        var result = EnumSet.noneOf(Claim.class);
+        if (current.witness() == null) result.add(ORIGINAL_INFEASIBLE);
+        if (!CapturedProof.refillBill(current.evidence().bill(), current.request().target()).isEmpty()) {
+            result.add(REFILL_TYPES);
+            result.add(REFILL_PARETO);
+        }
+        if (seeds) {
+            result.add(SEED_TYPES);
+            result.add(SEED_PARETO);
+        }
+        return result;
+    }
+
+    static boolean outstanding(Certificate current, boolean seeds) {
+        return !current.evidence().claims().containsAll(objectives(current, seeds));
+    }
+
     // For an outstanding claim ask what a counterexample could start
     // with. Inside a word a key which never grows still has that bound.
     // Unmeasured keys are granted for free. A skipped cone is checked
@@ -278,7 +299,7 @@ final class CapturedEnvelope {
         final Set<Integer> protectedKeys;
         // Search keeps only live objectives. Replay starts from every
         // legal question and checks each requested conclusion afterwards.
-        final Set<Claim> open = EnumSet.noneOf(Claim.class);
+        final Set<Claim> open;
         int surplus;
         BigInteger allowance = ONE.negate();
 
@@ -288,14 +309,8 @@ final class CapturedEnvelope {
             bill = CapturedProof.refillBill(e.bill(), order.target());
             var word = current.witness() != null ? current.witness() : e.conditional();
             seeds = word == null ? Map.of() : word.seeds();
-            if (current.witness() == null) open.add(ORIGINAL_INFEASIBLE);
-            if (!bill.isEmpty()) {
-                open.add(REFILL_TYPES);
-                open.add(REFILL_PARETO);
-            }
+            open = objectives(current, protectedKeys != null);
             if (protectedKeys != null) {
-                open.add(SEED_TYPES);
-                open.add(SEED_PARETO);
                 for (var entry : seeds.entrySet()) {
                     meter.scan();
                     if (entry.getValue() > order.requiredSeeds().getOrDefault(entry.getKey(), 0L)) surplus++;

@@ -20,7 +20,9 @@ final class CountPackingCells implements AutoCloseable {
     // Use half a probe page for adjacent buckets, leaving room for collisions.
     static final int RANKED_AXES = Integer.numberOfTrailingZeros(PROBE_PAGE / 2);
     private final PlanningBudget budget;
-    private final int dimensions, stride, columns;
+    private final int dimensions, rows, stride, columns;
+    private final boolean packed;
+    private static final long GUARD = 0x8000800080008000L;
     private final long seed;
     private final CountPackingExchange.Subsets subsets;
     private final int[] axes, delta, first, hashes, next;
@@ -60,7 +62,16 @@ final class CountPackingCells implements AutoCloseable {
             long table = (count + 1L) * (16 + storage.bytes * b.length);
             if (!budget.tryReserve(table)) return null;
             bytes += table;
-            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, storage, ranked, units);
+            long padding = (count + 1L) * 2 * (-b.length & 3);
+            boolean pack = storage == CountPackingValues.Width.SHORT && count >= n &&
+                    b.length >= 8 && (padding == 0 || budget.tryReserve(padding));
+            if (pack) bytes += padding;
+            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget,
+                    count, slots, storage, ranked, units, pack);
+            if (pack && !result.packed && padding != 0) {
+                budget.release(padding);
+                bytes -= padding;
+            }
             result.memory = bytes;
             bytes = 0;
             return result;
@@ -101,13 +112,13 @@ final class CountPackingCells implements AutoCloseable {
 
     private CountPackingCells(long[][] a, long[] b, long seed, long flexible, long[] price, int radius,
                               PlanningBudget budget, int count, int slots, CountPackingValues.Width storage,
-                              CountPackingSchedule.Ranked ranked, long[] units) {
+                              CountPackingSchedule.Ranked ranked, long[] units, boolean pack) {
         this.budget = budget;
         this.seed = seed;
         this.price = units == null ? price : price.clone();
         dimensions = b.length;
         columns = a[0].length;
-        stride = dimensions + 1;
+        int stride = dimensions + 1;
         prefix = new long[33 * stride];
         flip = new long[columns * stride];
         rightBase = b.clone();
@@ -171,8 +182,60 @@ final class CountPackingCells implements AutoCloseable {
         next = new int[count + 1];
         masks = new long[count + 1];
         hashes = new int[count + 1];
-        values = new CountPackingValues((count + 1) * dimensions, storage);
+        int groups = (dimensions + 3) / 4;
+        packed = pack && groups + size < dimensions && combine(groups);
+        rows = packed ? groups : dimensions;
+        this.stride = rows + (packed ? size : 0) + 1;
+        values = new CountPackingValues((count + 1) * rows, packed ? CountPackingValues.Width.LONG : storage);
         subsets = new CountPackingExchange.Subsets(0, columns / 2, radius, flexible, budget, ranked != null);
+    }
+
+    // Translate the complete left and right subset ranges by a common
+    // origin per row. Every attainable prefix then lies in [0, 32767].
+    // Add signed increments as whole words: arithmetic modulo 2^64 is
+    // linear, and the final translated values cannot cross fields. With
+    // the high bit of each right field set, subtraction cannot borrow
+    // between rows. That bit survives exactly when left <= right.
+    // Hash axes and the priced slack retain their scalar coordinates.
+    private boolean combine(int groups) {
+        int half = columns / 2;
+        int width = dimensions + 1;
+        int extent = groups + axes.length;
+        long[] origin = new long[dimensions];
+        for (int row = 0; row < dimensions; row++) {
+            budget.operations(INTEGER, 64, 2 * columns + 8);
+            long low = 0, high = 0, min = rightBase[row], max = min;
+            if (min < -32767 || max > 32767) return false;
+            for (int j = 0; j < half; j++) {
+                long a = flip[j * width + row], b = flip[(j + half) * width + row];
+                if (b < -32767 || b > 32767) return false;
+                if (a < 0) low += a; else high += a;
+                if (b < 0) min += b; else max += b;
+            }
+            long bias = -Math.min(low, min);
+            if (Math.max(high, max) + bias > 32767) return false;
+            origin[row] = bias;
+        }
+        long[] part = new long[extent + 1];
+        for (int j = 0; j < columns; j++) {
+            budget.operations(INTEGER, 64, 2 * dimensions + 2 * extent + 1);
+            java.util.Arrays.fill(part, 0L);
+            int base = j * width;
+            for (int i = 0; i < dimensions; i++) part[i >>> 2] += flip[base + i] << (16 * (i & 3));
+            for (int i = 0; i < axes.length; i++) part[groups + i] = flip[base + axes[i]];
+            part[extent] = flip[base + dimensions];
+            System.arraycopy(part, 0, flip, j * (extent + 1), extent + 1);
+        }
+        budget.operations(INTEGER, 64, 6 * dimensions);
+        java.util.Arrays.fill(part, GUARD);
+        for (int i = 0; i < dimensions; i++) {
+            prefix[i >>> 2] += origin[i] << (16 * (i & 3));
+            part[i >>> 2] += (origin[i] + rightBase[i]) << (16 * (i & 3));
+        }
+        for (int i = 0; i < axes.length; i++) part[groups + i] = rightBase[axes[i]];
+        System.arraycopy(part, 0, rightBase, 0, extent);
+        prefix[extent] = prefix[dimensions];
+        return true;
     }
 
     boolean step() {
@@ -180,34 +243,39 @@ final class CountPackingCells implements AutoCloseable {
         long mask = subsets.next();
         if (mask == -1L) {
             if (streaming || points == 0) return true;
-            System.arraycopy(rightBase, 0, prefix, 0, dimensions);
+            System.arraycopy(rightBase, 0, prefix, 0, stride - 1);
             subsets.reset(columns / 2, columns);
             streaming = true;
             return false;
         }
         int from = subsets.changed * stride;
+        int ops = (streaming ? 4 : 2) * axes.length;
         if (subsets.changed < subsets.count) {
             int index = subsets.chosen[subsets.changed] * stride;
-            long credit = prefix[from + dimensions] - flip[index + dimensions];
-            budget.operations(INTEGER, 64, stride);
+            long credit = prefix[from + stride - 1] - flip[index + stride - 1];
+            ops += stride;
             if (credit < 0) {
+                budget.operations(INTEGER, 64, 1);
                 subsets.skipChildren();
                 return false;
             }
-            for (int i = 0; i < dimensions; i++)
+            for (int i = 0; i < stride - 1; i++)
                 prefix[from + stride + i] = prefix[from + i] + flip[index + i];
             from += stride;
-            prefix[from + dimensions] = credit;
+            prefix[from + stride - 1] = credit;
         }
         int code = 0, active = 0;
-        budget.operations(INTEGER, 64, (streaming ? 4 : 2) * axes.length);
+        budget.wordOperations(ops, streaming ? 0 : rows + 5);
         for (int j = 0; j < axes.length; j++) {
             int i = axes[j];
-            long value = prefix[from + i], cell = Math.floorDiv(value, width[j]);
+            long value = prefix[from + (packed ? rows + j : i)], cell = Math.floorDiv(value, width[j]);
             code += delta[1 << j] * (int) cell;
             // In the lower neighboring cell even the closest integer is
             // (remainder + 1) units away. Cell indices may be negative.
-            if (streaming && Math.floorMod(value, width[j]) < prefix[from + dimensions] / price[i])
+            // width * price <= gap / splits + price, which fits unsigned.
+            // The difference uses the same residue even if cell*width wraps.
+            if (streaming && Long.compareUnsigned((value - cell * width[j] + 1) * price[i],
+                    prefix[from + stride - 1]) <= 0)
                 active |= 1 << j;
         }
         if (streaming) {
@@ -216,15 +284,15 @@ final class CountPackingCells implements AutoCloseable {
             bucket = neighbors = active;
             hash = code;
             probing = true;
+            return probe();
         } else {
-            budget.operations(SCAN, 0, dimensions + 5);
             int slot = slot(code);
             int p = ++points;
             hashes[p] = code;
             masks[p] = mask;
             next[p] = first[slot];
             first[slot] = p;
-            values.put(prefix, from, p * dimensions, dimensions);
+            values.put(prefix, from, p * rows, rows);
         }
         return false;
     }
@@ -251,24 +319,25 @@ final class CountPackingCells implements AutoCloseable {
             link = next[p];
             if (hashes[p] != currentHash) continue;
             int j = 0;
-            int base = p * dimensions;
+            int base = p * rows;
             // Entries in the same cell often fail on the same row.
             // Start there, wrapping once before accepting a witness.
             int k = blocker;
-            while (j < dimensions && values.get(base + k) <= prefix[offset + k]) {
-                if (++k == dimensions) k = 0;
+            while (j < rows) {
+                long left = values.get(base + k), limit = prefix[offset + k];
+                if (packed ? ((limit - left) & GUARD) != GUARD : left > limit) break;
+                if (++k == rows) k = 0;
                 j++;
             }
-            compared += Math.min(dimensions, j + 1);
+            compared += Math.min(rows, j + 1) * (packed ? 2 : 1);
             blocker = k;
-            if (j == dimensions) {
+            if (j == rows) {
                 solution = seed ^ masks[p] ^ right;
                 feasible = true;
                 break;
             }
         }
-        budget.operations(INTEGER, 64, probes * 2 + compared);
-        budget.operations(SCAN, 0, visits * 3);
+        budget.wordOperations(probes * 2 + compared, visits * 3);
         return feasible;
     }
 

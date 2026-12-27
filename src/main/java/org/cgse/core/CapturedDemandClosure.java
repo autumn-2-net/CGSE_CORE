@@ -68,6 +68,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
     private final List<Action> actions = new ArrayList<>();
     private final long[] unit = new long[32], follows = new long[32];
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
+    private final ArrayDeque<Node> fundedNext = new ArrayDeque<>();
     private final List<CapturedFlowAllocation.Variant> path = new ArrayList<>();
     private final Map<K, BigInteger> loans = new LinkedHashMap<>();
     private Set<Integer> inactive;
@@ -546,7 +547,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
 
     private void expand() {
         if (current == null || current.retired) {
-            current = pending.pollFirst();
+            current = fundedNext.isEmpty() ? pending.pollFirst() : fundedNext.pollFirst();
             action = 0;
             firing = null;
             // Nothing consumes the target. If producing it has no coproducts,
@@ -642,6 +643,10 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
         insert(demand, firing.entry, ordinal, head, null);
     }
 
+    private boolean oneUnit(long gap) {
+        return Long.bitCount(gap) == 1 && (gap & ones) != 0;
+    }
+
     private void insert(long demand, int entry, long ordinal, Block b, Block free) {
         var add = suffix;
         suffix = null;
@@ -671,7 +676,10 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
         count++;
         // Target-only producers can commute to the end. Try suffixes
         // fully covered except for the remaining target before branching.
-        if (missing == targetBit) pending.addFirst(add);
+        // At the first upstream handoff try one reachable, missing
+        // normalized unit next. Reachability only orders the pending work.
+        if (missing == targetBit) fundedNext.addFirst(add);
+        else if (sinkOnly && (missing & funded) != 0 && oneUnit(gap)) fundedNext.addLast(add);
         else pending.addLast(add);
         used++;
         if ((missing & ~(raw | cyclic)) == 0 && prefer(gap, missing)) retain(add, gap, missing);
@@ -683,7 +691,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
         // Strict improvement of a top-category one-key, one-quantum
         // bill requires a fully funded word. Incomparable one-key
         // replacements tie under prefer().
-        onlyFunded = (terminalWinner || raw == 0) && Long.bitCount(gap) == 1 && (gap & ones) != 0;
+        onlyFunded = (terminalWinner || raw == 0) && oneUnit(gap);
         // The best category with just one missing key can only improve
         // by reducing that key (including to zero). For a conservative
         // suffix the required number of normalized inputs never drops.

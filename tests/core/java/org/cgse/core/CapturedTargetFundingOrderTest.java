@@ -63,6 +63,23 @@ public final class CapturedTargetFundingOrderTest {
         var unpaid = new Certificate(snapshot, req, cover, word);
         check(verifyAgainst(unpaid, target, WORK, MEMORY).execution() == INVALID, "Free delivery");
         if (expected != VERIFIED) return;
+        // An accepted loan authorizes an original-stock question only.
+        // Admission must fit the exact independent replay allowance even
+        // with preservation enabled and a nonempty instruction trace.
+        long lower = 0, upper = WORK;
+        while (upper - lower > 1) {
+            long mid = lower + (upper - lower) / 2;
+            if (verifyAgainst(paid, target, mid, MEMORY).evidence() == VERIFIED) upper = mid;
+            else lower = mid;
+        }
+        var input = admit(target, paid, new Guard(upper, MEMORY));
+        check(!input.accounted(), "target loan activated seed optimization");
+        try {
+            admit(target, paid, new Guard(lower, MEMORY));
+            throw new AssertionError("accepted unfinished replay");
+        } catch (Limit expectedStop) {
+            check(verifyAgainst(paid, target, upper, MEMORY).equals(replay), "changed evidence on limit");
+        }
         var account = new PlanningBudget(0, WORK, MEMORY, () -> false, System::nanoTime);
         try (var task = new CapturedProofWork(target, paid, account, WORK, MEMORY)) {
             do {

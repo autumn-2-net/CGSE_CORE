@@ -431,7 +431,7 @@ public final class CapturedCatalog<K> {
             if (certification != null) {
                 budget.phase(PlanningBudget.Phase.VERIFY);
                 boolean done = certification.step();
-                if (publication.facts() != certification.paid()) publishBound(publication.result().plan(), certification.paid());
+                publishPaid();
                 if (done) settlePublication();
                 return done;
             }
@@ -1516,6 +1516,11 @@ public final class CapturedCatalog<K> {
             if (result != null) requestStop = terminalStop;
         }
 
+        private GraphRecipe<K> fixedSource(int index) {
+            var state = active.get(index);
+            return state == null ? null : state.fixed;
+        }
+
         private boolean negative(GraphPlan.Result reason) {
             return reason == GraphPlan.Result.INFEASIBLE || reason == GraphPlan.Result.MISSING_INPUT || reason == GraphPlan.Result.MISSING_SEED;
         }
@@ -1529,7 +1534,7 @@ public final class CapturedCatalog<K> {
                             Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, budget.nodes(), System.nanoTime() - started), GraphPlan.Result.UNKNOWN);
                 } else {
                     startupPlan = plan; startupReason = reason; startupAlternative = -1; startupAlternatives.clear(); startupPrimaryVerified = false;
-                    startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies);
+                    startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies, this::fixedSource);
                 }
                 return;
             }
@@ -1587,7 +1592,7 @@ public final class CapturedCatalog<K> {
             }
             if (++startupAlternative < startupPlan.alternatives().size()) {
                 startupVerification = new CapturedStartupVerification<>(entries, producers,
-                        startupPlan.alternatives().get(startupAlternative), stock, external, budget, stateFamilies);
+                        startupPlan.alternatives().get(startupAlternative), stock, external, budget, stateFamilies, this::fixedSource);
             } else {
                 var checked = startupPlan.withAlternatives(startupAlternatives);
                 startupPlan = null; startupAlternatives.clear();
@@ -1651,6 +1656,11 @@ public final class CapturedCatalog<K> {
             }
             certification = new CapturedCertification<>(entries, order(), plan, budget);
             certification.startup(accountedStartup);
+        }
+
+        private void publishPaid() {
+            var paid = certification.paid();
+            if (paid != publication.facts()) publishBound(publication.result().plan(), paid);
         }
 
         private void publishBound(GraphPlan<K> plan, CapturedBounds.Facts<K> facts) {
@@ -1755,7 +1765,7 @@ public final class CapturedCatalog<K> {
             budget.checkCancellation();
             limitedHandoff = true;
             if (certification != null) {
-                if (publication.facts() != certification.paid()) publishBound(publication.result().plan(), certification.paid());
+                publishPaid();
                 if (!PlanRetention.usable(publication.result().plan()) && !inventoryProof) {
                     if (fault != null) throw fault;
                     var empty = publication.result().plan();

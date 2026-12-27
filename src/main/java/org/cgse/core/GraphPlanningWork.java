@@ -136,6 +136,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long positiveRefillStarted, positiveRefillAllowance;
     private String positiveRefillFailure;
     private QuantityAnalysis<K> quantities;
+    private SupplySchedule<K> activation;
+    private AllocationSearch.Candidate<K> activationAssembly;
     private boolean quantityDeferred;
     private boolean countBeforeQuantity;
     private long quickSearchStarted, quickSearchAllowance;
@@ -143,6 +145,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean missingPreview = true;
     private int quantityResumePhase = -1;
     private Boolean quantityBlocked;
+    private boolean needsMultipleSources;
     private Boolean stockBlocked;
     private boolean allocationAttempted, countAttempted, frontierTruncated;
     private boolean bootstrapTooLarge;
@@ -1166,7 +1169,36 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
+    private void closeActivation() {
+        if (activationAssembly != null) { activationAssembly.close(); activationAssembly = null; }
+        if (activation != null) { activation.close(); activation = null; }
+    }
+
+    private boolean stepActivation() {
+        try {
+            if (activationAssembly == null) {
+                if (!activation.step()) return false;
+                if (!activation.funded()) { closeActivation(); return false; }
+                activationAssembly = new AllocationSearch.Candidate<>(activation.steps(), activation.bindings(), target, amount,
+                        stock, requiredSeeds, external, preserve, forceCraft, false, budget, started, graphMode)
+                        .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded);
+            }
+            if (!activationAssembly.step()) return false;
+        } catch (PlanningBudget.Exhausted limit) {
+            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            closeActivation();
+            return false;
+        }
+        if (activationAssembly.plan == null) { closeActivation(); return false; }
+        budget.note("quantity", "activated_sources; count=" + activationAssembly.plan.recipes().size());
+        candidate = activationAssembly.plan;
+        beginVerification(PlanningBudget.CandidateOrigin.ALLOCATION);
+        phase = 4;
+        return false;
+    }
+
     private boolean stepQuantityBounds() {
+        if (activation != null) return stepActivation();
         if (!countAttempted && quantities.hasBinaryChoices()) {
             // Bounded integer choices can be solved directly before
             // paying for a relaxation that admits fractional choices.
@@ -1186,9 +1218,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean done;
         boolean optional = quantities.sparsePotential();
         long before = optional ? budget.threadSearchTicks() : 0;
-        try { done = quantities.step(); }
-        finally { if (optional) suspendFrontierClocks(budget.threadSearchTicks() - before); }
-        if (!done) return false;
+        try {
+            done = quantities.step();
+            needsMultipleSources = quantities.needsMultipleSources();
+        } finally { if (optional) suspendFrontierClocks(budget.threadSearchTicks() - before); }
+        if (!done) {
+            activation = quantities.takeProposal();
+            return false;
+        }
         if (quantities.blocked()) blockInventory();
         else if (quantityBlocked == null) quantityBlocked = false;
         budget.note("quantity", "proven_blocked=" + quantityBlocked);
@@ -2936,6 +2973,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean startStockView() {
         if (stockViewTried || stock.isEmpty() || Boolean.TRUE.equals(quantityBlocked) || Boolean.TRUE.equals(stockBlocked)) return false;
+        if (needsMultipleSources) {
+            stockViewDelayed = false;
+            stockViewTried = true;
+            budget.note("stock_view", "target_requires_multiple_producers");
+            return false;
+        }
         if (Boolean.TRUE.equals(cheapCountView) && sourceAttempts == 1 && !stockViewDelayed) {
             for (K key : graph.selected().keySet()) {
                 budget.check();
@@ -2998,6 +3041,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void discardQuantityAnalysis() {
+        closeActivation();
         if (quantities != null) quantities.discard();
         quantities = null;
         quantityDeferred = false;
@@ -3010,6 +3054,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private PlanVerification<K> verifyWithAssembly(GraphPlan<K> funded) {
+        if (activationAssembly != null && activationAssembly.plan == funded)
+            return new PlanVerification<>(funded, budget, activationAssembly);
         if (sourceFold != null && sourceFold.word() == funded.steps())
             return sourceFold.verify(funded, budget);
         return supplyFold == null ? PlanVerification.delivery(funded, budget, forceCraft) : supplyFold.verify(funded, budget);

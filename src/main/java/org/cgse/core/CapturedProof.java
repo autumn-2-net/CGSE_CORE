@@ -323,14 +323,14 @@ public final class CapturedProof {
             var inputs = new ArrayList<CapturedRecipe.Input<Integer>>();
             for (var input : entry.recipe().inputs()) {
                 guard.work(); guard.keep(128);
-                var candidates = new ArrayList<CapturedRecipe.Candidate<Integer>>();
+                var row = new InputRow(inputs, input.candidates().size(), guard);
                 for (var candidate : input.candidates()) {
-                    guard.work(); guard.keep(192);
-                    candidates.add(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key.apply(candidate.stack().what()),
-                            candidate.stack().amount()), candidate.remaining() == null ? null : key.apply(candidate.remaining()),
-                            candidate.configuration(), candidate.reusable()));
+                    guard.work();
+                    row.add(key.apply(candidate.stack().what()), candidate.stack().amount(),
+                            candidate.remaining() == null ? null : key.apply(candidate.remaining()),
+                            candidate.configuration(), candidate.reusable());
                 }
-                inputs.add(new CapturedRecipe.Input<>(input.multiplier(), candidates, input.mode()));
+                inputs.add(row.finish(input.multiplier(), input.mode()));
             }
             var outputs = new ArrayList<CapturedRecipe.Amount<Integer>>();
             for (var output : entry.recipe().outputs()) {
@@ -415,37 +415,97 @@ public final class CapturedProof {
         return result;
     }
 
+    /**
+     * Adjacent slots often have the same ordered candidate domain. Compare
+     * every normalized term but materialize only from the first difference.
+     * Each slot keeps its own position, multiplier, mode and physical debit.
+     */
+    static final class InputRow {
+        private final Guard guard;
+        private final int size;
+        private final List<CapturedRecipe.Candidate<Integer>> previous;
+        private List<CapturedRecipe.Candidate<Integer>> written;
+        private int index;
+
+        InputRow(List<CapturedRecipe.Input<Integer>> slots, int size, Guard guard) {
+            this.guard = guard;
+            this.size = size;
+            var prior = slots.isEmpty() ? null : slots.get(slots.size() - 1).candidates();
+            previous = prior != null && prior.size() == size ? prior : null;
+        }
+
+        void add(Integer key, long amount, Integer remaining, boolean configuration, boolean reusable) {
+            if (written == null) {
+                if (previous != null) {
+                    var term = previous.get(index);
+                    if (term.stack().what().equals(key) && term.stack().amount() == amount
+                            && Objects.equals(term.remaining(), remaining)
+                            && term.configuration() == configuration && term.reusable() == reusable) {
+                        index++;
+                        return;
+                    }
+                }
+                guard.keep(192L * size);
+                written = new ArrayList<>(size);
+                for (int i = 0; i < index; i++) written.add(previous.get(i));
+            }
+            written.add(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, amount),
+                    remaining, configuration, reusable));
+            index++;
+        }
+
+        CapturedRecipe.Input<Integer> finish(long multiplier, CapturedRecipe.InputMode mode) {
+            require(index == size);
+            List<CapturedRecipe.Candidate<Integer>> terms = size == 0 ? List.of() : written != null ? written : previous;
+            return new CapturedRecipe.Input<>(multiplier, terms, mode);
+        }
+    }
+
     private static List<Instruction> program(PlanStep root, Guard guard) {
-        Map<PlanStep, Integer> ids = new IdentityHashMap<>();
-        record Frame(PlanStep step, boolean expanded) {}
-        var pending = new ArrayDeque<Frame>();
+        // Never structurally hash a composite: the already shared graph can
+        // represent an exponentially long trace. Leaves are cheap to intern.
+        var ids = new IdentityHashMap<PlanStep, Integer>();
+        var leaves = new HashMap<PlanStep.Batch, Integer>();
         var result = new ArrayList<Instruction>();
-        pending.push(new Frame(root, false));
+        class Frame {
+            final PlanStep step;
+            final List<PlanStep> children;
+            final List<Integer> operands;
+
+            Frame(PlanStep step) {
+                this.step = step;
+                children = step instanceof PlanStep.Sequence s ? s.children()
+                        : step instanceof PlanStep.Repeat r ? List.of(r.body()) : List.of();
+                guard.keep(224L + 16L * children.size());
+                operands = new ArrayList<>(children.size());
+            }
+        }
+        var pending = new ArrayDeque<Frame>();
+        pending.push(new Frame(root));
         while (!pending.isEmpty()) {
             guard.work();
-            var frame = pending.pop();
-            if (ids.containsKey(frame.step())) continue;
-            if (!frame.expanded()) {
-                guard.keep(192);
-                pending.push(new Frame(frame.step(), true));
-                if (frame.step() instanceof PlanStep.Sequence sequence) {
-                    for (int i = sequence.children().size() - 1; i >= 0; i--) {
-                        guard.work(); guard.keep(48); pending.push(new Frame(sequence.children().get(i), false));
-                    }
-                } else if (frame.step() instanceof PlanStep.Repeat repeat) pending.push(new Frame(repeat.body(), false));
-            } else {
-                Instruction op;
-                if (frame.step() instanceof PlanStep.Batch batch) {
-                    guard.text(batch.recipe()); op = new Instruction(Kind.BATCH, batch.recipe(), List.of(), batch.runs());
-                } else if (frame.step() instanceof PlanStep.Repeat repeat) {
-                    op = new Instruction(Kind.REPEAT, null, List.of(ids.get(repeat.body())), repeat.times());
-                } else {
-                    var children = new ArrayList<Integer>();
-                    for (var child : ((PlanStep.Sequence) frame.step()).children()) { guard.work(); children.add(ids.get(child)); }
-                    op = new Instruction(Kind.SEQUENCE, null, children, 1);
-                }
-                ids.put(frame.step(), result.size()); result.add(op);
+            var frame = pending.peek();
+            if (frame.operands.size() < frame.children.size()) {
+                var child = frame.children.get(frame.operands.size());
+                var id = child instanceof PlanStep.Batch b ? leaves.get(b) : ids.get(child);
+                if (id == null) pending.push(new Frame(child));
+                else frame.operands.add(id);
+                continue;
             }
+            pending.pop();
+            Integer id = result.size();
+            var step = frame.step;
+            if (step instanceof PlanStep.Batch batch) {
+                guard.text(batch.recipe());
+                leaves.put(batch, id);
+                result.add(new Instruction(Kind.BATCH, batch.recipe(), List.of(), batch.runs()));
+            } else {
+                ids.put(step, id);
+                result.add(step instanceof PlanStep.Repeat r
+                        ? new Instruction(Kind.REPEAT, null, frame.operands, r.times())
+                        : new Instruction(Kind.SEQUENCE, null, frame.operands, 1));
+            }
+            if (!pending.isEmpty()) pending.peek().operands.add(id);
         }
         return result;
     }
@@ -470,9 +530,7 @@ public final class CapturedProof {
     static Admission admit(Target expected, Certificate proof, Guard guard) {
         var checker = new Checker(proof, guard);
         var accepted = checked(expected, checker);
-        var word = accepted.witness() != null ? accepted.witness() : accepted.evidence().conditional();
-        return new Admission(accepted, word != null && accepted.request().preserve() && checker.accounted(word),
-                Set.copyOf(checker.needed), Set.copyOf(checker.tight));
+        return new Admission(accepted, checker.seedEligible, Set.copyOf(checker.needed), Set.copyOf(checker.tight));
     }
 
     /**
@@ -491,10 +549,7 @@ public final class CapturedProof {
         if (!checked.anchored() || checked.coverage() != certified ||
                 input.witness() != null && checked.execution() != certified ||
                 input.evidence() != null && checked.evidence() != certified) throw new Limit();
-        for (var pattern : input.snapshot().patterns()) {
-            checker.guard.work();
-            require(pattern.complete());
-        }
+        require(checker.completeModel);
         if (input.evidence() != null) return input;
         return new Certificate(input.snapshot(), input.request(), input.coverage(), input.witness(),
                 new Evidence(GraphMode.FULL, null, Map.of(), Set.of(), List.of()));
@@ -666,6 +721,9 @@ public final class CapturedProof {
                         if (candidate.remaining() != null) producer(candidate.remaining(), pattern.id());
                 }
             }
+            // Physical binding coverage is independent of scope for a
+            // symbolic proof. Preserve the result of the complete pattern scan.
+            completeModel = complete;
             require(proof.coverage().revision() >= 0);
             for (var domain : proof.coverage().domains()) {
                 guard.work(); guard.keep(256); guard.integer(domain.total()); guard.integer(domain.expanded());
@@ -705,7 +763,7 @@ public final class CapturedProof {
             }
         }
 
-        private Summary folded;
+        private boolean completeModel, seedEligible;
         private final Set<Integer> needed = new HashSet<>(), tight = new HashSet<>();
 
         // Build the interval model only for a claim that actually carries
@@ -768,7 +826,10 @@ public final class CapturedProof {
             }
             var order = new CapturedBounds.Order<>(req.target(), req.amount(), req.stock(), req.external(),
                     req.requiredSeeds(), req.forceCraft());
-            var bounds = new CapturedBounds<>(all, order, () -> { guard.work(); guard.keep(192); }, guard::integer);
+            var bounds = new CapturedBounds<>(all, order, () -> {
+                guard.work();
+                guard.keep(192);
+            }, guard::integer, guard::work);
             var claims = e.claims();
             var bill = refillBill(e.bill(), req.target());
             if (e.conditional() != null && bill.isEmpty()) require(claims.equals(Set.of(Claim.ORIGINAL_INFEASIBLE)));
@@ -807,10 +868,10 @@ public final class CapturedProof {
             if (claims.contains(Claim.REFILL_TYPES)) {
                 require(claims.contains(Claim.ORIGINAL_INFEASIBLE) && !bill.isEmpty());
                 derivations(e, Claim.REFILL_TYPES, order, all, checked);
-                if (units == null) units = bounds.new Units();
                 types = true;
-                if (bill.size() > 1 && supportFloor < bill.size() && units.distinctRawDeficits() < bill.size()) {
-                    for (int key : bill.keySet()) {
+                if (bill.size() > 1 && supportFloor < bill.size()) {
+                    if (units == null) units = bounds.new Units();
+                    if (units.distinctRawDeficits() < bill.size()) for (int key : bill.keySet()) {
                         guard.work();
                         if (!needed.contains(key) && !bounds.blocked(Map.of(), null, key)) { types = false; break; }
                     }
@@ -830,7 +891,7 @@ public final class CapturedProof {
             Set<Integer> protectedKeys = null;
             if (claims.contains(Claim.SEED_TYPES) || claims.contains(Claim.SEED_PARETO)) {
                 Witness word = proof.witness() != null ? proof.witness() : e.conditional();
-                require(req.preserve() && word != null && accounted(word));
+                require(word != null && seedEligible);
                 protectedKeys = bounds.catalysts();
                 require(bounds.requiredSeedsCovered(word.seeds()));
                 if (claims.contains(Claim.SEED_TYPES) && bounds.smallerSupportBlocked(protectedKeys, word.seeds()))
@@ -859,19 +920,6 @@ public final class CapturedProof {
                 }
             }
             require(replayed == e.projections().size() && checked.equals(claims));
-        }
-
-        // Only borrowed keys with nonnegative net changes have to be
-        // declared as circulating stock. Consumed inputs may also be produced.
-        boolean accounted(Witness word) {
-            for (var entry : folded.need.entrySet()) {
-                guard.work();
-                int key = entry.getKey();
-                if (!proof.request().external().contains(key) && folded.delta.get(key).signum() >= 0 &&
-                        entry.getValue().compareTo(BigInteger.valueOf(word.seeds().getOrDefault(key, 0L))) > 0)
-                    return false;
-            }
-            return true;
         }
 
         void producer(int key, String id) {
@@ -1098,37 +1146,24 @@ public final class CapturedProof {
                 for (var slot : restored.slots()) if (slot.reusable()) {
                     guard.work(); summary.produced.merge(slot.key(), BigInteger.valueOf(slot.amount()).negate(), BigInteger::add);
                 }
+                summary.owners = 1; // The recipe template must stay immutable for every occurrence.
                 recipes.put(e.getKey(), summary);
             }
             if (proof.evidence() != null && proof.evidence().mode() == GraphMode.ACYCLIC)
                 checkAcyclic(witness.recipes().values());
-            require(!witness.program().isEmpty());
-            List<Summary> summaries = new ArrayList<>();
-            for (var op : witness.program()) {
-                guard.work(); guard.keep(256); require(op.times() >= 0);
-                for (int child : op.children()) { guard.work(); require(child >= 0 && child < summaries.size()); }
-                Summary next;
-                switch (op.kind()) {
-                    case BATCH -> {
-                        require(op.recipe() != null && op.children().isEmpty());
-                        Summary recipe = recipes.get(op.recipe()); require(recipe != null);
-                        next = recipe.repeat(op.times());
-                    }
-                    case REPEAT -> {
-                        require(op.recipe() == null && op.children().size() == 1);
-                        next = summaries.get(op.children().get(0)).repeat(op.times());
-                    }
-                    case SEQUENCE -> {
-                        require(op.recipe() == null && op.times() == 1);
-                        next = new Summary();
-                        for (int child : op.children()) next.then(summaries.get(child));
-                    }
-                    default -> throw new IllegalArgumentException("Unknown opcode");
-                }
-                summaries.add(next);
+            Summary total = fold(witness.program(), recipes);
+            // Admission and seed optimization use the same checked prefix.
+            // A consumed resource may also be produced. Only non-decreasing
+            // loans have to be covered by declared circulating inventory.
+            seedEligible = proof.request().preserve() && !bill.containsKey(proof.request().target());
+            for (var e : total.need.entrySet()) {
+                guard.work();
+                int key = e.getKey();
+                require(witness.initial().getOrDefault(key, BigInteger.ZERO).compareTo(e.getValue()) >= 0);
+                if (seedEligible && !proof.request().external().contains(key) && total.delta.get(key).signum() >= 0 &&
+                        e.getValue().compareTo(BigInteger.valueOf(witness.seeds().getOrDefault(key, 0L))) > 0)
+                    seedEligible = false;
             }
-            Summary total = summaries.get(summaries.size() - 1);
-            for (var e : total.need.entrySet()) { guard.work(); require(witness.initial().getOrDefault(e.getKey(), BigInteger.ZERO).compareTo(e.getValue()) >= 0); }
             Map<Integer, BigInteger> goals = new HashMap<>();
             for (var e : witness.seeds().entrySet()) { guard.work(); guard.keep(96); goals.put(e.getKey(), BigInteger.valueOf(e.getValue())); }
             for (var e : proof.request().requiredSeeds().entrySet()) { guard.work(); guard.keep(96); goals.merge(e.getKey(), BigInteger.valueOf(e.getValue()), BigInteger::max); }
@@ -1158,10 +1193,11 @@ public final class CapturedProof {
             }
             // A claimed invoice is not a seed declaration. Reconstruct
             // restart inventory from the replayed prefix and final goals.
-            finalGoals = goals;
-            folded = total;
-            if (proof.request().preserve() && (proof.evidence() == null || proof.evidence().mode() == GraphMode.FULL))
-                checkStartup(total);
+            if (proof.request().preserve() && (proof.evidence() == null || proof.evidence().mode() == GraphMode.FULL)) {
+                finalGoals = goals;
+                try { checkStartup(total); }
+                finally { finalGoals = Map.of(); }
+            }
         }
 
         // Stock or an emitter can start a cycle (2 A -> 3 A). Gross output
@@ -1255,7 +1291,13 @@ public final class CapturedProof {
                     }
                 }
                 if (before == renewable.size()) {
-                    for (int root : spent) if (feedback(root)) throw new Limit();
+                    PassiveTransfers transfers = null;
+                    for (int root : spent) {
+                        if (transfers != null && transfers.checked.contains(root) || !feedback(root)) continue;
+                        if (!completeModel) throw new Limit();
+                        if (transfers == null) transfers = new PassiveTransfers();
+                        if (!transfers.covers(root)) throw new Limit();
+                    }
                     return;
                 }
             }
@@ -1294,6 +1336,116 @@ public final class CapturedProof {
                 }
             }
             return false;
+        }
+
+        // Sufficient certificate for a finite transfer network. Every
+        // incoming firing must have a sole output and pay its whole
+        // quantity on EACH internal dependency it uses. Thus even if a
+        // subset of the keys has independent supply, the remaining
+        // subset cannot grow by recycling any of its own members.
+        // A+B -> 2A fails this test, even with free supply of B.
+        private final class PassiveTransfers {
+            private final Set<Integer> internal = new HashSet<>(), configured = new HashSet<>();
+            private final Set<Integer> checked = new HashSet<>();
+            private final ArrayDeque<Integer> pending = new ArrayDeque<>();
+
+            PassiveTransfers() {
+                guard.keep(1024);
+                for (var row : patterns.values()) {
+                    guard.work();
+                    for (var item : row.outputs()) {
+                        guard.work();
+                        if (item.amount() > 0 && internal.add(item.what())) guard.keep(128);
+                    }
+                    for (var slot : row.inputs()) {
+                        guard.work();
+                        for (var c : slot.candidates()) {
+                            guard.work();
+                            if (c.configuration() && configured.add(c.stack().what())) guard.keep(128);
+                            if (c.remaining() != null && (c.configuration() || !c.remaining().equals(c.stack().what())) &&
+                                    internal.add(c.remaining())) guard.keep(128);
+                        }
+                    }
+                }
+            }
+
+            // Coverage is closed under every internal predecessor. Reuse
+            // that closure only after the queue has successfully drained.
+            // A failed check abandons this whole object and the claim.
+            boolean covers(int root) {
+                if (!internal.contains(root)) return false;
+                visit(root);
+                while (!pending.isEmpty()) {
+                    guard.work();
+                    int key = pending.removeFirst();
+                    if (configured.contains(key)) return false;
+                    for (String id : producers.getOrDefault(key, Set.of())) {
+                        guard.work();
+                        if (!pays(patterns.get(id), key)) return false;
+                    }
+                }
+                return true;
+            }
+
+            private void visit(int key) {
+                if (checked.add(key)) {
+                    guard.keep(160);
+                    pending.add(key);
+                }
+            }
+
+            private boolean pays(Pattern row, int key) {
+                BigInteger issued = BigInteger.ZERO;
+                for (var out : row.outputs()) {
+                    guard.work();
+                    if (out.amount() == 0) continue;
+                    if (out.what() != key) return false;
+                    issued = issued.add(BigInteger.valueOf(out.amount()));
+                    guard.integer(issued);
+                }
+                Map<Integer, BigInteger> lower = null;
+                for (var slot : row.inputs()) {
+                    guard.work();
+                    for (var c : slot.candidates()) {
+                        guard.work();
+                        int from = c.stack().what();
+                        if (c.configuration() || c.remaining() != null && c.remaining() != from) return false;
+                        if (!internal.contains(from)) continue;
+                        long paid = c.stack().amount() - (c.remaining() == null ? 0 : 1);
+                        if (BigInteger.valueOf(paid).compareTo(issued) < 0) {
+                            if (lower == null) lower = mandatory(row);
+                            if (lower.getOrDefault(from, BigInteger.ZERO).compareTo(issued) < 0) return false;
+                        }
+                        visit(from);
+                    }
+                }
+                return true;
+            }
+        }
+
+        // A selected option may be cheaper than the whole output.
+        // Count only ports that must take this key in every binding,
+        // using the least net debit for each copy, even with splits.
+        private Map<Integer, BigInteger> mandatory(Pattern row) {
+            guard.keep(128);
+            var lower = new HashMap<Integer, BigInteger>();
+            slots: for (var slot : row.inputs()) {
+                guard.work();
+                if (slot.candidates().isEmpty()) continue;
+                int from = slot.candidates().get(0).stack().what();
+                long minimum = Long.MAX_VALUE;
+                for (var c : slot.candidates()) {
+                    guard.work();
+                    if (c.configuration() || c.stack().what() != from ||
+                            c.remaining() != null && c.remaining() != from) continue slots;
+                    minimum = Math.min(minimum, c.stack().amount() - (c.remaining() == null ? 0 : 1));
+                }
+                var cost = BigInteger.valueOf(slot.multiplier()).multiply(BigInteger.valueOf(minimum));
+                guard.integer(cost);
+                if (!lower.containsKey(from)) guard.keep(128);
+                guard.integer(lower.merge(from, cost, BigInteger::add));
+            }
+            return lower;
         }
 
         boolean maySupply(Pattern rule, int key) {
@@ -1449,25 +1601,122 @@ public final class CapturedProof {
             return action;
         }
 
+        // Programs are topologically ordered DAGs. A repeated reference is a
+        // fresh execution, not a fresh copy of its arithmetic. Retire registers
+        // on their last use; only uniquely owned summaries can be mutated.
+        private Summary fold(List<Instruction> program, Map<String, Summary> recipes) {
+            int n = program.size();
+            require(n > 0);
+            guard.keep(64L + 16L * n);
+            int[] remaining = new int[n];
+            for (int i = 0; i < n; i++) {
+                guard.work();
+                for (int child : program.get(i).children()) {
+                    guard.work();
+                    require(child >= 0 && child < i);
+                    if (remaining[child] == Integer.MAX_VALUE) throw new Limit();
+                    remaining[child]++;
+                }
+            }
+            var slots = new Summary[n];
+            for (int i = 0; i < n; i++) {
+                var op = program.get(i);
+                require(op.times() >= 0);
+                Summary next;
+                switch (op.kind()) {
+                    case BATCH -> {
+                        require(op.recipe() != null && op.children().isEmpty());
+                        Summary recipe = recipes.get(op.recipe());
+                        require(recipe != null);
+                        next = recipe.repeat(op.times());
+                    }
+                    case REPEAT -> {
+                        require(op.recipe() == null && op.children().size() == 1);
+                        next = take(slots, remaining, op.children().get(0), 1).repeat(op.times());
+                    }
+                    case SEQUENCE -> {
+                        require(op.recipe() == null && op.times() == 1);
+                        next = null;
+                        var children = op.children();
+                        for (int at = 0; at < children.size();) {
+                            int child = children.get(at);
+                            int end = at + 1;
+                            while (end < children.size() && children.get(end) == child) end++;
+                            int copies = end - at;
+                            var part = take(slots, remaining, child, copies).repeat(copies);
+                            next = next == null ? part : join(next, part);
+                            at = end;
+                        }
+                        if (next == null) next = emptySummary();
+                    }
+                    default -> throw new IllegalArgumentException("Unknown opcode");
+                }
+                if (i == n - 1) return next;
+                if (remaining[i] != 0) {
+                    slots[i] = next;
+                    next.owners++;
+                }
+            }
+            throw new AssertionError();
+        }
+
+        private Summary take(Summary[] slots, int[] remaining, int child, int uses) {
+            var result = slots[child];
+            if ((remaining[child] -= uses) == 0) {
+                slots[child] = null;
+                result.owners--;
+            }
+            return result;
+        }
+
+        private Summary emptySummary() {
+            guard.keep(224);
+            return new Summary();
+        }
+
+        private Summary join(Summary left, Summary right) {
+            if (left == right) return left.repeat(2);
+            if (right.owners == 0 && (left.owners > 0 || right.need.size() > left.need.size())) {
+                right.combine(left, true);
+                return right;
+            }
+            if (left.owners > 0) {
+                var copy = emptySummary();
+                copy.then(left);
+                left = copy;
+            }
+            left.then(right);
+            return left;
+        }
+
         private final class Summary {
+            int owners;
             final Map<Integer, BigInteger> need = new HashMap<>(), delta = new HashMap<>(), produced = new HashMap<>();
             void add(int key, BigInteger input, BigInteger change, BigInteger output) {
                 guard.keep(384); need.merge(key, input, BigInteger::add); delta.merge(key, change, BigInteger::add); produced.merge(key, output, BigInteger::add);
             }
             void output(int key, BigInteger output) { add(key, BigInteger.ZERO, output, output); }
-            void then(Summary child) {
+            void then(Summary child) { combine(child, false); }
+
+            // Move the smaller key set into the larger one. Changing the
+            // destination never changes which operation executes first.
+            void combine(Summary child, boolean prepend) {
+                Summary left = prepend ? child : this;
+                Summary right = prepend ? this : child;
                 for (int key : child.need.keySet()) {
                     guard.work(); guard.keep(384);
-                    BigInteger previous = delta.getOrDefault(key, BigInteger.ZERO);
-                    BigInteger required = need.getOrDefault(key, BigInteger.ZERO).max(child.need.get(key).subtract(previous));
-                    BigInteger change = previous.add(child.delta.get(key));
+                    BigInteger previous = left.delta.getOrDefault(key, BigInteger.ZERO);
+                    BigInteger required = left.need.getOrDefault(key, BigInteger.ZERO)
+                            .max(right.need.getOrDefault(key, BigInteger.ZERO).subtract(previous));
+                    BigInteger change = previous.add(right.delta.getOrDefault(key, BigInteger.ZERO));
                     BigInteger output = produced.getOrDefault(key, BigInteger.ZERO).add(child.produced.get(key));
                     guard.integer(required); guard.integer(change); guard.integer(output);
                     need.put(key, required); delta.put(key, change); produced.put(key, output);
                 }
             }
             Summary repeat(long times) {
-                var result = new Summary();
+                if (times == 1) return this;
+                var result = emptySummary();
                 if (times == 0) return result;
                 BigInteger count = BigInteger.valueOf(times);
                 for (int key : need.keySet()) {

@@ -11,7 +11,7 @@ import static java.math.BigInteger.ZERO;
 
 /**
  * Separation over the original slot lists, without a column for each binding.
- * For each non-singleton slot one free variable (positive part minus negative
+ * For each distinct price minimum one free variable (positive part minus negative
  * part) is bounded above by every alternative's net cost. The sum of the
  * slot minima must cover the outputs. A rational solution is only a proposal:
  * CapturedBounds checks all the resulting integer inequalities independently.
@@ -25,6 +25,16 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     private final ArrayList<ExactLinearProgram.Constraint> rows = new ArrayList<>();
     private final int gross;
     private int columns;
+    private Map<Set<Map<Integer, BigInteger>>, Minimum> minima = new HashMap<>();
+    private long memory;
+    private static final int FORM_BYTES = 1536;
+    private int scratch;
+    private CapturedBounds.Rule<K> rule;
+    private Iterator<CapturedRecipe.Input<K>> slots;
+    private Map<Integer, BigInteger> balance;
+    private int common = -1;
+    private final CapturedBounds<K>.Units units;
+
     private ExactLinearProgram lp;
     private CapturedBounds.Price<K> price = CapturedBounds.Price.empty();
     private boolean tight;
@@ -32,9 +42,17 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     private final CapturedActivation<K> activation;
     private final Map<K, Integer> startup = new LinkedHashMap<>();
 
+    private record Minimum(int positive, int negative) {
+        void charge(Map<Integer, BigInteger> balance, BigInteger factor) {
+            balance.merge(positive, factor.negate(), BigInteger::add);
+            if (negative >= 0) balance.merge(negative, factor, BigInteger::add);
+        }
+    }
+
     CapturedPriceSearch(List<CapturedBounds.Rule<K>> rules, CapturedBounds.Order<K> order,
                         Map<K, BigInteger> bill, boolean needStock, PlanningBudget budget,
-                        CapturedActivation<K> activation) {
+                        CapturedActivation<K> activation, CapturedBounds<K>.Units units) {
+        this.units = units;
         this.activation = activation;
         this.order = order;
         this.budget = budget;
@@ -53,9 +71,19 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     }
 
     boolean step() {
-        if (rules.hasNext()) {
-            add(rules.next());
-            return false;
+        if (slots != null) {
+            if (slots.hasNext()) return !add(slots.next());
+            constrain(rows, balance, ZERO);
+            balance = null;
+            slots = null;
+            rule = null;
+        }
+        if (rules.hasNext()) return !begin(rules.next());
+        if (minima != null) {
+            minima = null;
+            long bytes = (long) FORM_BYTES * scratch;
+            budget.release(bytes);
+            memory -= bytes;
         }
         if (lp == null) {
             separate();
@@ -76,43 +104,90 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
 
     CapturedBounds.Price<K> price() { return price; }
 
-    private void add(CapturedBounds.Rule<K> rule) {
+    private boolean reserve(long bytes) {
+        if (!budget.tryReserve(bytes)) return false;
+        memory += bytes;
+        return true;
+    }
+
+    private boolean begin(CapturedBounds.Rule<K> next) {
         budget.check();
-        for (var input : rule.inputs()) if (input.candidates().isEmpty()) return;
-        var balance = new LinkedHashMap<Integer, BigInteger>();
+        for (var input : next.inputs()) if (input.candidates().isEmpty()) return true;
+        if (!reserve(FORM_BYTES * (1L + next.inputs().size() + next.outputs().size()))) return false;
+        rule = next;
+        balance = new LinkedHashMap<>();
         for (var out : rule.outputs()) {
             budget.check();
             output(rule, balance, out.what(), BigInteger.valueOf(out.amount()));
         }
-        for (var input : rule.inputs()) {
+        slots = rule.inputs().iterator();
+        return true;
+    }
+
+    // An alternative is a linear form in the actual material, turnover and
+    // startup prices. The same physical slot need not have the same form on two
+    // different rules. Intern the forms, never the displayed item identifiers.
+    // For fixed prices all auxiliaries can be raised to their common minimum:
+    // each use has a positive multiplicity. The lift copies that minimum to
+    // every occurrence, multiplied by the common divisor removed below.
+    private boolean add(CapturedRecipe.Input<K> input) {
+        budget.check();
+        BigInteger factor = BigInteger.valueOf(input.multiplier());
+        if (input.candidates().size() == 1) {
+            alternative(rule, balance, input.candidates().get(0), factor);
+            return true;
+        }
+        var options = new LinkedHashSet<Map<Integer, BigInteger>>();
+        boolean signed = false;
+        for (var c : input.candidates()) {
             budget.check();
-            BigInteger factor = BigInteger.valueOf(input.multiplier());
-            if (input.candidates().size() == 1) {
-                alternative(rule, balance, input.candidates().get(0), factor);
-            } else {
-                // With no priced return the minimum is already nonnegative.
-                // Only a return slot needs a free variable (positive minus negative).
-                int positive = columns++, negative = -1;
-                for (var c : input.candidates()) {
-                    budget.check();
-                    if (c.remaining() != null || c.reusable() && gross >= 0 && order.target().equals(c.stack().what())) {
-                        negative = columns++;
-                        break;
-                    }
-                }
-                balance.put(positive, factor.negate());
-                if (negative >= 0) balance.put(negative, factor);
-                for (var c : input.candidates()) {
-                    budget.check();
-                    var row = new LinkedHashMap<Integer, BigInteger>();
-                    row.put(positive, ONE);
-                    if (negative >= 0) row.put(negative, ONE.negate());
-                    alternative(rule, row, c, ONE);
-                    constrain(rows, row, ZERO);
-                }
+            var row = new LinkedHashMap<Integer, BigInteger>();
+            alternative(rule, row, c, ONE);
+            row.values().removeIf(ZERO::equals);
+            for (var coefficient : row.values()) signed |= coefficient.signum() > 0;
+            if (options.add(row) && options.size() > scratch) {
+                if (!reserve(FORM_BYTES)) return false;
+                scratch++;
             }
         }
-        constrain(rows, balance, ZERO);
+        if (options.size() == 1) {
+            for (var e : options.iterator().next().entrySet())
+                balance.merge(e.getKey(), factor.multiply(e.getValue()), BigInteger::add);
+            return true;
+        }
+        // Scaling a whole minimum by a common positive integer is exact.
+        BigInteger unit = ZERO;
+        for (var option : options) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            for (var n : option.values()) unit = unit.gcd(n);
+            if (unit.equals(ONE)) break;
+        }
+        if (!unit.equals(ONE)) {
+            factor = factor.multiply(unit);
+            var scaled = new LinkedHashSet<Map<Integer, BigInteger>>();
+            for (var option : options) {
+                budget.check();
+                var row = new LinkedHashMap<Integer, BigInteger>();
+                for (var e : option.entrySet()) row.put(e.getKey(), e.getValue().divide(unit));
+                scaled.add(row);
+            }
+            options = scaled;
+        }
+        var m = minima.get(options);
+        if (m == null) {
+            if (!reserve((long) FORM_BYTES * options.size())) return false;
+            m = new Minimum(columns++, signed ? columns++ : -1);
+            minima.put(options, m);
+            for (var form : options) {
+                budget.check();
+                var row = new LinkedHashMap<>(form);
+                row.put(m.positive, ONE);
+                if (m.negative >= 0) row.put(m.negative, ONE.negate());
+                constrain(rows, row, ZERO);
+            }
+        }
+        m.charge(balance, factor);
+        return true;
     }
 
     private void alternative(CapturedBounds.Rule<K> rule, Map<Integer, BigInteger> row, CapturedRecipe.Candidate<K> c, BigInteger n) {
@@ -130,9 +205,19 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         if (gross >= 0 && order.target().equals(key)) row.merge(gross, n, BigInteger::add);
     }
 
+    // A balanced raw material outside the bill occurs only as a debit.
+    // Raising all such prices to their maximum preserves every rule and
+    // leaves both separation objectives unchanged. The lift duplicates
+    // that price onto every original key; the verifier has no aliases.
+    private int column(K key) {
+        if (bill.containsKey(key) || !units.rawBalanced(key)) return columns++;
+        if (common < 0) common = columns++;
+        return common;
+    }
+
     private void term(Map<Integer, BigInteger> row, K key, BigInteger coefficient) {
         if (!order.external().contains(key))
-            row.merge(keys.computeIfAbsent(key, k -> columns++), coefficient, BigInteger::add);
+            row.merge(keys.computeIfAbsent(key, this::column), coefficient, BigInteger::add);
     }
 
     private static void constrain(List<ExactLinearProgram.Constraint> rows,
@@ -211,5 +296,7 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
     public void close() {
         if (lp != null) lp.close();
         lp = null;
+        budget.release(memory);
+        memory = 0;
     }
 }

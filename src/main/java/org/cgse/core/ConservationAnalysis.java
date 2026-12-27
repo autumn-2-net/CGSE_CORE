@@ -24,18 +24,39 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private final Map<K, List<Integer>> consumers = new HashMap<>();
     private final Map<K, BigInteger> upper = new HashMap<>(), produced = new HashMap<>();
     private final ArrayDeque<Integer> ready = new ArrayDeque<>();
+    private List<SupplySchedule.Source<K>> activated;
+    private long sourceBytes;
+    private int remaining, start;
     private final List<BigInteger[]> basis = new ArrayList<>();
     private List<K> keys;
     private int[] waiting, pivots;
+    private static final int BASIS_LIMIT = 16;
     private BigInteger[][] matrix;
     private int phase, index, rank, column, row, free;
-    private boolean blocked;
+    private boolean blocked, coproduct;
+    private BigInteger largestOutput = BigInteger.ZERO;
+
     private boolean probing;
     private long memory, eliminationWork, probeMemory;
 
+    /** A stock view can select only one sole-output producer per key.
+     * This is local to those views. A mixture can still fund the request. */
+    boolean needsMultipleSources(boolean forceCraft) {
+        if (coproduct || !upper.containsKey(target) || !produced.containsKey(target)) return false;
+        BigInteger demand = goal(target).subtract(PlanningInventory.exactAmount(stock, target));
+        return largestOutput.compareTo(forceCraft ? demand.max(amount) : demand) < 0;
+    }
+
     ConservationAnalysis(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                          Map<K, Long> required, Set<String> excluded, PlanningBudget budget) {
-        recipes = compiler.catalog().stream().filter(r -> !excluded.contains(r.id())).toList();
+        this(compiler, target, amount, stock, external, required, excluded, budget,
+                excluded.isEmpty() ? compiler.catalog() :
+                        compiler.catalog().stream().filter(r -> !excluded.contains(r.id())).toList());
+    }
+
+    ConservationAnalysis(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
+                         Map<K, Long> required, Set<String> excluded, PlanningBudget budget, List<GraphRecipe<K>> domain) {
+        recipes = domain;
         this.compiler = compiler;
         this.excluded = excluded;
         allowance = Math.min(1_000_000, budget.remainingWork() / 4);
@@ -88,12 +109,31 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 return false;
             }
             keys = new ArrayList<>(ids.keySet());
-            for (K key : keys) if (!producers.containsKey(key) && !external.contains(key)) publish(key, PlanningInventory.exactAmount(stock, key));
+            // A required key can be absent from every recipe. It must
+            // still be supplied, but is not a column of the cached kernel.
+            for (K key : goals.keySet()) if (!ids.containsKey(key) && !external.contains(key)
+                    && PlanningInventory.exactAmount(stock, key).compareTo(goal(key)) < 0) return finish(true);
+            for (K key : keys) if (!producers.containsKey(key) && !external.contains(key)
+                    && publish(key, PlanningInventory.exactAmount(stock, key))) return finish(true);
+            // The activation trace is optional. A missing trace may only
+            // decline the schedule proposal, never the upper bound itself.
+            if (!ready.isEmpty() && goals.isEmpty()) {
+                long bytes = 128L + 96L * recipes.size();
+                if (budget.tryReserve(bytes)) {
+                    sourceBytes = bytes;
+                    activated = new ArrayList<>();
+                }
+            }
             phase = 1;
             return false;
         }
         if (phase == 1) {
             if (!ready.isEmpty()) {
+                if (activated != null && remaining == 0) {
+                    remaining = ready.size();
+                    start = activated.size();
+                }
+                if (activated != null) remaining--;
                 GraphRecipe<K> recipe = recipes.get(ready.removeFirst());
                 BigInteger runs = null;
                 for (var input : recipe.inputs().entrySet()) {
@@ -105,16 +145,24 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 }
                 // No consumed inputs means unbounded production in this relaxation.
                 if (runs == null) return false;
+                if (activated != null && runs.signum() > 0 && recipe.configurationInputs().isEmpty())
+                    activated.add(new SupplySchedule.Source<>(recipe, runs, start));
                 for (var output : recipe.outputs().entrySet()) {
                     budget.check();
                     K key = output.getKey();
-                    produced.merge(key, runs.multiply(BigInteger.valueOf(output.getValue())), BigInteger::add);
-                    if (producers.merge(key, -1, Integer::sum) == 0 && !external.contains(key))
-                        publish(key, produced.get(key).add(PlanningInventory.exactAmount(stock, key)));
+                    BigInteger bound = runs.multiply(BigInteger.valueOf(output.getValue()));
+                    produced.merge(key, bound, BigInteger::add);
+                    if (key.equals(target)) {
+                        largestOutput = largestOutput.max(bound);
+                        coproduct |= recipe.outputs().size() != 1;
+                    }
+                    if (producers.merge(key, -1, Integer::sum) == 0 && !external.contains(key)
+                            && publish(key, produced.get(key).add(PlanningInventory.exactAmount(stock, key))))
+                        return finish(true);
                 }
                 return false;
             }
-            for (K key : keys) if (upper.containsKey(key) && upper.get(key).compareTo(goal(key)) < 0) return finish(true);
+            releaseSources();
             // Dense exact elimination is only a bounded aid for small coupled
             // regions. A skipped/exhausted aid never proves infeasibility.
             if (keys.size() > 192 || recipes.size() > 192) return finish(false);
@@ -158,7 +206,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 row = -1;
             }
             if (column >= keys.size() || rank == matrix.length) {
-                if (keys.size() - rank > 16) return finish(false);
+                if (keys.size() - rank > BASIS_LIMIT) return finish(false);
                 phase = 4;
                 return false;
             }
@@ -245,6 +293,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     private boolean beginElimination() {
+        // Rank cannot exceed the number of reactions. Even a full-row-rank
+        // matrix can therefore exceed the basis limit. Check after cache
+        // and donor reuse, before allocating or reducing a single row.
+        if (keys.size() - recipes.size() > BASIS_LIMIT) return finish(false);
         long workspace = 576L * keys.size() * (recipes.size() + 16L);
         if (!budget.tryReserve(workspace)) return finish(false);
         memory += workspace;
@@ -299,9 +351,36 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         return key.equals(target) ? value.add(amount) : value;
     }
 
-    private void publish(K key, BigInteger value) {
+    // A finite upper bound is usable as soon as every producer
+    // contributed. Later consumers cannot increase that supply.
+    private boolean publish(K key, BigInteger value) {
+        if (value.compareTo(goal(key)) < 0) return true;
         upper.put(key, value);
         for (int consumer : consumers.getOrDefault(key, List.of())) if (--waiting[consumer] == 0) ready.add(consumer);
+        return false;
+    }
+
+    SupplySchedule<K> takeProposal(boolean forceCraft) {
+        if (activated == null || phase != 1 || !ready.isEmpty() || activated.isEmpty()) return null;
+        // A finite prefix can feed a terminal whose other producers
+        // remain unbounded. This is a candidate, never a proof of capacity.
+        List<GraphRecipe<K>> exits = upper.containsKey(target) || produced.containsKey(target)
+                ? List.of() : compiler.producers(target);
+        if (activated.size() + exits.size() < 2) return null;
+        long bytes = 512L + 192L * ids.size() + 400L * (activated.size() + exits.size());
+        if (!budget.tryReserve(bytes)) return null;
+        BigInteger required = forceCraft ? amount.add(PlanningInventory.exactAmount(stock, target)) : amount;
+        var schedule = new SupplySchedule<>(activated, upper, produced, exits, excluded,
+                stock, target, required, budget, bytes + sourceBytes);
+        sourceBytes = 0;
+        activated = null;
+        return schedule;
+    }
+
+    private void releaseSources() {
+        activated = null;
+        budget.release(sourceBytes);
+        sourceBytes = 0;
     }
 
     private void reserve(long bytes) {
@@ -312,13 +391,13 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     private boolean finish(boolean value) {
         blocked = value;
         phase = 6;
-        budget.release(memory);
-        memory = 0;
+        close();
         return true;
     }
 
     @Override
     public void close() {
+        releaseSources();
         budget.release(memory);
         memory = 0;
     }

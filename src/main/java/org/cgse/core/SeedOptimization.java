@@ -445,15 +445,15 @@ final class SeedOptimization<K> implements AutoCloseable {
     private boolean priceSupports() {
         long allowance = Math.min(16384, this.allowance / 16);
         if (supportPricing == null) {
-            if (choices.size() > 64 || supportCuts.size() < 3 || supportCuts.size() > 128 ||
+            if (supportCuts.size() < 3 || supportCuts.size() > 128 ||
                     pricedSupports == supportCuts.size() || supportPricingWork + 256 >= allowance)
                 return false;
             pricedSupports = supportCuts.size();
-            var weights = new BigInteger[choices.size()];
-            Arrays.fill(weights, BigInteger.ONE);
             long before = budget.threadTicks();
             try {
-                supportPricing = new CountHittingSet(List.copyOf(supportCuts), weights, budget, Math.min(4096, allowance - supportPricingWork));
+                supportPricing = CountHittingSet.unitCosts(List.copyOf(supportCuts), choices.size(), budget,
+                        Math.min(4096, allowance - supportPricingWork));
+                if (supportPricing == null) return false;
             } finally {
                 supportPricingWork += pricingCharges.add(budget, before);
             }

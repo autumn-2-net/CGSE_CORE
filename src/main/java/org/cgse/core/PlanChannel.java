@@ -76,7 +76,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
 
     /** Same verification as a witness. Only the owning comparator can replace
      * an equal-quantity incumbent. Keep its already approved sibling archive. */
-    void improve(GraphPlan<K> plan, boolean completeDomain) {
+    synchronized void improve(GraphPlan<K> plan, boolean completeDomain) {
         offer(plan, completeDomain, true);
     }
 
@@ -88,7 +88,7 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
             plan = plan.reportedInDomain(status, plan.searchNodes(), plan.planningNanos());
         var old = head.plan();
         if (chosen && old != null && !old.alternatives().isEmpty() &&
-                old.target() == plan.target() && PlanRetention.sameWitness(old, plan))
+                PlanRetention.sameWitness(old, plan))
             plan = plan.withAlternatives(old.alternatives());
         commit(plan, false, completeDomain, token, chosen);
     }

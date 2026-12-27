@@ -77,7 +77,58 @@ public final class CountPackingCellsTest {
         }
     }
 
+    // Every bit may flip on both sides. Exact equalities have a zero
+    // weighted gap, so the neighboring-cell approximation cannot omit
+    // a valid mask. Cross-check both storage widths against all masks.
+    private static void signedRows(int trial) {
+        var random = new Random(128463L + trial);
+        int d = 9 + 4 * (trial % 5);
+        int n = 8 + 2 * (trial % 3);
+        long seed = random.nextInt(1 << n), goal = random.nextInt(1 << n);
+        long scale = (trial & 4) == 0 ? 1 : 1L << 28;
+        var a = new long[d][n];
+        var b = new long[d];
+        var price = new long[d];
+        Arrays.fill(price, 1);
+        for (int j = 0; j < n; j++) {
+            for (int r = 0; r < d - 2; r++) {
+                long value = scale * (random.nextInt(63) - 31);
+                a[r][j] = value;
+                a[d - 2][j] -= value;
+            }
+        }
+        // The last row alternates just inside and just outside
+        // the 15-bit envelope, with a zero price.
+        price[d - 1] = 0;
+        a[d - 1][n - 1] = scale * (32767L + (trial & 1));
+        for (int r = 0; r < d; r++) b[r] = sum(a[r], goal);
+        if ((trial & 2) != 0) {
+            b[1] -= scale;
+            b[2] += scale;
+        }
+        long first = -1;
+        for (long x = 0; x < (1 << n); x++) {
+            int i = 0;
+            while (i < d && sum(a[i], x) <= b[i]) i++;
+            if (i == d) { first = x; break; }
+        }
+        int count = 1 << (n / 2);
+        long exact = 8192L + d * 1024L + 16L * count + (16L + 2L * d) * (count + 1);
+        for (long memory : new long[]{exact, MEMORY}) {
+            var budget = new PlanningBudget(0, 1_000_000, memory, () -> false, System::nanoTime);
+            try (var cells = CountPackingCells.create(a, b, seed, (1L << n) - 1, price, 0, budget, null)) {
+                check(cells != null, "Index unavailable " + trial);
+                while (!cells.step()) {}
+                check(cells.feasible() == (first >= 0), "Incorrect coverage " + trial);
+                if (cells.feasible()) for (int i = 0; i < d; i++)
+                    check(sum(a[i], cells.assignment()) <= b[i], "Borrow across rows " + trial);
+            }
+            check(budget.reservedBytes() == 0, "Retained table " + trial);
+        }
+    }
+
     public static void main(String[] args) {
+        for (int i = 0; i < 96; i++) signedRows(i);
         for (int i = 0; i < 96; i++) exactFace(i % 3 == 0 ? 64 : 8 + (i % 7) * 2, i % 2 == 0 ? 1L << 30 : 1, i);
         declined(1024, 1);
         declined(MEMORY, Long.MAX_VALUE);

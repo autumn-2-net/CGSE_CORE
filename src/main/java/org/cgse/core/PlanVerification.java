@@ -242,11 +242,11 @@ public final class PlanVerification<K> implements AutoCloseable {
     // lookup. A different key still needs its own lookup in this exact fold.
     BigInteger verifiedDelta(K key) {
         var checked = summary();
-        return key == plan.target() ? targetDelta : checked.delta(key);
+        return java.util.Objects.equals(key, plan.target()) ? targetDelta : checked.delta(key);
     }
 
     boolean provesNetPrefix(GraphPlan<K> subject) {
-        return checkedFold(subject) != null && plan.target() == subject.target() &&
+        return checkedFold(subject) != null && java.util.Objects.equals(plan.target(), subject.target()) &&
                 plan.amount() == subject.amount() && plan.preserveSeeds() == subject.preserveSeeds() &&
                 plan.seeds() == subject.seeds() && plan.initialExact() == subject.initialExact() &&
                 targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;

@@ -68,10 +68,16 @@ final class CapturedProofCodec {
                 throw new IOException("Invalid fixed binding layout");
             count(out, pattern.inputs().size(), 128);
             int position = 0;
+            List<CapturedRecipe.Candidate<Integer>> previous = List.of();
             for (var input : pattern.inputs()) {
                 if (fixed) out.writeInt(pattern.fixedSlots().get(position++));
                 out.writeLong(positive(input.multiplier())); out.writeByte(input.mode().ordinal());
-                count(out, input.candidates().size(), 192);
+                var terms = input.candidates();
+                count(out, terms.size(), 0);
+                // Charge the decoded representation. Physical occurrences
+                // are always written and checked, even for shared domains.
+                if (!terms.equals(previous)) guard.keep(192L * terms.size());
+                previous = terms;
                 for (var candidate : input.candidates()) {
                     out.writeInt(key(candidate.stack().what())); out.writeLong(positive(candidate.stack().amount()));
                     // The sentinel is reserved for absence. A negative user key must never round-trip as null.
@@ -196,15 +202,15 @@ final class CapturedProofCodec {
                 long multiplier = positive(in.readLong());
                 int mode = format == LEGACY_MAGIC ? CapturedRecipe.InputMode.LEGACY.ordinal() : in.readUnsignedByte();
                 if (mode >= CapturedRecipe.InputMode.values().length) throw new IOException("Unknown captured input mode");
-                var candidates = new ArrayList<CapturedRecipe.Candidate<Integer>>();
-                for (int k = count(in, 192); k > 0; k--) {
+                int size = count(in, 0);
+                var row = new CapturedProof.InputRow(inputs, size, guard);
+                for (int k = 0; k < size; k++) {
                     int resource = key(in.readInt()); long amount = positive(in.readLong()); int remaining = in.readInt();
                     boolean configuration = flag(in), reusable = flag(in);
                     flags(configuration, reusable);
-                    candidates.add(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(resource, amount),
-                            remaining == -1 ? null : key(remaining), configuration, reusable));
+                    row.add(resource, amount, remaining == -1 ? null : key(remaining), configuration, reusable);
                 }
-                inputs.add(new CapturedRecipe.Input<>(multiplier, candidates, CapturedRecipe.InputMode.values()[mode]));
+                inputs.add(row.finish(multiplier, CapturedRecipe.InputMode.values()[mode]));
             }
             var outputs = new ArrayList<CapturedRecipe.Amount<Integer>>();
             for (int m = count(in, 64); m > 0; m--)

@@ -15,6 +15,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
     private final List<CapturedRecipe<K>> choices;
     private final List<GraphRecipe<K>> fixed;
     private final List<K> roots;
+    private final Set<K> reachable;
     private final GraphPlan<K> plan;
     private final SequenceSummary<K> summary;
     private final Map<K, Long> stock;
@@ -29,18 +30,19 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
     private final Set<Integer> scanned = new HashSet<>();
     private Iterator<Integer> sources;
     private int cursor, root, priced;
-    private record Rate<K>(Map<K, BigInteger> net, BigInteger units) {}
+    private record Rate<K>(Map<K, BigInteger> net, BigInteger units, K sole) {}
     private final List<Rate<K>> rates = new ArrayList<>();
     private Opening opening;
     private boolean accepted;
     private long memory;
 
     CapturedStartupClosure(List<CapturedRecipe<K>> choices, List<GraphRecipe<K>> fixed,
-            List<K> roots, GraphPlan<K> plan, SequenceSummary<K> summary, Map<K, Long> stock,
+            List<K> roots, Set<K> reachable, GraphPlan<K> plan, SequenceSummary<K> summary, Map<K, Long> stock,
             Set<K> external, PlanningBudget budget) {
         this.choices = choices;
         this.fixed = fixed;
         this.roots = roots;
+        this.reachable = reachable;
         this.plan = plan;
         this.summary = summary;
         this.stock = stock;
@@ -61,6 +63,13 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
         } else if (!ready.isEmpty()) {
             int source = ready.removeFirst();
             queued.remove(source);
+            // A positive coordinate upper bound is necessary to enlarge
+            // the closure. Only roots and ports can observe a new supply.
+            // Keep the full rate graph for the separate opening proof.
+            var rate = rates.get(source);
+            K key = rate.sole;
+            if (rate.units.signum() == 0 || key != null && (external.contains(key) || unlimited.contains(key) ||
+                    !reachable.contains(key) && !consumers.containsKey(key))) return false;
             if (source < fixed.size()) {
                 var recipe = fixed.get(source);
                 if (payable(recipe)) enable(recipe);
@@ -87,16 +96,18 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
         return false;
     }
 
+    // Build the slot-domain index against the compilation ledger.
+    // Closure propagation and startup pricing remain search work.
     private void indexSource() {
         var net = new LinkedHashMap<K, BigInteger>();
         if (cursor < fixed.size()) {
             var recipe = fixed.get(cursor);
             for (var out : recipe.executionOutputs().entrySet()) {
-                budget.check();
+                budget.compilationCheck();
                 net.put(out.getKey(), BigInteger.valueOf(out.getValue()));
             }
             for (var input : recipe.inputs().entrySet()) {
-                budget.check();
+                budget.compilationCheck();
                 K key = input.getKey();
                 index(consumers, key);
                 // A fixed per-push debit cannot pay for each additional
@@ -113,7 +124,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             budget.reserve(scratch);
             try {
                 for (var out : recipe.outputs()) {
-                    budget.check();
+                    budget.compilationCheck();
                     net.merge(out.what(), BigInteger.valueOf(out.amount()), BigInteger::add);
                 }
                 var returns = new HashSet<K>();
@@ -122,7 +133,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                     long minimum = Long.MAX_VALUE;
                     returns.clear();
                     for (var option : slot.candidates()) {
-                        budget.check();
+                        budget.compilationCheck();
                         var stack = option.stack();
                         K key = stack.what();
                         index(consumers, key);
@@ -133,7 +144,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                     }
                     var copies = BigInteger.valueOf(slot.multiplier());
                     if (common != null) net.merge(common, copies.multiply(BigInteger.valueOf(-minimum)), BigInteger::add);
-                    for (K returned : returns) { budget.check(); net.merge(returned, copies, BigInteger::add); }
+                    for (K returned : returns) { budget.compilationCheck(); net.merge(returned, copies, BigInteger::add); }
                 }
             } finally {
                 budget.release(scratch);
@@ -141,14 +152,16 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
         }
         reserve(192L * net.size());
         BigInteger units = BigInteger.ZERO;
+        K product = null;
         for (var out : net.entrySet()) {
             budget.check();
             if (out.getValue().signum() > 0) {
                 index(producers, out.getKey());
+                product = units.signum() == 0 ? out.getKey() : null;
                 units = units.add(out.getValue());
             }
         }
-        rates.add(new Rate<>(net, units));
+        rates.add(new Rate<>(net, units, product));
     }
 
     /**

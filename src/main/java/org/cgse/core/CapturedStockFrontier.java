@@ -79,7 +79,8 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     private static final class Options {
         final long[] debits;
-        long keys;
+        // One payment per lane. A repeated key keeps the original width.
+        long keys, thresholds;
 
         Options(int size) { debits = new long[size]; }
     }
@@ -123,10 +124,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     // terminal debit. Otherwise each key is bounded by the count proposal.
     record Funding<K>(Set<K> produced, Map<K, BigInteger> caps, boolean early) {}
 
-    private long focus, coverage, finalStock;
+    private long focus, coverage, terminalOptions, finalStock;
     private StockOpening opening;
     private long deferred = Long.MAX_VALUE;
     private boolean scout;
+    private int widthScore = -1;
+    private long payableStock;
     private long seen, shared, individual, preferred;
     private long terminal, required, held, canMake, floor;
     private StockTransitions transitions;
@@ -355,6 +358,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             else if (transitions != null) chooseTransition();
             else if (rule == program.size() && arc == null) poll();
             else if (arc == null) start(program.get(rule++));
+            else if (widthScore >= 0) checkWidth();
             else if (source == null) nextPrefix();
             else debit();
         }
@@ -456,12 +460,32 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         // stock turn. Keep the paid search's first bill and replay order.
         boolean stockPass = !priceDebt || settlement > 0 && state.price == 0;
         scout = !state.replay && (stockPass ? op.manyChoices() : op.wide());
+        if (scout && stockPass) {
+            widthScore = 0;
+            payableStock = lanes.spendable(rest);
+        }
         current.clear();
         next.clear();
         current.put(rest, BigInteger.ZERO);
         remaining = current.entrySet().iterator();
         source = null;
         slot = 0;
+    }
+
+    // Only the same-tier alternatives compete for this prefix. The
+    // ordinary debit path retains every original digit and paid replay.
+    private void checkWidth() {
+        var digit = arc.choices.get(slot++);
+        if ((digit.keys & preferred) == 0) {
+            int choices = digit.thresholds < 0 ? digit.debits.length :
+                    Long.bitCount(digit.keys & atLeast(payableStock, digit.thresholds, high));
+            if (choices > 1) widthScore = Arc.extend(widthScore, choices);
+        }
+        if (widthScore > 2 || slot == arc.choices.size()) {
+            scout = widthScore > 2;
+            widthScore = -1;
+            slot = 0;
+        }
     }
 
     private long bound(Arc op, long left, long optimistic) {
@@ -658,7 +682,10 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         ordinalBytes = Math.max(ordinalBytes, (op.radixBits + 7) / 8);
         coverage = lanes.maximum(op.cost, coverage);
         if (opening != null) opening.observe(op.cost, op.credit);
-        if (lanes.target(op.credit) > 0) focus = lanes.maximum(op.cost, focus);
+        if (lanes.target(op.credit) > 0) {
+            focus = lanes.maximum(op.cost, focus);
+            terminalOptions |= op.uses;
+        }
     }
 
     // On a prefix requiring a new debit, return to its parent when
@@ -687,7 +714,9 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         // A fixed flow has no such decision. Rewarding idle intermediate
         // stock here can distract it from producing the requested item.
         if (fixed != null) return score;
-        long partial = high & ~ready & ~atLeast(0, real, high);
+        // Without fixed terminal debits the partial score is always zero.
+        // Keep distinct terminal alternatives available as a tie breaker.
+        long partial = (focus == 0 ? terminalOptions : high & ~ready) & ~atLeast(0, real, high);
         score = score * base + Long.bitCount(partial);
         return score * base + Long.bitCount(atLeast(real, coverage, high));
     }
@@ -704,8 +733,15 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             return;
         }
         if (arc == null) {
+            int entry = entryAt.applyAsInt(built);
+            // A stock-only projection can skip unavailable providers.
+            if (entry < 0) {
+                completeProjection = false;
+                built++;
+                return;
+            }
             if (!reserve(208)) return;
-            arc = new Arc(entryAt.applyAsInt(built));
+            arc = new Arc(entry);
             recipe = entries.get(arc.entry).recipe();
             slot = candidate = output = 0;
         } else if (slot < recipe.inputs().size()) {
@@ -726,7 +762,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                 long option = cost();
                 var options = arc.choices.get(arc.choices.size() - 1);
                 options.debits[candidate] = option;
-                if (option >= 0) options.keys |= marker(option);
+                if (option >= 0) {
+                    long name = marker(option);
+                    if ((name & options.keys) != 0) options.thresholds = -1;
+                    else options.thresholds |= option;
+                    options.keys |= name;
+                }
                 if (priceDebt && arc.minimum > 0) {
                     long paid = option < 0 ? -1 : difference(lanes.initial, option, high);
                     arc.minimum = Math.min(arc.minimum, paid < 0 ? 0 : debt(paid));
@@ -858,6 +899,11 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             completeProjection = false;
             return;
         }
+        // An interrupted count turn can only accept the stock tier on
+        // a partial projection. Drop unreachable debit states after all
+        // returns have been credited. Keep every state on a complete one.
+        if (settlement > 0 && !stockExhausted && !completeProjection &&
+                difference(balance, lanes.credit, high) < 0) return;
         if (discover(balance)) {
             long score = priority(balance);
             if (opening != null) score = opening.rank(score, state.stock, arc.cost, arc.credit, balance, coverage);

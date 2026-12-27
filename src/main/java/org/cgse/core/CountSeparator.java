@@ -42,9 +42,8 @@ final class CountSeparator implements CountContinuation.WithProof {
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final List<Bucket> buckets = new ArrayList<>();
-    private final List<CountConflict> proofSteps = new ArrayList<>();
     private boolean recordingLost;
-    private long recordedBytes;
+    private int proofClauses, proofFixes, failedPrefix;
     private int[] domains, assignment;
     private BigInteger[] counts;
     private long memory, work, states, completedTuples;
@@ -145,9 +144,15 @@ final class CountSeparator implements CountContinuation.WithProof {
                     bucket.support[bucket.cursor] = value;
                     break;
                 }
-                record(bucket, true);
+                failedPrefix++;
+                proofClauses++;
+                proofFixes += bucket.separator.length + 1;
             }
-            if (bucket.support[bucket.cursor] < 0 && bucket.separator.length > 0) record(bucket, false);
+            if (bucket.support[bucket.cursor] < 0 && bucket.separator.length > 0) {
+                proofClauses++;
+                proofFixes += bucket.separator.length;
+            }
+            failedPrefix = 0;
             bucket.cursor++;
             completedTuples++;
             if (bucket.cursor == bucket.support.length) {
@@ -321,59 +326,113 @@ final class CountSeparator implements CountContinuation.WithProof {
         return code;
     }
 
-    private void record(Bucket bucket, boolean includeVariable) {
-        if (recordingLost) return;
-        var journal = budget.proofJournal();
-        int variables = bucket.separator.length + (includeVariable ? 1 : 0);
-        long bytes = 128L + 384L * variables;
-        try {
-            // A partial tuple list is not a certificate. Keep the support
-            // tables and drop only the private recording when it cannot fit.
-            recordingLost = journal == null || proofSteps.size() >= CountProof.MAX_PROOFS ||
-                    !journal.canRecordCertificate(recordedBytes + bytes) ||
-                    !budget.tryProofScans(1L + 2L * variables) || !budget.tryReserve(bytes);
-        } catch (RuntimeException failure) {
-            PlanRetention.secondaryFailure(budget, "separator_journal", failure);
-            recordingLost = true;
-        }
-        if (recordingLost) {
-            if (journal != null) journal.markIncomplete();
-            proofSteps.clear();
-            budget.release(recordedBytes);
-            memory -= recordedBytes;
-            recordedBytes = 0;
-            return;
-        }
-        recordedBytes += bytes;
-        memory += bytes;
-        List<ExactLinearProgram.Constraint> fixed = new ArrayList<>();
-        for (int id : bucket.separator) fix(fixed, id);
-        if (includeVariable) fix(fixed, bucket.variable);
-        proofSteps.add(new CountConflict(fixed));
-    }
-
-    private void fix(List<ExactLinearProgram.Constraint> rows, int id) {
-        BigInteger value = lower[id].add(BigInteger.valueOf(assignment[id]));
-        rows.add(new ExactLinearProgram.Constraint(Map.of(id, BigInteger.ONE), value));
-        rows.add(new ExactLinearProgram.Constraint(Map.of(id, BigInteger.ONE.negate()), value.negate()));
-    }
-
     private boolean finish(boolean impossible, String reason) {
         complete = true;
         infeasible = impossible;
-        budget.exportProof(sink -> {
-            if (recordingLost) { sink.markIncomplete(); return; }
-            if (!sink.prepareCertificate(lower.length, original.size(), proofSteps.size(),
-                    original.size() + 2L * lower.length)) return;
-            var scope = new ArrayList<>(original);
-            for (int i = 0; i < lower.length; i++) {
-                scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
-                if (upper[i] != null) scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
-            }
-            sink.addCertificate("separator:" + reason, lower.length, scope, proofSteps, null, impossible);
-        });
+        // The checked result is already committed. Export only borrows tables
+        // owned by this search and never competes for its remaining workspace.
+        budget.exportProof(sink -> export(sink, reason));
         budget.note("count_separator", reason + "; width=" + maxSeparator + "; projected_states=" + states + "; work=" + work);
         return true;
+    }
+
+    private void export(CountProof.Export sink, String reason) {
+        if (recordingLost) { sink.markIncomplete(); return; }
+        int bounds = lower.length;
+        for (int i = 0; i < lower.length; i++) {
+            if (upper[i] != null) bounds++;
+            if (lower[i].bitLength() >= 65536 * 8 || upper[i] != null && upper[i].bitLength() >= 65536 * 8) {
+                sink.markIncomplete();
+                return;
+            }
+        }
+        int rows = original.size() + bounds;
+        if (!sink.prepareCertificate(lower.length, rows, proofClauses, original.size() + 2L * lower.length)) return;
+        long terms = bounds;
+        for (var row : original) {
+            if (row.terms().size() > 16384) { sink.markIncomplete(); return; }
+            terms += row.terms().size();
+        }
+        // Match Export.copyRows' admission floor, including two one-term
+        // bounds per fixed coordinate. Reject the whole transcript or none.
+        long bytes = 192L + 352L * rows + 176L * terms + 96L * proofClauses + 1056L * proofFixes;
+        long scans = rows + terms + proofClauses + 2L * proofFixes + (proofClauses == 0 ? 0 : completedTuples);
+        if (!sink.prepare(scans, bytes)) return;
+        var scope = new ArrayList<CountProof.Row>(rows);
+        for (var row : original) {
+            if ((scope.size() & 63) == 0) budget.checkpoint();
+            scope.add(CountProof.row(row));
+        }
+        for (int i = 0; i < lower.length; i++) {
+            scope.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
+            if (upper[i] != null) scope.add(new CountProof.Row(Map.of(i, BigInteger.ONE), upper[i]));
+        }
+        var clauses = new ArrayList<List<CountProof.Row>>(proofClauses);
+        if (proofClauses != 0) {
+            var fixed = new FixedRows(sink, bytes);
+            for (var bucket : buckets) for (int code = 0; code < bucket.cursor; code++) {
+                if ((code & 63) == 0) budget.checkpoint();
+                int first = bucket.support[code];
+                // Values were tried in order. -1 denotes a fully rejected
+                // tuple only before cursor. Untouched slots also contain -1.
+                if (first != 0 && !append(clauses, fixed, bucket, code,
+                        first < 0 ? domains[bucket.variable] : first, first < 0)) return;
+            }
+            if (failedPrefix != 0) {
+                // A local work stop can interrupt an unfinished tuple. Keep
+                // only completed failures and never project this prefix.
+                var bucket = buckets.get(cursor);
+                if (!append(clauses, fixed, bucket, bucket.cursor, failedPrefix, false)) return;
+            }
+            if (clauses.size() != proofClauses) { sink.markIncomplete(); return; }
+        }
+        sink.add(new CountProof.Certificate("separator:" + reason, lower.length, scope, clauses, List.of(), infeasible));
+    }
+
+    private boolean append(List<List<CountProof.Row>> clauses, FixedRows fixed,
+                           Bucket bucket, int code, int failures, boolean exhaustive) {
+        var prefix = new ArrayList<CountProof.Row>(2 * bucket.separator.length);
+        for (int id : bucket.separator) {
+            if (!fixed.add(prefix, id, code % domains[id])) return false;
+            code /= domains[id];
+        }
+        for (int value = 0; value < failures; value++) {
+            var clause = new ArrayList<CountProof.Row>(prefix.size() + 2);
+            clause.addAll(prefix);
+            if (!fixed.add(clause, bucket.variable, value)) return false;
+            clauses.add(List.copyOf(clause));
+        }
+        if (exhaustive && !prefix.isEmpty()) clauses.add(List.copyOf(prefix));
+        return true;
+    }
+
+    private final class FixedRows {
+        private final CountProof.Row[][] values = new CountProof.Row[lower.length][];
+        private final CountProof.Export sink;
+        private long bytes;
+
+        FixedRows(CountProof.Export sink, long bytes) {
+            this.sink = sink;
+            this.bytes = bytes;
+        }
+
+        boolean add(List<CountProof.Row> rows, int id, int offset) {
+            var cache = values[id];
+            if (cache == null) values[id] = cache = new CountProof.Row[2 * domains[id]];
+            int index = 2 * offset;
+            if (cache[index] == null) {
+                // Narrow domains can have enormous offsets. Bound newly
+                // materialized magnitudes before allocating the pair.
+                int words = lower[id].bitLength() / 32;
+                if (words != 0 && !sink.prepare(0, bytes += 8L * words)) return false;
+                var value = lower[id].add(BigInteger.valueOf(offset));
+                cache[index] = new CountProof.Row(Map.of(id, BigInteger.ONE), value);
+                cache[index + 1] = new CountProof.Row(Map.of(id, BigInteger.ONE.negate()), value.negate());
+            }
+            rows.add(cache[index]);
+            rows.add(cache[index + 1]);
+            return true;
+        }
     }
 
     private void charge() {

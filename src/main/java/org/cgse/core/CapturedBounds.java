@@ -71,7 +71,13 @@ final class CapturedBounds<K> {
                     prices.isEmpty() && !projections.isEmpty() && projections.get(0).claim() == original
                             ? List.of(projections.get(0)) : List.of());
         }
-        static <K> Facts<K> empty() { return new Facts<>(Set.of(), List.of()); }
+        // The immutable empty snapshot contains no K and is also the
+        // initial publication token. A step that earned nothing must not
+        // look like a new revision, even if interrupted on entry.
+        private static final Facts<?> EMPTY = new Facts<>(Set.of(), List.of());
+
+        @SuppressWarnings("unchecked")
+        static <K> Facts<K> empty() { return (Facts<K>) EMPTY; }
         boolean has(CapturedProof.Claim claim) { return claims.contains(claim); }
 
         // No search can improve on one key when zero keys have been
@@ -89,12 +95,29 @@ final class CapturedBounds<K> {
     private final Order<K> order;
     private final Runnable tick;
     private final Consumer<BigInteger> integer;
+    private final Runnable compare;
 
     CapturedBounds(List<Rule<K>> rules, Order<K> order, Runnable tick, Consumer<BigInteger> integer) {
+        this(rules, order, tick, integer, tick);
+    }
+
+    CapturedBounds(List<Rule<K>> rules, Order<K> order, Runnable tick, Consumer<BigInteger> integer, Runnable compare) {
+        this.compare = compare;
         this.rules = rules;
         this.order = order;
         this.tick = tick;
         this.integer = integer;
+    }
+
+    // Match normalized domains by value, never by how the caller allocated
+    // the candidates. A comparison is a scan, not another arithmetic result.
+    private boolean sameDomain(List<CapturedRecipe.Candidate<K>> a, List<CapturedRecipe.Candidate<K>> b) {
+        if (a == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!a.get(i).equals(b.get(i))) return false;
+            compare.run();
+        }
+        return true;
     }
 
     private CapturedActivation<K> activation;
@@ -117,18 +140,23 @@ final class CapturedBounds<K> {
     boolean admits(Price<K> price, Rule<K> rule) {
         tick.run();
         BigInteger balance = ZERO;
+        List<CapturedRecipe.Candidate<K>> priced = null;
+        BigInteger minimum = null;
         for (var input : rule.inputs()) {
-            BigInteger minimum = null;
-            for (var item : input.candidates()) {
-                tick.run();
-                K key = item.stack().what();
-                BigInteger cost = item.configuration() ? ZERO :
-                        price.of(key).multiply(BigInteger.valueOf(item.stack().amount()));
-                if (item.remaining() != null) cost = cost.subtract(output(price, rule, item.remaining()));
-                // Include even a logical self return in the gross upper bound.
-                if (item.reusable() && key.equals(order.target))
-                    cost = cost.subtract(price.gross.multiply(BigInteger.valueOf(item.stack().amount())));
-                minimum = minimum == null ? cost : minimum.min(cost);
+            if (!sameDomain(priced, input.candidates())) {
+                priced = input.candidates();
+                minimum = null;
+                for (var item : priced) {
+                    tick.run();
+                    K key = item.stack().what();
+                    BigInteger cost = item.configuration() ? ZERO :
+                            price.of(key).multiply(BigInteger.valueOf(item.stack().amount()));
+                    if (item.remaining() != null) cost = cost.subtract(output(price, rule, item.remaining()));
+                    // Include even a logical self return in the gross upper bound.
+                    if (item.reusable() && key.equals(order.target))
+                        cost = cost.subtract(price.gross.multiply(BigInteger.valueOf(item.stack().amount())));
+                    minimum = minimum == null ? cost : minimum.min(cost);
+                }
             }
             if (minimum == null) return true; // no binding
             balance = balance.add(minimum.multiply(BigInteger.valueOf(input.multiplier())));
@@ -199,20 +227,33 @@ final class CapturedBounds<K> {
                     tick.run();
                     if (out.amount() > 0) produced.add(out.what());
                 }
+                List<CapturedRecipe.Candidate<K>> prior = null;
+                long scale = 0;
                 for (var slot : rule.inputs()) {
                     tick.run();
-                    var copies = rule.mixed(slot) ? ONE : BigInteger.valueOf(slot.multiplier());
-                    for (var c : slot.candidates()) {
+                    long factor = rule.mixed(slot) ? 1 : slot.multiplier();
+                    // Repeating a debit does not change its gcd. An indivisible
+                    // slot with a different lot size still contributes its own unit.
+                    if (scale == factor && sameDomain(prior, slot.candidates())) continue;
+                    prior = slot.candidates();
+                    scale = factor;
+                    var copies = BigInteger.valueOf(factor);
+                    for (var c : prior) {
                         tick.run();
                         K key = c.stack().what();
                         if (c.configuration()) produced.add(key);
                         if (c.remaining() != null) produced.add(c.remaining());
-                        if (!produced.contains(key))
+                        if (!produced.contains(key) && !ONE.equals(raw.get(key)))
                             raw.merge(key, BigInteger.valueOf(c.stack().amount()).multiply(copies), BigInteger::gcd);
                     }
                 }
             }
             produced.forEach(raw::remove);
+        }
+
+        // No recipe or return can contribute a positive balance.
+        boolean rawBalanced(K key) {
+            return raw.containsKey(key) && order.demand(key).signum() == 0;
         }
 
         BigInteger unusable(K key, BigInteger extra) {
@@ -380,7 +421,7 @@ final class CapturedBounds<K> {
         // ordinary all-rule inequality is still checked before publication.
         Price<K> direct(Map<K, BigInteger> bill) {
             var used = new LinkedHashSet<K>();
-            BigInteger numerator = null, denominator = ONE, scale = ONE;
+            BigInteger numerator = null, denominator = ONE, scale = ONE, lift = ONE;
             for (var rule : rules) {
                 tick.run();
                 BigInteger output = ZERO;
@@ -392,7 +433,7 @@ final class CapturedBounds<K> {
                 var expense = ZERO;
                 for (var row : rule.inputs()) {
                     tick.run();
-                    BigInteger minimum = null;
+                    BigInteger minimum = null, paying = null;
                     boolean involved = bill.isEmpty();
                     boolean mixed = rule.mixed(row);
                     BigInteger n = BigInteger.valueOf(row.multiplier());
@@ -405,8 +446,17 @@ final class CapturedBounds<K> {
                         var amount = BigInteger.valueOf(c.stack().amount());
                         var cost = (mixed ? amount.divide(unit).multiply(n) : amount.multiply(n).divide(unit));
                         minimum = minimum == null ? cost : minimum.min(cost);
+                        if (bill.containsKey(k) || !rawBalanced(k))
+                            paying = paying == null ? cost : paying.min(cost);
                     }
                     if (!involved || minimum == null || minimum.signum() == 0) continue;
+                    // A balanced raw key outside the bill can be priced higher
+                    // without spending opening stock or changing invoice cost.
+                    // Lift all these keys together until none is the cheap option.
+                    if (paying != null && paying.compareTo(minimum) > 0) {
+                        lift = lift.max(CheckedAmounts.ceilDiv(paying, minimum));
+                        minimum = paying;
+                    }
                     expense = expense.add(minimum);
                     for (var c : row.candidates()) {
                         tick.run();
@@ -429,7 +479,9 @@ final class CapturedBounds<K> {
             var prices = new LinkedHashMap<K, BigInteger>();
             for (var k : used) {
                 tick.run();
-                prices.put(k, scale.divide(raw.get(k)).multiply(denominator));
+                BigInteger weight = scale.divide(raw.get(k)).multiply(denominator);
+                if (!lift.equals(ONE) && !bill.containsKey(k) && rawBalanced(k)) weight = weight.multiply(lift);
+                prices.put(k, weight);
             }
             var value = scale.multiply(numerator);
             if (order.force()) return new Price<>(prices, value);

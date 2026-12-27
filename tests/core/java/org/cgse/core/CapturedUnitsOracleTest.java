@@ -279,7 +279,7 @@ public final class CapturedUnitsOracleTest {
     private static void lp(List<Rule<Integer>> rules, Order<Integer> q, Map<Integer, BigInteger> bill, boolean expect) {
         var budget = new PlanningBudget(60_000, 1_000_000, 32L << 20, () -> false, () -> 0L);
         var b = kernel(rules, q);
-        try (var model = new CapturedPriceSearch<>(rules, q, bill, true, budget, b.activation())) {
+        try (var model = new CapturedPriceSearch<>(rules, q, bill, true, budget, b.activation(), b.new Units())) {
             int steps = 0;
             while (!model.step()) check(++steps < 32768, "unbounded pricing continuation");
             Price<Integer> price = model.price();
