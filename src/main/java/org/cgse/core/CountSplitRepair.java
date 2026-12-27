@@ -10,9 +10,9 @@ import java.util.*;
  * A cheaper bill on the face of a known execution. A stock row drawn
  * equally by two operations can be parameterized as (x, capacity - x).
  * Reassign those operations, including unused siblings. Fix every other
- * count. The terminal scout can use the same trial directly when
- * shared outputs already require every group to run. These are proposals
- * only. Original balance checks and physical replay remain mandatory.
+ * count. A terminal scout can also propose full lots of a shared raw
+ * input. Unused capacity may safely result in extra output on a trial.
+ * Original balance checks and physical replay remain mandatory.
  */
 final class CountSplitRepair<K> implements AutoCloseable {
     private final List<BalancedFlow.Material<K>> rows;
@@ -22,7 +22,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     // Index of an input whose common output would exceed this stock
     // split. This controls the proposal, never a solver conclusion.
     private int forced = -1;
-    private boolean trimmed;
+    private boolean trimmed, stockOnly, deferred;
     private final PlanningBudget budget;
     private final int[] column;
     private final ArrayList<Group> groups = new ArrayList<>();
@@ -42,6 +42,10 @@ final class CountSplitRepair<K> implements AutoCloseable {
         final boolean shortfall;
         boolean needed;
         long total;
+        long leftLimit = Long.MAX_VALUE, rightLimit = Long.MAX_VALUE;
+
+        long high() { return Math.min(total, leftLimit); }
+        long low() { return Math.max(0, total - rightLimit); }
         double x, weight;
 
         Group(int a, int b, long total, boolean shortfall) {
@@ -87,18 +91,32 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private void source(int i) {
         var key = root.rowKeys.get(i);
         var row = root.constraints.get(i);
-        if (row.terms().size() != 2 || row.upper().signum() < 0 || row.upper().bitLength() > 52) return;
+        if (row.terms().size() != 2 || row.upper().signum() < 0) return;
         int first = -1;
+        long batch = 0;
         for (var entry : row.terms().entrySet()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             int j = entry.getKey();
-            if (column[j] != 0 || count[j].signum() != 0 || !entry.getValue().equals(BigInteger.ONE)) return;
+            if (column[j] != 0 || count[j].signum() != 0 || entry.getValue().signum() <= 0) return;
             var slots = root.recipes.get(j).slots();
             if (slots.size() != 1 || slots.get(0).reusable() || slots.get(0).configuration() ||
-                    slots.get(0).amount() != 1 || !key.equals(slots.get(0).key())) return;
-            if (first < 0) first = j;
-            else {
-                groups.add(new Group(first, j, row.upper().longValueExact(), true));
+                    !key.equals(slots.get(0).key()) ||
+                    entry.getValue().bitLength() > 63 || entry.getValue().longValue() != slots.get(0).amount()) return;
+            if (first < 0) {
+                first = j;
+                batch = slots.get(0).amount();
+            } else {
+                if (slots.get(0).amount() != batch) return;
+                var capacity = row.upper();
+                if (batch != 1) {
+                    // An extra firing of a batch may debit more than one
+                    // unit. Try this face with existing whole lots only.
+                    budget.operation(PlanningBudget.Operation.INTEGER, capacity.bitLength());
+                    capacity = capacity.divide(entry.getValue());
+                    stockOnly = true;
+                }
+                if (capacity.bitLength() > 52) return;
+                groups.add(new Group(first, j, capacity.longValueExact(), true));
                 column[first] = groups.size();
                 column[j] = -groups.size();
                 paid++;
@@ -231,7 +249,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     // One additional lot of a previously paid input can open several
     // intervals at once. Prefer a large product of output lot sizes.
     private void price() {
-        if (paid > 1 && cursor < (root == null ? rows.size() : terminal.constraints.size())) {
+        if (paid > 1 && !stockOnly && cursor < (root == null ? rows.size() : terminal.constraints.size())) {
             int i = cursor++;
             if (root != null) demand(terminal.constraints.get(i));
             var items = root == null ? rows.get(i).terms : terminal.constraints.get(i).terms();
@@ -257,7 +275,9 @@ final class CountSplitRepair<K> implements AutoCloseable {
         var random = new SplittableRandom(n);
         for (int j = 0; j < n; j++) {
             var g = groups.get(j);
-            if (root != null && !g.needed) { stage = Stage.DONE; return; }
+            // Missing evidence of saturation is not a reason to skip a
+            // stock trial. It does not justify buying stock either.
+            if (root != null && !g.needed) stockOnly = true;
             if (g.shortfall && (best < 0 || g.weight > groups.get(best).weight)) best = j;
             int k = random.nextInt(j + 1);
             order[j] = order[k];
@@ -266,10 +286,46 @@ final class CountSplitRepair<K> implements AutoCloseable {
         // On a verified one-lot bill, try discharging that last lot.
         // The existing paid point remains owned by CountSupplySearch.
         if (forced >= 0) best = forced;
-        if (paid > 1) groups.get(best).total++;
-        for (var g : groups) g.x = .5 * g.total;
+        if (stockOnly && forced >= 0) { stage = Stage.DONE; return; }
+        if (paid > 1 && !stockOnly) groups.get(best).total++;
+        for (var g : groups) {
+            g.x = .5 * g.total;
+            if (stockOnly) g.leftLimit = g.rightLimit = 0;
+        }
         cursor = 0;
         stage = Stage.BANDS;
+    }
+
+    // No one supplier needs more firings than it would take that
+    // supplier alone to cover its largest remaining delivery. This is
+    // only a preference for the saturated proposal, never a root bound.
+    private void useful(ExactLinearProgram.Constraint row) {
+        var need = row.upper().negate();
+        for (var e : row.terms().entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int j = e.getKey();
+            if (column[j] != 0) {
+                if (e.getValue().signum() > 0) { stage = Stage.DONE; return; }
+            } else if (count[j].signum() > 0) {
+                budget.operation(PlanningBudget.Operation.INTEGER,
+                        Math.max(need.bitLength(), count[j].bitLength() + e.getValue().bitLength()));
+                need = need.add(e.getValue().multiply(count[j]));
+            }
+        }
+        if (need.signum() <= 0) return;
+        for (var e : row.terms().entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int id = column[e.getKey()];
+            if (id == 0 || e.getValue().signum() >= 0) continue;
+            var g = groups.get(Math.abs(id) - 1);
+            long previous = id > 0 ? g.leftLimit : g.rightLimit;
+            if (previous >= g.total) continue;
+            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(need.bitLength(), e.getValue().bitLength()));
+            var value = CheckedAmounts.ceilDiv(need, e.getValue().negate());
+            long cap = value.bitLength() > 52 ? g.total : Math.min(g.total, value.longValue());
+            if (id > 0) g.leftLimit = Math.max(previous, cap);
+            else g.rightLimit = Math.max(previous, cap);
+        }
     }
 
     // For row r, a unit transferred from b to a changes its balance by
@@ -278,11 +334,30 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private void band() {
         if (cursor == (root == null ? rows.size() : terminal.constraints.size())) {
             cursor = 0;
-            // With only fixed or redundant balances the integral split is free.
+            // Only exact material replay accepts a free proposal. A positive
+            // aggregate reserve at raw capacity suggests slack, even when the
+            // split had to open one artificial lot to test its coverage.
+            if (root != null && !stockOnly && forced < 0 && paid > 1 && canDropA && canDropB) {
+                budget.wordOperations(4 * bands.size(), bands.size());
+                double margin = 0;
+                for (var r : bands) margin += r.balance - .5 * (r.debitA + r.debitB);
+                if (margin > 0) {
+                    var g = groups.get(best);
+                    g.total--;
+                    g.x -= .5;
+                    budget.wordOperations(3 * bands.size(), bands.size());
+                    for (var r : bands) r.balance -= .5 * (r.debitA + r.debitB);
+                    stockOnly = deferred = true;
+                }
+            }
             stage = Stage.ROUND;
             return;
         }
         int i = cursor++;
+        if (stockOnly) {
+            useful(terminal.constraints.get(i));
+            if (stage == Stage.DONE) return;
+        }
         var items = root == null ? rows.get(i).terms : terminal.constraints.get(i).terms();
         // The count model uses positive debits, the balance model negative ones.
         double balance = root != null ? terminal.constraints.get(i).upper().doubleValue() :
@@ -337,6 +412,9 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private void round() {
         int i = order[cursor++];
         var g = groups.get(i);
+        // If even two independent upper estimates cannot absorb the
+        // stock, a saturated split would necessarily waste input.
+        if (g.low() > g.high()) { stage = Stage.DONE; return; }
         double d = 0, norm = 0;
         budget.wordOperations(8 * bands.size() + 3, 2 * bands.size());
         for (var r : bands) {
@@ -347,7 +425,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
         // A post-trim proposal shares its service window with physical
         // replay. Prefer one active supplier per pair to keep the word short.
         long x = trimmed ? (d > 0 ? 0 : g.total) :
-                Math.max(0L, Math.min(g.total, Math.round(g.x - (norm > 0 ? d / norm : 0))));
+                Math.max(g.low(), Math.min(g.high(), Math.round(g.x - (norm > 0 ? d / norm : 0))));
         for (var r : bands) r.balance += (x - g.x) * r.change[i];
         g.x = x;
         if (cursor == order.length) begin();
@@ -362,7 +440,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
             else stage = Stage.MOVE;
             return;
         }
-        if (paid == 1) { stage = Stage.LIFT; return; }
+        if (paid == 1 || stockOnly) { stage = Stage.LIFT; return; }
         // The opened lot may itself have become redundant. A free
         // proposal still goes through the same exact physical replay.
         var g = groups.get(best);
@@ -403,11 +481,11 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private void single() {
         int i = order[cursor++];
         var g = groups.get(i);
-        if (g.x < g.total) tryMove(i, -1);
-        if (g.x > 0) tryMove(-1, i);
+        if (g.x < g.high()) tryMove(i, -1);
+        if (g.x > g.low()) tryMove(-1, i);
         if (cursor == order.length) {
             if (lowest < score) apply();
-            else if (root != null && cover()) stage = Stage.LIFT;
+            else if (root != null && !deferred && cover()) stage = Stage.LIFT;
             else { cursor = source = 0; stage = Stage.EXCHANGE; }
         }
     }
@@ -418,9 +496,10 @@ final class CountSplitRepair<K> implements AutoCloseable {
     // uncovered lot count on each side suffices for this fixed split.
     // Otherwise prefer the higher output. Keep this a proposal only.
     private boolean cover() {
-        if (root != null && forced != best) return false;
+        if (root != null && !deferred && forced != best) return false;
         var g = groups.get(best);
-        long ceiling = 1L << 52;
+        // The deferred trial may restore just the single priced unit.
+        long ceiling = deferred ? g.total + 2 : 1L << 52;
         if (trimmed) {
             budget.operation(PlanningBudget.Operation.INTEGER,
                     Math.max(count[g.a].bitLength(), count[g.b].bitLength()));
@@ -450,13 +529,13 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private void exchange() {
         int i = order[source];
         var g = groups.get(i);
-        if (g.x < g.total) {
+        if (g.x < g.high()) {
             int j = order[cursor++];
-            if (j != i && groups.get(j).x > 0) tryMove(i, j);
+            if (j != i && groups.get(j).x > groups.get(j).low()) tryMove(i, j);
             if (cursor < order.length) return;
         }
         if (lowest < score) apply();
-        else if (++source == order.length) stage = Stage.DONE;
+        else if (++source == order.length) stage = deferred && cover() ? Stage.LIFT : Stage.DONE;
         else cursor = 0;
     }
 
