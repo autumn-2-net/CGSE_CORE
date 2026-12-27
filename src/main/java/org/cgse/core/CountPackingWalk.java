@@ -33,9 +33,13 @@ final class CountPackingWalk implements AutoCloseable {
     private long memory;
     private boolean found;
 
-    private enum Stage { ROW, COLUMN, ORDER, START, PRICE, NEIGHBOR, APPLY }
+    private enum Stage { ROW, COLUMN, ORDER, START, PRICE, NEIGHBOR, APPLY, METRIC, DISTANCE, GRADIENT, SELECT }
     private Stage stage = Stage.ROW;
     private CountPackingPairs pairs;
+
+    static long setupWork(int n, int size, int rows) {
+        return (long) n * (size + 6L * (rows + 1) + 12);
+    }
 
     static CountPackingWalk create(CountPackingPopulation.Member[] parents, int size, long[][] load, long[] value,
             long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget,
@@ -43,7 +47,7 @@ final class CountPackingWalk implements AutoCloseable {
         if (prior == null || size < 2 || parents[0].amount != null || grant <= 0) return null;
         int n = value.length, d = prior.price.length + 1;
         long bytes = 8192L + 128L * n + 8L * n * d + 128L * d + 4L * HISTORY;
-        if (Math.min(grant, budget.remainingWork()) < (long) n * (size + 6L * d + 12) || !budget.tryReserveSpare(bytes))
+        if (Math.min(grant, budget.remainingWork()) < setupWork(n, size, prior.price.length) || !budget.tryReserveSpare(bytes))
             return null;
         try {
             var walk = new CountPackingWalk(parents, size, load, value, target, columns, byLoss, prior, budget, bytes);
@@ -104,9 +108,140 @@ final class CountPackingWalk implements AutoCloseable {
         budget.wordOperations(4 * n, 2 * n);
     }
 
+    // A different ranking for the paid tail. Earlier centers go to the
+    // paired search first, including when this small matrix cannot fit.
+    private Metric metric;
+    boolean prepareMetric() {
+        if (stage == Stage.ROW || stage == Stage.COLUMN || stage == Stage.ORDER || radius < 2) return false;
+        stage = Stage.METRIC;
+        return true;
+    }
+
+    /**
+     * Hold the desired slack fixed for a short series of exchanges.
+     * Let V_i denote a standardized column, z the stock slack and a the
+     * desired slack. For dropping i and adding j, the change in squared
+     * distance to a is g_i - g_j + D_ij with
+     * g_k = 2 <z - a, V_k>, D_ij = ||V_i - V_j||^2.
+     * After the exchange add D_jk - D_ik to each g_k. The omitted offset
+     * is identical for all k and disappears in the next difference.
+     * Price errors can only change proposal order. The actual exchange
+     * always debits whole columns and tests every row in integers.
+     */
+    private final class Metric {
+        final int period = (int) Math.ceil(Math.sqrt(radius));
+        final double[] weight = new double[d], mean = new double[d];
+        final double[] gradient = new double[radius];
+        final double[][] distance = new double[radius][];
+        int first = 1, second, changes;
+
+        Metric() {
+            distance[0] = new double[radius];
+            for (int r = 0; r < d; r++) {
+                // Invert the prior smoothing used by prepare(). A zero
+                // price retains one parent's worth of influence.
+                weight[r] = 1. / size + Math.max(0., 1.5 * rate[r] - .5);
+                mean[r] = r == d - 1 ? 0. : Math.min(2., gap / (total * rate[r]));
+            }
+            arithmetic += 11 * d;
+            scans += 3 * radius;
+        }
+
+        void build(long limit) {
+            do {
+                if (second == 0) {
+                    distance[first] = new double[radius];
+                    scans += radius;
+                }
+                double square = 0.;
+                double[] u = vectors[rank[first]], v = vectors[rank[second]];
+                for (int r = 0; r < d; r++) {
+                    double a = u[r] - v[r];
+                    square += weight[r] * a * a;
+                }
+                distance[first][second] = distance[second][first] = square;
+                arithmetic += 4 * d + 2;
+                if (++second == first) {
+                    second = 0;
+                    if (++first == radius) {
+                        stage = Stage.START;
+                        return;
+                    }
+                }
+            } while (2L * arithmetic + scans < 4L * limit);
+        }
+
+        void refresh() {
+            for (int r = 0; r < d; r++) {
+                double z = -pressure[r];
+                double floor = Math.max(.5 * mean[r], z);
+                double aim = floor + .5 * (floor - z) + .8 * (mean[r] - floor);
+                pressure[r] = 2. * weight[r] * (z - aim);
+            }
+            changes = 0;
+            cursor = 0;
+            arithmetic += 13 * d;
+            stage = Stage.GRADIENT;
+        }
+
+        void rebase(long limit) {
+            do {
+                int u = rank[cursor];
+                double dot = 0.;
+                for (int r = 0; r < d; r++) dot += pressure[r] * vectors[u][r];
+                gradient[cursor++] = dot;
+                arithmetic += 2 * d + 3;
+                if (cursor == radius) { stage = Stage.SELECT; return; }
+            } while (arithmetic < 2 * limit);
+        }
+
+        void select() {
+            boolean drop = (steps & 1) != 0;
+            mates = prefix = 0;
+            for (int j = 0; j < radius; j++) {
+                int u = rank[j];
+                if (blocked[u] > steps) continue;
+                if (uses(u) != drop) opposite[mates++] = j;
+                else shortlist(j, drop ? gradient[j] : -gradient[j], Math.min(width, 4));
+            }
+            left = right = -1;
+            strongest = Double.MAX_VALUE;
+            scans += 4 * radius;
+            arithmetic += radius;
+            for (int a = 0; a < prefix; a++) {
+                int one = lead[a];
+                int label = key ^ offsets[rank[one]];
+                for (int b = 0; b < mates; b++) {
+                    int other = opposite[b];
+                    double loss = score[a] + (drop ? -gradient[other] : gradient[other]) + distance[one][other];
+                    arithmetic += 3;
+                    if (loss >= strongest) continue;
+                    int last = recent[(label ^ offsets[rank[other]]) & (recent.length - 1)];
+                    arithmetic += 3;
+                    if (last != 0 && steps - last < radius) continue;
+                    strongest = loss;
+                    left = drop ? one : other;
+                    right = drop ? other : one;
+                }
+            }
+            if (left < 0) { stage = Stage.START; return; }
+            if (++changes < period) {
+                for (int j = 0; j < radius; j++) gradient[j] += distance[right][j] - distance[left][j];
+                arithmetic += 2 * radius;
+            }
+            left = rank[left];
+            right = rank[right];
+            stage = Stage.APPLY;
+        }
+    }
+
     boolean advance(long grant) {
         long room = Math.min(grant, budget.remainingWork());
         long need = switch (stage) {
+            case METRIC -> (long) radius * radius * (d + 2) + 4L * radius * d + 8L * n;
+            case DISTANCE -> 3L * d + radius + 4;
+            case GRADIENT -> 2L * d + 4;
+            case SELECT -> 18L * radius + 32;
             case ROW -> 4L * n + 16;
             case COLUMN -> 2L * size + 24;
             case ORDER -> 8L * n + 6L * d;
@@ -125,7 +260,18 @@ final class CountPackingWalk implements AutoCloseable {
                 prepare();
                 pairs = CountPackingPairs.create(budget, load, value, target, rank, scale, radius, bits.length, room);
             }
+            case METRIC -> {
+                long bytes = 512L + radius * (40L + 8L * radius) + 16L * d;
+                if (!budget.tryReserveSpare(bytes)) return true;
+                memory += bytes;
+                metric = new Metric();
+                round = 0;
+                stage = Stage.DISTANCE;
+            }
             case START -> start();
+            case DISTANCE -> metric.build(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
+            case GRADIENT -> metric.rebase(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
+            case SELECT -> metric.select();
             case PRICE -> price();
             case NEIGHBOR -> evaluate(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
             case APPLY -> apply();
@@ -196,6 +342,7 @@ final class CountPackingWalk implements AutoCloseable {
             if (uses(j)) key ^= offsets[j];
         Arrays.fill(blocked, 0);
         record = Double.MAX_VALUE;
+        if (metric != null) metric.changes = metric.period;
         expiry = steps + 2 * radius;
         improve = steps;
         arithmetic += 3 * n + 5;
@@ -210,8 +357,22 @@ final class CountPackingWalk implements AutoCloseable {
         for (int r = 0; r < d; r++) {
             double e = pressure[r] = -slack[r] * scale[r];
             if (e > 0.) loss += rate[r] * e;
+            if (metric != null) continue;
             forecast[r] = e > 0 ? e * rate[r] : e / rate[r];
             order[r] = r;
+        }
+        if (loss < record) {
+            if (pairs != null) pairs.observe(bits, slack, loss, key);
+            record = loss;
+            improve = steps;
+        }
+        ++steps;
+        recent[key & (recent.length - 1)] = steps;
+        if (metric != null) {
+            arithmetic += 4 * d + 4;
+            if (metric.changes >= metric.period) metric.refresh();
+            else stage = Stage.SELECT;
+            return;
         }
         // Visit the three most urgent rows before the rest. Their tangent
         // ranks one end of a proposed exchange; the other end sees all rows.
@@ -224,13 +385,6 @@ final class CountPackingWalk implements AutoCloseable {
             order[p] = order[high];
             order[high] = r;
         }
-        if (loss < record) {
-            if (pairs != null) pairs.observe(bits, slack, loss, key);
-            record = loss;
-            improve = steps;
-        }
-        ++steps;
-        recent[key & (recent.length - 1)] = steps;
         boolean drop = (steps & 1) != 0;
         // Periodically allow less uncertain columns to participate.
         int count = steps % width == 0 ? extent : radius;
@@ -249,20 +403,7 @@ final class CountPackingWalk implements AutoCloseable {
                 h += vectors[u][r] * rate[r] * pressure[r];
             }
             double weight = (drop ? -h : h) + random.nextDouble() * (loss + .15) / 4.;
-            int k = prefix;
-            while (k > 0 && weight < score[k - 1]) {
-                if (k < width) {
-                    score[k] = score[k - 1];
-                    lead[k] = lead[k - 1];
-                }
-                k--;
-                scans++;
-            }
-            if (k < width) {
-                lead[k] = u;
-                score[k] = weight;
-                if (prefix < width) prefix++;
-            }
+            shortlist(u, weight, width);
         }
         arithmetic += 7 * d + 3 * count + 15 * (count - mates);
         scans += 5 * d + 3 * count;
@@ -271,6 +412,23 @@ final class CountPackingWalk implements AutoCloseable {
         right = -1;
         cursor = candidate = 0;
         stage = prefix == 0 || mates == 0 ? Stage.START : Stage.NEIGHBOR;
+    }
+
+    private void shortlist(int u, double weight, int keep) {
+        int k = prefix;
+        while (k > 0 && weight < score[k - 1]) {
+            if (k < keep) {
+                score[k] = score[k - 1];
+                lead[k] = lead[k - 1];
+            }
+            k--;
+            scans++;
+        }
+        if (k < keep) {
+            lead[k] = u;
+            score[k] = weight;
+            if (prefix < keep) prefix++;
+        }
     }
 
     // Evaluate only whole exchanges. The caller has already held back

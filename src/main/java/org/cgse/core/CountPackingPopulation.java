@@ -47,7 +47,8 @@ final class CountPackingPopulation implements CountContinuation {
     private long parkedBytes, generationWork, walkCredit;
     private CountPackingWalk walk;
     private CountPackingPairs pairs;
-    private boolean attempted;
+    private boolean attempted, joined;
+    private long tail, exchangeLead;
 
     // Preserve the correlations which a population restart discards.
     private void saveParents() {
@@ -78,12 +79,17 @@ final class CountPackingPopulation implements CountContinuation {
         parkedBytes = 0;
     }
 
-    // A new neighborhood earns at most the population's paid service once.
-    // Neither a later slice nor a handoff to another worker can refill it.
-    boolean offerWalk(long grant) {
-        if (!attempted && grant > 0 && iterations >= EPOCH && size > 1 && prior != null) {
+    // Fix both ceilings at admission. The follow-up may reuse the unspent
+    // prefix, never the work it has already consumed. Neither a yield nor
+    // resuming an earlier sampling trial can refill the total.
+    boolean offerWalk(long firstPass, long grant) {
+        if (!attempted && firstPass > 0 && grant > 0 && iterations >= EPOCH && size > 1 && prior != null) {
+            long available = Math.min(generationWork, Math.min(grant, budget.remainingWork()));
+            int parents = parked == null ? size : parked.length;
+            if (Math.min(available, firstPass) < CountPackingWalk.setupWork(n, parents, m)) return false;
             attempted = true;
-            walkCredit = Math.min(generationWork, grant);
+            walkCredit = available;
+            tail = Math.max(0, walkCredit - firstPass);
         }
         return walkCredit > 0;
     }
@@ -92,13 +98,20 @@ final class CountPackingPopulation implements CountContinuation {
         if (walk == null) {
             var source = parked == null ? pool : parked;
             walk = CountPackingWalk.create(source, parked == null ? size : parked.length,
-                    load, value, target, order, byLoss, prior, budget, walkCredit);
+                    load, value, target, order, byLoss, prior, budget, walkCredit - tail);
             if (walk == null) finishWalk();
             return false;
         }
-        if (!walk.advance(walkCredit)) return false;
+        if (!walk.advance(walkCredit - tail)) return false;
         boolean valid = walk.supply(child);
-        if (!valid) pairs = walk.takePairs();
+        if (!valid && !joined) {
+            if (walk.prepareMetric()) {
+                pairs = walk.takePairs();
+                tail = 0;
+                joined = true;
+                return false;
+            }
+        }
         finishWalk();
         if (!valid) return false;
         score();
@@ -508,23 +521,15 @@ final class CountPackingPopulation implements CountContinuation {
         budget.checkpoint();
         if (work >= until) return paused = true;
         long start = budget.threadTicks();
+        // A previous sampling trial may have been interrupted mid-draw.
+        // After joining the saved parents, interleave its remaining work
+        // with the metric using paid service, independent of worker slices.
+        boolean shared = joined && walk != null && pairs == null && volume != null && walkCredit > 0;
         boolean proposed = false;
         try {
-            // Only consume the live pool between completed offspring.
-            // A detached pool needs no such barrier.
-            if (walk != null || walkCredit > 0 && (parked != null || phase == Phase.START)) {
-                proposed = true;
-                return exchange();
-            }
             if (pairs != null) {
                 proposed = true;
-                // No new priority grant. Join the best centers only during
-                // ordinary population turns. A suspended generation keeps
-                // its own service clock and its partially repaired child.
-                // All exchanges together may use at most the service
-                // already paid for by the population, even across resumes.
-                long spent = work - generationWork;
-                if (!pairs.step(generationWork - spent)) return false;
+                if (!pairs.step(walkCredit)) return false;
                 long gain = pairs.supply(child.bits, child.free);
                 pairs.close();
                 pairs = null;
@@ -532,6 +537,12 @@ final class CountPackingPopulation implements CountContinuation {
                 child.gain = gain;
                 score();
                 return deliver();
+            }
+            // Only read the live pool between completed offspring.
+            boolean ready = walk != null || walkCredit > 0 && (parked != null || phase == Phase.START);
+            if (ready && (!shared || exchangeLead <= 0)) {
+                proposed = true;
+                return exchange();
             }
             if (volume != null) {
                 if (!volume.advance(volumeUntil - generationWork)) return false;
@@ -573,8 +584,9 @@ final class CountPackingPopulation implements CountContinuation {
             work += paid;
             // The request and the outer portfolio see every operation once.
             // An interrupted subproblem spends none of the other's credit.
-            if (proposed) walkCredit = Math.max(0, walkCredit - paid);
-            else generationWork += paid;
+            if (shared) exchangeLead += proposed ? paid : -paid;
+            if (proposed || shared) walkCredit = Math.max(0, walkCredit - paid);
+            if (!proposed) generationWork += paid;
         }
     }
 

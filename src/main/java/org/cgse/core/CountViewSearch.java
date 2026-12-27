@@ -1308,8 +1308,12 @@ final class CountViewSearch implements AutoCloseable {
             extendVectorCompletion(search);
             if (search.work < search.continuationLimit) return search;
             if (search.specialist instanceof CountPackingPopulation population &&
-                    policy.mode() != CountPortfolioPolicy.Mode.PROOF && population.offerWalk(budget.remainingWork() / 3))
-                return search;
+                    policy.mode() != CountPortfolioPolicy.Mode.PROOF) {
+                // Same initial search as before. Preserve at least as much
+                // service for unrelated frontiers as for all follow-ups combined.
+                long remaining = budget.remainingWork();
+                if (population.offerWalk(remaining / 3, remaining / 2)) return search;
+            }
         }
         if (sampled) for (Search search : searches) {
             if (search.done || !search.scheduling.eligible || !(search.specialist instanceof CountDiophantine numeric) ||

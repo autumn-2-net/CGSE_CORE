@@ -153,23 +153,24 @@ public final class CountPackingVolumeTest {
 
     private record Receipt(long work, long search, long peak) {}
 
-    private static Receipt relay(ExecutorService worker, int cancelState) throws Exception {
+    private static Receipt relay(ExecutorService worker, int cancelState, long prefix) throws Exception {
         int n = 48;
         var box = fixture(n, 11);
         var b = new PlanningBudget(0, 6000000, 16L << 20, () -> false, System::nanoTime);
         Receipt receipt;
         try (var s = box.open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
             pool.resume(Long.MAX_VALUE);
-            check(!pool.offerWalk(12345), "started without parents");
+            check(!pool.offerWalk(12345, 12345), "started without parents");
             long retained = b.reservedBytes();
             while (b.reservedBytes() == retained) check(!pool.step(), "ended before trial");
-            check(!pool.offerWalk(0), "empty grant spent");
-            check(pool.offerWalk(12345), "waiting exchange");
+            check(!pool.offerWalk(0, 0), "empty grant spent");
+            check(!pool.offerWalk(1, 12345), "undersized prefix consumed the follow-up");
+            check(pool.offerWalk(prefix, 12345), "waiting exchange");
             pool.resume(59);
             long begin = pool.work();
             int turns = 0;
             boolean observed = false;
-            while (pool.offerWalk(0)) {
+            while (pool.offerWalk(0, 0)) {
                 if (cancelState != 0 && turns > 0 && pool.paused() == (cancelState == 2)) {
                     b.cancel();
                     try {
@@ -190,7 +191,7 @@ public final class CountPackingVolumeTest {
             }
             check(cancelState == 0 || observed, "missed cancellation point");
             if (cancelState == 0) {
-                check(pool.counts() == null && !pool.offerWalk(9999999), "trial restarted");
+                check(pool.counts() == null && !pool.offerWalk(9999999, 9999999), "trial restarted");
                 check(pool.work() > begin, "no paid service");
             }
             receipt = new Receipt(pool.work(), b.searchWork(), b.peakBytes());
@@ -233,12 +234,14 @@ public final class CountPackingVolumeTest {
             check(interrupted(null, false).equals(interrupted(worker, false)), "thread migration changed clock/peak");
             interrupted(worker, true);
             exchange();
-            var plain = relay(null, 0);
-            var moved = relay(worker, 0);
-            check(plain.work == moved.work && plain.peak == moved.peak && moved.search > plain.search,
-                    "unrelated work charged to an interrupted trial");
-            relay(worker, 1);
-            relay(worker, 2);
+            for (long prefix : new long[]{12345, 12345 * 2 / 3}) {
+                var plain = relay(null, 0, prefix);
+                var moved = relay(worker, 0, prefix);
+                check(plain.work == moved.work && plain.peak == moved.peak && moved.search > plain.search,
+                        "unrelated work charged to an interrupted trial");
+                relay(worker, 1, prefix);
+                relay(worker, 2, prefix);
+            }
         } finally { worker.shutdownNow(); }
         System.out.println("Volume projection passed lifting, cardinality, numeric isolation, memory, migration and cancellation");
     }
