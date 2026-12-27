@@ -36,6 +36,9 @@ final class CountPackingPopulation implements CountContinuation {
     private int size, arithmetic, scans;
     private long best, iterations, improvedAt;
     private final double[] relaxed;
+    private CountPackingVolume.Prior prior;
+    private CountPackingVolume volume;
+    private long nextEpoch = EPOCH, epochStart, volumeUntil, trials;
     private final int[] byLoss;
 
     private final class Member {
@@ -178,6 +181,16 @@ final class CountPackingPopulation implements CountContinuation {
         pool = new Member[BREADTH];
         for (int i = 0; i < pool.length; i++) pool[i] = new Member();
         child = new Member();
+        // Retain a detached hint. This does not keep the closed simplex tableau alive.
+        long extra = CountPackingVolume.Prior.bytes(n, m);
+        if (span == null && b.remainingWork() > 2L * n + m && b.tryReserveSpare(extra)) {
+            try {
+                b.wordOperations(2 * n + 2 * m, 2 * n);
+                prior = new CountPackingVolume.Prior(lp, ranked);
+                this.memory += extra;
+                extra = 0;
+            } finally { b.release(extra); }
+        }
     }
 
     /** Work is charged in bounded chunks. The offspring and crossover mask
@@ -201,6 +214,10 @@ final class CountPackingPopulation implements CountContinuation {
         if (iterations - Math.max(improvedAt, restart) > EPOCH) {
             size = 0;
             restart = iterations;
+            // A restarted population has no parents. Let it earn its
+            // own uninterrupted epoch before funding another proposal.
+            nextEpoch = restart + EPOCH;
+            epochStart = work;
         }
         index = 0;
         mask = 0;
@@ -428,6 +445,26 @@ final class CountPackingPopulation implements CountContinuation {
         long start = budget.threadTicks();
         try {
             budget.checkpoint();
+            // Interleave proposals only between complete population epochs. A
+            // trial can spend at most the service actually paid to that epoch.
+            // Keep the parents and RNG in place, even on a failed trial.
+            if (volume != null) {
+                if (!volume.advance(volumeUntil - work)) return false;
+                counts = volume.result();
+                volume.close(); volume = null;
+                epochStart = work;
+                return counts != null;
+            }
+            if (prior != null && phase == Phase.START && iterations == nextEpoch) {
+                long credit = Math.min(work - epochStart, budget.remainingWork());
+                nextEpoch += EPOCH;
+                epochStart = work;
+                volume = CountPackingVolume.create(structure, prior, budget, credit, trials++);
+                if (volume != null) {
+                    volumeUntil = CountContinuation.deadline(work, credit, budget);
+                    return false;
+                }
+            }
             // Keep room for the final indivisible move (copy, repair of one
             // column, or insertion), measured in quarter units. A short
             // request tail stays available to the other owners.
@@ -473,6 +510,8 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     @Override public void close() {
+        if (volume != null) { volume.close(); volume = null; }
+        prior = null;
         budget.release(memory); memory = 0;
     }
 }
