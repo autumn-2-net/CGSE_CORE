@@ -42,7 +42,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         BigInteger stockUnit = ONE, leastRefund, mostRefund = ZERO;
         BigInteger requiredPeak = ZERO;
         Map<Integer, BigInteger> refunds;
-        boolean paysRefund, competingLots;
+        boolean paysRefund, competingLots, retainLot;
         int curve = -1;
 
         BigInteger refund(int action) { return refunds == null ? ZERO : refunds.getOrDefault(action, ZERO); }
@@ -188,6 +188,8 @@ final class BalancedFlow<K> implements AutoCloseable {
     private int cuts;
     private boolean stockReduced, deferred;
     private List<Material<K>> returned;
+    private CountSeedFloor<K> seedFloor;
+    private boolean preserve, checkStartup;
     private CountReturnCurve<K> returns;
     private TreeMap<BigInteger, BigInteger> paidLoss;
     private BigInteger restored;
@@ -267,6 +269,7 @@ final class BalancedFlow<K> implements AutoCloseable {
 
     boolean reversing() { return descent != null; }
 
+    void preserve(boolean value) { preserve = value && CountSeedFloor.applicable(compiler); }
     boolean success() { return success; }
 
     boolean paused() { return paused; }
@@ -673,6 +676,13 @@ final class BalancedFlow<K> implements AutoCloseable {
                     case FOLD -> {
                         if (!folding.step()) return false;
                         if (folding.failed()) { phase = Phase.DONE; break; }
+                        if (checkStartup) {
+                            if (seedFloor == null) seedFloor = new CountSeedFloor<>(returned, stock, external, compiler, budget);
+                            if (!seedFloor.step()) return false;
+                            checkStartup = false;
+                            seedFloor.close();
+                            seedFloor = null;
+                        }
                         if (compiler != null && tryLinks && relaxingStock()) probeStarted = activeWork();
                         startStock();
                     }
@@ -1095,6 +1105,12 @@ final class BalancedFlow<K> implements AutoCloseable {
                 returned.add(m);
             }
             if (!reserve(144)) return;
+            // A physical growth may require a restart lot. Keep the
+            // original catalog for the upstream conversion check, never
+            // the projected columns or the incumbent's parallel copies.
+            if (preserve && !checkStartup && m.terms.get(j).signum() > 0 &&
+                    stock.getOrDefault(key, 0L) > 0 && compiler.producers(key).size() == 1)
+                checkStartup = true;
             m.refunds.merge(j, item, BigInteger::add);
             m.paysRefund |= m.terms.get(j).signum() < 0;
         }
@@ -1429,6 +1445,10 @@ final class BalancedFlow<K> implements AutoCloseable {
                 if (m.leastRefund != null && m.leastRefund.signum() > 0)
                     m.finalReserve = m.finalReserve.max((m.physicalReturns() ?
                             rhs.max(m.requiredPeak) : rhs).min(m.leastRefund));
+                if (m.retainLot && rhs.signum() > 0) {
+                    long opening = compiler.producers(m.key).get(0).inputs().get(m.key);
+                    m.finalReserve = m.finalReserve.max(rhs.min(valueOf(opening)));
+                }
                 rhs = rhs.subtract(m.finalReserve);
             }
             if (!tableau.begin(rhs)) { phase = Phase.DONE; return; }
@@ -1956,6 +1976,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (certificate != null) { certificate.close(); certificate = null; }
         if (scale != null) { scale.close(); scale = null; }
         if (exchange != null) { exchange.close(); exchange = null; }
+        if (seedFloor != null) { seedFloor.close(); seedFloor = null; }
         if (closure != null) { closure.close(); closure = null; }
         if (returns != null) { returns.close(); returns = null; }
         if (folding != null) { folding.close(); folding = null; }

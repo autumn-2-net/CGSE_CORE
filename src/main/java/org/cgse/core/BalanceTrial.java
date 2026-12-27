@@ -41,6 +41,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         this.started = started;
         try (var visit = service.enter(budget)) {
             flow = new BalancedFlow<>(compiler, null, null, target, amount, stock, external, preview, budget);
+            flow.preserve(preserve);
         }
     }
 

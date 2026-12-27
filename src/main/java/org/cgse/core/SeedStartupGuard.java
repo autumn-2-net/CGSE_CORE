@@ -54,7 +54,10 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private ExactRational credit;
     private K current, scanRoot;
     private long minimum, memory;
-    private int phase, visitedCapacity;
+    private boolean rootProducers, selfRequired;
+    private enum Phase { INDEX, ROOTS, PROPAGATE, DEFICITS, CONVERSION, DONE }
+    private Phase phase = Phase.INDEX;
+    private int visitedCapacity;
     private Set<K> transfers = new HashSet<>();
     private boolean indexedDebits;
     private Iterator<K> debits;
@@ -95,7 +98,9 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             inspectConversions();
             return false;
         }
-        if (joined != null) {
+        // A transfer with an unpriced supplier can suspend for a
+        // finite-conversion check. Resume it only after the walk.
+        if (joined != null && phase != Phase.CONVERSION) {
             try {
                 if (!joined.step()) return false;
             } catch (ExactRational.PrecisionLimit inconclusive) {
@@ -105,7 +110,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             joined = null;
             return false;
         }
-        if (phase == 1 && unresolvedRoots.isEmpty()) { phase = 4; return true; }
+        if (phase == Phase.PROPAGATE && unresolvedRoots.isEmpty()) { phase = Phase.DONE; return true; }
         if (enabledOutputs != null || !enabled.isEmpty()) {
             if (enabledOutputs == null) {
                 enabling = enabled.removeFirst(); enabledOutputs = enabling.outputs().keySet().iterator();
@@ -123,7 +128,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             } else { enabledOutputs = null; enabling = null; }
             return false;
         }
-        if ((phase == 1 || phase == 2) && (activeConsumers != null || !supplied.isEmpty())) {
+        if ((phase == Phase.PROPAGATE || phase == Phase.DEFICITS) && (activeConsumers != null || !supplied.isEmpty())) {
             if (activeConsumers == null) {
                 suppliedKey = supplied.removeFirst();
                 activeConsumers = waiting.getOrDefault(suppliedKey, List.of()).iterator();
@@ -139,7 +144,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             if (!activeConsumers.hasNext()) { activeConsumers = null; suppliedKey = null; }
             return false;
         }
-        if (phase == 0) {
+        if (phase == Phase.INDEX) {
             if (catalog != null && catalog.startup() != null) {
                 borrowIndex(catalog.startup());
                 finishIndex();
@@ -190,7 +195,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 }
                 finishIndex();
             }
-        } else if (phase == 5) {
+        } else if (phase == Phase.ROOTS) {
             // Only consumed, produced inputs can lose a restart token. If the
             // candidate spends only terminal material, the closure cannot add
             // a seed obligation. Inspect each key once before building it.
@@ -213,10 +218,10 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 }
             } else {
                 keys = null;
-                if (scanPending.isEmpty()) { phase = 4; return true; }
-                phase = 1;
+                if (scanPending.isEmpty()) { phase = Phase.DONE; return true; }
+                phase = Phase.PROPAGATE;
             }
-        } else if (phase == 1) {
+        } else if (phase == Phase.PROPAGATE) {
             if (scannedInputs == null && scanRoot != null && unlimited.contains(scanRoot)) recipes = null;
             if (scannedInputs != null) {
                 if (scannedInputs.hasNext()) {
@@ -246,50 +251,65 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 var ordered = new ArrayList<>(summary.required().keySet());
                 if (!summary.required().containsKey(target)) ordered.add(target);
                 ordered.sort(Comparator.comparing(summary::required));
-                keys = ordered.iterator(); phase = 2;
+                keys = ordered.iterator(); phase = Phase.DEFICITS;
             }
-        } else if (phase == 2) {
+        } else if (phase == Phase.DEFICITS) {
             if (keys.hasNext()) {
                 K key = keys.next();
                 if (unresolvedRoots.contains(key)) {
                     // Only still-closed inputs need a cycle walk. Ordinary
                     // stocked or terminal-fed materials stop at the closure.
-                    current = key; minimum = 0; visited.clear(); enqueue(key); phase = 3;
+                    startWalk(key);
                 }
-            } else { phase = 4; return true; }
-        } else if (phase == 3) {
+            } else { phase = Phase.DONE; return true; }
+        } else if (phase == Phase.CONVERSION) {
             if (walkedInputs != null) {
                 if (walkedInputs.hasNext()) {
                     var input = walkedInputs.next();
-                    if (input.getKey().equals(current)) {
+                    // A receipt of the root may depend on itself. If all
+                    // root producers require it, spending a smaller amount
+                    // upstream cannot lower their minimum opening lot.
+                    if (joined == null && (rootProducers || !selfRequired) && input.getKey().equals(current)) {
                         minimum = minimum == 0 ? input.getValue() : Math.min(minimum, input.getValue());
                         // The one-slot lower bound cannot prove a lost
                         // startup here. Joint debits were checked separately.
                         if (finalStock(current).compareTo(BigInteger.valueOf(minimum)) >= 0) {
-                            pending.clear(); walkedInputs = null; walkedRecipes = null; current = null; phase = 2;
+                            pending.clear(); walkedInputs = null; walkedRecipes = null; current = null; phase = Phase.DEFICITS;
                             return false;
                         }
                     }
                     enqueue(input.getKey());
                 } else walkedInputs = null;
             } else if (walkedRecipes != null) {
-                if (walkedRecipes.hasNext()) walkedInputs = walkedRecipes.next().inputs().entrySet().iterator();
-                else walkedRecipes = null;
+                if (walkedRecipes.hasNext()) {
+                    var inputs = walkedRecipes.next().inputs();
+                    if (rootProducers && !inputs.containsKey(current)) selfRequired = false;
+                    walkedInputs = inputs.entrySet().iterator();
+                } else walkedRecipes = null;
             } else if (pending.isEmpty()) {
-                if (minimum > 0 && finalStock(current).compareTo(BigInteger.valueOf(minimum)) < 0) {
+                if (joined != null || minimum > 0 && finalStock(current).compareTo(BigInteger.valueOf(minimum)) < 0) {
                     if (conversion == null) conversion = new SeedConversionCertificate<>(producers, returned, visited, current, budget);
                     if (!conversion.step()) return false;
-                    boolean renewable = !conversion.certified(); conversion.close(); conversion = null;
-                    if (renewable) {
+                    boolean exempt = conversion.certified(); conversion.close(); conversion = null;
+                    if (joined != null) {
+                        if (exempt) {
+                            unresolvedRoots.remove(current);
+                            joined.close(); joined = null;
+                        }
+                        current = null; phase = Phase.ROOTS;
+                        return false;
+                    }
+                    if (!exempt) {
                         reserve(96); lost.merge(current, minimum, Math::max);
                         // Propagate one finite reserve before asking for another
                         // representation of the same startup.
                         supplied.add(current);
                     }
                 }
-                current = null; phase = 2;
+                current = null; phase = Phase.DEFICITS;
             } else {
                 K key = pending.removeFirst();
+                rootProducers = key.equals(current);
                 walkedRecipes = producers.getOrDefault(key, List.of()).iterator();
             }
         } else return true;
@@ -330,7 +350,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         private BigInteger launch, single, first;
         private GraphRecipe<K> firing, cheapest;
         private long minDebit, maxYield, collateral;
-        private boolean shared;
+        private boolean shared, unpriced;
         private Set<K> useful;
         private ExactRational other = ExactRational.ZERO;
         private long bytes;
@@ -466,6 +486,14 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 // receipt only direct conversions can supply deficient forms.
                 BigInteger needed = threshold.subtract(other).ceil().max(first);
                 if (needed.compareTo(finalStock(root)) > 0) {
+                    // An unpriced form may still belong to a dissipative
+                    // transformation chain. Consult the ordinary conversion
+                    // certificate before imposing a transfer reserve.
+                    if (unpriced) {
+                        unpriced = false;
+                        startWalk(root);
+                        return false;
+                    }
                     if (needed.bitLength() <= 63) {
                         reserve(96);
                         lost.merge(root, needed.longValueExact(), Math::max);
@@ -485,7 +513,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             budget.reserve(288);
             bytes += 288;
             prices.put(input.getKey(), quote);
-            if (quote != null) {
+            if (quote == null) unpriced = true;
+            else {
                 other = other.add(quote.unit.multiply(ExactRational.of(finalStock(input.getKey()))));
                 addCost(quote);
             }
@@ -556,7 +585,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
 
     private void finishIndex() {
         recipes = null; indexing = null; indexedOutputs = debits = null;
-        keys = summary.required().keySet().iterator(); phase = 5;
+        keys = summary.required().keySet().iterator(); phase = Phase.ROOTS;
     }
 
     private void borrowIndex(GraphRecipeCatalog.Startup<K> index) {
@@ -585,11 +614,22 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         if (scanKeys.add(key)) { reserve(96); scanPending.addLast(key); }
     }
 
+    private void startWalk(K key) {
+        current = key;
+        minimum = 0;
+        // The FIFO walk examines all root producers before any upstream
+        // transfer. A batch-only gain may escape the single-firing index.
+        selfRequired = !batchGain(key);
+        visited.clear();
+        enqueue(key);
+        phase = Phase.CONVERSION;
+    }
+
     private void enqueue(K key) {
-        // The backward walk only follows positive producers. A key without
-        // one is a leaf and cannot be reached from the root by a forward
-        // producer edge. Keep its debit on every physical recipe.
-        if (!producers.containsKey(key) || !visited.add(key)) return;
+        // An emitter is an unlimited leaf, even when the key is
+        // craftable. Its manufacturing route cannot lower a startup
+        // debit or back a finite conversion weight.
+        if (external.contains(key) || !producers.containsKey(key) || !visited.add(key)) return;
         if (visited.size() > visitedCapacity) { reserve(96); visitedCapacity = visited.size(); }
         pending.add(key);
     }
