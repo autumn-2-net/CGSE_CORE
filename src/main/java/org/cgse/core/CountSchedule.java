@@ -555,7 +555,9 @@ final class CountSchedule<K> implements AutoCloseable {
                     consumeRepeat(i, used[i].multiply(extra));
             }
             if (!reserveProgram(extra)) return finish(Result.UNKNOWN);
-            if (extra.signum() == 0) program.addAll(pass);
+            // The witnessed period can reference this pass again. Keep one
+            // shared body so the codec stores its outgoing edges only once.
+            if (extra.signum() == 0) program.add(passBody);
             else program.add(PlanStep.repeat(passBody, extra.add(BigInteger.ONE)));
             // One fixed scan order can split a resource-return cycle over
             // several passes. Join only witnessed passes, then check the full
