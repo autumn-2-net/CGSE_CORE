@@ -20,7 +20,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean force, ignoreTargetStock;
     private final PlanningBudget budget;
-    private final long started;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private long passStarted, allowance;
     private final String retainedFailure;
     private Iterator<K> roots;
@@ -71,8 +71,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                        Set<K> external, boolean force, boolean ignoreTargetStock, PlanningBudget budget) {
         this.original = result = original; this.order = order; this.stock = stock; this.external = external;
         this.force = force; this.ignoreTargetStock = ignoreTargetStock; this.budget = budget;
-        roots = original.missingExact().keySet().iterator(); started = budget.nodes();
-        passStarted = started;
+        roots = original.missingExact().keySet().iterator();
         allowance = Math.min(8192, budget.remainingWork() / 4); retainedFailure = budget.failureDetail();
     }
 
@@ -84,10 +83,10 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     }
 
     boolean step() {
-        try {
+        try (var visit = service.enter(budget)) {
             budget.checkpoint();
             if (phase == Phase.DONE) return true;
-            if (budget.nodes() - passStarted >= allowance) return finish();
+            if (service.work() - passStarted >= allowance) return finish();
             if (phase == Phase.COMPILE) {
                 if (!compiling.step()) return false;
                 compiledRecipes = compiling.recipes().values().iterator(); phase = Phase.MACROS; return false;
@@ -358,7 +357,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 } else {
                     ports = null;
                     searching = new BackwardCoverability<>(List.copyOf(recipes.values()), supplied, goals, trialExternal,
-                            macros, budget, Math.min(2048, Math.max(0, allowance - (budget.nodes() - passStarted))), true);
+                            macros, budget, Math.min(2048, Math.max(0, allowance - (service.work() - passStarted))), true);
                     phase = Phase.SEARCH;
                 }
             }
@@ -439,7 +438,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
             // shortcut can otherwise choose an incomparable bill early and
             // prevent a later root from retaining its previous improvement.
             endRoot(); accelerated = true; roots = result.missingExact().keySet().iterator();
-            passStarted = budget.nodes(); allowance = Math.min(8192, budget.remainingWork() / 4);
+            passStarted = service.work(); allowance = Math.min(8192, budget.remainingWork() / 4);
             return false;
         }
         if (!trading && !resizing && result != original && !result.missingExact().isEmpty() && budget.remainingWork() >= 1024) {
@@ -447,7 +446,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
             // quotas and incumbent. Exact sizing adds no route enumeration.
             endRoot(); resizing = true; retainedWord = result.steps();
             reserve(512); words = new ArrayDeque<>(); seenWords = Collections.newSetFromMap(new IdentityHashMap<>());
-            passStarted = budget.nodes(); allowance = Math.min(4096, budget.remainingWork() / 4);
+            passStarted = service.work(); allowance = Math.min(4096, budget.remainingWork() / 4);
             phase = Phase.PREFIXES; return false;
         }
         return stop();
@@ -461,14 +460,14 @@ final class RefillSupplySearch<K> implements AutoCloseable {
             endRoot(); trading = true; accelerated = true; resizing = false;
             reserve(512); frontier = new RefillFrontier<>(result, budget);
             roots = result.missingExact().keySet().iterator();
-            passStarted = budget.nodes(); allowance = Math.min(8192, budget.remainingWork() / 8);
+            passStarted = service.work(); allowance = Math.min(8192, budget.remainingWork() / 8);
             phase = Phase.ROOT; return false;
         }
         return complete();
     }
     private boolean complete() {
         phase = Phase.DONE;
-        budget.note("refill_supply", (result == original ? "retained_original" : "improved") + "; work=" + (budget.nodes() - started));
+        budget.note("refill_supply", (result == original ? "retained_original" : "improved") + "; work=" + service.work());
         return true;
     }
     GraphPlan<K> result() { return result; }

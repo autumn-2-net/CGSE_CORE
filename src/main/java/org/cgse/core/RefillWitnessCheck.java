@@ -142,7 +142,7 @@ final class RefillWitnessCheck<K> {
                 }
                 var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
                         GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, plan.searchNodes());
-                if (assembled != plan) replay = new PlanVerification<>(funded, budget);
+                if (assembled != plan) replay = PlanVerification.delivery(funded, budget, force);
                 else if (!force ||
                         fold.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0)
                     replay = PlanVerification.refillFolded(funded, budget, plan.steps(), fold);

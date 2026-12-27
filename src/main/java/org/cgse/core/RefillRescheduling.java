@@ -16,9 +16,10 @@ final class RefillRescheduling<K> implements AutoCloseable {
     private final boolean force;
     private GraphMode graphMode = GraphMode.FULL;
     private final PlanningBudget budget;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final String failure;
     private final long allowance;
-    private long work, memory;
+    private long memory;
     private Iterator<K> missing;
     private Map<K, BigInteger> held, goals;
     private DemandExpansion<K> searching;
@@ -57,10 +58,9 @@ final class RefillRescheduling<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork();
-        try {
+        try (var visit = service.enter(budget)) {
             budget.checkpoint();
-            if (work >= allowance) return finish();
+            if (service.work() >= allowance) return finish();
             if (replay != null) {
                 if (!replay.step()) return false;
                 result = proposal.feasible() ? proposal : staged;
@@ -130,7 +130,7 @@ final class RefillRescheduling<K> implements AutoCloseable {
             return finish();
         } catch (PlanningBudget.Exhausted limit) {
             budget.failureDetail(failure); return finish();
-        } finally { work += budget.threadWork() - before; }
+        }
     }
 
     private boolean prepare() {

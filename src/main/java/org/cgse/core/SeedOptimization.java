@@ -329,7 +329,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     phase = quantityKeys == null ? 2 : 5;
                 } else {
                     staging = RefillFrontier.seed(best, candidate, budget);
-                    verifying = new PlanVerification<>(candidate.fundedForVerification(), budget);
+                    verifying = PlanVerification.refill(candidate.fundedForVerification(), budget);
                 }
             }
             case 5 -> {

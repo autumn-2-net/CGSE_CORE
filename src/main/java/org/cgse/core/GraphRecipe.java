@@ -206,6 +206,8 @@ public final class GraphRecipe<K> {
     }
 
     public static <K> Map<K, Long> amounts(Map<K, Long> source) {
+        if (PlanningInventory.hasWideAmounts(source))
+            throw new IllegalArgumentException("Physical amount exceeds transfer range");
         // Size and iteration may observe different revisions of a copy-on-write map.
         var entries = source.entrySet().iterator();
         if (!entries.hasNext()) return Collections.emptyMap();

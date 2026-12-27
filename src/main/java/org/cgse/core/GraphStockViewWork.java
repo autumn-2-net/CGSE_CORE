@@ -41,7 +41,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     private long memory, graphMemory, compileMemory, choiceMemory;
     private final int variant;
     private int rounds;
-    private long work, stepStarted;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private long completedWork, roundCost;
     private int missingKeys = -1, stalledRounds;
     private boolean unresolvedRound;
@@ -74,7 +74,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     }
 
     private long usedWork() {
-        return work + budget.threadSearchWork() - stepStarted;
+        return service.search();
     }
 
     private void check() {
@@ -103,8 +103,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
 
     private boolean stepMeasured() {
         String previousFailure = budget.failureDetail();
-        stepStarted = budget.threadSearchWork();
-        try {
+        try (var visit = service.enter(budget)) {
             if (done) return true;
             if (compiling != null) budget.compilationCheck();
             else check();
@@ -135,8 +134,6 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             budget.note("stock_view", "workspace_declined; original_frontier_retained");
             done = true;
             return true;
-        } finally {
-            work += budget.threadSearchWork() - stepStarted;
         }
     }
 
@@ -236,7 +233,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             }
             budget.note("stock_view", "round=" + rounds + "; variant=" + variant + "; recipes=" + graph.recipes().size() +
                     "; result=" + candidate.result() + "; missing_keys=" + candidate.missingExact().size());
-            if (neighborhood != null) neighborhood.offer(graph, candidate);
+            if (neighborhood != null) neighborhood.offer(compiler, graph, candidate);
             if (candidate.feasible()) {
                 result = candidate;
                 budget.note("stock_view", "witness; rounds=" + rounds + "; recipes=" + graph.recipes().size() +
@@ -540,9 +537,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         return result;
     }
 
-    void validationWork(long used) {
-        work = work > Long.MAX_VALUE - used ? Long.MAX_VALUE : work + used;
-    }
+    void validationTicks(long ticks) { service.includeSearchTicks(ticks); }
 
     void feedback(CandidateFeedback feedback) {
         if (closed || result == null || !done) throw new IllegalStateException("No stock-view candidate awaiting validation");
@@ -566,7 +561,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     }
 
     boolean sampled() {
-        return roundCost != 0 || work >= 131_072;
+        return roundCost != 0 || usedWork() >= 131_072;
     }
 
     boolean quantitative() {
@@ -579,7 +574,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
 
     double estimatedRepairCost() {
         if (unresolvedRound || missingKeys < 0 || roundCost == 0) return Double.POSITIVE_INFINITY;
-        long outstanding = Math.max(32_768, Math.max(roundCost, work - completedWork));
+        long outstanding = Math.max(32_768, Math.max(roundCost, usedWork() - completedWork));
         return outstanding * (1.0 + missingKeys) * (1.0 + Math.min(8, stalledRounds));
     }
 

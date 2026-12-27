@@ -118,14 +118,12 @@ final class PlanRetention {
 
     /** An arbitrary Work returning a graph-shaped object has no verified publication contract. */
     static boolean published(PlanningScheduler.Work<?> owner, Object value) {
-        GraphPlan<?> plan;
-        if (owner instanceof CapturedCatalog<?>.Work && value instanceof CapturedCatalog.Result<?> captured)
-            plan = captured.plan();
-        else if ((owner instanceof GraphPlanningWork<?> || owner instanceof CatalystPlanningWork<?> ||
-                owner instanceof RequestPlanningWork<?>) && value instanceof GraphPlan<?> answer)
-            plan = answer;
-        else return false;
-        return conclusive(plan);
+        if (!(owner instanceof PlanningSnapshot.Source<?> source)) return false;
+        if (value instanceof CapturedCatalog.Result<?> captured) value = captured.plan();
+        if (!(value instanceof GraphPlan<?> plan)) return false;
+        var snapshot = source.latest();
+        return snapshot.plan() == plan ||
+                plan.result() == GraphPlan.Result.INFEASIBLE && snapshot.originalInfeasible();
     }
 
     static boolean conclusive(GraphPlan<?> plan) {
@@ -133,6 +131,62 @@ final class PlanRetention {
     }
 
     /** Never use for deadlines. Only a report timestamp is optional. */
+    /** Direct callers drive exactly the resumable operation used by the scheduler. */
+    static <T> T solve(PlanningScheduler.Work<T> work, PlanningBudget budget) {
+        T value = null;
+        Throwable failed = null;
+        try {
+            try {
+                while (!work.advance(null)) { /* No external slice. */ }
+                value = work.result();
+            } catch (PlanningBudget.Exhausted limit) {
+                value = work.limited(limit);
+                // Native direct callers historically receive the exception
+                // when admission failed without any publishable evidence.
+                if (work instanceof GraphPlanningWork<?> && !published(work, value)) throw limit;
+            }
+        } catch (RuntimeException | Error failure) {
+            failed = failure;
+        }
+        var terminal = retire(work, budget, value, failed);
+        if (terminal instanceof Error error) throw error;
+        if (terminal != null) throw (RuntimeException) terminal;
+        budget.checkCancellation();
+        return value;
+    }
+
+    /** Cleanup never pays for a result. Only an engine-owned receipt can survive it. */
+    static Throwable retire(PlanningScheduler.Work<?> work, PlanningBudget budget, Object value, Throwable failure) {
+        try {
+            work.close();
+        } catch (Throwable cleanup) {
+            Throwable closing = cause(cleanup);
+            Throwable primary = cause(failure);
+            if (primary == null) {
+                if (closing instanceof RuntimeException fault && severity(closing) == 0 && published(work, value))
+                    secondaryFailure(budget, "cleanup", fault);
+                else return cleanup;
+            } else if (primary != closing) {
+                // Ordinary cleanup faults remain secondary even on queue refusal.
+                if (severity(closing) > severity(primary) &&
+                        (!(closing instanceof CancellationException) || primary instanceof PlanningBudget.Exhausted)) {
+                    closing.addSuppressed(primary);
+                    return cleanup;
+                }
+                primary.addSuppressed(closing);
+            }
+        }
+        return failure;
+    }
+
+    // Call on an unwrapped cause. These signals outrank ordinary failures
+    // and resource stops, even when another child has delivered a plan.
+    static int severity(Throwable root) {
+        if (root instanceof Error) return 3;
+        if (root instanceof PlanChannel.Conflict) return 2;
+        return root instanceof CancellationException ? 1 : 0;
+    }
+
     static long reportedElapsed(PlanningBudget account, PlanningBudget budget) {
         try {
             return account.elapsedNanos();
@@ -143,10 +197,17 @@ final class PlanRetention {
     }
 
     static Throwable cause(Throwable failure) {
-        while ((failure instanceof java.util.concurrent.CompletionException ||
-                failure instanceof java.util.concurrent.ExecutionException) && failure.getCause() != null)
-            failure = failure.getCause();
-        return failure;
+        if (failure == null || failure.getCause() == null) return failure;
+        var seen = new java.util.IdentityHashMap<Throwable, Boolean>();
+        Throwable signal = null;
+        for (var cursor = failure; cursor != null && seen.put(cursor, true) == null; cursor = cursor.getCause()) {
+            if (cursor instanceof Error) return cursor;
+            if (severity(cursor) > severity(signal)) signal = cursor;
+            if (cursor == failure && (cursor instanceof java.util.concurrent.CompletionException ||
+                    cursor instanceof java.util.concurrent.ExecutionException) && cursor.getCause() != null)
+                failure = cursor.getCause();
+        }
+        return signal != null ? signal : failure;
     }
 
     // A settled join may still be installed when join() threw. Its
@@ -170,6 +231,7 @@ final class PlanRetention {
         Throwable cause = cause(failure);
         if (cause instanceof CancellationException cancel) throw cancel;
         if (cause instanceof Error error) throw error;
+        if (cause instanceof PlanChannel.Conflict conflict) throw conflict;
     }
 
     /** Only for bookkeeping after an independent result has been verified.

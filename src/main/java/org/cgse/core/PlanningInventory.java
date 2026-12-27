@@ -78,6 +78,13 @@ public final class PlanningInventory {
         return new FrozenAmounts<>(GraphRecipe.amounts(source), Map.of());
     }
 
+    // Retained seeds must coexist in one physical ledger. Unlike stock,
+    // they cannot be paid in installments by the execution adapter.
+    static <K> Map<K, Long> seeds(Map<K, Long> source) {
+        if (hasWideAmounts(source)) throw new IllegalArgumentException("Seed exceeds runtime inventory range");
+        return snapshot(source);
+    }
+
     static <K> Map<K, Long> availability(Map<K, Long> network, Map<K, Long> forecast, K excluded) {
         if (excluded == null && network instanceof FrozenAmounts<?> && forecast.isEmpty()) return network;
         if (hasWideAmounts(network) || hasWideAmounts(forecast)) {
@@ -147,14 +154,28 @@ public final class PlanningInventory {
         }
     }
 
+    /** Subtract prior ownership before converting each new transfer to long. */
     public static <K> Requirements<K> requirements(Map<K, Long> initial, Map<K, Long> forecast, Map<K, Long> external) {
         Map<K, Long> needed = new LinkedHashMap<>(), emitted = new LinkedHashMap<>();
-        initial.forEach((key, count) -> {
-            long extra = Math.max(0, count - forecast.getOrDefault(key, 0L));
-            long supplied = Math.min(extra, external.getOrDefault(key, 0L));
-            if (supplied > 0) emitted.put(key, supplied);
-            if (extra > supplied) needed.put(key, extra - supplied);
-        });
+        // A bounded demand also bounds both contributions, even if the
+        // available stock has a larger exact balance.
+        if (hasWideAmounts(initial)) {
+            initial.forEach((key, count) -> {
+                var extra = exactAmount(initial, key).subtract(ExactAmounts.of(exactAmount(forecast, key)));
+                if (extra.signum() <= 0) return;
+                var supplied = extra.min(ExactAmounts.of(exactAmount(external, key)));
+                if (supplied.signum() > 0) emitted.put(key, supplied.longValueExact());
+                if (extra.compareTo(supplied) > 0) needed.put(key, extra.subtract(supplied).longValueExact());
+            });
+        } else {
+            initial.forEach((key, count) -> {
+                long extra = CheckedAmounts.nonNegative(count) - CheckedAmounts.nonNegative(forecast.getOrDefault(key, 0L));
+                if (extra <= 0) return;
+                long supplied = Math.min(extra, CheckedAmounts.nonNegative(external.getOrDefault(key, 0L)));
+                if (supplied > 0) emitted.put(key, supplied);
+                if (extra > supplied) needed.put(key, extra - supplied);
+            });
+        }
         return new Requirements<>(needed, emitted);
     }
 

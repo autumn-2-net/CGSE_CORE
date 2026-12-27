@@ -19,7 +19,7 @@ public final class GraphPlan<K> {
     private final Map<K, Long> seeds;
     private final Result result;
     private final SeedOptimality seedOptimality;
-    private boolean netProductionVerified;
+    private volatile boolean netProductionVerified;
     private volatile boolean netPrefixVerified;
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
     private Map<K, MissingSource> missingSources = Map.of();
@@ -163,6 +163,14 @@ public final class GraphPlan<K> {
 
     /** Only on unpublished copies retaining the same deficit keys and planning scope. */
     GraphPlan<K> withMissingSourcesFrom(GraphPlan<K> original) {
+        if (defaultMissingSource == original.defaultMissingSource && missingSources == original.missingSources &&
+                refillCycles == original.refillCycles) return this;
+        return new GraphPlan<>(this).initializeSources(original);
+    }
+
+    // Only called on unpublished instances constructed here. Older snapshots
+    // may still refer to the source plan while diagnostics are being attached.
+    private GraphPlan<K> initializeSources(GraphPlan<K> original) {
         defaultMissingSource = original.defaultMissingSource;
         missingSources = original.missingSources;
         refillCycles = original.refillCycles;
@@ -189,7 +197,7 @@ public final class GraphPlan<K> {
         shape = original.shape;
         executionDependencies = original.executionDependencies;
         jitGraph = original.jitGraph;
-        withMissingSourcesFrom(original);
+        initializeSources(original);
     }
 
     /** Bounded compatibility views; accounting uses initialExact/missingExact. */
@@ -251,7 +259,7 @@ public final class GraphPlan<K> {
     GraphPlan<K> restrictedChoice() {
         return ownedRefill(this, steps, recipes, initial, missing,
                 feasible() ? Result.FEASIBLE_NOT_PROVEN_OPTIMAL : Result.INCOMPLETE_MODEL, searchNodes)
-                .withMissingSourcesFrom(this);
+                .initializeSources(this);
     }
 
     public long searchNodes() {
@@ -333,7 +341,7 @@ public final class GraphPlan<K> {
     /** Publish the same validated physical word with request-level statistics.
      * The caller owns the result scope, alternatives and optimality claim. */
     GraphPlan<K> reported(Result result, long work, long nanos) {
-        return new GraphPlan<>(this, steps, recipes, initial, missing, result, work, nanos).withMissingSourcesFrom(this);
+        return new GraphPlan<>(this, steps, recipes, initial, missing, result, work, nanos).initializeSources(this);
     }
 
     /** Only the status and counters change. A narrower domain must use

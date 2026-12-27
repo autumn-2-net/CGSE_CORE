@@ -20,7 +20,7 @@ public final class PlanVerification<K> implements AutoCloseable {
         }
 
         PlanVerification<K> verify(GraphPlan<K> funded, PlanningBudget budget) {
-            if (word != funded.steps() || bindings != funded.recipes()) return new PlanVerification<>(funded, budget);
+            if (word != funded.steps() || bindings != funded.recipes()) return PlanVerification.delivery(funded, budget, true);
             if (summary.delta(funded.target()).compareTo(BigInteger.valueOf(funded.amount())) >= 0)
                 return PlanVerification.refillFolded(funded, budget, word, summary);
             return PlanVerification.folded(funded, budget, word, summary);
@@ -38,7 +38,9 @@ public final class PlanVerification<K> implements AutoCloseable {
     private Iterator<Map.Entry<String, BigInteger>> patterns;
     private Iterator<Map.Entry<K, Long>> outputs;
     private BigInteger runs, targetDelta;
-    private final Map<K, BigInteger> totals;
+    private enum Output { NONE, FORCED, ALL }
+    private final Output output;
+    private Map<K, BigInteger> totals;
     private int phase;
     private boolean checkingSeeds;
 
@@ -46,12 +48,19 @@ public final class PlanVerification<K> implements AutoCloseable {
         this(plan, budget, null);
     }
 
+    // A prefix can discharge the requested quantity from existing stock.
+    // Only positive but insufficient net gain needs a separate gross-output
+    // proof for a forced delivery. Public callers still receive all totals.
+    static <K> PlanVerification<K> delivery(GraphPlan<K> plan, PlanningBudget budget, boolean force) {
+        return new PlanVerification<>(plan, budget, null, force ? Output.FORCED : Output.NONE, Map.of());
+    }
+
     /** Supplemental refill witnesses need exact prefix, delivery and final-seed
      * checks, but their callers do not consume gross production/count metadata.
      * Their existing force-credit guards remain separate. This is not a general
      * forced-crafting proof; ordinary/public verification keeps its metadata. */
     static <K> PlanVerification<K> refill(GraphPlan<K> funded, PlanningBudget budget) {
-        return new PlanVerification<>(funded, budget, null, false);
+        return delivery(funded, budget, false);
     }
 
     /** The pruning pass retains the exact unit fold under these same bindings
@@ -61,12 +70,11 @@ public final class PlanVerification<K> implements AutoCloseable {
                                                PlanStep unit, SequenceSummary<K> summary) {
         var known = new IdentityHashMap<PlanStep, SequenceSummary<K>>(1);
         known.put(unit, summary);
-        return new PlanVerification<>(funded, budget, null, false, known);
+        return new PlanVerification<>(funded, budget, null, Output.NONE, known);
     }
 
-    /** Expansion uses elapsed work to size later quality passes. Retain the old
-     * metadata pass unless the mandatory fold/key checks already reach that
-     * scheduling floor. Never remove the prefix/goal/seed checks themselves. */
+    /** Replay the historical accounting policy for paired measurements. A
+     * search owner chooses the evidence it needs before it begins a replay. */
     static <K> PlanVerification<K> refillAfterWork(GraphPlan<K> funded, PlanningBudget budget, long floor) {
         var verification = new PlanVerification<K>(funded, budget);
         verification.refillWorkFloor = floor;
@@ -81,7 +89,7 @@ public final class PlanVerification<K> implements AutoCloseable {
                                           PlanStep word, SequenceSummary<K> summary) {
         var known = new IdentityHashMap<PlanStep, SequenceSummary<K>>();
         known.put(word, summary);
-        return new PlanVerification<>(plan, budget, null, true, known);
+        return new PlanVerification<>(plan, budget, null, Output.ALL, known);
     }
 
     /** The refill owner preserves the original suffix and all its bindings. */
@@ -97,18 +105,13 @@ public final class PlanVerification<K> implements AutoCloseable {
      * recipes, take the ordinary verification path. No cross-request cache.
      * Ordinary state orders only need prefix feasibility. Forced orders whose
      * verified net target gain covers the order also need no gross totals;
-     * the remaining forced orders retain the full production bookkeeping. */
+     * zero or negative net gain already rules out a forced order. */
     PlanVerification(GraphPlan<K> plan, PlanningBudget budget, AllocationSearch.Candidate<K> assembled) {
-        this(plan, budget, assembled, true);
+        this(plan, budget, assembled, Output.ALL, Map.of());
     }
 
     private PlanVerification(GraphPlan<K> plan, PlanningBudget budget, AllocationSearch.Candidate<K> assembled,
-                             boolean collectProduction) {
-        this(plan, budget, assembled, collectProduction, Map.of());
-    }
-
-    private PlanVerification(GraphPlan<K> plan, PlanningBudget budget, AllocationSearch.Candidate<K> assembled,
-                             boolean collectProduction, Map<PlanStep, SequenceSummary<K>> completed) {
+                             Output requested, Map<PlanStep, SequenceSummary<K>> completed) {
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
             if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
             this.plan = plan;
@@ -117,9 +120,7 @@ public final class PlanVerification<K> implements AutoCloseable {
                     assembled.witness == plan.steps();
             var known = sameAssembly ? Map.of(plan.steps(), assembled.summary) : completed;
             computation = new SummaryComputation<>(plan.steps(), plan.recipes(), budget, known);
-            boolean needProduction = collectProduction && (!sameAssembly || assembled.force &&
-                    assembled.summary.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) < 0);
-            totals = needProduction ? new LinkedHashMap<>() : null;
+            output = sameAssembly ? (assembled.force ? Output.FORCED : Output.NONE) : requested;
         }
     }
 
@@ -174,6 +175,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     }
 
     private void beginProduction(Map<String, BigInteger> exact) {
+        totals = new LinkedHashMap<>();
         multiplicities = exact;
         patterns = exact.entrySet().iterator();
         phase = 3;
@@ -196,7 +198,9 @@ public final class PlanVerification<K> implements AutoCloseable {
                 if (summary.delta().containsKey(key)) continue;
             } else {
                 keys = null;
-                if (totals == null || refillWorkFloor >= 0 && budget.nodes() >= refillWorkFloor) {
+                if (output == Output.NONE || output == Output.FORCED &&
+                        (targetDelta.signum() <= 0 || targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0) ||
+                        refillWorkFloor >= 0 && budget.nodes() >= refillWorkFloor) {
                     phase = 4;
                     return;
                 }

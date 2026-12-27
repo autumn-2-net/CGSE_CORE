@@ -131,7 +131,7 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
         rows.computeIfAbsent(target, ignored -> new Row());
         for (K key : seeds.keySet()) rows.computeIfAbsent(key, ignored -> new Row());
         rows.forEach((key, row) -> {
-            BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
+            BigInteger goal = PlanningInventory.exactAmount(seeds, key);
             if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
             // The debit prefix already covers a zero final inventory floor.
             var initial = goal.signum() == 0 ? row.need() : row.need().max(goal.subtract(row.net()));

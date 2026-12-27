@@ -141,6 +141,7 @@ public final class PlanningBudget {
     private final AtomicLong peakBytes = new AtomicLong();
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
     private volatile Runnable cancelListener;
+    private volatile PlanningBudget sponsor;
     private final AtomicBoolean lpProximityClaimed = new AtomicBoolean();
     private final AtomicBoolean lpCoreClaimed = new AtomicBoolean();
     private final AtomicBoolean linkedFlowClaimed = new AtomicBoolean();
@@ -420,7 +421,6 @@ public final class PlanningBudget {
         if (trace != null) trace.charge(ticks, compilation);
     }
 
-    /** Per-thread accounting prevents concurrent branches charging one another's work. */
     /**
      * Service of one retained computation. Only the current call has a worker
      * baseline. Accumulate fractional ticks before rounding, excluding both
@@ -448,6 +448,13 @@ public final class PlanningBudget {
             return worker == null ? compilation : compilation + (worker.compilationTicks - compilationStart);
         }
 
+        // An enclosing owner may perform a separate check of this
+        // proposal. The request has already been charged for that work.
+        void includeSearchTicks(long ticks) {
+            if (worker != null || ticks < 0) throw new IllegalStateException("Invalid external visit");
+            search += Math.min(ticks, Long.MAX_VALUE - search);
+        }
+
         long search() { return units(searchTicks()); }
         long compilation() { return units(compilationTicks()); }
         long work() { return combinedUnits(searchTicks(), compilationTicks()); }
@@ -471,9 +478,14 @@ public final class PlanningBudget {
 
     /** Search continuation quotas exclude structural cache misses as well. */
     long threadSearchWork() {
-        WorkerWork counter = measuredWorker();
-        return units(counter.searchTicks);
+        return units(threadSearchTicks());
     }
+
+    /** Raw marks for the same call only. A suspended search keeps the
+     * difference in ticks, never the mark or the worker that issued it. */
+    long threadSearchTicks() { return measuredWorker().searchTicks; }
+
+    long searchSince(long tickMark) { return units(threadSearchTicks() - tickMark); }
 
     public boolean nextEnabled() { return nextEnabled; }
 
@@ -557,8 +569,9 @@ public final class PlanningBudget {
     boolean sameRequest(PlanningBudget other) { return requestIdentity == other.requestIdentity; }
 
     void checkCancellation() {
-        if (requestCancelled()) throw new CancellationException("Graph planning cancelled");
-        if (attemptStopped) throw new AttemptStopped(this);
+        var owner = sponsor;
+        if (cancelledByCaller(owner)) throw new CancellationException("Graph planning cancelled");
+        if (attemptStopped || owner != null && owner.retiring) throw new AttemptStopped(this);
     }
 
     private void checkDeadline() {
@@ -571,9 +584,27 @@ public final class PlanningBudget {
      * cancellation and the global memory account cross this boundary; spent
      * work, an expired phase deadline and internal sibling cancellation do not. */
     PlanningBudget independentSolve(BooleanSupplier requestCancelled) {
+        return newAttempt(new AttemptSignal(this, requestCancelled, false));
+    }
+
+    PlanningBudget reviewAttempt(BooleanSupplier caller) {
+        return newAttempt(new AttemptSignal(this, caller, true));
+    }
+
+    // Standalone solves may follow a cancelled attempt. A live request's
+    // review additionally observes the request stop, never the local stop.
+    private record AttemptSignal(PlanningBudget parent, BooleanSupplier extra, boolean live)
+            implements BooleanSupplier {
+        public boolean getAsBoolean() {
+            return parent.retiring || live && parent.cancelRequested.get() ||
+                    extra != parent.cancelled && extra.getAsBoolean() || parent.cancelled.getAsBoolean();
+        }
+    }
+
+    private PlanningBudget newAttempt(AttemptSignal signal) {
         var next = new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
                 maxCachePreparationTicks / WORK_SCALE, maxBytes,
-                () -> retiring || requestCancelled.getAsBoolean() || cancelled.getAsBoolean(), clock, nextEnabled).shareMemory(this);
+                signal, clock, nextEnabled).shareMemory(this);
         if (!nextEnabled && metricsEnabled()) next.enableMetrics();
         return next;
     }
@@ -668,8 +699,29 @@ public final class PlanningBudget {
     // either account. Stop both without relabeling the caller's request.
     void stopWorkers() { retiring = true; stopAttempt(); }
 
-    boolean requestCancelled() {
-        return Thread.currentThread().isInterrupted() || cancelRequested.get() || cancelled.getAsBoolean();
+    boolean requestCancelled() { return cancelledByCaller(sponsor); }
+
+    private boolean cancelledByCaller(PlanningBudget owner) {
+        return Thread.currentThread().isInterrupted() || cancelRequested.get() ||
+                owner != null && (owner.cancelRequested.get() ||
+                        !observes(owner) && owner.cancelled.getAsBoolean()) ||
+                cancelled.getAsBoolean();
+    }
+
+    private boolean observes(PlanningBudget owner) {
+        return cancelled == owner.cancelled ||
+                cancelled instanceof AttemptSignal signal && signal.parent == owner;
+    }
+
+    boolean requestCancelled(BooleanSupplier extra) {
+        return requestCancelled() || extra != cancelled && extra.getAsBoolean();
+    }
+
+    // A borrowed ledger is independent again after its partitions drain.
+    // Forward explicit stops, but never poison it on internal retirement.
+    void bindStage(PlanningBudget owner) {
+        sponsor = owner;
+        bindCancellation(owner::cancel);
     }
 
     // At most one scheduler owns this request. Publish the listener before
@@ -679,7 +731,10 @@ public final class PlanningBudget {
         if (cancelRequested.get()) listener.run();
     }
 
-    void unbindCancellation() { cancelListener = null; }
+    void unbindCancellation() {
+        cancelListener = null;
+        sponsor = null;
+    }
 
     boolean explicitlyCancelled() { return cancelRequested.get(); }
 

@@ -17,7 +17,14 @@ public final class CountSplitStopTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"normal", "local", "global", "joined", "funded", "memory"} : args) {
+        for (String mode : args.length == 0 ? new String[]{
+                "normal", "local", "global", "joined", "funded", "memory", "pendingProof", "deferredProof",
+                "parallelProof", "failedProof", "partialPending", "partialDeferred", "partialParallel",
+                "pendingOpen", "retainedOpen"} : args) {
+            if (mode.endsWith("Proof") || mode.startsWith("partial") || mode.endsWith("Open")) {
+                run(mode, false);
+                continue;
+            }
             run(mode, true);
             if (!mode.equals("funded") && !mode.equals("memory")) run(mode, false);
         }
@@ -59,11 +66,24 @@ public final class CountSplitStopTest {
             if (mode.equals("local")) search.scout(1);
             if (search.step() || pending.size() != 2 || search.infeasible())
                 throw new AssertionError("Missing complementary integer children");
-            if (mode.equals("joined")) {
+            boolean partial = mode.startsWith("partial");
+            boolean open = mode.endsWith("Open");
+            if (mode.equals("joined") || mode.endsWith("Proof") || partial || open) {
                 // Intercept a completed barrier. No task result or proof is
                 // forged. The same workers execute both branch runs directly.
-                var wave = List.copyOf(pending);
+                var wave = new ArrayList<>(pending);
                 pending.clear();
+                var deferred = (Deque<IntegerCountBranch<String>>) field("deferred").get(search);
+                if (partial || open) {
+                    var remaining = wave.remove(wave.size() - 1);
+                    if (mode.equals("partialDeferred") || mode.equals("retainedOpen")) {
+                        remaining.deferredVisit = true;
+                        deferred.add(remaining);
+                    } else pending.add(remaining);
+                    // Marking a parent partitioned does not discharge the exact
+                    // vector that it may still be trying to schedule.
+                    if (open) remaining.partitioned = true;
+                }
                 field("dispatched").set(search, wave);
                 boolean independent = false;
                 for (var child : wave) {
@@ -73,8 +93,28 @@ public final class CountSplitStopTest {
                     independent |= child.proofContradiction;
                 }
                 if (independent != simple) throw new AssertionError("Wrong scope of complementary proofs");
+                if (!mode.equals("joined")) {
+                    // A second attempt at the whole model. No prior progress
+                    // and no assumption about its eventual outcome.
+                    var scout = new IntegerCountBranch<>(root.model, root.execution, root.target,
+                            root.amount, root.stock, root.seeds, root.external, root.preserve, root.force,
+                            b, root.started, List.of());
+                    scout.proveRoot(4096);
+                    switch (mode) {
+                        case "parallelProof", "partialParallel" -> wave.add(scout);
+                        case "failedProof" -> {
+                            b.charge(b.remainingWork());
+                            scout.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                            if (scout.limit == null || scout.assumptionsClosed)
+                                throw new AssertionError("Expected exhausted scout");
+                            wave.add(scout);
+                        }
+                        case "deferredProof", "partialPending" -> deferred.add(scout);
+                        default -> pending.add(scout);
+                    }
+                }
                 field("running").set(search, CompletableFuture.completedFuture(wave));
-                b.charge(b.remainingWork());
+                if (!mode.equals("failedProof")) b.charge(b.remainingWork());
             } else {
                 if (search.step()) throw new AssertionError("Empty search");
                 while (!simple && pending.size() > 1 && mode.equals("local")) {
@@ -109,7 +149,7 @@ public final class CountSplitStopTest {
             var plan = search.result();
             boolean closed = search.infeasible();
             System.out.println(mode + " proof=" + closed + " witness=" + (plan != null) + " " + b.diagnostics());
-            if (closed == funded || (plan != null) != (funded && !memory))
+            if (closed == (funded || partial || open) || (plan != null) != (funded && !memory))
                 throw new AssertionError("Lost proof or wrong coverage at partition handoff");
             if (plan != null) PlanVerifier.verify(plan);
         }

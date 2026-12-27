@@ -104,7 +104,7 @@ public final class PlanningScheduler implements AutoCloseable {
                     return CompletableFuture.failedFuture(new IllegalStateException("Planning request already owned"));
                 }
             }
-            if (bound != null && !budget.sameRequest(bound)) job.borrowed.add(bound);
+            if (bound != null && bound != budget) job.borrowed.add(bound);
             owners.add(job);
         }
         // A dependent can submit from a cancellation callback before our
@@ -119,9 +119,9 @@ public final class PlanningScheduler implements AutoCloseable {
             // Admission failures are terminal. Do not run arbitrary user
             // work (including limited()) when a request never owned a slot.
             if (work instanceof RequestPlanningWork<?> request) request.reject(refusal);
-            return CompletableFuture.failedFuture(cleanup(job, refusal));
+            return CompletableFuture.failedFuture(cleanup(job, null, refusal));
         }
-        for (var account : job.borrowed) account.bindCancellation(budget::cancel);
+        for (var account : job.borrowed) account.bindStage(budget);
         jobs.add(job);
         // A concurrent close may complete the future before this handler
         // is installed. Bind first, so retirement always detaches it last.
@@ -143,37 +143,22 @@ public final class PlanningScheduler implements AutoCloseable {
     private static int priority(Throwable failure) {
         Throwable root = cause(failure);
         if (root == null) return 0;
-        if (root instanceof Error) return 4;
-        if (root instanceof java.util.concurrent.CancellationException) return 3;
-        return root instanceof PlanningBudget.Exhausted ? 1 : 2;
+        return root instanceof PlanningBudget.Exhausted ? 1 : 2 + PlanRetention.severity(root);
     }
 
     private static Throwable stronger(Throwable first, Throwable next) {
         return priority(first) >= priority(next) ? first : next;
     }
 
-    private static Throwable cleanup(Job<?> owner, Throwable failure) {
-        try { owner.work.close(); }
-        catch (Throwable cleanup) {
-            Throwable closing = cause(cleanup);
-            Throwable primary = cause(failure);
-            if (primary == null) failure = cleanup;
-            else if (primary != closing) {
-                // An ordinary close fault is secondary even on queue refusal.
-                // A cancelled child may reflect retirement of a failed owner.
-                if (closing instanceof Error || primary instanceof PlanningBudget.Exhausted &&
-                        closing instanceof java.util.concurrent.CancellationException)
-                    failure = stronger(failure, cleanup);
-                if (failure == cleanup) closing.addSuppressed(primary);
-                else primary.addSuppressed(closing);
-            }
+    private static Throwable cleanup(Job<?> owner, Object value, Throwable failure) {
+        try {
+            return PlanRetention.retire(owner.work, owner.budget, value, failure);
         } finally {
             for (var borrowed : owner.borrowed) borrowed.unbindCancellation();
             owner.budget.unbindCancellation();
             try { owner.budget.closeMemory(); }
             finally { synchronized (owners) { owners.remove(owner); } }
         }
-        return failure;
     }
 
     public int parallelism() {
@@ -233,7 +218,9 @@ public final class PlanningScheduler implements AutoCloseable {
 
         /** Same queued request and cancellation ownership, independent solve account. */
         Slice withBudget(PlanningBudget account) {
-            return this.account == account ? this : new Slice(this, account);
+            if (this.account == account) return this;
+            owner.claimStage(account);
+            return new Slice(this, account);
         }
 
         /** At least one bounded operation per slice; no tick gate or artificial sleep. */
@@ -258,7 +245,7 @@ public final class PlanningScheduler implements AutoCloseable {
         // independent stage may also outlive cancellation of the admission
         // account. Check both before taking more work on any partition.
         private void checkOwner() {
-            if (owner.future.isDone() || owner.budget != account && owner.budget.requestCancelled())
+            if (owner.future.isDone())
                 throw new java.util.concurrent.CancellationException();
         }
 
@@ -449,13 +436,15 @@ public final class PlanningScheduler implements AutoCloseable {
         }
 
         private void claimStage(PlanningBudget account) {
-            if (owns(account)) return;
+            // Family identity prevents a competing admission. Only ledgers
+            // we actually use may signal cancellation of this job.
+            if (budget == account || borrowed.contains(account)) return;
             synchronized (owners) {
                 for (var job : owners) if (job != this && job.owns(account))
                     throw new IllegalStateException("Planning stage already owned");
                 borrowed.add(account);
             }
-            account.bindCancellation(budget::cancel);
+            account.bindStage(budget);
         }
 
         public Job<?> owner() { return this; }
@@ -519,10 +508,19 @@ public final class PlanningScheduler implements AutoCloseable {
                 var account = work.activeBudget();
                 if (account == null) account = budget;
                 else claimStage(account);
-                if (future.isDone() || budget.explicitlyCancelled()) throw new java.util.concurrent.CancellationException();
+                if (future.isDone() || budget.explicitlyCancelled())
+                    throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase())) {
                     terminal = work.advance(new Slice(this, account));
-                    if (!terminal) waiting = work.waitingFor();
+                    if (!terminal) {
+                        waiting = work.waitingFor();
+                        // advance() can switch accounts and park before another slice.
+                        // Bind the new cancellation source before leaving the worker.
+                        if (waiting != null && !waiting.isDone() && !future.isDone()) {
+                            var parked = work.activeBudget();
+                            if (parked != null && parked != account) claimStage(parked);
+                        }
+                    }
                 }
             } catch (Throwable failure) {
                 terminal = true;
@@ -590,7 +588,7 @@ public final class PlanningScheduler implements AutoCloseable {
             // A superseded attempt still drains, but its own stop signal
             // has no authority over the replacement. Preserve real cancels.
             if (account.stoppedHere(root)) return;
-            if (root instanceof Error || root instanceof java.util.concurrent.CancellationException)
+            if (PlanRetention.severity(root) != 0)
                 hardStop = stronger(hardStop, root);
         }
 
@@ -632,7 +630,7 @@ public final class PlanningScheduler implements AutoCloseable {
             // A non-limit owner fault cancels outstanding workers in
             // retire(). Their induced cancellation is secondary to the fault.
             if (hardStop != null && (failure == null || cause(failure) instanceof PlanningBudget.Exhausted ||
-                    hardStop instanceof Error)) failure = stronger(failure, hardStop);
+                    PlanRetention.severity(hardStop) > 1)) failure = stronger(failure, hardStop);
             failure = cancellationBoundary(failure);
             // Both callbacks may inspect a verified sibling or retire its
             // model. Neither may race a supplier writing that state.
@@ -648,15 +646,13 @@ public final class PlanningScheduler implements AutoCloseable {
                     } catch (Throwable failed) { failure = failed; }
                 }
             }
-            var closed = cleanup(this, failure);
-            releaseAdmission();
-            // Public completion still follows both drains. A failed close is
-            // secondary only for a verified result from an engine publisher.
-            if (failure == null && cause(closed) instanceof RuntimeException fault &&
-                    !(fault instanceof java.util.concurrent.CancellationException) &&
-                    PlanRetention.published(work, result)) {
-                PlanRetention.secondaryFailure(budget, "cleanup", fault);
-            } else failure = closed;
+            try {
+                failure = cleanup(this, result, failure);
+            } catch (Throwable cleanup) {
+                failure = stronger(failure, cleanup);
+            } finally {
+                releaseAdmission();
+            }
             failure = cancellationBoundary(failure);
             if (failure == null) future.complete(result);
             else future.completeExceptionally(failure);

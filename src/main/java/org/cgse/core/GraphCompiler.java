@@ -72,6 +72,16 @@ public final class GraphCompiler<K> {
         return value;
     }
 
+    // Under the compiler lock an expired order's material keys may
+    // already be unusable. Unlink by iterator, without hashing them again.
+    private <T, V> Map.Entry<T, V> evictOldest(Map<T, V> entries, String name) {
+        var iter = entries.entrySet().iterator();
+        var first = Map.Entry.copyOf(iter.next());
+        iter.remove();
+        evicted(name);
+        return first;
+    }
+
     private void evicted(String name) {
         long[] counters = cacheCounters.computeIfAbsent(name, ignored -> new long[3]);
         counters[2] = sum(counters[2], 1);
@@ -362,10 +372,8 @@ public final class GraphCompiler<K> {
         if (previous != null) topologyWeight -= key.recipes.size() + previous.size();
         topologyWeight += key.recipes.size() + regions.size();
         while (topologies.size() > 16 || topologyWeight > 32768) {
-            var first = topologies.entrySet().iterator().next();
+            var first = evictOldest(topologies, "topology");
             topologyWeight -= first.getKey().recipes.size() + first.getValue().size();
-            topologies.remove(first.getKey());
-            evicted("topology");
         }
     }
 
@@ -438,9 +446,7 @@ public final class GraphCompiler<K> {
             var previous = countClosures.put(scope, result);
             countClosureWeight += weight - (previous == null ? 0 : previous.weight());
             while (countClosures.size() > 16 || countClosureWeight > 32_768) {
-                var removed = countClosures.remove(countClosures.keySet().iterator().next());
-                countClosureWeight -= removed.weight();
-                evicted("count_closure");
+                countClosureWeight -= evictOldest(countClosures, "count_closure").getValue().weight();
             }
             countClosureLimits.remove(scope);
         }
@@ -453,8 +459,7 @@ public final class GraphCompiler<K> {
         countClosureLimits.put(scope, new ClosureSize(Math.max(keys, previous == null ? 0 : previous.keys()),
                 Math.max(recipes, previous == null ? 0 : previous.recipes())));
         while (countClosureLimits.size() > 32) {
-            countClosureLimits.remove(countClosureLimits.keySet().iterator().next());
-            evicted("closure_cutoff");
+            evictOldest(countClosureLimits, "closure_cutoff");
         }
     }
 
@@ -511,9 +516,7 @@ public final class GraphCompiler<K> {
         var previous = countCatalogs.put(key, structure);
         countCatalogWeight += weight - (previous == null ? 0 : previous.weight());
         while (countCatalogs.size() > 32 || countCatalogWeight > 32_768) {
-            var removed = countCatalogs.remove(countCatalogs.keySet().iterator().next());
-            countCatalogWeight -= removed.weight();
-            evicted("count_catalog");
+            countCatalogWeight -= evictOldest(countCatalogs, "count_catalog").getValue().weight();
         }
     }
 
@@ -611,9 +614,8 @@ public final class GraphCompiler<K> {
         long bytes = preparingConservation ? ConservationKernel.MAX_BYTES : 0;
         for (var entry : conservationBases.entrySet()) bytes += conservationBytes(entry.getKey(), entry.getValue());
         while (conservationBases.size() > 8 || bytes > (1L << 20)) {
-            var key = conservationBases.keySet().iterator().next();
-            bytes -= conservationBytes(key, conservationBases.remove(key));
-            evicted("conservation_basis");
+            var first = evictOldest(conservationBases, "conservation_basis");
+            bytes -= conservationBytes(first.getKey(), first.getValue());
         }
     }
 
@@ -718,10 +720,7 @@ public final class GraphCompiler<K> {
         compiledWeight += entry.weight() - (previous == null ? 0 : previous.weight());
         // Keep the newest entry on its own if it exceeds the normal allowance.
         while (cache.size() > 1 && (cache.size() > 128 || compiledWeight > 32_768)) {
-            var oldest = cache.values().iterator();
-            compiledWeight -= oldest.next().weight();
-            oldest.remove();
-            evicted("compiled");
+            compiledWeight -= evictOldest(cache, "compiled").getValue().weight();
         }
     }
 

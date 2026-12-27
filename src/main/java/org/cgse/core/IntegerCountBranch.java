@@ -149,6 +149,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean executionRefined;
     private boolean candidateOnly;
     boolean autonomousSchedule;
+    boolean repairAssist;
+    // Workers publish completed facts only. The coordinator still owns the
+    // queues, conflict exchange, incumbent pricing and workspace transfers.
+    IntegerCountSearch<K> publisher;
+    boolean ownsPartition;
+    private BigInteger[] partitionCursor, rejectedCounts;
+    boolean cursorClosed;
+
+    // A partitioned parent may still owe the feasibility check of the
+    // exact vector omitted by its children. Only redundant work can be
+    // abandoned without leaving a hole in the partition.
+    boolean owesCoverage() {
+        return auxiliaryMode == 0 && !proofTask && !splitWitness && !candidateOnly &&
+                !autonomousSchedule && !repairAssist && !cursorClosed;
+    }
     private CountViewSearch.CandidateOrigin candidateOrigin;
     private long candidateStarted, runStarted, observedWork;
     private boolean measuringRun;
@@ -316,17 +331,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // unconditional contradictions cover the entire original count domain.
     // Closing a split's remaining cursor by itself does not establish this.
     private void closeContradiction() {
+        closeContradiction(current.isEmpty());
+    }
+
+    private void closeContradiction(boolean independent) {
         assumptionsClosed = true;
-        proofContradiction = current.isEmpty();
+        proofContradiction = independent;
         state = State.DEAD;
+        if (publisher != null && !candidateOnly) publisher.publishContradiction(this);
     }
 
     // Even a child can establish an assumption-free proof for this
     // RecipeCountModel. This never by itself exports a portable count cut:
     // e.g. an unreachable execution can still balance all material rows.
     private void closeModel() {
-        closeContradiction();
-        proofContradiction = true;
+        closeContradiction(true);
     }
 
     private void learnContradiction() {
@@ -386,6 +405,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 scheduling = null;
                 return;
             }
+            if (status == CountSchedule.Result.DEAD && owesCoverage() && !speculativeCandidate()) {
+                rejectedCounts = counts;
+                closeRejectedCursor();
+            }
             candidateFeedback(switch (status) {
                 case WITNESS -> CountViewSearch.CandidateOutcome.SCHEDULE_WITNESS;
                 case DEAD -> CountViewSearch.CandidateOutcome.SCHEDULE_DEAD;
@@ -395,6 +418,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // This is a positive-only continuation, not a subtree of the
                 // count domain. It cannot close that domain or publish a cut.
                 state = State.UNRESOLVED;
+                return;
+            }
+            if (cursorClosed && publisher != null && publisher.partitionComplete()) {
+                scheduling.close();
+                scheduling = null;
+                state = State.DEAD;
                 return;
             }
             if (status == CountSchedule.Result.DEAD) learnUnexecutableCounts();
@@ -449,12 +478,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 } else {
                     learnedMaterials.add(cut);
                     // All remaining solutions use an outside source.
-                    enqueue(current, cut);
-                    partitioned = true;
-                    state = State.SPLIT;
+                    if (cursorClosed) state = State.DEAD;
+                    else {
+                        enqueue(current, cut);
+                        partitioned = true;
+                        state = State.SPLIT;
+                    }
                 }
             } else {
                 partitionCounts();
+                closeRejectedCursor();
                 state = preprocessingOnly ? State.UNRESOLVED : State.DEAD;
             }
             supportSearch.close();
@@ -1825,6 +1858,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Execution and representability are established. Neither pricing
         // nor optional improvement work is part of the feasibility receipt.
         state = State.FOUND;
+        if (publisher != null) publisher.publishWitness(this);
         try {
             priceWitness();
         } catch (RuntimeException failure) {
@@ -2193,6 +2227,18 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             prefix.add(bound(i, counts[i], false));
             prefix.add(bound(i, counts[i], true));
         }
+        // Set only after a genuine partition of the count domain. The
+        // partitioned flag also names auxiliary and preprocessing-only work.
+        if (owesCoverage() && !speculativeCandidate() && (scheduling != null || counts == rejectedCounts))
+            partitionCursor = counts;
+    }
+
+    private void closeRejectedCursor() {
+        // The complementary vectors must have independent owners first.
+        // Never publish an empty guard, even for the original root cursor.
+        if (partitionCursor == null || partitionCursor != rejectedCounts || !owesCoverage()) return;
+        cursorClosed = true;
+        if (publisher != null && children.isEmpty()) publisher.publishContradiction(this);
     }
 
     private void learn(CountGuard condition) {

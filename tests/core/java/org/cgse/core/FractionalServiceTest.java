@@ -1,0 +1,121 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+
+import static org.cgse.core.CapturedRecipe.*;
+import static org.cgse.core.HistoricalCompilerFusionTest.*;
+
+/** A request can have partly used a work unit when another frontier is resumed. */
+public final class FractionalServiceTest {
+    private final PlanningBudget budget = new PlanningBudget(0, 65_536, 65_536, 8192, 64L << 20,
+            () -> false, System::nanoTime, true);
+    private final PlanningBudget.Meter reference = new PlanningBudget.Meter();
+    private final ExecutorService worker;
+    private final boolean migrate;
+    private final int offset;
+
+    private FractionalServiceTest(ExecutorService worker, boolean migrate, int offset) {
+        this.worker = worker;
+        this.migrate = migrate;
+        this.offset = offset;
+    }
+
+    private boolean step(BooleanSupplier task, boolean switchPoint) throws Exception {
+        if (switchPoint) {
+            for (int i = 0; i < offset; i++) budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (migrate) return worker.submit(() -> step(task, false)).get(5, TimeUnit.SECONDS);
+        }
+        try (var visit = reference.enter(budget)) { return task.getAsBoolean(); }
+    }
+
+    private void check(long actual, long expected) {
+        if (actual != reference.search() || actual != expected)
+            throw new AssertionError("local " + actual + " measured " + reference.search() + " expected " + expected);
+    }
+
+    private void stock(int allowance) throws Exception {
+        var choices = List.of(new Candidate<>(new Amount<>("ore", 1L), null, false));
+        var inputs = Collections.nCopies(32, new Input<>(1, choices));
+        var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>("T", 1L)), false, false);
+        var entries = List.of(new CapturedCatalog.Entry<>("r", "r", recipe));
+        try (var f = CapturedStockFrontier.begin(entries, 1, i -> i, Set.of("ore", "T"),
+                Map.of(), "T", 1, Map.of("ore", 32L), Set.of(), Map.of(), true, budget, allowance)) {
+            if (f == null || step(f::step, false)) throw new AssertionError("expected a suspension");
+            check(f.work(), 8);
+            boolean done = step(f::step, true);
+            while (!done) done = step(f::step, false);
+            check(f.work(), reference.search());
+            // 37 quarter units through the last pre-emission step.
+            if (allowance == 10) {
+                if (!f.path().isEmpty()) throw new AssertionError("emitted past the deadline");
+                check(f.work(), 10);
+            } else if (f.path().size() != 1 || f.path().get(0).entry() != 0 ||
+                    f.path().get(0).ordinal().signum() != 0 || f.path().get(0).firings().intValueExact() != 1) {
+                throw new AssertionError("failed to emit the funded batch");
+            }
+        }
+    }
+
+    private GraphCompiler<String> compiler() {
+        return new GraphCompiler<>(List.of(recipe("use_A", Map.of("A", 1L), Map.of("T", 1L)),
+                recipe("use_B", Map.of("B", 1L), Map.of("T", 1L))));
+    }
+
+    private void allocate() throws Exception {
+        var owner = new AllocationSearch<>(compiler(), "T", 1, Map.of("A", 1L), Set.of(), Map.of(),
+                false, true, Set.of(), budget, 0);
+        try {
+            for (int i = 1; i <= 11; i++) {
+                if (step(owner::step, i == 11)) throw new AssertionError("missing split visit");
+                check(owner.searchWork(), reference.search());
+            }
+            check(owner.searchWork(), 14);
+        } finally { owner.discard(); }
+    }
+
+    private void expand() throws Exception {
+        var c = compiler();
+        var stock = Map.of("A", 1L, "B", 1L);
+        var fixture = HistoricalCompilerFusionTest.budget(10_000_000);
+        var graph = compile(c, "T", Map.of("T", 0), Set.of(), stock.keySet(), fixture);
+        var proposal = preview(graph, stock, fixture);
+        try (var pool = new GraphSupportNeighborhood<>(c, "T", 2, stock, Set.of(), Map.of(), Set.of(), false, true,
+                budget, System.nanoTime())) {
+            pool.offer(graph, proposal);
+            if (!pool.beginTurn(32_768) || step(pool::step, false) || step(pool::step, true))
+                throw new AssertionError("missing residual scan");
+            check(pool.work(), 1);
+        }
+    }
+
+    private void run(String mode) throws Exception {
+        switch (mode) {
+            case "allocate" -> allocate();
+            case "support" -> expand();
+            case "emit" -> stock(11);
+            case "yield" -> stock(10);
+            default -> throw new IllegalArgumentException(mode);
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("memory leak");
+    }
+
+    public static void main(String[] args) throws Exception {
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            for (String mode : args.length == 0 ? new String[]{"allocate", "support", "emit", "yield"} : args) {
+                for (int n = 0; n < 4; n++) for (boolean migrate : new boolean[]{false, true}) {
+                    try {
+                        new FractionalServiceTest(worker, migrate, n).run(mode);
+                    } catch (AssertionError failure) {
+                        throw new AssertionError(mode + " SCAN=" + n + " migrate=" + migrate, failure);
+                    }
+                }
+            }
+        } finally { worker.shutdownNow(); }
+    }
+}

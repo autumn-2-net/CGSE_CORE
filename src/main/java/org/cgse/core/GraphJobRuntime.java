@@ -670,13 +670,29 @@ public final class GraphJobRuntime<K> {
             }
             // Observers must still see the pre-dispatch ledger. A save,
             // cancellation or replacement can run while collecting dirty keys.
-            escrow.forEach(markSpent);
-            for (int i = 0; i < ports.outputs().size(); i++) markChanged(ports.outputs().get(i).key());
-            // Host adapters may subscribe every alternative during push, before
-            // publish observes this owner. Include even unused third/fourth keys
-            // so a rejection or entirely synchronous return removes them too.
-            for (int i = 0; i < returns.size(); i++)
-                for (K key : returns.get(i).allowed()) markChanged(key);
+            AdaptiveScheduling.Sample<K> observation = null;
+            try {
+                escrow.forEach(markSpent);
+                for (int i = 0; i < ports.outputs().size(); i++) markChanged(ports.outputs().get(i).key());
+                // Host adapters may subscribe every alternative during push, before
+                // publish observes this owner. Include even unused third/fourth keys
+                // so a rejection or entirely synchronous return removes them too.
+                for (int i = 0; i < returns.size(); i++)
+                    for (K key : returns.get(i).allowed()) markChanged(key);
+                // Variable returns can differ from the prediction.
+                if (returns.isEmpty()) {
+                    try {
+                        observation = adaptive.sample(recipe.id(), batch, outputs, batch < requestedCapacity);
+                    } catch (RuntimeException unavailable) {
+                        PlanRetention.checkSignal(unavailable);
+                    }
+                }
+            } catch (RuntimeException | Error signal) {
+                // The ready queue has already yielded this item. No provider
+                // has seen the grant, so it is safe to offer it again.
+                deferGrant(ownerAtPoll, tick);
+                throw signal;
+            }
             if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
             for (int i = 0; i < ports.outputs().size(); i++) {
                 K key = ports.outputs().get(i).key();
@@ -703,22 +719,15 @@ public final class GraphJobRuntime<K> {
             // receipts and synchronous saves must already have a real owner.
             long owner = obligations.prepare(recipe, batch, outputs, returns);
             preparingOwner = owner;
-            // Variable state returns trigger replanning; do not train an ordinary
-            // cycle timer on a prediction whose actual material can differ.
-            if (returns.isEmpty()) {
-                try {
-                    adaptive.begin(preparingOwner, recipe.id(), batch, outputs, batch < requestedCapacity);
-                } catch (RuntimeException sample) {
-                    PlanRetention.checkSignal(sample);
-                }
-            }
+            adaptive.begin(owner, observation);
             preparingReturned = false;
             Outcome outcome;
+            Throwable handoffFailure = null;
             try {
                 outcome = adapter.push(recipe, batch, escrow);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error failure) {
                 outcome = Outcome.IN_DOUBT;
-                reason = "DISPATCH_IN_DOUBT: " + e.getClass().getSimpleName();
+                handoffFailure = failure;
             }
             // A malformed host response does not prove that escrow was never
             // transferred. Keep uncertain ownership and finish handoff cleanup
@@ -777,6 +786,9 @@ public final class GraphJobRuntime<K> {
             preparingReturned = false;
             changed();
             try {
+                // Raise a stop only after recording ambiguous ownership and
+                // synchronous returns. No part of this transfer can be retried.
+                if (handoffFailure != null) PlanRetention.checkSignal(handoffFailure);
                 if (cancelRequested) {
                     cancel();
                     break;
@@ -865,9 +877,14 @@ public final class GraphJobRuntime<K> {
         // install a replacement. Only the scheduler that polled owns a ticket.
         if (owner != scheduler() || state != State.RUNNING) return true;
         if (version == epoch && canDispatch()) return false;
+        deferGrant(owner, tick);
+        return true;
+    }
+
+    private void deferGrant(Object owner, long tick) {
+        if (owner != scheduler() || state != State.RUNNING) return;
         if (jit != null) jit.defer(tick + 1);
         else retry(tick + 1);
-        return true;
     }
 
     // Absolute overrides in first-change order. A callback can change
@@ -1166,13 +1183,14 @@ public final class GraphJobRuntime<K> {
                 owned.add(key, residual);
             }
             return accepted;
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             // The requester/storage might already have accepted material before
             // throwing. The handoff is not a rollback-capable transaction.
             uncertainInputs = settlementEscrow;
             attention();
             reason = "SETTLEMENT_IN_DOUBT: " + e.getClass().getSimpleName();
             changed();
+            PlanRetention.checkSignal(e);
             return -1;
         } finally {
             settlementEscrow = null;

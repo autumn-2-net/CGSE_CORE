@@ -62,7 +62,7 @@ final class AllocationSearch<K> {
     private LinearMacroCompilation<K> macros;
     private GraphPlan<K> result;
     private final List<GraphCompiler.QuantityCertificate<K>> certificates;
-    private long searchWork;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private OrderProofs<K> proofs;
 
     AllocationSearch<K> proofs(OrderProofs<K> value) {
@@ -92,9 +92,8 @@ final class AllocationSearch<K> {
     }
 
     boolean step() {
-        long searchBefore = budget.threadSearchWork();
         String previousFailure = budget.failureDetail();
-        try {
+        try (var visit = service.enter(budget)) {
             return advance();
         } catch (PlanningBudget.Exhausted failure) {
             if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
@@ -105,13 +104,11 @@ final class AllocationSearch<K> {
             budget.failureDetail(previousFailure);
             budget.note("allocation", "workspace_exhausted; other_frontiers_retained");
             return true;
-        } finally {
-            searchWork += budget.threadSearchWork() - searchBefore;
         }
     }
 
     /** Work performed by this retained frontier, excluding other strategies' turns. */
-    long searchWork() { return searchWork; }
+    long searchWork() { return service.search(); }
 
     private Item item(K key) {
         return items.computeIfAbsent(key, ignored -> new Item(items.size()));

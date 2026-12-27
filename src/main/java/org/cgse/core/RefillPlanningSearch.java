@@ -32,7 +32,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean force, ignoreTargetStock;
     private final PlanningBudget budget;
-    private final long started, allowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private final long allowance;
     private final String failure;
     private final Set<K> terminal = new LinkedHashSet<>();
     private final Set<K> produced = new HashSet<>();
@@ -75,7 +76,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         this.compiler = compiler; this.original = result = original; this.order = order; this.stock = stock;
         requestedSeeds = original.seeds();
         this.external = external; this.excluded = excluded; this.force = force; this.ignoreTargetStock = ignoreTargetStock;
-        this.budget = budget; started = budget.nodes(); failure = budget.failureDetail();
+        this.budget = budget; failure = budget.failureDetail();
         // This is an optional quality pass over an already verified bill.
         // Scale it to the work that found that bill and the catalog size:
         // a full-catalog solve needs room even when the first bill was cheap.
@@ -83,7 +84,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         // operations overwhelms the fast state-closure proofs. Use a quarter
         // of completed work; large catalogs retain the full search allowance.
         long modelAllowance = Math.max(32768, 2048L * compiler.catalog().size());
-        allowance = Math.min(Math.min(8_000_000, Math.max(modelAllowance, started / 4)), budget.remainingWork() / 2);
+        allowance = Math.min(Math.min(8_000_000, Math.max(modelAllowance, budget.nodes() / 4)), budget.remainingWork() / 2);
         trialStock = ignoreTargetStock && stock.containsKey(original.target()) ?
                 PlanningInventory.withAmount(stock, original.target(), BigInteger.ZERO) : stock;
         recipes = compiler.catalog().iterator(); missing = original.missingExact().keySet().iterator();
@@ -91,10 +92,10 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        try {
+        try (var visit = service.enter(budget)) {
             budget.checkpoint();
             if (replacement != null) {
-                if (!terminalTried && budget.nodes() - started >= allowance) return finish();
+                if (!terminalTried && service.work() >= allowance) return finish();
                 if (!replacement.step()) return false;
                 result = replacement.result();
                 closeReplacement();
@@ -117,7 +118,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (next.feasible()) return finish();
                 return false;
             }
-            if (budget.nodes() - started >= allowance) return finish();
+            if (service.work() >= allowance) return finish();
             if (rescheduling != null) {
                 if (!rescheduling.step()) return false;
                 result = rescheduling.result();
@@ -128,8 +129,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
             }
             if (canonical != null) return rebuild();
             if (prefixSearch != null) {
-                if (budget.nodes() - trialStarted >= trialAllowance) { endTrial(); return false; }
-                if (budget.nodes() - prefixStarted >= prefixAllowance) {
+                if (service.work() - trialStarted >= trialAllowance) { endTrial(); return false; }
+                if (service.work() - prefixStarted >= prefixAllowance) {
                     closePrefix(); beginPrefixFallback(); return false;
                 }
                 if (!prefixSearch.step()) return false;
@@ -138,13 +139,13 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (proposal == null || !proposal.feasible()) {
                     proposal = null; beginPrefixFallback(); return false;
                 }
-                budget.note("refill_prefix", "stock_witness; work=" + (budget.nodes() - prefixStarted));
+                budget.note("refill_prefix", "stock_witness; work=" + (service.work() - prefixStarted));
                 prefixProposal = true;
                 restoreTrial();
                 return false;
             }
             if (work != null) {
-                if (budget.nodes() - trialStarted >= trialAllowance) { endTrial(); return false; }
+                if (service.work() - trialStarted >= trialAllowance) { endTrial(); return false; }
                 if (!work.step()) return false;
                 proposal = work.result();
                 if (!proposal.feasible()) { endTrial(); return false; }
@@ -263,8 +264,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                             reserve(64); supplied.add(choices.get((boundaryTrial - 1) % choices.size()));
                         } else {
                             if (supplied.equals(external)) { endTrial(); break; }
-                            trialStarted = budget.nodes();
-                            trialAllowance = Math.min(allowance - (trialStarted - started),
+                            trialStarted = service.work();
+                            trialAllowance = Math.min(allowance - trialStarted,
                                     coordinateTrial ? Math.max(65536, Math.min(524288, allowance / (2L * coordinateTrials))) :
                                             boundaryTrial == 0 ? allowance * 3 / 4 : Math.max(4096, allowance / 4));
                             supplyView = new GraphSupplyView<>(compiler, supplied, budget);
@@ -292,7 +293,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                                 // boundary solve. Both consume the unchanged whole
                                 // quality-pass quota; its established main-search
                                 // share is retained if this optional prefix fails.
-                                prefixStarted = budget.nodes();
+                                prefixStarted = service.work();
                                 prefixAllowance = Math.min(131072, trialAllowance / 2);
                                 prefixSearch = new GraphStockViewWork<>(supplyView.compiler(), key, prefixGoal.amount(),
                                         prefixStock, supplied, Map.of(), excluded, false, false, CatalystPolicy.STOCK,
@@ -535,8 +536,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
 
     private void beginPrefixFallback() {
         prefixProposal = false;
-        trialAllowance = Math.min(trialAllowance + budget.nodes() - prefixStarted,
-                allowance - (trialStarted - started));
+        trialAllowance = Math.min(trialAllowance + service.work() - prefixStarted,
+                allowance - trialStarted);
         work = GraphPlanningWork.refillView(supplyView.compiler(), prefixGoal, prefixStock, supplied, excluded, false, budget);
         prefixGoal = null;
     }

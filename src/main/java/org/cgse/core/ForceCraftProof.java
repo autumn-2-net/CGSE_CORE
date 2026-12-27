@@ -42,7 +42,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
             }
             // Returned configuration tokens are not physical production. A zero
             // gain loop cannot discharge an ordinary forced crafting request.
-            if (verified.physicalProduced(plan.target()).compareTo(amount) < 0 || net.signum() <= 0) {
+            if (net.signum() <= 0 || verified.physicalProduced(plan.target()).compareTo(amount) < 0) {
                 outcome = net.signum() <= 0 ? Outcome.NON_PRODUCTIVE : Outcome.OUTPUT_SHORTFALL;
                 complete = true;
                 return;

@@ -53,6 +53,9 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
     private CapturedStatePlanning<K> restoring;
     private GraphPlan<K> result;
     private CapturedRefillSources<K> sources;
+    private PlanChannel<K> recipient;
+
+    void publishTo(PlanChannel<K> owner) { recipient = owner; }
 
     CapturedRefillRecovery(CapturedCatalog<K> catalog, List<CapturedCatalog.Entry<K>> entries,
             GraphPlan<K> preview, Map<K, Long> stock, Set<K> external, Map<K, Long> seeds,
@@ -205,7 +208,9 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                     .conditionalPreviews(false);
         } else if (trial == Trial.MATERIALS && !tools.isEmpty() && budget.nodes() - started >= allowance / 2) {
             advanceTrial();
-        } else if (work.step()) {
+        } else if (work.stepForWitness()) {
+            // The trial uses borrowed inventory. Only accept() can turn its
+            // checked word into an answer for the original stock.
             accept(work.result().plan());
             if (result == null) {
                 if (tools.isEmpty() || trial == Trial.ORIGINAL) done = true;
@@ -338,6 +343,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                         GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
         // The outer FULL owner verifies startup against all original
         // producers before publishing either kind of physical retry.
+        if (recipient != null) recipient.selectPrimary(result);
         if (deficits.isEmpty()) done = true;
         else sources = new CapturedRefillSources<>(preview, result, budget);
         budget.note("candidate_refill", "state_refill_verified; missing_keys=" + deficits.size() + "; verified_physical_execution=true");

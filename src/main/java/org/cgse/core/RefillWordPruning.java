@@ -24,6 +24,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
     private Collection<GraphRecipe<K>> startupRecipes;
     private Set<String> startupExcluded = Set.of();
     private GraphMode graphMode = GraphMode.FULL;
+    private static final long BLOCK_MIN_WORK = 512;
     private final long allowance;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final String retainedFailure;
@@ -419,7 +420,11 @@ final class RefillWordPruning<K> implements AutoCloseable {
             else opaqueAtoms++;
             if (!hintTried) {
                 hintTried = true;
-                if (allowBlocks && allowance >= 4096 && original.recipes().size() > 16) shortHint = RefillShortBlockHint.tryCreate(budget);
+                // Only the prospective scan needs to fit. Its impossibility
+            // certificate is collected by emissions already being visited.
+            if (allowBlocks && original.recipes().size() > RefillWordBlocks.MAX_PERIOD &&
+                    allowance - service.work() >= BLOCK_MIN_WORK)
+                shortHint = RefillShortBlockHint.tryCreate(budget);
             }
             if (shortHint != null) shortHint.offer(kept);
         }
@@ -545,7 +550,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
         // interruption keeps it. Children cannot regroup recursively; only an
         // unproductive short grouping may try a larger-period sibling.
         long left = allowance - (service.work());
-        if (allowBlocks && flatBatches >= 4 && left >= 512) {
+        if (allowBlocks && flatBatches >= 4 && left >= BLOCK_MIN_WORK) {
             if (shortBlocksImpossible) return startAnchors();
             blocks = new RefillWordBlocks(reversed, budget, Math.min(2048, left / 2),
                     compactCursors || service.work() >= 2048);

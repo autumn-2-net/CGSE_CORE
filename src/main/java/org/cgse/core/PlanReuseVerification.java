@@ -114,7 +114,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                     }
                     if (catalog.hasNext()) return false;
                     if (matched.size() != proposed.recipes().size()) return reject("recipe_removed");
-                    verification = new PlanVerification<>(proposed, budget);
+                    verification = PlanVerification.delivery(proposed, budget, forceCraft);
                     phase = 4;
                 }
                 case 4 -> {

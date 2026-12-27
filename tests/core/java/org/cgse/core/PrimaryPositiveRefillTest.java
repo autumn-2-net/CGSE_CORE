@@ -73,9 +73,16 @@ public final class PrimaryPositiveRefillTest {
             check(work.result().result() == (mode == GraphMode.FULL ?
                     GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL), "Proof and bill mismatch");
             physical(work.result());
-            // Inject an unknown exit with no inventory proof as well. A proof
-            // from the completed full run must not leak into this fixture.
-            set(work, "quantityBlocked", null);
+            // Interrupt a second search before the proof. A completed proof
+            // has independent lifetime and cannot be undone by clearing a field.
+            var settled = work.latest();
+            check(settled.originalInfeasible() == (mode == GraphMode.FULL), "settled proof scope");
+            work.close();
+            check(work.latest() == settled && b.reservedBytes() == 0, "closed search lost evidence or leaked");
+            work = new GraphPlanningWork<>(compiler, "T", 1, Map.of(), Set.of(), Map.of("reserve", 1L),
+                    true, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
+            while (get(work, "positiveRefillVerified") == null) check(!work.step(), "no positive window");
+            check(!work.originalProofComplete() && work.latest().plan().conditionalPreview(), "pre-proof bill");
             set(work, "verified", null); set(work, "productionVerified", null);
             for (var reason : List.of(GraphPlan.Result.UNKNOWN, GraphPlan.Result.INCOMPLETE_MODEL, GraphPlan.Result.GRAPH_LIMIT)) {
                 var empty = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
@@ -97,6 +104,13 @@ public final class PrimaryPositiveRefillTest {
                     Map.of(), Map.of("reserve", 1L), Map.of(), GraphPlan.Result.UNKNOWN, 0, 0);
             set(work, "result", unknown);
             check(work.step() && work.result().feasible(), "natural failure displaced separately verified feasible main incumbent");
+            // Simulate a proof without a feasible incumbent in a distinct owner.
+            work.close();
+            check(b.reservedBytes() == 0, "interrupted search leaked");
+            work = new GraphPlanningWork<>(compiler, "T", 1, Map.of(), Set.of(), Map.of("reserve", 1L),
+                    true, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
+            while (!(Boolean) get(work, "domainPrepared")) check(!work.step(), "empty proof fixture");
+            set(work, "positiveRefillVerified", plan);
             var proof = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
                     Map.of(), Map.of("reserve", 1L), Map.of(), GraphPlan.Result.INFEASIBLE, 0, 0);
             set(work, "result", proof); check(work.step(), "strict proof terminal"); check(work.result().result() == (mode == GraphMode.FULL ? GraphPlan.Result.INFEASIBLE : GraphPlan.Result.INCOMPLETE_MODEL), "preview overwrote strict proof");

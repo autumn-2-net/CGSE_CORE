@@ -18,7 +18,8 @@ final class BalanceTrial<K> implements AutoCloseable {
     private final BalancedFlow<K> flow;
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final Map<K, BigInteger> funded = new LinkedHashMap<>();
-    private long memory, activeWork, scheduleStart, allowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private long memory, scheduleStart, allowance;
     private int index;
     private BigInteger[] values;
     private CountScheduleInput<K> model;
@@ -38,9 +39,9 @@ final class BalanceTrial<K> implements AutoCloseable {
         this.preserve = preserve;
         this.budget = budget;
         this.started = started;
-        long before = budget.threadSearchWork();
-        flow = new BalancedFlow<>(compiler, null, null, target, amount, stock, external, preview, budget);
-        activeWork = budget.threadSearchWork() - before;
+        try (var visit = service.enter(budget)) {
+            flow = new BalancedFlow<>(compiler, null, null, target, amount, stock, external, preview, budget);
+        }
     }
 
     /** Preserve assembly and short schedules across an optional handoff.
@@ -49,7 +50,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     boolean checking() {
         if (paired != null) return assembly != null;
         return values != null && (schedule == null || assembly != null || schedule.checkingOrder() ||
-                activeWork - scheduleStart < scheduleStart / 2);
+                service.search() - scheduleStart < scheduleStart / 2);
     }
 
     int discoveredRecipes() { return flow.discoveredRecipes(); }
@@ -91,11 +92,8 @@ final class BalanceTrial<K> implements AutoCloseable {
     // A paused order may be interleaved with a different count proposal.
     // Keep the global ledger shared and charge this scan only its own steps.
     boolean step() {
-        long before = budget.threadSearchWork();
-        try {
-            return advance(before);
-        } finally {
-            activeWork += budget.threadSearchWork() - before;
+        try (var visit = service.enter(budget)) {
+            return advance();
         }
     }
 
@@ -109,12 +107,12 @@ final class BalanceTrial<K> implements AutoCloseable {
                 .startupCatalog(compiler.verificationCatalog(), Set.of());
     }
 
-    private void beginSchedule(long before) {
-        scheduleStart = activeWork + (budget.threadSearchWork() - before);
+    private void beginSchedule() {
+        scheduleStart = service.search();
         allowance = budget.remainingWork() / 8;
     }
 
-    private boolean advance(long before) {
+    private boolean advance() {
         if (reverse != null) {
             if (!reverse.step()) return false;
             var fold = reverse.fold();
@@ -138,7 +136,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             return proposal != null || paired != null || finishOrder();
         }
         if (paired != null) {
-            if (activeWork - scheduleStart >= allowance) return true;
+            if (service.search() - scheduleStart >= allowance) return true;
             budget.check();
             if (!paired.step()) return false;
             if (paired.witness() == null) return true;
@@ -147,8 +145,8 @@ final class BalanceTrial<K> implements AutoCloseable {
             return false;
         }
         if (schedule != null) {
-            if (!schedule.step()) return activeWork - scheduleStart +
-                    (budget.threadSearchWork() - before) >= allowance && !schedule.checkingOrder() && finishOrder();
+            if (!schedule.step()) return service.search() - scheduleStart >= allowance &&
+                    !schedule.checkingOrder() && finishOrder();
             if (schedule.witness() == null) return finishOrder();
             assemble(schedule.witness());
             assembly.fromSchedule(schedule.takeFold());
@@ -159,7 +157,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             if (!flow.success()) {
                 // The count search had no point to schedule. Use its unused
                 // ordering phase for a constructive suffix instead.
-                beginSchedule(before);
+                beginSchedule();
                 paired = allowance > 0 ? flow.paired() : null;
                 return paired == null;
             }
@@ -189,7 +187,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         model = CountScheduleInput.fixed(flow.active(), Map.of(target, BigInteger.valueOf(amount)), available, external, budget);
         if (model == null) return true;
         model.graphMode = GraphMode.FULL;
-        beginSchedule(before);
+        beginSchedule();
         if (flow.reversing()) {
             reverse = new CountReverseSchedule<>(model, values, budget, allowance);
             return false;

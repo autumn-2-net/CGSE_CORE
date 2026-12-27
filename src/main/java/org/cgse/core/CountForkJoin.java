@@ -59,7 +59,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
 
     @Override
     public boolean step(long remainingWork) {
-        started = budget.threadWork();
+        started = budget.threadSearchTicks();
         allowance = remainingWork;
         try {
             return advance();
@@ -69,7 +69,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
     }
 
     private void charge(int bits) {
-        if (budget.threadWork() - started >= allowance) throw new Stop();
+        if (budget.searchSince(started) >= allowance) throw new Stop();
         budget.operation(PlanningBudget.Operation.INTEGER, bits);
     }
 

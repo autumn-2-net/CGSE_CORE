@@ -59,45 +59,47 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             return null;
         }
         try {
-            var cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
-            if (cached != null && cached.keys.size() <= maxKeys && cached.recipes.size() <= maxRecipes) {
-                budget.check();
-                long bytes = cached.sparseBytes();
-                if (force) bytes += productionBytes(cached.recipes.size(),
-                        stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L), external.contains(target));
-                if (!budget.tryReserve(bytes)) {
-                    budget.note("count_model", "skipped; sparse_bytes=" + bytes + "; insufficient memory");
-                    return null;
-                }
-                workspace += bytes;
-                var model = new RecipeCountModel<>(cached, stock, external, budget, goals(target, amount, seeds));
-                model.attach(compiler, excluded);
-                if (force) model.requireProduction(target, amount);
-                model.memory = workspace;
-                workspace = 0;
-                budget.note("count_catalog", "reused; recipes=" + cached.recipes.size() + "; materials=" + cached.keys.size());
-                return model;
+            CountCatalog<K> cached = null;
+            try {
+                cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
+            } catch (RuntimeException failure) {
+                PlanRetention.secondaryFailure(budget, "count_lookup", failure);
             }
-            var closure = compiler.countClosure(target, seeds.keySet(), excluded, maxKeys, maxRecipes, budget);
+            if (cached != null && (cached.keys.size() > maxKeys || cached.recipes.size() > maxRecipes))
+                cached = null;
+            if (cached != null) budget.check();
+            var closure = cached != null ? cached.closure() :
+                    compiler.countClosure(target, seeds.keySet(), excluded, maxKeys, maxRecipes, budget);
             if (closure == null) return null;
             var recipes = closure.recipes();
             var keys = closure.keys();
-            long entries = closure.incidences();
-            long sparseBytes = 128L * entries + 128L * (keys.size() + recipes.size());
-            if (force) sparseBytes += productionBytes(recipes.size(),
-                    stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L), external.contains(target));
+            // The overlay borrows external in both paths. Its immutable cache
+            // key is charged to the catalog, never to the sparse workspace.
+            long sparseBytes = 128L * closure.weight();
+            var goals = goals(target, amount, seeds);
+            if (force) sparseBytes += productionBytes(recipes.size(), PlanningInventory.exactAmount(stock, target),
+                    amount, goals.get(target), external.contains(target));
             if (!budget.tryReserve(sparseBytes)) {
                 budget.note("count_model", "skipped; sparse_bytes=" + sparseBytes + "; insufficient memory");
                 return null;
             }
             workspace += sparseBytes;
-            var model = new RecipeCountModel<>(recipes, keys, stock, external, budget, goals(target, amount, seeds),
-                    compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null);
+            var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
+                    new RecipeCountModel<>(recipes, keys, stock, external, budget, goals,
+                            compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null);
             model.attach(compiler, excluded);
             if (force) model.requireProduction(target, amount);
-            if (compiler.reuseCountCatalogs() &&
-                    GraphCompiler.cacheableCountCatalog(entries + keys.size() + recipes.size(), seeds.size(), excluded.size(), external.size()))
-                compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, new CountCatalog<>(model, entries, budget));
+            if (cached != null) {
+                budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size());
+            } else if (compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
+                    closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
+                try {
+                    compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external,
+                            new CountCatalog<>(model, closure.incidences(), budget));
+                } catch (RuntimeException failure) {
+                    PlanRetention.secondaryFailure(budget, "count_publish", failure);
+                }
+            }
             model.memory = workspace;
             workspace = 0;
             return model;
@@ -145,9 +147,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
 
     private static <K> Map<K, BigInteger> goals(K target, long amount, Map<K, Long> seeds) {
         Map<K, BigInteger> goals = new LinkedHashMap<>();
-        seeds.forEach((key, value) -> goals.put(key, BigInteger.valueOf(value)));
-        BigInteger reserve = BigInteger.valueOf(seeds.getOrDefault(target, 0L));
-        goals.put(target, reserve.add(BigInteger.valueOf(amount)));
+        if (PlanningInventory.hasWideAmounts(seeds)) goals.putAll(PlanningInventory.exactAmounts(seeds));
+        else seeds.forEach((key, value) -> goals.put(key, BigInteger.valueOf(value)));
+        goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
         return goals;
     }
 
@@ -217,9 +219,9 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 requireNet ? BigInteger.valueOf(amount).negate() : BigInteger.ONE.negate()));
     }
 
-    private static long productionBytes(int recipes, long stock, long amount, long seed, boolean emitted) {
-        boolean positiveGain = stock >= amount && stock - amount >= seed;
-        return (128L + 96L * recipes) * (emitted || positiveGain || amount > 1 && stock > 0 ? 2 : 1);
+    private static long productionBytes(int recipes, BigInteger stock, long amount, BigInteger goal, boolean emitted) {
+        boolean gainRow = emitted || stock.compareTo(goal) >= 0 || amount > 1 && stock.signum() > 0;
+        return (128L + 96L * recipes) * (gainRow ? 2 : 1);
     }
 
     private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,

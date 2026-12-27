@@ -264,7 +264,7 @@ final class CountLcg implements AutoCloseable {
     private boolean lockVisited;
     private BigInteger[] savedValues;
     private boolean finiteHintTried;
-    private long finiteHintDeferredAllowance = -1, finiteHintPreparationWork;
+    private long finiteHintDeferredAllowance = -1, finiteHintPreparationWork, finiteHintPreparationTicks;
     private double[] finiteHint;
     private CountLpHint.Session finiteHintSession;
     private long finiteHintNextWork;
@@ -539,10 +539,11 @@ final class CountLcg implements AutoCloseable {
             charge();
             if (!differenceChecked) {
                 differenceChecked = true;
-                long before = budget.threadWork();
-                differenceProof = CountDifference.contradiction(retainProof ? rows.subList(0, originalRows) : rows, rootLow, rootHigh, budget, allowance - work);
-                workTicks += (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-                work = PlanningBudget.units(workTicks);
+                long mark = nestedMark();
+                try {
+                    differenceProof = CountDifference.contradiction(retainProof ? rows.subList(0, originalRows) : rows,
+                            rootLow, rootHigh, budget, allowance - work);
+                } finally { finishNested(mark); }
                 if (differenceProof != null) {
                     infeasible = true;
                     return finish("difference_cycle");
@@ -633,7 +634,7 @@ final class CountLcg implements AutoCloseable {
                     if (low[i].equals(high[i])) fixed++;
                 }
                 fixedPeak = Math.max(fixedPeak, fixed);
-                long before = budget.threadWork();
+                long mark = nestedMark();
                 try {
                     // Keep the first, often sufficient, rounding decision cheap.
                     // Longer dives retain row/column scores across propagation,
@@ -646,8 +647,7 @@ final class CountLcg implements AutoCloseable {
                         preferred = lockScores.choose(rows, low, high, activity);
                     }
                 } finally {
-                    workTicks += (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-                    work = PlanningBudget.units(workTicks);
+                    finishNested(mark);
                 }
             }
             int best = preferred == null ? -1 : preferred.variable();
@@ -979,7 +979,7 @@ final class CountLcg implements AutoCloseable {
             finiteHintDeferredAllowance = allowance;
             return;
         }
-        long preparationStarted = budget.threadWork();
+        long preparationStarted = budget.threadSearchTicks();
         finiteHintTried = true;
         if (low.length < 2 || low.length > 256 || rows.size() > 1024) return;
         if (low.length <= 128) {
@@ -994,9 +994,9 @@ final class CountLcg implements AutoCloseable {
             // The existing Boolean LP arm already covers this domain/size.
             if (!beyondBoolean) return;
         }
-        long before = budget.threadWork(), oldTicks = workTicks;
+        long before = budget.threadSearchTicks(), oldTicks = workTicks;
         var attempt = new CountLpHint.Attempt();
-        long grant = Math.min(Math.max(0, allowance - work), Math.min(remaining - (before - preparationStarted), budget.remainingWork() / 16));
+        long grant = Math.min(Math.max(0, allowance - work), Math.min(remaining - PlanningBudget.units(before - preparationStarted), budget.remainingWork() / 16));
         // The ordinary search keeps its inexpensive trajectory. A complementary
         // root arm retains large cold hints across visits, without blocking its
         // integer decisions or treating the old point as a later domain fact.
@@ -1008,7 +1008,7 @@ final class CountLcg implements AutoCloseable {
                 finiteHintTried = false;
                 finiteHintDeferredAllowance = allowance;
             }
-            budget.note("finite_hint", "n=" + low.length + "; rows=" + rows.size() + "; point=" + (result != null && result.point != null) + "; work=" + (budget.threadWork() - before));
+            budget.note("finite_hint", "n=" + low.length + "; rows=" + rows.size() + "; point=" + (result != null && result.point != null) + "; work=" + budget.searchSince(before));
             if (result != null && result.point != null) {
                 long bytes = 64L + 8L * low.length;
                 if (budget.tryReserve(bytes)) {
@@ -1017,10 +1017,11 @@ final class CountLcg implements AutoCloseable {
                 }
             }
         } finally {
-            long spent = budget.threadWork() - before;
-            finiteHintPreparationWork += budget.threadWork() - preparationStarted;
-            workTicks = oldTicks + spent * PlanningBudget.WORK_SCALE;
-            work = PlanningBudget.units(workTicks);
+            long end = budget.threadSearchTicks();
+            long spent = PlanningBudget.units(end - before);
+            finiteHintPreparationTicks += end - preparationStarted;
+            finiteHintPreparationWork = PlanningBudget.units(finiteHintPreparationTicks);
+            finishNested(before - oldTicks);
             // Charge cold hints against useful integer-search time as well as
             // their lifetime cap. A scheduler granting many small visits must
             // not spend every new visit advancing the optional LP.
@@ -1035,7 +1036,7 @@ final class CountLcg implements AutoCloseable {
         if (integerRelaxation && integerAllowance < 2048) return false;
         relaxationDecisions = decisions;
         relaxationConflicts = conflicts;
-        long before = budget.threadWork(), oldTicks = workTicks;
+        long mark = nestedMark();
         try (var result = integerRelaxation ? integerLpSession.solve(rows.subList(0, originalRows), low, high,
                 relaxationFocus, budget, integerAllowance) :
                 lpSession.solve(rows.subList(0, originalRows), low, high, budget,
@@ -1103,8 +1104,7 @@ final class CountLcg implements AutoCloseable {
         } finally {
             // Calls back into charge() already update workTicks; use the total
             // actual delta once rather than charging those nested calls twice.
-            workTicks = oldTicks + (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-            work = PlanningBudget.units(workTicks);
+            finishNested(mark);
         }
     }
 
@@ -1199,11 +1199,10 @@ final class CountLcg implements AutoCloseable {
 
     void expandEqualityDomains() {
         if (domainMasks == null) throw new IllegalStateException("Expansion requires private equality domains");
-        long before = budget.threadWork();
+        long mark = nestedMark();
         try { equalitySupport.expandDomains(this::enqueue); }
         finally {
-            workTicks += (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-            work = PlanningBudget.units(workTicks);
+            finishNested(mark);
         }
     }
 
@@ -1232,12 +1231,11 @@ final class CountLcg implements AutoCloseable {
     }
 
     private void propagateSupport(int rowId) {
-        long before = budget.threadWork();
+        long mark = nestedMark();
         CountEqualitySupport.Result result;
         try { result = equalitySupport.propagate(rowId, low, high, domainMasks); }
         finally {
-            workTicks += (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-            work = PlanningBudget.units(workTicks);
+            finishNested(mark);
         }
         if (result == null) return;
         List<Literal> why;
@@ -1999,6 +1997,16 @@ final class CountLcg implements AutoCloseable {
         return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
 
+    // Subtract the service already attributed to this arm from the
+    // worker's raw tick position. Nested callbacks may charge the arm
+    // directly, so replace its counter on return instead of adding twice.
+    private long nestedMark() { return budget.threadSearchTicks() - workTicks; }
+
+    private void finishNested(long mark) {
+        workTicks = budget.threadSearchTicks() - mark;
+        work = PlanningBudget.units(workTicks);
+    }
+
     private void charge() {
         workTicks += budget.operation(PlanningBudget.Operation.SCAN, 0);
         work = PlanningBudget.units(workTicks);
@@ -2164,12 +2172,12 @@ final class CountLcg implements AutoCloseable {
             scope.add(CountProof.row(new Literal(i, true, rootLow[i]).row()));
             if (rootHigh[i] != null) scope.add(CountProof.row(new Literal(i, false, rootHigh[i]).row()));
         }
-        long before = budget.threadWork();
-        var proof = CountAffineConflictProof.clause(rootLow.length, scope, clause);
-        CountProof.Verdict verdict = CountProof.verify(proof, Math.min(16384, budget.remainingWork() / 32), budget::charge);
-        workTicks += (budget.threadWork() - before) * PlanningBudget.WORK_SCALE;
-        work = PlanningBudget.units(workTicks);
-        return verdict == CountProof.Verdict.VERIFIED;
+        long mark = nestedMark();
+        try {
+            var proof = CountAffineConflictProof.clause(rootLow.length, scope, clause);
+            return CountProof.verify(proof, Math.min(16384, budget.remainingWork() / 32), budget::charge)
+                    == CountProof.Verdict.VERIFIED;
+        } finally { finishNested(mark); }
     }
 
     /** Only the owner's certified, unconditional original-model consequences may enter here. */

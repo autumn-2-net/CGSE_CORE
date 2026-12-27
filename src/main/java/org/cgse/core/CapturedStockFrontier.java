@@ -135,7 +135,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private boolean early, checkStock, completeProjection, stockExhausted;
     boolean stockExhausted() { return stockExhausted; }
 
-    private long spent, started;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final PlanningBudget budget;
     private PriorityQueue<State> queue;
     private Set<Long> visited = new HashSet<>();
@@ -317,14 +317,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     boolean assembling() { return winning != null; }
 
     boolean step() {
-        started = budget.threadSearchWork();
-        try { return advance(); }
-        finally { spent += budget.threadSearchWork() - started; }
+        try (var visit = service.enter(budget)) { return advance(); }
     }
 
     private boolean advance() {
         for (int i = 0; i < 32 && !done; i++) {
-            if (winning == null && spent + budget.threadSearchWork() - started >= allowance) {
+            if (winning == null && work() >= allowance) {
                 if (paidGoal == null || early && (!stockExhausted || fixed != null)) return finish("yield");
                 accept(paidGoal);
             }
@@ -858,7 +856,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     private boolean finish(String reason) {
         budget.note("flow_frontier", reason + "; states=" + explored() +
-                "; work=" + (spent + budget.threadSearchWork() - started));
+                "; work=" + work());
         // Keep only the immutable steps through assembly and physical replay.
         // In particular, a successful walk must not pin every discarded state.
         opening = null;
@@ -879,7 +877,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         return true;
     }
 
-    long work() { return spent; }
+    long work() { return service.search(); }
 
     List<CapturedFlowAllocation.Variant> path() { return done ? Collections.unmodifiableList(path) : List.of(); }
 

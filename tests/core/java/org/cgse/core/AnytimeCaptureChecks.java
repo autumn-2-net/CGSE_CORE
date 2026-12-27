@@ -1,0 +1,165 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.lang.reflect.*;
+import java.math.BigInteger;
+import java.util.*;
+import static org.cgse.core.CapturedRecipe.*;
+
+final class AnytimeCaptureChecks {
+    private AnytimeCaptureChecks() {}
+    static final long MIB = 1L << 20;
+    static final int GUARD = 100_000;
+
+    static void require(boolean ok, String detail) {
+        if (!ok) throw new AssertionError(detail);
+    }
+
+    static PlanningBudget budget(long search) {
+        return new PlanningBudget(0, search, 4_000_000, 8192, 64 * MIB,
+                () -> false, System::nanoTime, true);
+    }
+
+    static Input<String> slot(String... keys) {
+        return new Input<>(1, Arrays.stream(keys).map(key -> new Candidate<>(
+                new Amount<>(key, 1), null, false)).toList(), InputMode.INDIVISIBLE);
+    }
+
+    @SafeVarargs
+    static CapturedCatalog.Entry<String> row(String id, String output, Input<String>... ports) {
+        return new CapturedCatalog.Entry<>(id, "binding-" + id,
+                new CapturedRecipe<>(List.of(ports), List.of(new Amount<>(output, 1)), false, false));
+    }
+
+    static List<CapturedCatalog.Entry<String>> chain(boolean reverse) {
+        return List.of(row("make", "P", slot("raw"), reverse ? slot("spare", "bad") : slot("bad", "spare")),
+                row("finish", "G", slot("P")));
+    }
+
+    // Observe lifecycle boundaries only. Do not write solver fields or drive a child in isolation.
+    static Object field(Object value, String name) throws ReflectiveOperationException {
+        if (value == null) return null;
+        var f = value.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(value);
+    }
+
+    static void replay(GraphPlan<String> p, Map<String, Long> stock) {
+        replay(p, stock, "G");
+    }
+
+    static void replay(GraphPlan<String> p, Map<String, Long> stock, String target) {
+        require(p != null && p.target().equals(target) && p.amount() == 1, "wrong order");
+        require(p.feasible() || p.conditionalPreview() ||
+                (!p.missingExact().isEmpty() && (p.result() == GraphPlan.Result.MISSING_INPUT ||
+                p.result() == GraphPlan.Result.MISSING_SEED)), "not a usable word " + p.result());
+        require(p.feasible() == p.missingExact().isEmpty(), "unfunded execution");
+        var funded = p.feasible() ? p : p.fundedForVerification();
+        PlanVerifier.verifyRuntimeInventory(funded);
+        var opening = PlanVerifier.initialExact(p.steps(), p.recipes(), p.target(), p.amount(), p.seeds());
+        require(opening.equals(p.initialExact()), "unexpected funding " + p.initialExact() + " / " + opening);
+        var gaps = new LinkedHashMap<String, BigInteger>();
+        opening.forEach((k, n) -> {
+            var debt = n.subtract(BigInteger.valueOf(stock.getOrDefault(k, 0L)));
+            if (debt.signum() > 0) gaps.put(k, debt);
+        });
+        require(gaps.equals(p.missingExact()), "loan escaped " + p.missingExact() + " / " + gaps);
+        require(SequenceSummary.of(p.steps(), p.recipes()).delta(target).compareTo(BigInteger.ONE) >= 0,
+                "opening target stock counted as manufacture");
+    }
+
+    static void chainPlan(GraphPlan<String> p, Map<String, Long> stock, boolean reverse) {
+        replay(p, stock);
+        String id = reverse ? "make#0" : "make#1";
+        require(p.patternTimes().equals(Map.of(id, 1L, "finish#0", 1L)), "wrong bindings " + p.patternTimes());
+        var make = p.recipes().get(id);
+        require(make.binding().equals("binding-make") &&
+                make.inputs().equals(Map.of("raw", 1L, "spare", 1L)) &&
+                make.outputs().equals(Map.of("P", 1L)), "foreign slot or binding");
+        require(p.feasible() == stock.containsKey("raw"), "wrong stock scope");
+        if (!p.feasible()) require(p.conditionalPreview() && p.missing().equals(Map.of("raw", 1L)),
+                "unjustified original inventory proof");
+        require(p.seedOptimality() == null, "restricted seed evidence");
+    }
+
+    record Cost(long search, long compilation, long cache, long diagnostics, long reserved, long peak) {
+        static Cost of(PlanningBudget b) {
+            return new Cost(b.searchWork(), b.compilationWork(), b.cachePreparationWork(),
+                    b.refillDiagnosticWork(), b.reservedBytes(), b.peakBytes());
+        }
+    }
+
+    static PlanningBudget.Exhausted searchCut(PlanningBudget b) {
+        try { b.charge(b.remainingWork() + 1); }
+        catch (PlanningBudget.Exhausted stopped) {
+            require(stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong stop");
+            return stopped;
+        }
+        throw new AssertionError("search stop did not fire");
+    }
+
+    static void clean(PlanningBudget b) {
+        require(b.reservedBytes() == 0, "workspace leak " + b.reservedBytes());
+    }
+
+    record View(PlanningSnapshot<String> snapshot, long revision, GraphPlan<String> plan, boolean proof) {
+        static View inspect(PlanningSnapshot<String> snapshot) {
+            require(snapshot.requestedAmount() == 1, "wrong original quantity");
+            return new View(snapshot, snapshot.revision(), snapshot.plan(), snapshot.originalInfeasible());
+        }
+
+        void unchanged() {
+            var now = inspect(snapshot);
+            require(revision == now.revision && proof == now.proof && plan == now.plan, "old snapshot mutated");
+        }
+    }
+
+    static final class Tracker {
+        final PlanningSnapshot.Source<String> owner;
+        final PlanningBudget account;
+        final View opening;
+        View previous;
+
+        Tracker(PlanningSnapshot.Source<String> owner, PlanningBudget budget) {
+            this.owner = owner;
+            this.account = budget;
+            opening = sample();
+            require(opening.revision == 0 && opening.plan == null && !opening.proof, "nonempty new owner");
+        }
+
+        View sample() {
+            var before = Cost.of(account);
+            var view = View.inspect(owner.latest());
+            var again = View.inspect(owner.latest());
+            require(view.snapshot == again.snapshot && view.revision == again.revision &&
+                    view.proof == again.proof && view.plan == again.plan,
+                    "read alone changed receipt");
+            require(view.revision >= 0 && (view.revision > 0 || view.plan == null && !view.proof), "revision zero carried evidence");
+            if (previous != null) {
+                previous.unchanged();
+                require(view.revision >= previous.revision, "revision moved backwards");
+                require(!previous.proof || view.proof, "proof lost");
+                require(previous.plan == null || view.plan != null, "word lost");
+                if (previous.plan != null && previous.plan.feasible())
+                    require(view.plan.feasible() && view.plan.amount() >= previous.plan.amount(), "funded word downgraded");
+                if (view.proof != previous.proof || previous.plan == null && view.plan != null)
+                    require(view.revision > previous.revision, "new evidence without revision");
+            }
+            require(before.equals(Cost.of(account)), "polling charged work or storage");
+            previous = view;
+            return view;
+        }
+
+        void restricted() {
+            var now = sample();
+            require(!now.proof, "transferred restricted proof");
+        }
+
+        void stable() {
+            opening.unchanged();
+            previous.unchanged();
+        }
+    }
+}

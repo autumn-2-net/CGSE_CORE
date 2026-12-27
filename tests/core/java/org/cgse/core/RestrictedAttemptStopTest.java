@@ -18,7 +18,7 @@ public final class RestrictedAttemptStopTest {
         final boolean stop, retry;
         boolean cut;
 
-        Order(String mode) {
+        Order(String mode, long allowance) {
             boolean complete = !mode.equals("omitted");
             stop = !mode.equals("noise");
             retry = mode.equals("retry") || mode.equals("capturedRetry");
@@ -27,7 +27,7 @@ public final class RestrictedAttemptStopTest {
                     new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("raw", 1), null, false)));
             var recipe = new CapturedRecipe<>(List.of(slot), List.of(new CapturedRecipe.Amount<>("part", 1)), true, false);
             var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
-            b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
+            b = new PlanningBudget(0, allowance, allowance, 0, 64L << 20,
                     () -> false, System::nanoTime, !mode.equals("graph"));
             if (!stop) b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "Recovered optional probe");
             var direct = new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
@@ -60,8 +60,14 @@ public final class RestrictedAttemptStopTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // Exercise both a proof without a paid word and a paid conditional
+        // word before the identical cut. Neither establishes global infeasibility.
+        for (long work : new long[]{4096, 1_000_000}) run(work, args);
+    }
+
+    private static void run(long work, String[] args) throws Exception {
         for (String mode : args.length == 0 ? new String[]{"omitted", "acyclic", "captured", "noise", "retry", "capturedRetry"} : args) {
-            var order = new Order(mode);
+            var order = new Order(mode, work);
             GraphPlan.Result result;
             try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
                 try {
@@ -81,14 +87,27 @@ public final class RestrictedAttemptStopTest {
                         report.fullInfeasibilityProven() || !order.owner.result().feasible())
                     throw new AssertionError("Optional limit promoted to a terminal stop");
             } else {
+                boolean paid = work == 1_000_000 && !mode.equals("omitted");
                 if (!order.cut || result == GraphPlan.Result.INFEASIBLE || report.fullInfeasibilityProven() ||
-                        report.refill() != null || report.result() != GraphPlan.Result.INCOMPLETE_MODEL)
+                        report.refill() != (paid ? GraphPlan.Result.INCOMPLETE_MODEL : null) ||
+                        report.result() != GraphPlan.Result.INCOMPLETE_MODEL || order.owner.latest().originalInfeasible())
                     throw new AssertionError("Restricted proof escaped the local domain " + order.activeBudget().diagnostics());
                 if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
                         report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
                     throw new AssertionError("Restricted attempt dropped the child's terminal stop");
+                if (paid) {
+                    var plan = order.owner.result();
+                    if (plan == null || !plan.conditionalPreview() || order.owner.latest().plan() != plan ||
+                            !plan.missing().equals(Map.of("raw", 1L)) || result != plan.result())
+                        throw new AssertionError("Verified conditional word or its scope lost");
+                    PlanVerifier.verify(GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(),
+                            Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0));
+                } else if (order.owner.result() != null || order.owner.latest().plan() != null) {
+                    throw new AssertionError("The proof alone cannot certify a refill");
+                }
                 if (order.retry && (attempts.primary().fullInfeasibilityProven() ||
-                        attempts.primary().stoppedBy() == null || result != attempts.primary().result()))
+                        attempts.primary().stoppedBy() == null || attempts.primary().result() != GraphPlan.Result.SEARCH_LIMIT ||
+                        !paid && result != attempts.primary().result()))
                     throw new AssertionError("Retry replaced the original full-model classification");
             }
             if (order.b.reservedBytes() != 0 || order.activeBudget().reservedBytes() != 0) throw new AssertionError("Leaked memory");

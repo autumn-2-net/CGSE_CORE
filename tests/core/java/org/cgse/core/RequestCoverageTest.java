@@ -37,7 +37,8 @@ public final class RequestCoverageTest {
         var recipes = chain();
         boolean proof = false, preview = false, limited = false;
         PlanningBudget b;
-        for (long cap = 32; cap <= 512; cap += 16) {
+        // The proof can now precede publication by a single work unit.
+        for (long cap = 32; cap <= 512; cap++) {
             b = budget(cap);
             var request = request(recipes, Map.of("funded", 1L), false, true, b, report -> {});
             checkUnpublished(request);

@@ -16,13 +16,14 @@ final class RefillDirectCover<K> implements AutoCloseable {
     private final Set<K> external;
     private final Set<String> excluded;
     private final PlanningBudget budget;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final boolean force;
     private final K purchase, target;
     private final BigInteger demand, credit, incumbent;
     private final Iterator<GraphRecipe<K>> producers;
     private final Map<K, BigInteger> capacities = new HashMap<>();
     private final Map<K, BigInteger> goals = new LinkedHashMap<>(), gaps = new LinkedHashMap<>();
-    private final long started, allowance;
+    private final long allowance;
     private final String failure;
     private Iterator<Map.Entry<K, Long>> seeds;
     private BigInteger price, output, quantum = BigInteger.ZERO, others = BigInteger.ZERO;
@@ -47,7 +48,7 @@ final class RefillDirectCover<K> implements AutoCloseable {
         var amount = BigInteger.valueOf(retained.amount());
         credit = force ? amount : BigInteger.ZERO;
         demand = amount.add(reserve(target)).subtract(PlanningInventory.exactAmount(stock, target)).max(credit);
-        started = budget.nodes(); allowance = budget.remainingWork() / 8; failure = budget.failureDetail();
+        allowance = budget.remainingWork() / 8; failure = budget.failureDetail();
     }
 
     private BigInteger reserve(K key) { return BigInteger.valueOf(retained.seeds().getOrDefault(key, 0L)); }
@@ -90,9 +91,9 @@ final class RefillDirectCover<K> implements AutoCloseable {
     }
 
     boolean step() {
-        try {
+        try (var visit = service.enter(budget)) {
             budget.checkpoint();
-            if (budget.nodes() - started >= allowance || demand.signum() == 0) return true;
+            if (service.work() >= allowance || demand.signum() == 0) return true;
             if (trial != null) {
                 if (!trial.step()) return false;
                 var plan = trial.result();

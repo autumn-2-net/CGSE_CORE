@@ -22,7 +22,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     private int proposalView = -1;
     private final Family original = new Family(false), quantitative = new Family(true);
     private Family selected = original;
-    private long work, until;
+    private long searchTicks, until;
     private boolean continuing, paused, complete;
     private final GraphSupportNeighborhood<K> neighborhood;
     private boolean jointActive, jointTried, viewsComplete;
@@ -42,40 +42,47 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
                 stock, external, seeds, excluded, preserve, force, policy, budget, started, variant, () -> {
                     if (variant >= 8) {
                         if (quantitativeRanking == null) quantitativeRanking = GraphSourceRanking.createQuantitative(compiler, stock, external, target,
-                                force, budget, Math.max(0, until - work));
+                                force, budget, Math.max(0, until - searchWork()));
                         return quantitativeRanking;
                     }
                     if (variant >= 4) {
                         if (localRanking == null) localRanking = GraphSourceRanking.createLocal(compiler, stock, external, target,
-                                force, budget, Math.max(0, until - work));
+                                force, budget, Math.max(0, until - searchWork()));
                         return localRanking;
                     }
                     if (ranking == null) ranking = GraphSourceRanking.create(compiler, stock, external, target, force,
-                            budget, Math.max(0, until - work));
+                            budget, Math.max(0, until - searchWork()));
                     return ranking;
                 }).neighborhood(neighborhood);
         for (int variant : new int[] { 0, 4, 5, 3, 2, 1 }) views.add(viewFactory.apply(variant));
         original.live = views.size();
     }
 
+    void forward(PlanChannel<K> owner, PlanChannel.Scope scope) {
+        neighborhood.forward(owner, scope);
+    }
+
+    boolean confirmedInfeasible() { return neighborhood.confirmedInfeasible(); }
+
     boolean step() {
         budget.checkpoint();
         if (complete || paused || result != null) return true;
         if (jointActive) {
-            long before = budget.threadSearchWork();
+            long before = budget.threadSearchTicks();
             try {
                 if (!neighborhood.step()) return false;
                 jointActive = false;
+                if (neighborhood.confirmedInfeasible()) return complete = true;
                 result = neighborhood.result();
                 if (result != null) {
                     proposalView = -1;
                     return true;
                 }
             } finally {
-                work += budget.threadSearchWork() - before;
+                searchTicks += budget.threadSearchTicks() - before;
             }
         }
-        if (work >= until || viewsComplete) {
+        if (searchWork() >= until || viewsComplete) {
             if (!jointTried) {
                 jointTried = true;
                 if (neighborhood.beginTurn(Math.min(262144, budget.remainingWork() / 16))) {
@@ -98,10 +105,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
             // When the other source views have finished, let an advancing
             // demand boundary use their remaining share instead of discarding
             // a nearly completed witness at an arbitrary portfolio cutoff.
-            if (!continuing && live == 1 && refined && work < continuationAllowance) {
+            if (!continuing && live == 1 && refined && searchWork() < continuationAllowance) {
                 continuing = true;
                 until = continuationAllowance;
-                budget.note("stock_view", "continue_refined_frontier; work=" + work);
+                budget.note("stock_view", "continue_refined_frontier; work=" + searchWork());
             } else {
                 // A local quota hands control back; it is not exhaustion of
                 // these source choices. Pause only between complete steps so
@@ -113,7 +120,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         int active = selected.active;
         var view = views.get(active);
         boolean sampling = budget.nextEnabled() && (!quantitativeAdded || selected == quantitative) && !view.sampled();
-        long before = budget.threadSearchWork();
+        long before = budget.threadSearchTicks();
         try {
             boolean finished = view.step();
             var fork = view.takeFork();
@@ -133,10 +140,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
                 view.close();
             }
         } finally {
-            long used = budget.threadSearchWork() - before;
-            work += used;
-            selected.work += used;
-            selected.turn += used;
+            long ticks = budget.threadSearchTicks() - before;
+            searchTicks += ticks;
+            selected.ticks += ticks;
+            selected.turnTicks += ticks;
         }
         // Newly admitted source heuristics share an exploration allowance.
         // Observed refinement may earn additional turns, bounded by charged
@@ -144,14 +151,14 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         // views finish, the new family can use the entire remainder.
         // Probe both families before allowing one to spend the entire
         // first grant on retries. Keep its cursor and partial repairs.
-        if (done.get(active) || selected.turn >= 32_768 || sampling && view.sampled()) {
+        if (done.get(active) || PlanningBudget.units(selected.turnTicks) >= 32_768 || sampling && view.sampled()) {
             selected.next();
             if (budget.nextEnabled() && addQuantitativeViews()) return false;
             if (original.live == 0 && quantitative.live == 0) {
                 viewsComplete = true;
                 return false;
             }
-            selected = quantitative.live > 0 && (original.live == 0 || quantitative.work < original.work / 8 || quantitativePromising()) ?
+            selected = quantitative.live > 0 && (original.live == 0 || quantitative.ticks < original.ticks / 8 || quantitativePromising()) ?
                     quantitative : original;
             return false;
         }
@@ -168,7 +175,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
      * the lower-cost proposal is executable.
      */
     private boolean quantitativePromising() {
-        if (quantitative.work >= original.work) return false;
+        if (quantitative.ticks >= original.ticks) return false;
         double originalCost = Double.POSITIVE_INFINITY, quantitativeCost = Double.POSITIVE_INFINITY;
         for (int i = 0; i < views.size(); i++) if (!done.get(i) && views.get(i).refined()) {
             var view = views.get(i);
@@ -194,18 +201,24 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     /** Work is already charged to the request; attribute it to the proposing frontier too. */
     void validationWork(int view, long used) {
         if (used < 0) throw new IllegalArgumentException("Negative validation work");
+        validationTicks(view, used > Long.MAX_VALUE / PlanningBudget.WORK_SCALE ?
+                Long.MAX_VALUE : used * PlanningBudget.WORK_SCALE);
+    }
+
+    void validationTicks(int view, long ticks) {
+        if (ticks < 0) throw new IllegalArgumentException("Negative validation work");
         if (complete) return;
         // Both families spend the parent grant, including the validator.
         // Feedback chooses who runs next; it cannot refund this turn.
-        work = add(work, used);
+        searchTicks = add(searchTicks, ticks);
         if (view >= 0) {
             var source = views.get(view);
             Family family = source.quantitative() ? quantitative : original;
-            family.work = add(family.work, used);
+            family.ticks = add(family.ticks, ticks);
             // Feedback can already have rotated the cursor. Never charge its
             // successor's turn for the previous witness's final validation.
-            if (result != null && proposalView == view) family.turn = add(family.turn, used);
-            source.validationWork(used);
+            if (result != null && proposalView == view) family.turnTicks = add(family.turnTicks, ticks);
+            source.validationTicks(ticks);
         }
     }
 
@@ -216,7 +229,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     void feedback(CandidateFeedback feedback) {
         if (result == null || complete) throw new IllegalStateException("No portfolio candidate awaiting validation");
         budget.checkpoint();
-        budget.note("stock_view", "validation=" + feedback + "; view=" + proposalView + "; work=" + work);
+        budget.note("stock_view", "validation=" + feedback + "; view=" + proposalView + "; work=" + searchWork());
         if (feedback == CandidateFeedback.ACCEPTED) {
             close();
             return;
@@ -226,7 +239,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
             // The rejected view retains its repair state; its siblings also
             // retain their turns. A proposal is not portfolio completion.
             selected.next();
-            selected = quantitative.live > 0 && (original.live == 0 || quantitative.work < original.work / 8) ?
+            selected = quantitative.live > 0 && (original.live == 0 || quantitative.ticks < original.ticks / 8) ?
                     quantitative : original;
         } else neighborhood.rejectCandidate();
         result = null;
@@ -241,7 +254,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         return paused;
     }
 
-    long searchWork() { return work; }
+    long searchWork() { return PlanningBudget.units(searchTicks); }
 
     IntegerCountSearch<K> takeFullSearch(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                          Map<K, Long> seeds, Set<K> external, Set<String> excluded,
@@ -266,12 +279,12 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     void resume(long quota) {
         if (!paused || complete || quota <= 0) throw new IllegalStateException("No paused stock frontier");
         long extra = Math.min(quota, budget.remainingWork());
-        until = work > Long.MAX_VALUE - extra ? Long.MAX_VALUE : work + extra;
+        until = add(searchWork(), extra);
         continuing = true;
         paused = false;
         jointTried = false;
         addQuantitativeViews();
-        budget.note("stock_view", "resume_retained_frontier; work=" + work + "; quota=" + extra);
+        budget.note("stock_view", "resume_retained_frontier; work=" + searchWork() + "; quota=" + extra);
     }
 
     private boolean addQuantitativeViews() {
@@ -284,7 +297,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         views.add(viewFactory.apply(9));
         viewsComplete = false;
         selected = quantitative;
-        budget.note("stock_view", "quantity_views_after_initial_scout; work=" + work);
+        budget.note("stock_view", "quantity_views_after_initial_scout; work=" + searchWork());
         return true;
     }
 
@@ -293,7 +306,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
 
         private final boolean quantity;
         private int active, fairCursor, dispatches, live;
-        private long work, turn;
+        private long ticks, turnTicks;
 
         private Family(boolean quantity) {
             this.quantity = quantity;
@@ -304,7 +317,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         }
 
         private void next() {
-            turn = 0;
+            turnTicks = 0;
             if (live == 0) return;
             int fair = -1;
             for (int next = 1; next <= views.size(); next++) {

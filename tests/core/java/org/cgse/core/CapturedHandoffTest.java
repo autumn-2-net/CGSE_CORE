@@ -7,6 +7,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -129,7 +130,15 @@ public final class CapturedHandoffTest {
             while (!child.step()) { }
             check(child.result().feasible(), "child did not verify its witness");
             var result = work.limited(exhaust(budget, clock, limit));
-            check(result.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, "completed witness lost");
+            // This child has fully published the only recipe of its domain.
+            // Only a prefix loses the authority to carry its status through.
+            var paid = child.result();
+            check(paid.result() == GraphPlan.Result.FEASIBLE, "expected settled child");
+            check(result.plan().result() == (prefix ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : paid.result()),
+                    "wrong scope on completed witness");
+            check(Objects.equals(result.plan().seedOptimality(), prefix ? null : paid.seedOptimality()),
+                    "wrong seed proof scope");
+            check(result.plan().patternTimesExact().equals(paid.patternTimesExact()), "changed recipe counts");
             check(result.coverage().complete() != prefix, "witness scope changed");
             PlanVerifier.verify(result.plan());
             check(result.plan().initial().equals(stock), "witness inventory changed during handoff");

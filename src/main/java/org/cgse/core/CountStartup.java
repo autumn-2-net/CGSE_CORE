@@ -41,7 +41,7 @@ final class CountStartup<K> {
     private CountStartup(RecipeCountModel<K> model, PlanningBudget budget) {
         this.model = model;
         this.budget = budget;
-        started = budget.threadWork();
+        started = budget.threadSearchTicks();
         allowance = Math.min(65_536, budget.remainingWork() / 16);
     }
 
@@ -70,7 +70,7 @@ final class CountStartup<K> {
     }
 
     private void tick() {
-        if (budget.threadWork() - started >= allowance) throw Stopped.INSTANCE;
+        if (budget.searchSince(started) >= allowance) throw Stopped.INSTANCE;
         budget.operation(PlanningBudget.Operation.SCAN, 1);
     }
 
@@ -153,7 +153,7 @@ final class CountStartup<K> {
                 if (!accept(new Proof<>(i, proof.unbounded, proof.repairs))) break;
         }
         budget.note("count_startup", "quantity_box; recipe=" + blocked + "; repairs=" + repairs.size() +
-                "; learned=" + learned.size() + "; work=" + (budget.threadWork() - started));
+                "; learned=" + learned.size() + "; work=" + (budget.searchSince(started)));
     }
 
     private boolean accept(Proof<K> proof) {
@@ -241,7 +241,7 @@ final class CountStartup<K> {
         }
         var certificate = new ExecutionProof.Certificate("startup_cut:recipe=" + proof.recipe + "; zero_repairs=" + proof.repairs,
                 ExecutionProof.Kind.STARTUP_BOX, initial, goal, inputs, outputs, List.of(), unlimited);
-        long remaining = Math.max(0, allowance - (budget.threadWork() - started));
+        long remaining = Math.max(0, allowance - (budget.searchSince(started)));
         if (ExecutionProof.verify(certificate, remaining, budget::charge) != CountProof.Verdict.VERIFIED) return false;
         budget.exportProof(sink -> sink.add(certificate));
         return true;

@@ -24,7 +24,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final boolean allowMixed, borrowedOrder;
     private final BigInteger targetProduction;
-    private final long startedWork;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final Map<K, BigInteger> required = new LinkedHashMap<>();
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final List<PlanStep> prefix = new ArrayList<>();
@@ -128,7 +128,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                                      PlanningBudget budget, boolean allowMixed, RefillProducerOrder<K> completedOrder, BigInteger targetProduction) {
         this.compiler = compiler; this.original = original; this.stock = stock; this.external = external;
         this.excluded = excluded; this.forceCraft = forceCraft; this.ignoreTargetStock = ignoreTargetStock; this.budget = budget;
-        this.allowMixed = allowMixed; startedWork = budget.nodes();
+        this.allowMixed = allowMixed;
         this.targetProduction = targetProduction;
         requestedSeeds = original.seeds();
         order = completedOrder; borrowedOrder = completedOrder != null;
@@ -271,6 +271,12 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         return false;
     }
     boolean step() {
+        try (var visit = service.enter(budget)) {
+            return advanceExpansion();
+        }
+    }
+
+    private boolean advanceExpansion() {
         if (balance != null || balanced != null) return improveBill();
         if (boundarySearch != null && !boundarySearchDone) {
             if (!boundarySearch.step()) return false;
@@ -350,9 +356,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 // The ordinary expanded bill is already verified and remains
                 // available at every optional-search/parent publication limit.
                 verification.close(); verification = null;
-                improvementStart = budget.nodes();
+                improvementStart = service.work();
                 improvementWork = Math.min(budget.remainingWork() / 4,
-                        Math.min(MIX_WORK_LIMIT, Math.max(512, Math.min(MIX_WORK_LIMIT, improvementStart - startedWork) * 4)));
+                        Math.min(MIX_WORK_LIMIT, Math.max(512, Math.min(MIX_WORK_LIMIT, improvementStart) * 4)));
                 retainedFailure = budget.failureDetail();
                 // Rankings and source lists are complete and stock-independent.
                 // This child has exactly the same roots/exclusions/compiler and
@@ -497,7 +503,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             budget.checkpoint();
             if (startupRepairPending) {
                 startupRepairPending = false;
-                startupRepairStart = budget.nodes();
+                startupRepairStart = service.work();
                 startupRepairWork = Math.min(Math.max(0, budget.remainingWork() - 512),
                         Math.min(65_536, Math.max(8192, 64L * candidate.recipes().size())));
                 startupRepairFailure = budget.failureDetail();
@@ -507,7 +513,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 startupRepair.startupRepairAllowed = false;
                 startupRepair.ordinaryFallback().refineSources(false).reuseSuffix(candidate, verification.summary());
             }
-            if (budget.nodes() - startupRepairStart >= startupRepairWork) { finishStartupRepair(false); return; }
+            if (service.work() - startupRepairStart >= startupRepairWork) { finishStartupRepair(false); return; }
             if (!startupRepair.step()) return;
             var repaired = startupRepair.result();
             if (repaired.feasible()) { finishStartupRepair(true); return; }
@@ -521,7 +527,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             // different produced-material loan is not a completed repair.
             for (var entry : repaired.missingExact().entrySet()) {
                 budget.check();
-                if (budget.nodes() - startupRepairStart >= startupRepairWork ||
+                if (service.work() - startupRepairStart >= startupRepairWork ||
                         !compiler.producers(entry.getKey()).isEmpty() && entry.getValue()
                                 .compareTo(candidate.missingExact().getOrDefault(entry.getKey(), BigInteger.ZERO)) > 0) {
                     improved = false; break;
@@ -548,7 +554,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         startupRepair.close(); startupRepair = null;
         budget.note("fallback_seed_repair", (accept ? "accepted" : "retained_safe_boundary") +
-                "; work=" + (budget.nodes() - startupRepairStart));
+                "; work=" + (service.work() - startupRepairStart));
     }
     private boolean advance() {
         switch (phase) {
@@ -774,22 +780,12 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                         original.feasible() ? GraphPlan.Result.INCOMPLETE_MODEL : original.result(), budget.nodes());
                 var funded = GraphPlan.ownedRefill(candidate, candidate.steps(), candidate.recipes(), candidate.initialExact(), Map.of(),
                         GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes());
-                // Count/output totals are unused here. Skip them only after
-                // mandatory expansion/fold work saturates later quality quotas;
-                // small expansions keep their existing work-scaled scheduling.
-                long floor = startedWork > Long.MAX_VALUE - MIX_WORK_LIMIT / 4 ? Long.MAX_VALUE : startedWork + MIX_WORK_LIMIT / 4;
-                // A shorter fold must not shrink the existing word-quality
-                // allowance. Borrow only after preparation itself saturates it.
-                if (!startupRepairAllowed && originalSummary != null) {
-                    // This one-shot seed prefix has no optional portfolio to
-                    // size. Keep the known suffix even when the new prefix is
-                    // tiny; unfolding a shared deep chain again is wasteful.
-                    verification = PlanVerification.refillFolded(funded, budget, original.steps(), originalSummary);
-                } else {
-                    if (budget.nodes() < floor) releaseOriginalSummary();
-                    verification = originalSummary == null ? PlanVerification.refillAfterWork(funded, budget, floor) :
-                            PlanVerification.refillAfterWork(funded, budget, floor, original.steps(), originalSummary);
-                }
+                // This owner proves net production or passes the word on for
+                // a separate force proof. No one consumes gross output totals
+                // here. Publish the replay before optional refinement can stop.
+                if (startupRepairAllowed && service.work() < MIX_WORK_LIMIT / 4) releaseOriginalSummary();
+                verification = originalSummary == null ? PlanVerification.refill(funded, budget) :
+                        PlanVerification.refillFolded(funded, budget, original.steps(), originalSummary);
                 phase = Phase.VERIFY;
             }
             case DONE -> { return true; }
@@ -868,7 +864,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
     private long pruningAllowance() {
         return Math.min(budget.remainingWork() / 4,
-                Math.min(MIX_WORK_LIMIT, Math.max(512, Math.min(MIX_WORK_LIMIT, budget.nodes() - startedWork) * 4)));
+                Math.min(MIX_WORK_LIMIT, Math.max(512, Math.min(MIX_WORK_LIMIT, service.work()) * 4)));
     }
     private void queueRequirements() {
         pending = new PriorityQueue<>(Comparator.<K>comparingInt(order::rank).reversed());
@@ -877,7 +873,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private boolean improve() {
         try {
             budget.checkpoint();
-            if (budget.nodes() - improvementStart >= improvementWork) return finishImprovement(false);
+            if (service.work() - improvementStart >= improvementWork) return finishImprovement(false);
             if (!comparingMixture) {
                 if (improvement.step()) {
                     candidate = improvement.result();
@@ -907,7 +903,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private boolean finishImprovement(boolean accept) {
         if (accept) result = candidate;
         improvement.close(); improvement = null; keys = null; candidate = result;
-        budget.note("missing_mix", (accept ? "accepted" : "retained_original") + "; work=" + (budget.nodes() - improvementStart));
+        budget.note("missing_mix", (accept ? "accepted" : "retained_original") + "; work=" + (service.work() - improvementStart));
         return complete();
     }
     /** A single producer outside a recursive component has no competing mixture

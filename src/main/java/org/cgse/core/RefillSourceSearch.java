@@ -20,7 +20,8 @@ final class RefillSourceSearch<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean force, ignoreTargetStock, reallocate, joint, borrowedOrder;
     private final PlanningBudget budget;
-    private final long started, allowance, scanAllowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private final long allowance, scanAllowance;
     private final String retainedFailure;
     private GraphPlan<K> result, boundary, candidate;
     private Phase phase = Phase.BINDINGS;
@@ -92,7 +93,7 @@ final class RefillSourceSearch<K> implements AutoCloseable {
             PlanningBudget budget, boolean reallocate, boolean joint, RefillProducerOrder<K> completedOrder) {
         this.compiler = compiler; this.original = result = original; this.stock = stock;
         this.external = external; this.excluded = excluded; this.force = force; this.ignoreTargetStock = ignoreTargetStock;
-        this.budget = budget; started = budget.nodes(); retainedFailure = budget.failureDetail();
+        this.budget = budget; retainedFailure = budget.failureDetail();
         this.reallocate = reallocate; this.joint = joint; order = completedOrder; borrowedOrder = completedOrder != null;
         refillInput = budget.nextEnabled() && !reallocate && !joint && original.missingExact().size() == 1 ?
                 original.missingExact().keySet().iterator().next() : null;
@@ -108,10 +109,10 @@ final class RefillSourceSearch<K> implements AutoCloseable {
     }
 
     boolean step() {
-        try {
+        try (var visit = service.enter(budget)) {
             budget.checkpoint();
             if (phase == Phase.DONE) return true;
-            if (!normalizing && budget.nodes() - started >= allowance) return finish();
+            if (!normalizing && service.work() >= allowance) return finish();
             if (!allocated) { reserve(1024); allocated = true; }
             // Each child owns its slice. Never append a child to a full scan.
             if (phase == Phase.ORIGINAL) {
@@ -159,7 +160,7 @@ final class RefillSourceSearch<K> implements AutoCloseable {
             }
             for (int i = 0; i < 64; i++) {
                 budget.check();
-                if (phase.ordinal() <= Phase.INPUTS.ordinal() && budget.nodes() - started >= scanAllowance) {
+                if (phase.ordinal() <= Phase.INPUTS.ordinal() && service.work() >= scanAllowance) {
                     return beginTrials();
                 }
                 if (advance()) return true;
@@ -489,7 +490,7 @@ final class RefillSourceSearch<K> implements AutoCloseable {
     private boolean finish() {
         phase = Phase.DONE;
         if (!choices.isEmpty()) budget.note(joint ? "refill_joint_sources" : reallocate ? "refill_reallocate" : "refill_sources", "trials=" + next + "; accepted=" + accepted +
-                "; work=" + (budget.nodes() - started) + (repeated == 0 ? "" : "; repeated=" + repeated));
+                "; work=" + service.work() + (repeated == 0 ? "" : "; repeated=" + repeated));
         return true;
     }
     GraphPlan<K> result() { return result; }
