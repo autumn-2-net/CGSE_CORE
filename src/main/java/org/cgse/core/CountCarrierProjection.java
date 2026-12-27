@@ -20,6 +20,7 @@ final class CountCarrierProjection implements CountContinuation {
     private BigInteger[] low, high, left, right, point;
     private int[] column;
     private byte[] signs;
+    private BitSet mirror;
     private int width, cursor;
     private enum Stage { SIGNS, DOMAIN, BUILD, COMPLETE, TABLE, DONE }
     private Stage stage = Stage.SIGNS;
@@ -30,11 +31,24 @@ final class CountCarrierProjection implements CountContinuation {
 
     static CountCarrierProjection create(List<Constraint> rows, BigInteger[] low, BigInteger[] high,
                                          PlanningBudget budget, long quantum) {
+        return create(rows,low,high,budget,quantum,null);
+    }
+
+    static CountCarrierProjection create(List<Constraint> rows, BigInteger[] low, BigInteger[] high,
+                                         PlanningBudget budget, long quantum, BitSet mirror) {
         if (low.length != high.length || low.length < 2 || rows.size() < 2 || quantum <= 0) return null;
         long bytes = 1536L + 96L * low.length + 32L * rows.size();
+        if (mirror != null) bytes += 64L + (low.length+7L)/8;
         if (!budget.tryReserve(bytes)) return null;
         try {
-            return new CountCarrierProjection(rows, low, high, budget, bytes, quantum);
+            var arm = new CountCarrierProjection(rows, low, high, budget, bytes, quantum);
+            if (mirror != null) {
+                try (var ignored = arm.service.enter(budget)) {
+                    budget.wordOperations(0,1 + (low.length >>> 6));
+                    arm.mirror = mirror.get(0,low.length);
+                }
+            }
+            return arm;
         } catch (RuntimeException | Error failure) {
             budget.release(bytes);
             throw failure;
@@ -118,8 +132,14 @@ final class CountCarrierProjection implements CountContinuation {
         if (signs[j] != 3 && low[j].equals(high[j])) column[j] = -1;
         else {
             column[j] = width;
-            left[width] = low[j];
-            right[width++] = high[j];
+            if (mirror != null && mirror.get(j)) {
+                budget.wordOperations(2,0);
+                left[width] = high[j].negate();
+                right[width++] = low[j].negate();
+            } else {
+                left[width] = low[j];
+                right[width++] = high[j];
+            }
         }
         if (cursor == low.length) {
             cursor = 0;
@@ -169,14 +189,33 @@ final class CountCarrierProjection implements CountContinuation {
                 int bits = Math.addExact(a.bitLength(), low[j].bitLength());
                 budget.operations(PlanningBudget.Operation.INTEGER, Math.max(bits, rhs.bitLength()), 2);
                 rhs = rhs.subtract(a.multiply(low[j]));
-            } else terms.put(column[j], a);
+            } else {
+                if (mirror != null && mirror.get(j)) {
+                    budget.wordOperations(1,0);
+                    a = a.negate();
+                }
+                terms.put(column[j], a);
+            }
         }
         if (terms.isEmpty()) {
             if (rhs.signum() < 0) decline();
         } else {
             byte side = 0;
-            for (var coefficient : terms.values()) side |= coefficient.signum() < 0 ? 1 : 2;
+            BigInteger max = BigInteger.ZERO;
+            for (var entry : terms.entrySet()) {
+                int j = entry.getKey();
+                var a = entry.getValue();
+                side |= a.signum() < 0 ? 1 : 2;
+                var bound = a.signum() < 0 ? left[j] : right[j];
+                budget.operations(PlanningBudget.Operation.INTEGER,
+                        Math.max(Math.addExact(a.bitLength(), bound.bitLength()), max.bitLength()), 2);
+                max = CountBounds.addProduct(max, a, bound);
+            }
             budget.wordOperations(terms.size(), terms.size());
+            // A row with strictly positive slack throughout this box can
+            // never carry a positive price in a tight support. Retain
+            // equality at the far endpoint, even for a fixed variable.
+            if (max.compareTo(rhs) < 0) return;
             if (side != 3) for (int j : terms.keySet()) signs[j] |= side;
             reduced.add(new Constraint(terms, rhs));
         }
@@ -226,6 +265,10 @@ final class CountCarrierProjection implements CountContinuation {
         point = low.clone();
         for (int j = 0; j < column.length; j++) if (column[j] >= 0) {
             var v = local[column[j]];
+            if (mirror != null && mirror.get(j)) {
+                budget.wordOperations(1,0);
+                v = v.negate();
+            }
             if (v.compareTo(low[j]) < 0 || v.compareTo(high[j]) > 0) {
                 decline();
                 return;
@@ -259,6 +302,7 @@ final class CountCarrierProjection implements CountContinuation {
         rows = reduced = null;
         low = high = left = right = null;
         if (stage != Stage.DONE) point = null;
+        mirror = null;
         column = null;
         signs = null;
         budget.release(held);

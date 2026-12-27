@@ -356,13 +356,17 @@ final class CountViewSearch implements AutoCloseable {
 
     /** A bounded first visit, retaining the same frontier on a quiet batch. */
     boolean startPricedSearch(BitSet tight) {
+        return startPricedSearch(tight,null);
+    }
+
+    boolean startPricedSearch(BitSet tight, BitSet mirrored) {
         var view = models.original();
         var shape = view.shape();
         if (counts != null || policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
         // One visit per strategy. A finished table must still yield
         // the tight rows to a different solver. If a frontier is merely
         // parked it already belongs to the general portfolio.
-        boolean table = shape.pricedTables();
+        boolean table = shape.pricedTables() || mirrored != null;
         for (var s : searches) {
             if (!s.done) return false;
             if (s.engine == Engine.PRICED_TABLE) table = false;
@@ -379,7 +383,7 @@ final class CountViewSearch implements AutoCloseable {
         if (allowance < trial) return false;
         var domains = models.domains(view);
         CountContinuation frontier = table ? CountCarrierProjection.create(view.rows(),
-                domains.lower(), domains.upper(), budget, trial) : null;
+                domains.lower(), domains.upper(), budget, trial, mirrored) : null;
         Engine engine = Engine.PRICED_TABLE;
         if (frontier == null && tight != null) {
             engine = Engine.TIGHT_FACE;

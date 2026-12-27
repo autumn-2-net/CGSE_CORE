@@ -7,10 +7,10 @@ import java.util.*;
 import static java.math.BigInteger.*;
 
 /**
- * Find a price vector on a subset of sparse primal rows. This searches only
- * binary prices in original and primitive row units. Explicit singleton
- * endpoints lift the answer back into the original matrix. Failure has no
- * semantic meaning. A consumer must check any offer on its exact source.
+ * Find a sparse price vector using unit row prices, primitive row units or
+ * exact capacity ratios. Explicit singleton endpoints lift the answer back
+ * into the original matrix. Failure has no semantic meaning. A consumer
+ * must check any offer on its exact source.
  */
 final class CountRowBalance implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> rows;
@@ -29,7 +29,7 @@ final class CountRowBalance implements AutoCloseable {
     private final boolean[] seen, queued;
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private int cursor, used, count;
-    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, SURVEY, PRIORITY, DROP, END }
+    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, SURVEY, PRIORITY, DROP, OWNERS, CAPACITY, DEMAND, END }
     private Stage stage = Stage.INDEX;
     private final long[] sum;
     private final BigInteger[] price;
@@ -40,6 +40,8 @@ final class CountRowBalance implements AutoCloseable {
     private boolean surveyed;
     private long gap, cap;
     private int shared, closed;
+    private BitSet reflected;
+    BitSet reflected() { return valid && reflected != null && !reflected.isEmpty() ? reflected : null; }
     private PriorityQueue<Integer> rank;
 
     // A positive residual is a valid row for nonnegative physical counts.
@@ -168,6 +170,21 @@ final class CountRowBalance implements AutoCloseable {
                     } catch (ArithmeticException unsupported) {
                         // Unavailable endpoint or checked arithmetic overflow.
                         return decline();
+                    }
+                }
+                case OWNERS, CAPACITY, DEMAND -> {
+                    try {
+                        estimate(cursor++);
+                    } catch (ArithmeticException wide) {
+                        return decline();
+                    }
+                    if (stage != Stage.END && cursor == m) {
+                        cursor = 0;
+                        stage = switch (stage) {
+                            case OWNERS -> Stage.CAPACITY;
+                            case CAPACITY -> Stage.DEMAND;
+                            default -> Stage.LIFT;
+                        };
                     }
                 }
                 case SCALE -> {
@@ -327,7 +344,7 @@ final class CountRowBalance implements AutoCloseable {
         if (surveyed || !nonnegative || used == 0) return decline();
         // Fund a single ordering from previously observed cancellation.
         // Without residual closure the ordinary searches retain their turn.
-        if (closed == 0) return decline();
+        if (closed == 0) return proportional();
         // closed <= shared. Split the product to avoid overflowing a
         // request whose work counter is close to Long.MAX_VALUE.
         long paid = service.work();
@@ -336,7 +353,7 @@ final class CountRowBalance implements AutoCloseable {
         // and the live re-evaluation of winning rows are paid as they occur.
         long setup = PlanningBudget.units((m + 7L*used + 3L*n)*PlanningBudget.Operation.INTEGER.ticks +
                 (2L*n + 3L*m + 5L*used)*PlanningBudget.Operation.SCAN.ticks);
-        if (grant < setup) return decline();
+        if (grant < setup) return proportional();
         long extra = 256L + 96L*m;
         if (!budget.tryReserveSpare(extra)) return decline();
         memory += extra;
@@ -356,6 +373,115 @@ final class CountRowBalance implements AutoCloseable {
             return v!=0?v:Integer.compare(a,c);
         });
         return false;
+    }
+
+    // Reuse the incidence and group workspace after both binary price
+    // visits fail and the deletion visit cannot fund its setup.
+    private boolean proportional() {
+        if (shared == 0) return decline();
+        long setup = PlanningBudget.units((3L*m + 2L*n + 2L*used)*PlanningBudget.Operation.SCAN.ticks +
+                2L*used*PlanningBudget.Operation.INTEGER.ticks);
+        if (Math.min(allowance-service.work(), budget.remainingWork()) < setup) return decline();
+        budget.wordOperations(0,2*n + m);
+        Arrays.fill(first,-1);
+        Arrays.fill(sum,0);
+        Arrays.fill(price,ZERO);
+        cursor = count = 0;
+        surveyed = residual = true;
+        normalize = false;
+        lcm = 1;
+        rhs = ZERO;
+        stage = Stage.OWNERS;
+        return false;
+    }
+
+    // Give each capacity row unit price and try to pay the opposing
+    // requirement rows at exact per-unit exchange rates. The row with
+    // greatest total incident load proposes a capacity for each mixed
+    // column. Ranking ignores unary-backed anchors and is not a proof.
+    private void estimate(int i) {
+        var row = rows.get(i);
+        var terms = row.terms();
+        budget.wordOperations(0,1);
+        if (terms.size() <= 1) return;
+        if (stage == Stage.OWNERS) {
+            group[i] = 0;
+            long load = 0;
+            budget.wordOperations(3*terms.size(),2*terms.size());
+            for (var e : terms.entrySet())
+                if (signs[e.getKey()] == 3) load = Math.addExact(load,Math.abs(e.getValue().longValueExact()));
+            balance[i] = load;
+            for (var t : terms.entrySet()) {
+                int j = t.getKey();
+                if (signs[j] != 3) continue;
+                int prior = first[j];
+                if (prior >= 0) {
+                    if (balance[prior] > load) continue;
+                    if (balance[prior] == load) {
+                        budget.wordOperations(3,1);
+                        long a = t.getValue().longValueExact();
+                        long b = rows.get(prior).terms().get(j).longValueExact();
+                        if (Math.abs(a) < Math.abs(b) || Math.abs(a) == Math.abs(b) && a <= b) continue;
+                    }
+                    group[prior]--;
+                }
+                group[i]++;
+                first[j] = i;
+            }
+            return;
+        }
+
+        long rate = 1;
+        if (stage == Stage.CAPACITY) {
+            if (group[i] == 0) return;
+            budget.wordOperations(terms.size(),terms.size());
+            for (var t : terms.entrySet()) {
+                int j = t.getKey();
+                if (signs[j] == 3 && first[j] != i) {
+                    decline();
+                    return;
+                }
+                if (t.getValue().signum() < 0) {
+                    if (reflected == null) {
+                        long extra = 64L + (n+7L)/8;
+                        if (!budget.tryReserveSpare(extra)) {
+                            decline();
+                            return;
+                        }
+                        memory += extra;
+                        reflected = new BitSet(n);
+                    }
+                    reflected.set(j);
+                }
+            }
+        } else {
+            if (group[i] != 0) return;
+            // A column with a physical lower premise and no negative
+            // non-unit term is payable entirely by that premise. For
+            // every other term require an exact, common conversion rate.
+            rate = 0;
+            for (var term : terms.entrySet()) {
+                int j = term.getKey();
+                budget.wordOperations(0,1);
+                if (signs[j] == 2 && lower[j] > 0) continue;
+                long amount = -term.getValue().longValueExact();
+                if (amount == 0 || sum[j] == 0 || (amount < 0) != (sum[j] < 0)) return;
+                budget.wordOperations(2,0);
+                long q = sum[j]/amount;
+                if (sum[j]%amount != 0 || rate != 0 && rate != q) return;
+                rate = q;
+            }
+            if (rate == 0) return;
+        }
+
+        budget.wordOperations(2*terms.size()+2,terms.size());
+        price[i] = BigInteger.valueOf(rate);
+        count++;
+        rhs = rhs.add(row.upper().multiply(price[i]));
+        for (var term : terms.entrySet()) {
+            int j = term.getKey();
+            sum[j] = Math.addExact(sum[j],Math.multiplyExact(rate,term.getValue().longValueExact()));
+        }
     }
 
     private long min(int j,long a) {
@@ -515,6 +641,7 @@ final class CountRowBalance implements AutoCloseable {
         budget.wordOperations(0,1);
         long value = sum[j];
         if (value == 0) return true;
+        if (value == Long.MIN_VALUE) return false;
         int id = (value>0 ? lower[j] : upper[j])-1;
         if (id < 0) return residual && value > 0;
         budget.wordOperations(3,1);

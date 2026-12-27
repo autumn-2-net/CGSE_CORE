@@ -590,9 +590,17 @@ final class Edge {
     }
 
     void refresh(boolean notify) {
+        // Reductions only remove states. Expanding a full edge and
+        // shrinking a singleton cannot change their projections.
+        if (notify ? size == 1 : size == values.length) {
+            pay(0,1);
+            return;
+        }
         int old = size, steps = 0;
+        int end = notify ? old : values.length;
         size = 0;
-        for (int i = 0; i < values.length; i++) {
+        for (int at = 0; at < end; at++) {
+            int i = notify ? possible[at] : at;
             long[] mask = support[i];
             for (int k = 0; k < mask.length; k++) {
                 steps++;
@@ -602,7 +610,7 @@ final class Edge {
                 }
             }
         }
-        pay(0, steps + values.length);
+        pay(0, steps + end);
         if (size == 0) throw new AssertionError("Inconsistent supports");
         if (old != size) stride = modulus();
         if (notify && size < old) row.schedule();
