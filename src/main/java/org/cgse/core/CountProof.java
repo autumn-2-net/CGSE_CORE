@@ -87,7 +87,9 @@ public final class CountProof {
         }
     }
 
-    /** Axioms describe the exact scope, including branch/domain assumptions, never an implicit whole-order claim. */
+    /** Premises over nonnegative integer counts. Supply branch and domain assumptions explicitly.
+     * Translate signed coordinates first, including learned rows and exclusions. The label alone
+     * cannot establish a model binding or a whole-order conclusion. */
     public record Certificate(String scope, int variables, List<Row> axioms, List<List<Row>> forbidden,
                               List<Fraction> farkas, boolean closed, List<Combination> derived) {
 

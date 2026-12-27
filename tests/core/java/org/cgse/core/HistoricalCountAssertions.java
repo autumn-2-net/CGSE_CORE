@@ -3,7 +3,10 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.function.UnaryOperator;
 
 /** Dependency-free exact witness check used by migrated historical probes. */
 final class HistoricalCountAssertions {
@@ -25,6 +28,40 @@ final class HistoricalCountAssertions {
         if (infeasible != (proof != null && proof.closed()))
             throw new AssertionError("Infeasibility and certificate closure disagree");
         return result(rows, lower, upper, solver.counts(), infeasible);
+    }
+
+    /** Replay the supplied integer model, including signed auxiliaries. A
+     * cycle proof may use only a subset of rows, never additional axioms. */
+    static CountProof.Verdict replay(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                                     CountProof.Certificate proof, long checks) {
+        if (proof == null || proof.variables() != lower.length || upper.length != lower.length)
+            return CountProof.Verdict.INVALID;
+        var allowed = new HashSet<CountProof.Row>();
+        for (var row : rows) allowed.add(new CountProof.Row(row.terms(), row.upper()));
+        boolean signed = false;
+        for (int i = 0; i < lower.length; ++i) {
+            signed |= lower[i].signum() < 0;
+            allowed.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
+            if (upper[i] != null) allowed.add(new CountProof.Row(Map.of(i, BigInteger.ONE), upper[i]));
+        }
+        if (!allowed.containsAll(proof.axioms())) return CountProof.Verdict.INVALID;
+        if (!signed) return CountProof.verify(proof, checks);
+
+        // x = lower + y, y >= 0. Row indices, dual multipliers and exact
+        // integer divisions are invariant under this integral translation.
+        UnaryOperator<CountProof.Row> shift = row -> {
+            if (!row.validFor(lower.length, Integer.MAX_VALUE)) return row; // preserve invalid coordinates
+            BigInteger b = row.upper();
+            for (var term : row.terms().entrySet())
+                b = b.subtract(lower[term.getKey()].multiply(term.getValue()));
+            return new CountProof.Row(row.terms(), b);
+        };
+        var translated = new CountProof.Certificate(proof.scope(), lower.length,
+                proof.axioms().stream().map(shift).toList(),
+                proof.forbidden().stream().map(c -> c.stream().map(shift).toList()).toList(),
+                proof.farkas(), proof.closed(), proof.derived().stream().map(step ->
+                    new CountProof.Combination(step.parents(), step.divisor(), shift.apply(step.consequence()))).toList());
+        return CountProof.verify(translated, checks);
     }
 
     static void verify(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, BigInteger[] point) {

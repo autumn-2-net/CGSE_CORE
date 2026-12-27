@@ -41,7 +41,7 @@ public final class HistoricalPhaseSavingTest {
             check(ended,"step loop did not finish");if(SAVED.get(solver)!=null)phaseRuns++;
             var x=HistoricalCountAssertions.retained(rows,lo,hi,solver);
             if(x!=null){check(oracle,"false SAT");sat++;}
-            else if(solver.infeasible()){check(!oracle,"false UNSAT");check(CountProof.verify(solver.certificate(),20_000_000)==CountProof.Verdict.VERIFIED,"invalid certificate");proofs++;unsat++;}
+            else if(solver.infeasible()){check(!oracle,"false UNSAT");check(HistoricalCountAssertions.replay(rows,lo,hi,solver.certificate(),20_000_000)==CountProof.Verdict.VERIFIED,"invalid certificate");proofs++;unsat++;}
             else{declines++;check(bytes<64L<<20||limit<500000,"unexplained tiny model UNKNOWN");}
         }catch(PlanningBudget.Exhausted expected){cutoffs++;}
         catch(java.util.concurrent.CancellationException expected){cancelled++;}

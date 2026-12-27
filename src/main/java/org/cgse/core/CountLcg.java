@@ -504,7 +504,7 @@ final class CountLcg implements AutoCloseable {
         var journal = purpose == Purpose.PROPOSAL || flowBranching ? null : budget.proofJournal();
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
-        proofSource = source != null && source.journal() == journal ? source : null;
+        if (source != null && source.journal() != journal) source = null;
         allowance = Math.min(maximumWork, searchAllowance(budget));
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         // Preserve the ordinary quota for all secondary/alternative arms.
@@ -532,11 +532,14 @@ final class CountLcg implements AutoCloseable {
             rowActivity = new RowActivity[admitted ? rows.size() : 0];
             watches = new Watch[low.length];
             if (!admitted) {
+                proofSource = null;
                 complete = true;
                 return;
             }
             for (int i = 0; i < lower.length; i++) {
                 charge();
+                // Only nonnegative counts can use the root catalog dictionary.
+                if (source != null && rootLow[i].signum() < 0) source = null;
                 incident.add(new ArrayList<>());
                 incident.add(new ArrayList<>());
                 boundTrail.add(new ArrayList<>());
@@ -545,6 +548,7 @@ final class CountLcg implements AutoCloseable {
                 if (firstInteger < 0 && (upper[i] == null || !lower[i].equals(upper[i]) &&
                         !(lower[i].signum() == 0 && BigInteger.ONE.equals(upper[i])))) firstInteger = i;
             }
+            proofSource = source;
             for (int r = 0; r < rows.size(); r++) {
                 charge();
                 for (var term : rows.get(r).terms().entrySet()) {

@@ -35,7 +35,7 @@ public final class HistoricalLazyLcgTest {
             if(counts!=null){sat++;check(feasible,"false SAT rows="+rows);}
             else if(solver.infeasible()){unsat++;check(!feasible,"false infeasible "+rows+" lo="+Arrays.toString(lo)+" hi="+Arrays.toString(hi));}
             else unknown++;
-            if(solver.certificate()!=null){check(CountProof.verify(solver.certificate(),8_000_000)==CountProof.Verdict.VERIFIED,"bad certificate "+rows+" "+budget.diagnostics());proofs++;}
+            if(solver.certificate()!=null){check(HistoricalCountAssertions.replay(rows,lo,hi,solver.certificate(),8_000_000)==CountProof.Verdict.VERIFIED,"bad certificate "+rows+" "+budget.diagnostics());proofs++;}
             conflicts+=value(solver,"conflicts");jumps+=value(solver,"jumps");restarts+=value(solver,"restarts");
         }
         check(budget.reservedBytes()==0,"memory leak");work+=budget.nodes();
