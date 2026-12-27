@@ -676,6 +676,14 @@ final class JitGraphScheduler<K> {
 
     PlanStep.Batch poll(long tick) { return poll(tick, null, null); }
 
+    // Read-only diagnostic. A newly returned key can already have
+    // made work runnable between the last poll and the next owner tick.
+    boolean waitingOnlyForInput() {
+        return drained && waiting.hasNeeds() && !waiting.hasCapacityWaiters()
+                && !retries.needsPower() && retries.nextDue() == Long.MAX_VALUE && active < 0
+                && ready.isEmpty() && flow.isEmpty() && waking.isEmpty() && forks.isEmpty();
+    }
+
     long skipIdleTicks(long tick, long limit) {
         if (active >= 0 || !ready.isEmpty() || !flow.isEmpty() || !waking.isEmpty() || !forks.isEmpty() || !optimizer.idle() ||
                 shadow != null && !shadow.idle()) return 0;

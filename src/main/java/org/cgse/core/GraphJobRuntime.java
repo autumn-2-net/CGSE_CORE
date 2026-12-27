@@ -1582,6 +1582,9 @@ public final class GraphJobRuntime<K> {
     }
 
     public String reason() {
+        // An idle flow may recheck and renew its input subscription
+        // inside poll() without offering a batch to the runtime.
+        if ("".equals(reason) && jit != null && canDispatch() && jit.waitingOnlyForInput()) return "WAIT_INPUT";
         return reason;
     }
 
