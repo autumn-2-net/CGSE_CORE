@@ -174,6 +174,36 @@ public final class FirstProductionTest {
         return false;
     }
 
+    // An entire upstream run covers the shortage, but it needs the
+    // target itself. Test the proposed cut without the easier reachability
+    // closure, including an independent bypass and input returned in part.
+    private static void singleLot() {
+        for (long initial = 1; initial <= 3; initial++) {
+            for (long catalyst = 0; catalyst <= 2; catalyst++) {
+                for (boolean externalSource : List.of(false, true)) {
+                    var rows = new ArrayList<>(List.of(
+                            row("p", R, 3, Map.of(T, 4L)),
+                            row("s", C, 2, Map.of(R, 3L, C, 1L)),
+                            row("cycle", T, 1, Map.of(C, 2L))));
+                    if (externalSource) rows.add(row("bypass", D, 1, Map.of(C, 2L)));
+                    var stock = Map.of(R, initial, C, catalyst, D, 1L);
+                    boolean possible = oracle(rows, stock);
+                    for (int turn = 0; turn < 2; turn++) {
+                        var budget = new PlanningBudget(0, 65536, () -> false);
+                        try (var bound = FirstProduction.begin(new GraphCompiler<>(rows), T, stock,
+                                Set.of(), Set.of(), budget)) {
+                            require(bound != null);
+                            while (!bound.step()) { }
+                            require(bound.blocked() != possible);
+                        }
+                        require(budget.reservedBytes() == 0);
+                        Collections.reverse(rows);
+                    }
+                }
+            }
+        }
+    }
+
     private static void differential() {
         var random = new Random(812937);
         int hits = 0, reachable = 0, missed = 0;
@@ -215,6 +245,7 @@ public final class FirstProductionTest {
         require(failure(false, work / 2, 1 << 18, false) == -1);
         require(failure(true, 10000, 1 << 18, false) == -1);
         require(failure(false, 10000, 900, false) == 0);
+        singleLot();
         differential();
     }
 }

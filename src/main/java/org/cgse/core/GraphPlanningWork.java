@@ -169,6 +169,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long openingBytes;
     private boolean openingTried;
     private int openingPhase;
+    private FirstProduction<K> activationCheck;
     private GraphPlan<K> terminalMinimum;
     private GraphPlan<K> returnMinimum;
     private RefillFrontier.Comparison<K> seriesComparison;
@@ -716,7 +717,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (firstSupply == null && graphMode == GraphMode.FULL && sourceAttempts == 1 &&
                 nesting == 0 && excluded.isEmpty() &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
-            if (startOpening()) return false;
+            if (startOpening() || startActivationCheck()) return false;
             return startCycle();
         }
         solveRegions();
@@ -831,7 +832,20 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
+    private boolean startActivationCheck() {
+        if (!missingPreview || !forceCraft || !requiredSeeds.isEmpty()) return false;
+        activationCheck = FirstProduction.begin(compiler, target, stock, external, excluded, budget);
+        if (activationCheck == null) return false;
+        openingPhase = phase;
+        phase = 34;
+        return true;
+    }
+
     private void closeOpening() {
+        if (activationCheck != null) {
+            activationCheck.close();
+            activationCheck = null;
+        }
         if (opening != null && opening.stockExhausted()) blockInventory();
         if (openingPlan != null) { openingPlan.close(); openingPlan = null; }
         if (opening != null) { opening.close(); opening = null; }
@@ -853,13 +867,25 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepOpening() {
+        boolean firstBlocked = false;
         try {
-            if (!tryOpening() || phase != 34) return false;
+            if (activationCheck != null) {
+                if (!activationCheck.step()) return false;
+                firstBlocked = activationCheck.blocked();
+                closeOpening();
+            } else if (!tryOpening() || phase != 34) return false;
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             closeOpening();
         }
         phase = openingPhase;
+        if (firstBlocked) {
+            // No first target can fire in the full catalog. The paid
+            // request still needs its own complete inventory replay.
+            blockInventory();
+            solveRegions();
+            return false;
+        }
         return phase == 30 ? priceSourceBranch() : startCycle();
     }
 
@@ -2810,6 +2836,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void afterSolve() {
+        // A proved original-stock cut survives an inconclusive region.
+        // Do not repeat other stock-only branches before trying a bill.
+        if (completeDomain() && missingPreview && Boolean.TRUE.equals(quantityBlocked) &&
+                latest().plan() == null &&
+                verified == null && positiveRefillVerified == null && best == null &&
+                candidate.result() == GraphPlan.Result.UNKNOWN && candidate.missingExact().isEmpty()) {
+            beginMissingPreview();
+            return;
+        }
         if (!positiveRefillTried && nesting == 0 && catalystPolicy.parallelism() == 1 && missingPreview && !candidate.feasible() &&
                 !candidate.missingExact().isEmpty() && budget.remainingWork() >= 8192) {
             positiveRefillTried = true;

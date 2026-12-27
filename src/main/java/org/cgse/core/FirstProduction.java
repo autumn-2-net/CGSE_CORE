@@ -12,11 +12,13 @@ import java.util.Set;
 /**
  * A one-sided first-firing test. The forward relaxation can turn the
  * output of a single funded batch into unlimited credit. Follow a deficient
- * chain requiring repeated supply, then ask the independent reverse check
+ * chain requiring repeated supply or a startup input restricted to a
+ * target-consuming producer. Ask the independent reverse check
  * whether even ONE target-producing batch can start. Never bound later
  * production, which may use the target as a new resource.
  */
 final class FirstProduction<K> implements AutoCloseable {
+    private static final long BYTES = 320;
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock;
     private final Set<K> external;
@@ -24,7 +26,10 @@ final class FirstProduction<K> implements AutoCloseable {
     private final K target;
     private GraphRecipe<K> row;
     private Iterator<GraphRecipe<K>> roots;
-    private Iterator<Map.Entry<K, Long>> inputs;
+    private Iterator<Map.Entry<K, Long>> inputs, starter;
+    private K immediate, upstream;
+    private Iterator<GraphRecipe<K>> suppliers;
+    private boolean feedsBack;
     private long batches = 1;
     private Replay<K> replay;
     private boolean checking, closed;
@@ -35,11 +40,11 @@ final class FirstProduction<K> implements AutoCloseable {
                 compiler.catalog() != compiler.verificationCatalog() ||
                 stock.getOrDefault(target, 0L) != 0 || external.contains(target)) return null;
         var roots = compiler.producers(target);
-        if (roots.isEmpty() || !budget.tryReserveSpare(256)) return null;
+        if (roots.isEmpty() || !budget.tryReserveSpare(BYTES)) return null;
         try {
             return new FirstProduction<>(compiler, target, stock, external, budget, roots.iterator());
         } catch (RuntimeException | Error fault) {
-            budget.release(256);
+            budget.release(BYTES);
             throw fault;
         }
     }
@@ -71,6 +76,34 @@ final class FirstProduction<K> implements AutoCloseable {
                 if (row == null) return true;
                 inputs = row.inputs().entrySet().iterator();
             }
+            if (suppliers != null) {
+                // The producer index contains partial returns as well as
+                // net sources. A return alone cannot start a missing lot.
+                if (suppliers.hasNext()) {
+                    var source = suppliers.next();
+                    if (source.outputs().getOrDefault(upstream, 0L) <= source.inputs().getOrDefault(upstream, 0L))
+                        continue;
+                    if (source.inputs().containsKey(target)) feedsBack = true;
+                    else suppliers = null;
+                    continue;
+                }
+                suppliers = null;
+                if (!feedsBack) continue;
+                replay = new Replay<>(compiler.catalog(), target, stock, external, budget);
+                if (!replay.append(target) || !replay.append(immediate) || !replay.append(upstream)) return true;
+                checking = true;
+                return false;
+            }
+            if (starter != null) {
+                if (!starter.hasNext()) { starter = null; continue; }
+                var port = starter.next();
+                K key = port.getKey();
+                if (external.contains(key) || stock.getOrDefault(key, 0L) >= port.getValue()) continue;
+                upstream = key;
+                suppliers = compiler.producers(key).iterator();
+                feedsBack = false;
+                continue;
+            }
             if (!inputs.hasNext()) return true;
             var port = inputs.next();
             K key = port.getKey();
@@ -89,7 +122,14 @@ final class FirstProduction<K> implements AutoCloseable {
                 return false;
             }
             long gain = source.outputs().getOrDefault(key, 0L) - source.inputs().getOrDefault(key, 0L);
-            if (gain <= 0 || replay == null && shortage <= gain) continue;
+            if (gain <= 0) continue;
+            // One lot is sufficient, but it can require an intermediate
+            // which itself cannot be supplied before the first target.
+            if (replay == null && shortage <= gain) {
+                immediate = key;
+                starter = source.inputs().entrySet().iterator();
+                continue;
+            }
             if (replay == null) {
                 replay = new Replay<>(compiler.catalog(), target, stock, external, budget);
                 if (!replay.append(target)) return true;
@@ -108,7 +148,7 @@ final class FirstProduction<K> implements AutoCloseable {
         if (closed) return;
         closed = true;
         if (replay != null) replay.close();
-        budget.release(256);
+        budget.release(BYTES);
     }
 
     /**
