@@ -266,9 +266,13 @@ public final class OutputObligations<K> {
     static final class Notices<K> {
         private Due<K> first, live;
         private long paid;
-        private boolean fixed, mixed;
+        private Object source;
 
-        void publish(ReturnObserver<K> observer, K key) {
+        // A settled, single-pool key can warrant a capacity check even when
+        // a previous key came from a mix. Never restore owner attribution.
+        Object publish(ReturnObserver<K> observer, K key) {
+            Object provider = source;
+            source = null;
             var due = first;
             var end = live;
             long left = paid;
@@ -279,12 +283,15 @@ public final class OutputObligations<K> {
                 long portion = due == end ? left : due.amount;
                 left -= portion;
                 observer.returned(ticket.id, key, portion);
-                if (fixed && ticket.first == null && ticket.pool != null) {
-                    if (mixed) observer.possible(ticket.id, ticket.pool);
-                    else observer.completed(ticket.id, ticket.pool);
+                if (provider != null && ticket.first == null) {
+                    if (ticket.pool != null) {
+                        if (provider == MIXED) observer.possible(ticket.id, ticket.pool);
+                        else observer.completed(ticket.id, ticket.pool);
+                    } else if (ticket.mixedPrefix && provider != MIXED && left == 0) return provider;
                 }
                 due = due.newer;
             }
+            return null;
         }
     }
 
@@ -338,8 +345,7 @@ public final class OutputObligations<K> {
             notices.first = head;
             notices.live = end;
             notices.paid = amount;
-            notices.fixed = group == null;
-            notices.mixed = provider == MIXED;
+            notices.source = group == null && supply == 0 ? provider : null;
         }
         long preparing = 0;
         for (var due = head; amount > 0; due = due.newer) {
@@ -349,6 +355,9 @@ public final class OutputObligations<K> {
             // Preserve a contested owner only for a complete final key.
             // Its identity is FIFO attribution, not evidence of a free slot.
             boolean last = due.amount == returned && ticket.first == ticket.last;
+            // Keep only a sequence of completely paid keys from known providers.
+            if (!last) ticket.mixedPrefix = due.amount == returned && group == null && supply == 0 &&
+                    provider != null && (ticket.mixedPrefix || ticket.pool != null && provider == MIXED);
             if (ticket.pool != provider && !(provider == MIXED && last)) ticket.pool = null;
             amount -= returned;
             if (group != null) {
@@ -664,6 +673,7 @@ public final class OutputObligations<K> {
         final long runs;
         final String recipe;
         boolean ambiguous;
+        boolean mixedPrefix;
         Object pool;
         Due<K> first, last;
         final List<ChoiceOwner<K>> choices;

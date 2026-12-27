@@ -1131,7 +1131,12 @@ public final class GraphJobRuntime<K> {
         // This receipt can release a provider but cannot restart the
         // individual clock of a different blocked binding.
         pendingWork.deniedAt = Long.MIN_VALUE;
-        if (notices != null) notices.publish(returnObserver, key);
+        if (notices != null) {
+            Object pool = notices.publish(returnObserver, key);
+            // No owner identified. Keep exact ticket wakeups first and use only
+            // the queue's bounded speculative checks, never a capacity credit.
+            if (pool != null && ticket == 0) returnObserver.possible(0, pool);
+        }
         if (jit != null && preparedInputs == null) {
             try {
                 if (left == 0) jit.timing.drained(predicted);
