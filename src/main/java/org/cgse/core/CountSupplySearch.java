@@ -54,7 +54,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean blocked, fundedStockTried, alternativePrice, splitOnly, joint;
     private final List<K> protectedStock = new ArrayList<>();
     private K scarce, convertedOutput;
-    private boolean triedDirect;
+    private boolean triedDirect, mixedSurplus;
     private int aboveFloor;
     private Iterator<GraphRecipe<K>> sources, producers;
     private Iterator<K> inputs;
@@ -375,6 +375,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (cyclic != null) {
             if (!cyclic.step()) return false;
             candidate = cyclic.result();
+            mixedSurplus = candidate != null && cyclic.mixedSurplus();
             assembly = cyclic.assembly();
             long remainder = cyclic.unspentPaymentWork();
             cyclic.close();
@@ -714,6 +715,13 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (splitOnly || dual != null || aboveFloor != 1 || !floors.competingSources() || triedDirect)
             scarce = null;
         if (left < 32_768) return finish();
+        // A monotone repair may have bought a whole spare lot through
+        // two competing routes. Reprice the constrained terminal domain
+        // jointly, retaining the physically verified incumbent throughout.
+        if (mixedSurplus && aboveFloor > 0) {
+            mixedSurplus = false;
+            return proposeDemand(left, required, null);
+        }
         // For deficits larger than a lot, first fix overdrawn
         // mandatory supplies through the usual pricing search.
         if (!outsideLots && (!bulkShortfall || aboveFloor == 0) && !tight() && dual == null &&

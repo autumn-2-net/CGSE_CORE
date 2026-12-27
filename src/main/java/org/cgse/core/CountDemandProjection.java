@@ -469,12 +469,25 @@ final class CountDemandProjection implements AutoCloseable {
         budget.note("count_demand_projection", "verified; feedback point; variables=" + variables);
     }
 
+    // Ranking signal for a physically checked payment, never a bound.
+    boolean mixedSurplus() { return mixedSurplus; }
+
     private boolean holds(ExactLinearProgram.Constraint row, BigInteger[] point) {
-        BigInteger total = BigInteger.ZERO;
+        BigInteger total = BigInteger.ZERO, smallest = null;
+        boolean shared = false;
         for (var term : row.terms().entrySet()) {
             hit();
-            total = CountBounds.addProduct(total, term.getValue(), point[term.getKey()]);
+            var x = point[term.getKey()];
+            var unit = term.getValue();
+            total = CountBounds.addProduct(total, unit, x);
+            // A simultaneous debit repair can overfill a different row:
+            // both a co-product and its conversion have already supplied it.
+            if (adjusting && !mixedSurplus && unit.signum() < 0 && x.signum() > 0) {
+                shared |= smallest != null;
+                smallest = smallest == null ? unit : smallest.max(unit);
+            }
         }
+        mixedSurplus |= shared && total.compareTo(row.upper().add(smallest)) <= 0;
         return total.compareTo(row.upper()) <= 0;
     }
 
@@ -1331,7 +1344,7 @@ final class CountDemandProjection implements AutoCloseable {
 
     private RepairOrder repairOrder;
     private ForcedSweep sweep;
-    private boolean sweepTried, adjusting, mixed;
+    private boolean sweepTried, adjusting, mixed, mixedSurplus;
     private CountRepairFeedback feedbackCost;
 
     /**

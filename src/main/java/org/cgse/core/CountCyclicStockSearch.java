@@ -48,7 +48,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private Map<K, Long> startupSeeds;
     private long startupMemory;
     private int row, phase, retainedGoals;
-    private boolean deferredReachability, floorProbe;
+    private boolean deferredReachability, floorProbe, mixedSurplus;
     private boolean tightened, originalTried, reverseTried, reverseCandidate, startupTried, done;
     private boolean projectionPending, projectionScheduled;
 
@@ -96,6 +96,8 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 physicalSupply == null ? external : physicalSupply, preserve, force, physicalSupply != null,
                 budget, started, compiler.mode()).countContract(compiler, excluded, seeds, external);
     }
+
+    boolean mixedSurplus() { return mixedSurplus; }
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
@@ -174,6 +176,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             if (adjustment != null) {
                 if (!adjustment.step()) return false;
                 var adjusted = adjustment.result();
+                mixedSurplus = floorProbe && physicalSupply != null && adjusted != null && adjustment.mixedSurplus();
                 adjustment.close();
                 adjustment = null;
                 if (adjusted == null) return fromFloors ? restartProjection() : project();
