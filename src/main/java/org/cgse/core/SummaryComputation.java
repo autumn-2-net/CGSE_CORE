@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -21,6 +22,28 @@ public final class SummaryComputation<K> implements AutoCloseable {
     private long sharedBytes;
     private Deque<Frame> stack = new ArrayDeque<>();
     private SequenceSummary<K> result;
+    private Map<String, BigInteger> flat;
+    private long ports;
+
+    private boolean ordered = true;
+
+    JitExecutionGraph.Shape executionShape() {
+        return flat == null ? null : new JitExecutionGraph.Shape(ports, ordered);
+    }
+
+    // Only the assembly fold collects counts. Every direct span of the
+    // root sequence occurs once, including a split run larger than long.
+    // A nested word or returned input needs the full assembly pass.
+    SummaryComputation(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
+                       boolean countBatches) {
+        this(step, recipes, budget);
+        if (countBatches && step instanceof PlanStep.Sequence) flat = new LinkedHashMap<>();
+    }
+
+    Map<String, BigInteger> batchCounts() {
+        if (result == null) throw new IllegalStateException("Summary incomplete");
+        return flat == null ? null : Collections.unmodifiableMap(flat);
+    }
 
     public SummaryComputation(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget) {
         this(step, recipes, budget, Map.of());
@@ -60,6 +83,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
         PlanStep identity = frame.step instanceof PlanStep.Repeat r && r.times() == 1 ? r.body() :
                 frame.step instanceof PlanStep.Sequence s && s.children().size() == 1 ? s.children().get(0) : null;
         if (identity != null && (frame.step instanceof PlanStep.Repeat || !directBatch(identity))) {
+            flat = null;
             frame.step = identity;
             SequenceSummary<K> previous = shared == null ? null : shared.get(identity);
             frame.cached = previous == null ? known.get(identity) : previous;
@@ -72,6 +96,10 @@ public final class SummaryComputation<K> implements AutoCloseable {
                     budget.check(); operations++;
                     var entry = frame.ports.next();
                     K key = entry.getKey();
+                    // The delta map retains even a zero net balance. Any
+                    // earlier touch at a write rules out first-writer order.
+                    if (flat != null && ordered && !frame.debiting && frame.change.containsKey(key))
+                        ordered = false;
                     if (frame.returns) {
                         if (!frame.debiting) {
                             if (frame.spanRecipe.inputs().containsKey(key)) continue;
@@ -170,12 +198,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
                 if (startSpan(frame, child)) return false;
                 // A repeated child of a sequence can be composed directly
                 // with the existing prefix. Keep the unscaled body shareable.
+                flat = null;
                 frame.use(child, body(child));
                 stack.push(new Frame(frame.source));
                 return false;
             }
         } else if (frame.child == 0) {
             frame.child++;
+            flat = null;
             stack.push(new Frame(((PlanStep.Repeat) frame.step).body()));
             return false;
         }
@@ -237,6 +267,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
         frame.spanCost = direct ? 0 : child instanceof PlanStep.Sequence ? 3 : 1;
         for (int i = 0; i < frame.spanCost; i++) budget.check();
         frame.spanRuns = direct ? BigInteger.valueOf(batch.runs()) : RepeatedBatch.runs(child, batch);
+        if (flat != null) {
+            if (frame.returns) flat = null;
+            else {
+                int before = flat.size();
+                flat.merge(batch.recipe(), frame.spanRuns, BigInteger::add);
+                if (before != flat.size()) ports += recipe.inputs().size() + (long) recipe.executionOutputs().size();
+            }
+        }
         frame.narrow = direct || frame.spanRuns.bitLength() <= 63;
         frame.debiting = true;
         frame.ports = recipe.inputs().entrySet().iterator();

@@ -28,6 +28,11 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     }
 
     boolean producerIndexAvailable() { return producers != null; }
+    boolean soleProducer(Object key, GraphRecipe<?> recipe) {
+        var sources = producers == null ? null : producers.get(key);
+        return sources != null && sources.size() == 1 && sources.get(0) == recipe;
+    }
+
     boolean hasProducer(Object key) {
         // Explicit orderings may include keys with zero physical producers.
         var recipes = producers == null ? null : producers.get(key);

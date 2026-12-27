@@ -21,6 +21,10 @@ import java.util.function.ToLongFunction;
  * Never build the Cartesian product of its producers and consumers.
  */
 final class JitExecutionGraph<K> {
+    /** Distinct recipe ports. Ordered means every written key is written
+     * once, before any consumption. Computed during the physical fold. */
+    record Shape(long ports, boolean ordered) {}
+
     record Stage(String recipe, int region, int depth, int ordinal, long priority) {}
     record Ring<K>(PlanStep.Repeat word, List<Stage> stages, List<K> inputs) {}
     record Projection<K>(List<Stage> stages, PlanStep residual, Map<String, BigInteger> residualCounts,
@@ -109,8 +113,12 @@ final class JitExecutionGraph<K> {
         private Port[] links;
         private BigInteger count;
         private boolean input;
+        private final boolean ordered;
 
-        Incidence(Map<K, Port> ports) { this.ports = ports; }
+        Incidence(Map<K, Port> ports, Shape shape) {
+            this.ports = ports;
+            ordered = shape != null && shape.ordered;
+        }
 
         int bind(int i, GraphRecipe<K> rule, BigInteger runs, Port[] target) {
             recipe = rule;
@@ -127,7 +135,10 @@ final class JitExecutionGraph<K> {
         }
 
         @Override public void accept(K key, Long amount) {
-            Port p = ports.computeIfAbsent(key, ignored -> new Port());
+            // In a first-writer word, a missing input port has no selected
+            // producer. Raw stock never contributes an incidence edge.
+            Port p = input && ordered ? ports.get(key) : ports.computeIfAbsent(key, ignored -> new Port());
+            if (p == null) return;
             links[at++] = p;
             // Even a non-conserved port can have read arcs on other
             // recipes. The per-recipe flag rules out only this binding.
@@ -180,14 +191,18 @@ final class JitExecutionGraph<K> {
         var counts = plan.patternTimesExact();
         long reserved = 0;
         try {
+            var shape = plan.executionShape();
+            boolean sized = shape != null && shape.ports <= Integer.MAX_VALUE - counts.size();
             if (budget != null) {
-                long bytes = 352L * counts.size();
-                if (!budget.tryCacheScan(counts.size()) || !budget.tryReserve(bytes)) return null;
+                // The physical fold already counted all distinct recipe ports.
+                long bytes = 352L * counts.size() + (sized ? 336L * shape.ports : 0L);
+                int reads = counts.size() + (sized ? (int) shape.ports : 0);
+                if (!budget.tryCacheScan(reads) || !budget.tryReserve(bytes)) return null;
                 reserved = bytes;
             }
             var ids = new ArrayList<>(counts.keySet());
             var ports = new HashMap<K, Port>(ids.size());
-            var binder = new Incidence<K>(ports);
+            var binder = new Incidence<K>(ports, shape);
             var regions = new Regions(ids.size());
             // Bind the ordered ports once. Region discovery, Kahn's queue
             // and reverse critical-path propagation use the same incidence.
@@ -195,19 +210,25 @@ final class JitExecutionGraph<K> {
             var inputCount = new int[ids.size()];
             var repetitions = new long[ids.size()];
             boolean repeated = false;
+            Port[] buffer = null;
             for (int i = 0; i < ids.size(); i++) {
+                if (sized && budget != null && (i & 63) == 0) budget.checkpoint();
                 var recipe = plan.recipes().get(ids.get(i));
                 BigInteger count = counts.get(ids.get(i));
                 repeated |= count.compareTo(BigInteger.ONE) > 0;
                 repetitions[i] = ExactAmounts.capped(count);
                 int size = Math.addExact(recipe.inputs().size(), recipe.executionOutputs().size());
-                if (budget != null) {
+                if (budget != null && !sized) {
                     long bytes = 336L * size;
                     if (!budget.tryCacheScan(size) || !budget.tryReserve(bytes)) return null;
                     reserved += bytes;
                 }
-                incidence[i] = new Port[size];
-                inputCount[i] = binder.bind(i, recipe, count, incidence[i]);
+                if (buffer == null || size > buffer.length) buffer = new Port[size];
+                inputCount[i] = binder.bind(i, recipe, count, buffer);
+                if (binder.at == buffer.length) {
+                    incidence[i] = buffer;
+                    buffer = null;
+                } else incidence[i] = java.util.Arrays.copyOf(buffer, binder.at);
             }
 
             // Join all writers, including those encountered before the first reader.
@@ -235,7 +256,9 @@ final class JitExecutionGraph<K> {
             var order = new int[ids.size()];
             int ordered = 0;
             for (int i = 0; i < ids.size(); i++) if (incoming[i] == 0) order[ordered++] = i;
+            boolean singlePath = true;
             for (int pos = 0; pos < ordered; pos++) {
+                if (pos + 1 < ordered) singlePath = false;
                 if (budget != null && (pos & 127) == 0) budget.checkpoint();
                 int i = order[pos];
                 var links = incidence[i];
@@ -251,6 +274,11 @@ final class JitExecutionGraph<K> {
             boolean[] coupled = new boolean[ids.size()];
             for (int i = 0; i < ids.size(); i++) if (incoming[i] != 0) coupled[regions.find(i)] = true;
             var stages = new ArrayList<Stage>(ordered);
+            // A unique Kahn order has an edge from each vertex to the
+            // next one. No competing route, so don't build a shadow network
+            // that the longest-path test below would immediately discard.
+            boolean hasOrdinals = repeated;
+            if (singlePath && ordered == ids.size()) repeated = false;
             var routes = new ArrayList<JitShadowPlanner.Route>(repeated ? ordered : 0);
             int channels = 0, longest = 0, rootDepth = 0;
             long commonRuns = 0;
@@ -293,7 +321,7 @@ final class JitExecutionGraph<K> {
                 uniform &= read <= 1 && written <= 1 && (read != 0 || depth == rootDepth);
                 // Unit service estimate for the first wave plus the busiest
                 // stage's remaining waves. This affects priority only.
-                stages.add(new Stage(ids.get(i), region, depth, repeated ? routes.size() : -1,
+                stages.add(new Stage(ids.get(i), region, depth, hasOrdinals ? stages.size() : -1,
                         JitShadowPlanner.plus(depth - 1L, peak)));
                 if (repeated) {
                     feedsJoin |= read > 1;

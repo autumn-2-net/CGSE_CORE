@@ -28,10 +28,18 @@ public final class GraphPlan<K> {
     private volatile Map<String, BigInteger> exactTimes;
     private volatile ExecutionDependencies<K> executionDependencies;
     private volatile JitExecutionGraph<K> jitGraph;
+    private volatile JitExecutionGraph.Shape shape;
+
+    JitExecutionGraph.Shape executionShape() { return shape; }
 
     /** Existing, immutable first-use index. Callers with sliced work must
      * build a missing index cooperatively instead of blocking here. */
     Map<String, BigInteger> knownPatternTimes() { return exactTimes; }
+
+    void retainBatches(SummaryComputation<K> fold) {
+        exactTimes = fold.batchCounts();
+        shape = fold.executionShape();
+    }
 
     void retainCounts(PlanCountComputation counts) {
         exactTimes = counts.result();
@@ -165,6 +173,7 @@ public final class GraphPlan<K> {
         seedOptimality = proof; alternatives = original.alternatives;
         netProductionVerified = original.netProductionVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
+        shape = original.shape;
         executionDependencies = original.executionDependencies;
         jitGraph = original.jitGraph;
         withMissingSourcesFrom(original);
@@ -317,7 +326,10 @@ public final class GraphPlan<K> {
                 recipes == original.recipes && initial == original.initial;
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
-            if (recipes == original.recipes) jitGraph = original.jitGraph;
+            if (recipes == original.recipes) {
+                jitGraph = original.jitGraph;
+                shape = original.shape;
+            }
         }
     }
 

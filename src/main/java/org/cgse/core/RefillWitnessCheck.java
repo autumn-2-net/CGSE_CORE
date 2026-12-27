@@ -43,7 +43,7 @@ final class RefillWitnessCheck<K> {
         if (source == null || source.plan == null || source.plan != source.proposed ||
                 source.witness != source.plan.steps() || source.summary == null) return;
         var summary = source.summary;
-        long bytes = 128L + 128L * (summary.required().size() + summary.delta().size() + summary.peak().size());
+        long bytes = PlanVerification.Fold.bytesOf(summary);
         if (fold == null && budget.tryReserve(bytes)) {
             assembled = source.plan;
             fold = summary;
@@ -119,20 +119,11 @@ final class RefillWitnessCheck<K> {
 
     boolean accepted() { return accepted; }
 
-    record Fold<K>(PlanStep word, Map<String, GraphRecipe<K>> bindings, SequenceSummary<K> summary, long bytes) {
-        PlanVerification<K> verify(GraphPlan<K> funded, PlanningBudget budget) {
-            if (word != funded.steps() || bindings != funded.recipes()) return new PlanVerification<>(funded, budget);
-            if (summary.delta(funded.target()).compareTo(BigInteger.valueOf(funded.amount())) >= 0)
-                return PlanVerification.refillFolded(funded, budget, word, summary);
-            return PlanVerification.folded(funded, budget, word, summary);
-        }
-    }
-
     /** Transfer the arithmetic and its existing charge together. A different
      * binding of the same step ids never qualifies for reuse. */
-    Fold<K> takeFold() {
+    PlanVerification.Fold<K> takeFold() {
         if (!accepted || fold == null || foldBytes == 0 || replay.checkedFold(assembled) != fold) return null;
-        var retained = new Fold<>(assembled.steps(), assembled.recipes(), fold, foldBytes);
+        var retained = new PlanVerification.Fold<>(assembled.steps(), assembled.recipes(), fold, foldBytes);
         foldBytes = 0;
         return retained;
     }

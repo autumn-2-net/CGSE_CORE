@@ -1153,6 +1153,10 @@ final class CountSupplyBounds implements AutoCloseable {
     // A count floor applies to a column sum. Equal material coefficients
     // can hide different physical configurations, so a single member may
     // only inherit the floor if its class has no other members.
+    // Borrowed while propagation is suspended. Null marks an exact duplicate
+    // of a representative across every row, including production constraints.
+    BigInteger[] groupedFloors() { return indexed ? lower : null; }
+
     boolean required(int recipe) {
         return indexed && lower[recipe] != null && lower[recipe].signum() > 0 && !aliases.get(identity[recipe]);
     }

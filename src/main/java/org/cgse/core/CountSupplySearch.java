@@ -11,7 +11,7 @@ import java.util.*;
  * inventory cannot suffice. A search failure or a price is never such a proof.
  */
 final class CountSupplySearch<K> implements AutoCloseable {
-    private enum Phase { LOAD, BOUNDS, DOMAIN, PROPOSE, REPLAY, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
+    private enum Phase { LOAD, SEEDS, BOUNDS, DOMAIN, LOTS, PROPOSE, REPLAY, DESCENT, RESIDUAL, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -30,7 +30,15 @@ final class CountSupplySearch<K> implements AutoCloseable {
     private CountDemandSearch<K> demand;
     private CountCyclicStockSearch<K> cyclic;
     private RefillWitnessCheck<K> replay;
-    private RefillWitnessCheck.Fold<K> checkedFold;
+    private BalanceTrial<K> descent, neighbor;
+    private CountSeedFloor<K> seeds;
+    private CountBounds residual;
+    private final Map<K, BigInteger> credits = new LinkedHashMap<>();
+    private boolean fundedBeforeProof, bulkShortfall;
+    private Map<K, BigInteger> relaxed;
+    private int row;
+    private long lotBytes;
+    private PlanVerification.Fold<K> checkedFold;
     private RefillPublication<K> publication;
     private GraphPlan<K> candidate, checked;
     private BigInteger extra = BigInteger.ZERO;
@@ -79,6 +87,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
             if (left <= 0) return finish();
             return switch (phase) {
                 case LOAD -> load(left);
+                case SEEDS -> seedFloors(left);
                 case BOUNDS -> {
                     boolean ready = floors.step();
                     // A producer-free deficit already excludes a funded
@@ -88,8 +97,11 @@ final class CountSupplySearch<K> implements AutoCloseable {
                     yield false;
                 }
                 case DOMAIN -> domain(left);
+                case LOTS -> lots(left);
+                case RESIDUAL -> propagate();
                 case PROPOSE -> propose(left);
                 case REPLAY -> verify();
+                case DESCENT -> descend();
                 case DEBITS -> checkDebits();
                 case SUPPORT -> support(left);
                 case RESUME -> resume(left);
@@ -124,6 +136,20 @@ final class CountSupplySearch<K> implements AutoCloseable {
             supplied.add(key);
             required.add(key);
         }
+        if (preserve && !splitOnly && !stock.isEmpty() && budget.nextEnabled() && compiler.mode() == GraphMode.FULL) {
+            seeds = new CountSeedFloor<>(model, compiler, budget);
+            phase = Phase.SEEDS;
+            return false;
+        }
+        return seedFloors(left);
+    }
+
+    private boolean seedFloors(long left) {
+        if (seeds != null) {
+            if (!seeds.step()) return false;
+            seeds.close();
+            seeds = null;
+        }
         floors = new CountSupplyBounds(model, budget,
                 Math.min(left / 4, 128L * model.constraints.size()));
         phase = Phase.BOUNDS;
@@ -143,6 +169,8 @@ final class CountSupplySearch<K> implements AutoCloseable {
             K key = model.rowKeys.get(index);
             if (target.equals(key) || !compiler.producers(key).isEmpty() || compiler.hasVerificationProducer(key)) continue;
             supplied.add(key);
+            if (budget.nextEnabled() && !splitOnly && compiler.mode() == GraphMode.FULL &&
+                    !external.contains(key) && !floors.hasMix() && !floors.stockDominated()) credit(index, key);
             if (floors.shortage(index).signum() > 0 || floors.purchased(index).signum() > 0) required.add(key);
         }
         if (index < model.rowKeys.size()) return false;
@@ -165,14 +193,97 @@ final class CountSupplySearch<K> implements AutoCloseable {
         return proposeDemand(left);
     }
 
-    private boolean proposeDemand(long left) {
-        return proposeDemand(left, null);
+    // A terminal row has net debit in g Z. Give the proposal one new
+    // lot, or the mandatory shortage if larger, rounded onto that lattice.
+    // No credit is ever applied to the physical order or to a proof.
+    private void credit(int r, K key) {
+        var have = PlanningInventory.exactAmount(stock, key);
+        if (have.signum() == 0) return;
+        var row = model.constraints.get(r);
+        budget.charge(1L + row.terms().size() / 4);
+        var g = row.coefficientGcd();
+        if (g.signum() <= 0 || !budget.tryReserve(192)) return;
+        memory += 192;
+        if (floors.shortage(r).compareTo(g) > 0) bulkShortfall = true;
+        var needed = have.add(floors.shortage(r).max(g));
+        credits.put(key, CheckedAmounts.ceilDiv(needed, g).multiply(g).subtract(have));
     }
 
-    private boolean proposeDemand(long left, GraphRecipe<K> omit) {
-        demand = new CountDemandSearch<>(compiler, target, amount, stock, supplied, Map.of(), Set.of(),
+    private boolean withinLots(GraphPlan<K> plan) {
+        for (var item : plan.missingExact().entrySet()) {
+            budget.check();
+            if (item.getValue().compareTo(credits.getOrDefault(item.getKey(), BigInteger.ZERO)) > 0) return false;
+        }
+        return true;
+    }
+
+    // Reach the next lattice point in every stocked terminal's debit row.
+    // This proposes an order, never a floor or a proof. Keep the first bill
+    // while trying it, and resume ordinary repricing if the trial stalls.
+    private boolean startLots(long left) {
+        long bytes = 512L + 384L * model.rowKeys.size();
+        if (!budget.tryReserve(bytes)) return resumePricing(left);
+        lotBytes = bytes;
+        relaxed = new LinkedHashMap<>();
+        phase = Phase.LOTS;
+        return false;
+    }
+
+    private boolean lots(long left) {
+        if (neighbor == null) {
+            for (int i = 0; i < 64 && row < model.rowKeys.size(); i++, row++) {
+                budget.check();
+                K key = model.rowKeys.get(row);
+                var have = PlanningInventory.exactAmount(stock, key);
+                if (have.signum() <= 0) continue;
+                var credit = credits.getOrDefault(key, BigInteger.ZERO);
+            if (credit.signum() > 0 && !checked.missingExact().containsKey(key) && have.compareTo(credit) > 0) {
+                // Keep the expensive inputs at their initial lot cap.
+                // Give unquoted inputs headroom halfway (in log scale)
+                // between that cap and their stock. This scales with
+                // units and admits small multi-lot substitutions.
+                credit = have.multiply(credit).sqrt().max(credit);
+                credits.put(key, credit);
+            }
+            relaxed.put(key, have.add(credit));
+            }
+            if (row < model.rowKeys.size()) return false;
+            neighbor = new BalanceTrial<>(compiler, target, amount, PlanningInventory.exactSnapshot(relaxed),
+                    external, preserve, true, budget, started);
+            neighbor.priceAgainst(stock);
+            relaxed = null;
+        }
+        if (!neighbor.step()) {
+            if (neighbor.needsExchange()) return resumePricing(left);
+            return false;
+        }
+        candidate = neighbor.result();
+        if (candidate == null || !withinLots(candidate)) return resumePricing(left);
+        var assembly = neighbor.assembly();
+        closeLots();
+        return replay(assembly);
+    }
+
+    private void closeLots() {
+        if (neighbor != null) { neighbor.close(); neighbor = null; }
+        relaxed = null;
+        budget.release(lotBytes);
+        lotBytes = 0;
+    }
+
+    private boolean resumePricing(long left) {
+        closeLots();
+        return finishRefinement(left);
+    }
+
+    private boolean proposeDemand(long left) {
+        return proposeDemand(left, supplied, null);
+    }
+
+    private boolean proposeDemand(long left, Set<K> terminals, GraphRecipe<K> omit) {
+        demand = new CountDemandSearch<>(compiler, target, amount, stock, terminals, Map.of(), Set.of(),
                 preserve, true, budget, started).terminalBoundary(external, Math.min(2_000_000, left));
-        keepCorner = omit == null && !blocked && floors != null && floors.circulating();
+        keepCorner = !checkingAlternative && !blocked && floors != null && floors.circulating();
         if (omit != null) demand.avoidConversion(omit);
         else if (model != null) demand.borrow(model);
         if (keepCorner) demand.keepCorner();
@@ -197,6 +308,10 @@ final class CountSupplySearch<K> implements AutoCloseable {
             assembly = cyclic.assembly();
             cyclic.close();
             cyclic = null;
+            if (candidate == null && fundedBeforeProof) {
+                fundedBeforeProof = false;
+                return beginDirect();
+            }
             if (candidate == null && deferredProof) {
                 deferredProof = false;
                 return resume(left);
@@ -214,6 +329,10 @@ final class CountSupplySearch<K> implements AutoCloseable {
             assembly = demand.assembly();
             if (!keepCorner) closeDemand();
         }
+        return replay(assembly);
+    }
+
+    private boolean replay(AllocationSearch.Candidate<K> assembly) {
         long bytes = assembly.witnessBytes();
         if (!budget.tryReserve(bytes)) return finish();
         candidateBytes = bytes;
@@ -224,18 +343,54 @@ final class CountSupplySearch<K> implements AutoCloseable {
         return false;
     }
 
+    // Recomputing a physical order can lower the required circulating
+    // reserves. Revisit its paid columns only after a strict componentwise
+    // decrease, always using the newly verified seed obligations.
+    private boolean descend() {
+        if (descent == null) {
+            descent = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, true, budget, started);
+            descent.trimWitness(checked);
+        }
+        if (!descent.step()) return false;
+        if (descent.result() == null) return resumeDebits();
+        candidate = descent.result();
+        return replay(descent.assembly());
+    }
+
+    private boolean resumeDebits() {
+        descent.close();
+        descent = null;
+        if (blocked) phase = Phase.REFINE;
+        else if (floors.groupedFloors() != null) {
+            residual = CountBounds.groupedPropagation(floors.groupedFloors(), model.constraints, budget);
+            phase = Phase.RESIDUAL;
+        } else phase = Phase.DEBITS;
+        return false;
+    }
+
+    private boolean propagate() {
+        if (!residual.step()) return false;
+        blocked = residual.blocked();
+        residual.close();
+        residual = null;
+        phase = blocked ? Phase.REFINE : Phase.DEBITS;
+        return false;
+    }
+
     private boolean verify() {
         if (!replay.step(candidate)) return false;
-        if (checkingAlternative && (!replay.accepted() || !improves())) {
+        boolean polishing = descent != null;
+        if ((checkingAlternative || polishing) && (!replay.accepted() || !improves())) {
             replay.reset();
             replay = null;
             budget.release(candidateBytes);
             retained -= candidateBytes;
             candidate = checked;
-            return assess();
+            return polishing ? resumeDebits() : assess();
         }
         if (!replay.accepted()) return finish();
-        if (checkingAlternative) {
+        if (polishing) resumeDebits();
+        if (checkingAlternative || polishing) {
             budget.release(savedBytes);
             retained -= savedBytes;
             checked = null;
@@ -262,8 +417,11 @@ final class CountSupplySearch<K> implements AutoCloseable {
         checked = candidate;
         savedBytes = candidateBytes;
         if (checkingAlternative) return assess();
-        if (!blocked) phase = Phase.DEBITS;
-        else phase = Phase.REFINE;
+        if (blocked && (bulkShortfall || checked.missingExact().size() <= required.size() - external.size()))
+            phase = Phase.REFINE;
+        else if (budget.nextEnabled() && compiler.mode() == GraphMode.FULL && !splitOnly &&
+                floors.competingSources() && !stock.isEmpty()) phase = Phase.DESCENT;
+        else phase = Phase.DEBITS;
         return false;
     }
 
@@ -289,7 +447,16 @@ final class CountSupplySearch<K> implements AutoCloseable {
         }
         closeDemand();
         checkingAlternative = false;
-        if (!blocked && !triedDirect && canRetry()) return beginDirect();
+        if (!blocked && !triedDirect && canRetry()) {
+            // A nearby funded allocation may already be executable. Move its
+            // existing turn before the direct-conversion and dual searches,
+            // retaining both continuations on failure.
+            if (!credits.isEmpty() && withinLots(checked)) {
+                fundedBeforeProof = true;
+                return fundedRetry();
+            }
+            return beginDirect();
+        }
         if (blocked) phase = Phase.REFINE;
         else {
             support = floors.support();
@@ -393,7 +560,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
 
     private boolean fundedRetry() {
         if (!canRetry()) return finish();
-        dual.close();
+        if (dual != null) dual.close();
         dual = null;
         support = null;
         fundedStockTried = true;
@@ -440,6 +607,14 @@ final class CountSupplySearch<K> implements AutoCloseable {
         if (splitOnly || dual != null || aboveFloor != 1 || !floors.competingSources() || triedDirect)
             scarce = null;
         if (left < 32_768) return finish();
+        // For deficits larger than a lot, first fix overdrawn
+        // mandatory supplies through the usual pricing search.
+        if ((!bulkShortfall || aboveFloor == 0) && !tight() && dual == null &&
+                !credits.isEmpty() && !withinLots(checked)) return startLots(left);
+        return finishRefinement(left);
+    }
+
+    private boolean finishRefinement(long left) {
         if (protectedStock.isEmpty() || supplied.size() == external.size())
             return scarce != null ? beginDirect() : finish();
         // In the dual case, keeping the entire support hard would
@@ -462,7 +637,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
      * the restricted proposal to rule out the original order. */
     private boolean direct(long left) {
         for (int i = 0; i < 64; i++) {
-            if (left < 32_768) return endDirect();
+            if (left < 32_768) return endDirect(left);
             budget.check();
             if (inputs != null && inputs.hasNext()) {
                 K input = inputs.next();
@@ -478,7 +653,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
                     checkingAlternative = true;
                 }
                 budget.note("count_supply", "compare_direct_coproduct");
-                return proposeDemand(left, conversion);
+                return proposeDemand(left, supplied, conversion);
             }
             if (producers != null && producers.hasNext()) {
                 jointSource = producers.next();
@@ -487,7 +662,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
                     inputs = conversion.inputs().keySet().iterator();
                 continue;
             }
-            if (!sources.hasNext()) return endDirect();
+            if (!sources.hasNext()) return endDirect(left);
             conversion = sources.next();
             if (conversion.executionOutputs().size() != 1) continue;
             convertedOutput = conversion.executionOutputs().keySet().iterator().next();
@@ -504,9 +679,32 @@ final class CountSupplySearch<K> implements AutoCloseable {
         jointSource = null;
     }
 
-    private boolean endDirect() {
+    private boolean endDirect(long left) {
         clearScan();
-        return blocked ? finish() : assess();
+        if (blocked) return finish();
+        // A proposal which can buy every raw ingredient may choose an
+        // expensive branch just to save a few runs. Restore the stock
+        // constraints on its entire bill together, leaving other choices
+        // open. Keep the original proposal and proof on failure.
+        if (left >= 32_768 && canRetry() && !credits.isEmpty() && !withinLots(checked)) {
+            var bill = checked.missingExact().keySet();
+            if (supplied.size() - external.size() <= bill.size()) return assess();
+            for (var key : bill) {
+                budget.check();
+                if (!credits.containsKey(key)) return assess();
+            }
+            long bytes = 128L + 96L * supplied.size();
+            if (!budget.tryReserve(bytes)) return assess();
+            memory += bytes;
+            var remaining = new LinkedHashSet<K>();
+            for (var key : supplied) {
+                budget.check();
+                if (!bill.contains(key)) remaining.add(key);
+            }
+            checkingAlternative = true;
+            return proposeDemand(left, remaining, null);
+        }
+        return assess();
     }
 
     /** For incomparable baskets keep both. Prefer the alternative only
@@ -541,8 +739,10 @@ final class CountSupplySearch<K> implements AutoCloseable {
         // fewer distinct imports or a smaller surplus over the same cut.
         // The existing frontier decides dominance and retains tradeoffs.
         publication = new RefillPublication<>(checked, candidate, budget);
-        if (extra.signum() < 0 || extra.signum() == 0 &&
-                (candidate.missingExact().size() < checked.missingExact().size() || savesScarceInput()))
+        boolean near = !credits.isEmpty() && withinLots(candidate);
+        boolean local = !credits.isEmpty() && withinLots(checked);
+        if (extra.signum() < 0 || extra.signum() == 0 && (near != local ? near :
+                candidate.missingExact().size() < checked.missingExact().size() || savesScarceInput()))
             publication.preferProposal();
         attained = 0;
         phase = Phase.PUBLISH;
@@ -561,7 +761,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
     boolean tight() { return blocked && checked != null && attained == checked.missingExact().size(); }
     GraphPlan<K> result() { return checked; }
 
-    RefillWitnessCheck.Fold<K> fold() { return checkedFold; }
+    PlanVerification.Fold<K> fold() { return checkedFold; }
 
     long takeCharge() {
         if (checked == null) throw new IllegalStateException();
@@ -579,7 +779,11 @@ final class CountSupplySearch<K> implements AutoCloseable {
 
     @Override public void close() {
         clearScan();
+        if (seeds != null) { seeds.close(); seeds = null; }
+        closeLots();
+        if (residual != null) { residual.close(); residual = null; }
         releaseModel();
+        if (descent != null) { descent.close(); descent = null; }
         if (publication != null) { publication.close(); publication = null; }
         if (cyclic != null) { cyclic.close(); cyclic = null; }
         if (demand != null) { demand.close(); demand = null; }

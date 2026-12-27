@@ -106,12 +106,16 @@ final class JitWaitIndex<K> {
         return c;
     }
 
-    void probe(IntConsumer resume) {
+    // The idle path checks the oldest node directly, after restoring
+    // the rest of its channel. A busy poll must score it while detached.
+    int probe(IntConsumer resume) {
         var c = oldest;
         detach(c);
         // As on a real wake, this key is not a pending consumer during scoring.
-        resume.accept(c.queue.poll(false));
+        int node = c.queue.poll(false);
+        if (resume != null) resume.accept(node);
         if (!c.queue.isEmpty()) append(c);
+        return node;
     }
 
     Channel<K> release(K key, boolean capacity) {

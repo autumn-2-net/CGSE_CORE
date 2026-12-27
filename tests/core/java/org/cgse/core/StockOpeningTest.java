@@ -72,7 +72,42 @@ public final class StockOpeningTest {
         if (cancelled != (cancelAt >= 0 && steps > cancelAt)) throw new AssertionError("cancellation");
     }
 
+    // A single lot consumes R and S together. The tool has to be returned
+    // before the last delivery spends it. The first lot supplies three more
+    // units, so a total of four needs exactly one lot.
+    private static void pricedSources() {
+        for (int width : new int[]{ 3, 64, 65 }) {
+            for (boolean reverse : new boolean[]{ false, true }) {
+                var rules = new ArrayList<GraphRecipe<String>>();
+                rules.add(rule("drain", Map.of("tool", 1L), Map.of("T", 1L)));
+                rules.add(rule("use", Map.of("mid", 1L), Map.of("T", 1L)));
+                for (int i = 2; i < width; i++) {
+                    long lots = width - i;
+                    rules.add(rule("supply" + i, Map.of("R", 7 * lots, "S", 11 * lots, "tool", 1L),
+                            Map.of("mid", 3L, "tool", 1L)));
+                }
+                if (reverse) Collections.reverse(rules);
+                var stock = Map.of("tool", 1L, "R", 6L, "S", 9L);
+                var b = new PlanningBudget(0, 160_000, 160_000, 8192, 1L << 20,
+                        () -> false, System::nanoTime, true);
+                try (var walk = CapturedStockFrontier.priced(new GraphCompiler<>(rules), "T", 4, stock, b)) {
+                    if (walk == null) throw new AssertionError("paired terminals");
+                    while (!walk.step()) {}
+                    if (walk.steps() == null || !walk.stockExhausted() ||
+                            !walk.refill().equals(Map.of("R", java.math.BigInteger.ONE, "S", java.math.BigInteger.TWO)))
+                        throw new AssertionError(b.diagnostics());
+                }
+                rules.add(rule("independent", Map.of("R", 7L), Map.of("T", 1L)));
+                try (var walk = CapturedStockFrontier.priced(new GraphCompiler<>(rules), "T", 4, stock, b)) {
+                    if (walk != null) throw new AssertionError("independent purchases merged");
+                }
+                if (b.reservedBytes() != 0) throw new AssertionError("frontier leak");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        pricedSources();
         for (boolean forced : new boolean[] { false, true }) {
             search(forced, -1, 32L << 20);
             for (int step = 0; step < 12; step++) search(forced, step, 32L << 20);

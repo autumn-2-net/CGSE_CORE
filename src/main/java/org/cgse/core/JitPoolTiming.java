@@ -140,7 +140,8 @@ final class JitPoolTiming<K> {
         long start = -1, mean;
         int samples;
         boolean single;
-        long waitUntil;
+        long waitUntil, largest;
+        boolean regular = true;
         int ordinal;
         long runs, remaining, previousLatency, previousBand, generation;
     }
@@ -228,6 +229,8 @@ final class JitPoolTiming<K> {
         var pool = pools.get(key);
         if (pool == null || pool.start < 0) return;
         long duration = now - pool.start;
+        if (pool.single) pool.largest = Math.max(pool.largest, pool.runs);
+        if (!pool.single || pool.samples != 0 && duration != pool.mean) pool.regular = false;
         pool.start = -1;
         if (!deliveries.isEmpty()) {
             var fork = joins.get(key);
@@ -267,15 +270,26 @@ final class JitPoolTiming<K> {
         return pool != null && pool.single && pool.ordinal == ordinal && pool.start < 0 && pool.runs >= runs;
     }
 
-    boolean gather(K output, K input, long batch, long left, long unit, ToLongFunction<K> forecast) {
+    boolean gather(K output, K input, long batch, long left, long unit,
+                   ToLongFunction<K> forecast, boolean terminal) {
         var own = pools.get(output);
-        if (own == null || !own.single || own.samples < 2 || own.start >= 0 ||
-                own.runs <= batch || left % own.runs != 0) return false;
+        if (own == null || !own.single || own.samples < 2 || own.start >= 0) return false;
+        long goal;
+        if (terminal) {
+            // A partial grant now would turn one observed lot into two,
+            // or leave more than one lot for the final grant. No projection
+            // beyond that last lot and no assumption about unobserved capacity.
+            goal = left <= own.largest ? left : left - own.largest;
+            if (goal > own.largest || batch >= goal || !own.regular) return false;
+        } else {
+            goal = own.runs;
+            if (goal <= batch || left % goal != 0) return false;
+        }
         var source = pools.get(input);
         if (source == null || !source.single || source.start < 0 || source.samples < 2) return false;
         long eta = source.mean - (now - source.start);
-        if (eta < 0 || eta >= GraphJobRuntime.PROVIDER_RETRY_TICKS || eta >= own.mean ||
-                forecast.applyAsLong(input) / unit < own.runs) return false;
+        if (eta < 0 || eta >= own.mean || forecast.applyAsLong(input) / unit < (terminal ? left : goal)) return false;
+        if (terminal ? !source.regular : eta >= GraphJobRuntime.PROVIDER_RETRY_TICKS) return false;
         // Partial receipts and new upstream flights cannot renew the window.
         if (own.waitUntil == 0) own.waitUntil = JitShadowPlanner.plus(now, eta + 1);
         return now < own.waitUntil;

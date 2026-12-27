@@ -33,7 +33,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         // A root owns a flat list of absorbed rows. Only an untouched
         // row may be absorbed, so the representative is one hop away.
         Row root, joined;
-        boolean counted, mobile;
+        boolean counted, mobile, tight;
         Link incoming;
         Row next, back;
 
@@ -58,7 +58,7 @@ final class CountCreditProof<K> implements AutoCloseable {
     private long memory;
     private Phase phase = Phase.INDEX;
     private int index, producers, fixing, nextDirty;
-    private boolean bulk, success;
+    private boolean bulk, success, reverse;
     private Iterator<Map.Entry<Integer, BigInteger>> terms;
     private Term term;
     private ExactRational value;
@@ -241,6 +241,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         // Track the final width while scanning dirty rows. Repricing
         // can change the same row several times before propagation ends.
         boolean pending = r.pending();
+        r.tight = surplus != null && active(c);
         if (surplus != null && r.counted != pending) {
             r.counted = pending;
             unresolved += r.counted ? 1 : -1;
@@ -408,6 +409,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         Row root = other.root == null ? other : other.root;
         if (leaf.counted) unresolved--;
         if (!root.counted) unresolved++;
+        root.tight &= leaf.tight;
         root.counted = true;
         leaf.root = root;
         root.root = root;
@@ -417,7 +419,12 @@ final class CountCreditProof<K> implements AutoCloseable {
     }
 
     private void build() {
-        if (index == rows.length) {
+        // Complementary slackness on an attaining mix: each positive-run
+        // column must preserve value. Enforce that locally, also on a sum
+        // of tight rows. This avoids pivoting on one dense stock row which
+        // couples unrelated prices. CHECK still tests the stock inequality
+        // and the original columns independently, including unused ones.
+        if (index == (surplus == null ? rows.length : point.length)) {
             index = 0;
             phase = tableau == null ? Phase.CHECK : Phase.SOLVE;
             return;
@@ -427,12 +434,12 @@ final class CountCreditProof<K> implements AutoCloseable {
             if (r == null || !r.retained()) { index++; return; }
             joined = r.joined;
             if (tableau == null) tableau = CountDualTableau.prices(order.size(), budget);
-            if (!tableau.begin(r.known.negate())) { phase = Phase.DONE; return; }
+            if (!tableau.begin(reverse ? r.known : r.known.negate())) { phase = Phase.DONE; return; }
             term = r.first;
         }
         int i = term.material;
         if (fee[i] == null && (lifted == null || lifted[i] == null)) {
-            var a = term.net.negate();
+            var a = reverse ? term.net : term.net.negate();
             boolean stored = rows[index].joined == null ? tableau.term(i, a) : tableau.priceTerm(i, a);
             if (!stored) { phase = Phase.DONE; return; }
         }
@@ -442,7 +449,8 @@ final class CountCreditProof<K> implements AutoCloseable {
             joined = joined.joined;
         } else if (term == null) {
             tableau.end();
-            index++;
+            reverse = !reverse && rows[index].tight;
+            if (!reverse) index++;
         }
     }
 

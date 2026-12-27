@@ -12,6 +12,21 @@ import java.util.Map;
 /** Resumable final witness verification, including every prefix with exact totals. */
 public final class PlanVerification<K> implements AutoCloseable {
 
+    /** Reuse arithmetic only for the same immutable word and the same
+     * per-id bindings. The consumer still checks the inventory and goals. */
+    record Fold<K>(PlanStep word, Map<String, GraphRecipe<K>> bindings, SequenceSummary<K> summary, long bytes) {
+        static long bytesOf(SequenceSummary<?> summary) {
+            return 128L * (1L + summary.required().size() + summary.delta().size() + summary.peak().size());
+        }
+
+        PlanVerification<K> verify(GraphPlan<K> funded, PlanningBudget budget) {
+            if (word != funded.steps() || bindings != funded.recipes()) return new PlanVerification<>(funded, budget);
+            if (summary.delta(funded.target()).compareTo(BigInteger.valueOf(funded.amount())) >= 0)
+                return PlanVerification.refillFolded(funded, budget, word, summary);
+            return PlanVerification.folded(funded, budget, word, summary);
+        }
+    }
+
     private final GraphPlan<K> plan;
     private final PlanningBudget budget;
     private final SummaryComputation<K> computation;

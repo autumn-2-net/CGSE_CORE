@@ -197,6 +197,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private BigInteger value, rank, copies;
     private Price price;
     private boolean needsCertificate;
+    private int openPrices; // Excludes the debt currently under verification.
     private CountCreditProof<K> certificate;
     private Material<K> verifying;
 
@@ -230,6 +231,24 @@ final class BalancedFlow<K> implements AutoCloseable {
         purchaseDomain = plan.missingExact().keySet();
         incumbent = plan;
     }
+
+    // A conditional witness already identifies its physical columns. Work on
+    // that face directly while the independent full-model search is pending.
+    private boolean trimWitness;
+
+    void trimWitness() { trimWitness = true; }
+
+    private void startDescent() {
+        descent = new CountBillDescent<>(order, stock, amount, columns,
+                i -> actions.get(i).recipe.id(), incumbent, budget);
+        if (trimWitness) descent.priceRawInputs();
+        phase = Phase.DESCENT;
+    }
+
+    boolean needsExchange() {
+        return restarted || phase == Phase.SIMPLEX && tableau.preferExchange(work, allowance - work);
+    }
+
 
     boolean reversing() { return descent != null; }
 
@@ -388,6 +407,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (certificate == null) {
             if (!debts.hasNext()) { startRecovery(); return false; }
             var debt = debts.next();
+            openPrices--;
             var m = materials.get(debt.getKey());
             if (tableau.fixedCredit(m.purchase) == null) {
                 verifying = m;
@@ -402,7 +422,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             // also have spent intermediate stock that carries value.
             if (!certificate.proved() && leftovers != null && verifying != null) {
                 certificate.close();
-                certificate = priceWithStock(verifying, gaps.size());
+                certificate = priceWithStock(verifying, openPrices + 1);
                 verifying = null;
                 return solving;
             }
@@ -618,9 +638,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                         if (incumbent != null && tableau.preferExchange(work, allowance - work)) {
                             tableau.close();
                             tableau = null;
-                            descent = new CountBillDescent<>(order, stock, amount, columns,
-                                    i -> actions.get(i).recipe.id(), incumbent, budget);
-                            phase = Phase.DESCENT;
+                            startDescent();
                             break;
                         }
                         if (!tableau.step()) {
@@ -683,7 +701,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                             exchanged = true;
                             resetPoint();
                             point = proposal;
-                            if (needsCertificate && unpricedStock) trackSurplus();
+                            if (needsCertificate && (unpricedStock || !funded.isEmpty())) trackSurplus();
                             phase = Phase.CHECK;
                         }
                     }
@@ -1179,7 +1197,9 @@ final class BalancedFlow<K> implements AutoCloseable {
         // concrete physical columns, not unbound capture slots or purchases.
         tryPaired = compiler != null && purchaseDomain == null && budget.nextEnabled() &&
                 coupled && alternatives && !probeClosed();
-        if (coupled) {
+        if (trimWitness) {
+            startDescent();
+        } else if (coupled) {
             closure = new CountStockReachability<>(order, columns, stock, budget);
             phase = Phase.REACHABLE;
         } else if (compiler != null && budget.nextEnabled() && purchaseDomain == null && backEdge &&
@@ -1517,6 +1537,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (gaps.isEmpty()) startRecovery();
             else phase = Phase.DONE;
         } else if (needsCertificate) {
+            openPrices = gaps.size();
             debts = gaps.entrySet().iterator();
             phase = Phase.CERTIFY;
         } else if (scale != null || exchanged || gaps.isEmpty() || purchaseDomain != null) startRecovery();

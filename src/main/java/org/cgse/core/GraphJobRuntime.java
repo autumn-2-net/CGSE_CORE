@@ -489,6 +489,7 @@ public final class GraphJobRuntime<K> {
                 if (jit != null) jit.blocked(missing);
                 continue;
             }
+            long inputLimit = batch;
             for (int i = 0; i < ports.outputs().size(); i++) {
                 var output = ports.outputs().get(i);
                 batch = Math.min(batch, output.maxRuns());
@@ -508,15 +509,15 @@ public final class GraphJobRuntime<K> {
                 continue;
             }
             if (jit != null) {
-                if (batch < step.runs() && jit.gather(recipe, batch, forecastAmount)) {
+                if (batch < step.runs() && batch == inputLimit && jit.gather(recipe, batch, forecastAmount)) {
                     reason = "WAIT_INPUT";
-                    jit.retry(tick + 1);
+                    jit.defer(tick + 1);
                     continue;
                 }
                 batch = jit.limit(batch, forecastAmount);
                 if (batch == 0) {
                     reason = "WAIT_JIT_PREFIX";
-                    jit.retry(tick + 1);
+                    jit.defer(tick + 1);
                     continue;
                 }
             } else if (pipeline != null) {
@@ -605,7 +606,7 @@ public final class GraphJobRuntime<K> {
             }
             if (selection != null && selection.needsGrantCheck() && selection.limit(batch, forecastAmount) != batch) {
                 reason = "WAIT_JIT_PREFIX";
-                selection.retry(tick + 1);
+                selection.defer(tick + 1);
                 continue;
             }
             if (escrow == null) {
@@ -781,7 +782,7 @@ public final class GraphJobRuntime<K> {
     private boolean staleGrant(JitGraphScheduler<K> selection, long epoch, long tick) {
         if (selection == jit && version == epoch && state == State.RUNNING && !replanning &&
                 !suspended && !needsStateReplan) return false;
-        if (selection == jit) selection.retry(tick + 1);
+        if (selection == jit) selection.defer(tick + 1);
         return true;
     }
 

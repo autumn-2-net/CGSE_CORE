@@ -64,6 +64,21 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return proposal; }
 
+    AllocationSearch.Candidate<K> assembly() { return assembly; }
+
+    void trimWitness(GraphPlan<K> plan) {
+        improve(plan, Map.of());
+        flow.trimWitness();
+    }
+
+    // A lot trial uses relaxed quantities to choose counts and order.
+    // Always assemble the witness against the unmodified inventory.
+    private Map<K, Long> physicalStock;
+
+    void priceAgainst(Map<K, Long> actual) { physicalStock = actual; }
+
+    boolean needsExchange() { return flow.needsExchange(); }
+
     boolean tight() { return paired == null || paired.tight(); }
 
     void improve(GraphPlan<K> plan, Map<K, Long> required) {
@@ -87,7 +102,8 @@ final class BalanceTrial<K> implements AutoCloseable {
     private CountPairedDemand<K> paired;
 
     private void assemble(PlanStep word) {
-        assembly = new AllocationSearch.Candidate<>(word, recipes, target, amount, stock,
+        assembly = new AllocationSearch.Candidate<>(word, recipes, target, amount,
+                physicalStock == null ? stock : physicalStock,
                 required, external, preserve, true, true, budget, started, GraphMode.FULL)
                 .startupCatalog(compiler.verificationCatalog(), Set.of());
     }
@@ -112,6 +128,10 @@ final class BalanceTrial<K> implements AutoCloseable {
             if (!assembly.step()) return false;
             var plan = assembly.plan;
             var expected = paired == null ? flow.gaps() : paired.gaps();
+            if (physicalStock != null) {
+                if (expected.isEmpty()) proposal = plan;
+                return true;
+            }
             if (plan != null && (incumbent == null ? plan.missingExact().equals(expected) :
                     improves(plan.missingExact()))) proposal = plan;
             return proposal != null || paired != null || finishOrder();

@@ -15,13 +15,17 @@ final class RepeatedBatch {
     private RepeatedBatch() {}
 
     static PlanStep.Batch first(PlanStep step) {
+        PlanStep.Batch tail = null;
         if (step instanceof PlanStep.Sequence span && span.children().size() == 2 &&
-                span.children().get(0) instanceof PlanStep.Repeat head &&
-                head.body() instanceof PlanStep.Batch first &&
-                span.children().get(1) instanceof PlanStep.Batch tail &&
-                first.recipe().equals(tail.recipe())) step = head;
-        return step instanceof PlanStep.Repeat repeat && repeat.times() > 0 &&
-                repeat.body() instanceof PlanStep.Batch first && first.runs() > 0 ? first : null;
+                span.children().get(1) instanceof PlanStep.Batch last) {
+            // PlanStep.batch also emits [Batch, Batch] when the quotient is one.
+            step = span.children().get(0);
+            tail = last;
+        }
+        if (step instanceof PlanStep.Repeat repeat && repeat.times() > 0) step = repeat.body();
+        else if (tail == null) return null;
+        return step instanceof PlanStep.Batch first && first.runs() > 0 &&
+                (tail == null || first.recipe().equals(tail.recipe())) ? first : null;
     }
 
     /** Called only with the head returned by first(step). */
@@ -32,7 +36,7 @@ final class RepeatedBatch {
             tail = ((PlanStep.Batch) span.children().get(1)).runs();
         }
         BigInteger total = BigInteger.valueOf(first.runs());
-        long copies = ((PlanStep.Repeat) step).times();
+        long copies = step instanceof PlanStep.Repeat r ? r.times() : 1;
         if (copies != 1) total = total.multiply(BigInteger.valueOf(copies));
         return tail == 0 ? total : total.add(BigInteger.valueOf(tail));
     }

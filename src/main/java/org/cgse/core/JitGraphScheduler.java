@@ -389,15 +389,18 @@ final class JitGraphScheduler<K> {
         if (leaves.get(index).runs() == 0) return;
         var recipe = recipes.get(leaves.get(index).recipe());
         if (index >= materialStart && index < materialEnd && !material.ready(recipe.id())) return;
+        K blocked = missing(recipe, owned);
+        if (blocked == null) enqueue(index);
+        else subscribe(index, blocked, false);
+    }
+
+    private K missing(GraphRecipe<K> recipe, ToLongFunction<K> owned) {
         var inputs = recipe.dispatch().inputs();
         for (int i = 0; i < inputs.size(); i++) {
             var input = inputs.get(i);
-            if (owned.applyAsLong(input.key()) < input.amount()) {
-                subscribe(index, input.key(), false);
-                return;
-            }
+            if (owned.applyAsLong(input.key()) < input.amount()) return input.key();
         }
-        enqueue(index);
+        return null;
     }
 
     private void enqueue(int index) {
@@ -637,7 +640,25 @@ final class JitGraphScheduler<K> {
         // periodically, rotating keys rather than rescanning their entire fan-out.
         if (!waiting.isEmpty() && tick - lastProbe >= 20) {
             lastProbe = tick;
-            waiting.probe(this::enqueue);
+            if (available != null && ready.isEmpty() && flow.isEmpty() && forks.isEmpty() && waking.isEmpty()
+                    && tick < retries.nextDue()) {
+                // No other candidate can run this turn. Recheck a fixed
+                // flow's inputs here before sending it through
+                // a ready queue and the physical dispatch path. Preserve
+                // the normal round-robin turn and its new subscription.
+                int index = waiting.probe(null);
+                if (index >= flowStart && index < ringStart) {
+                    var blocked = missing(recipes.get(leaves.get(index).recipe()), available);
+                    if (blocked != null) {
+                        preferFlow = false;
+                        preferWake = true;
+                        subscribe(index, blocked, false);
+                        drained = true;
+                        return null;
+                    }
+                }
+                enqueue(index);
+            } else waiting.probe(this::enqueue);
         }
         // Drain a bounded share of each event source per poll, even with a busy ready queue.
         int due = retries.due(tick);
@@ -777,23 +798,27 @@ final class JitGraphScheduler<K> {
         return true;
     }
 
-    // Only defer a partial lot on a private leg of a join. There is no
-    // competing consumer to starve and the extra inputs are already en route.
+    // A private leg can wait briefly for a join. For a terminal stage,
+    // require a single private feed with the entire balance already en route.
     boolean gather(GraphRecipe<K> recipe, long batch, ToLongFunction<K> forecast) {
-        if (!timing.enabled() || active < flowStart || shadow == null ||
-                recipe.executionOutputs().size() != 1) return false;
-        var stage = stages.get(active - flowStart);
-        if (stage.ordinal() < 0) return false;
-        var route = shadow.route(stage.ordinal());
-        if (route.read() != 1 || !route.feedsJoin() || route.written() != 1) return false;
+        if (!timing.enabled() || active < flowStart || recipe.executionOutputs().size() != 1) return false;
+        int index = active - flowStart;
+        var stage = stages.get(index);
         var ports = recipe.dispatch();
+        boolean terminal = active < ringStart && stage.depth() == 1 && ports.inputs().size() == 1 &&
+                (index < materialStart || index >= materialEnd);
+        if (!terminal) {
+            if (shadow == null || stage.ordinal() < 0) return false;
+            var route = shadow.route(stage.ordinal());
+            if (route.read() != 1 || !route.feedsJoin() || route.written() != 1) return false;
+        }
         K output = ports.outputs().get(0).key();
         if (!graph.singleSource(output) || graph.sharedFeed(output)) return false;
         for (int i = 0; i < ports.inputs().size(); i++) {
             var input = ports.inputs().get(i);
             K key = input.key();
             if (input.fixed() == 0 && graph.singleSource(key) && !graph.sharedFeed(key)
-                    && timing.gather(output, key, batch, offered.runs(), input.amount(), forecast)) return true;
+                    && timing.gather(output, key, batch, offered.runs(), input.amount(), forecast, terminal)) return true;
         }
         return false;
     }
@@ -1090,6 +1115,13 @@ final class JitGraphScheduler<K> {
     void providerBlocked(long tick, long ticket) {
         if (active >= flowStart && active < ringStart) timing.busy(active - flowStart);
         retry(tick, ticket);
+    }
+
+    void defer(long tick) {
+        // A prefix reservation or a batch decision can postpone an early
+        // wake before a probe. Only a refusal is a provider prediction miss.
+        retries.clear(active, false);
+        retry(tick);
     }
 
     void retry(long tick) { retry(tick, 0); }

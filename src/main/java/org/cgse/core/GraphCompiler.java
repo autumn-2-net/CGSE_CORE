@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.IdentityHashMap;
+import java.util.concurrent.CancellationException;
 
 /** Immutable catalog index. Inventory changes do not invalidate the compiled structure. */
 public final class GraphCompiler<K> {
@@ -112,7 +113,7 @@ public final class GraphCompiler<K> {
         values.put("startup_index", catalog.startupMetrics());
         long demandWeight = 0, demandBytes = 0;
         for (var demand : demandPrograms) {
-            demandWeight += demand.recipes + (demand.program == null ? 0 : demand.program.weight);
+            demandWeight += demand.weight();
             demandBytes += demand.bytes();
         }
         values.put("demand_program", entry("demand_program", demandPrograms.size(), demandWeight, demandBytes));
@@ -162,14 +163,32 @@ public final class GraphCompiler<K> {
 
     // Retain the immutable partition, not a request's selected-source map. The
     // same port program can serve all compiled views with this exact partition.
-    private record DemandEntry<K>(List<Region<K>> regions, int recipes, GraphDemandProgram<K> program) {
-        long bytes() { return 256L + 72L * recipes + 64L * regions.size() + (program == null ? 0 : program.bytes); }
+    private static final class DemandEntry<K> {
+        final List<Region<K>> regions;
+        final int recipes;
+        GraphDemandProgram<K> program;
+        GraphDemandProgram.Preparation<K> pending;
+        boolean unsupported;
+
+        DemandEntry(Compiled<K> graph) {
+            regions = graph.regions();
+            recipes = graph.recipes().size();
+        }
+
+        long weight() { return recipes + (program != null ? program.weight : pending != null ? pending.weight : 0); }
+        long bytes() {
+            return 256L + 72L * recipes + 64L * regions.size() +
+                    (program != null ? program.bytes : pending != null ? pending.bytes : 0);
+        }
     }
 
-    /** Compile only an observed repeated graph; failed optional preparation is never cached as final. */
+    /** Only a complete program can be consumed by a solver. Lease unfinished
+     * work outside the lock. An optional refusal cannot poison a later request. */
     GraphDemandProgram<K> demandProgram(Compiled<K> graph, PlanningBudget budget) {
         if (graph.regions().isEmpty() || graph.regions().size() > 8192 ||
                 256L + 72L * graph.recipes().size() + 64L * graph.regions().size() > DEMAND_CACHE_BYTES) return null;
+        DemandEntry<K> entry;
+        GraphDemandProgram.Preparation<K> preparation;
         synchronized (this) {
             int found = -1;
             for (int i = 0; i < demandPrograms.size(); i++) if (demandPrograms.get(i).regions == graph.regions()) {
@@ -178,44 +197,61 @@ public final class GraphCompiler<K> {
             }
             if (found < 0) {
                 lookup("demand_program", null);
-                demandPrograms.add(0, new DemandEntry<>(graph.regions(), graph.recipes().size(), null));
+                demandPrograms.add(0, new DemandEntry<>(graph));
                 trimDemandPrograms();
                 return null;
             }
-            var entry = demandPrograms.remove(found);
+            entry = demandPrograms.remove(found);
             demandPrograms.add(0, entry);
             if (lookup("demand_program", entry.program) != null) return entry.program;
             if (preparingDemand) return null;
-            preparingDemand = true;
+            if (entry.unsupported) preparation = null;
+            else {
+                preparation = entry.pending == null ? new GraphDemandProgram.Preparation<>(entry.regions) : entry.pending;
+                entry.pending = null;
+                preparingDemand = true;
+            }
+        }
+        if (preparation == null) {
+            budget.checkpoint();
+            return null;
         }
         GraphDemandProgram<K> program = null;
+        boolean paused = false;
         try {
-            program = GraphDemandProgram.create(graph, budget);
+            program = preparation.resume(budget);
+            paused = program == null && !preparation.unsupported;
+        } catch (PlanningBudget.Exhausted | CancellationException interrupted) {
+            // Checkpoints precede cursor advances. Preserve earlier orders'
+            // work on the immutable catalog, and propagate this order's stop.
+            paused = true;
+            throw interrupted;
         } finally {
             synchronized (this) {
                 preparingDemand = false;
-                if (program != null) {
-                    demandPrograms.removeIf(entry -> entry.regions == graph.regions());
-                    demandPrograms.add(0, new DemandEntry<>(graph.regions(), graph.recipes().size(), program));
+                if (demandPrograms.contains(entry)) {
+                    entry.program = program;
+                    entry.unsupported = preparation.unsupported;
+                    if (paused) entry.pending = preparation;
                     trimDemandPrograms();
                 }
             }
         }
-        if (program == null) return null;
-        budget.note("demand_program", "compiled; regions=" + graph.regions().size() + "; weight=" + program.weight);
+        if (program != null)
+            budget.note("demand_program", "compiled; regions=" + graph.regions().size() + "; weight=" + program.weight);
         return program;
     }
 
     private void trimDemandPrograms() {
         long weight = 0, bytes = 0;
         for (var entry : demandPrograms) {
-            weight += entry.recipes + (entry.program == null ? 0 : entry.program.weight);
+            weight += entry.weight();
             bytes += entry.bytes();
         }
         while (!demandPrograms.isEmpty() && (demandPrograms.size() > 8 || weight > 65536 || bytes > DEMAND_CACHE_BYTES)) {
             var removed = demandPrograms.remove(demandPrograms.size() - 1);
             evicted("demand_program");
-            weight -= removed.recipes + (removed.program == null ? 0 : removed.program.weight);
+            weight -= removed.weight();
             bytes -= removed.bytes();
         }
     }
@@ -286,6 +322,8 @@ public final class GraphCompiler<K> {
                                           GraphMode mode, PlanningBudget budget) {
         return new GraphDomainCompilation<>(this, target, amount, stock, external, requiredSeeds, forceCraft, mode, budget);
     }
+
+    int productCount() { return producers.size(); }
 
     public List<GraphRecipe<K>> producers(K key) {
         return producers.getOrDefault(key, List.of());

@@ -15,6 +15,7 @@ public final class CountCreditProofTest {
 
     public static void main(String[] args) {
         projected();
+        stockEquality();
         coupled();
         sources();
         dormantRoutes();
@@ -78,6 +79,20 @@ public final class CountCreditProofTest {
         }
         check(b.reservedBytes() == 0, "projection leak");
         return proved;
+    }
+
+    // A tight supply column alone cannot certify the bill. Both the
+    // opening inventory and the unused alternatives must still be tested.
+    private static void stockEquality() {
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        row(rows, "T", 0, 1);
+        row(rows, "R", -1).raw = true;
+        row(rows, "A", 1, -2);
+        check(tight(rows, Map.of("A", 1L), 1, ONE, ONE), "one prepaid A");
+        check(!tight(rows, Map.of("A", 2L), 1, ONE, ONE), "opening already pays");
+        rows.get(0).term(2, ONE);
+        rows.get(2).term(2, ONE.negate());
+        check(!tight(rows, Map.of("A", 1L), 1, ONE, ONE, ZERO), "dormant cheaper route");
     }
 
     private static void projected() {

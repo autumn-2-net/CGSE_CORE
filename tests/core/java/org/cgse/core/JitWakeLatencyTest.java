@@ -37,6 +37,15 @@ public final class JitWakeLatencyTest {
             host.receive("product", 1);
             check(host.runtime.accept(key, 1, true) == 1, "Missing tool obligation");
             check(host.tick() == 0, "A simulated return funded a dispatch");
+            if (i == 1) {
+                // More than three missed-notification probes. With no other
+                // work, the scheduler can recheck and resubscribe directly.
+                long start = host.runtime.checks();
+                for (int delay = 0; delay < 75; delay++)
+                    check(host.tick() == 0, "Unpaid dispatch during input wait");
+                if (backend == GraphJobRuntime.Backend.JIT_GRAPH)
+                    check(host.runtime.checks() - start == 75, "Empty probes took a dispatch turn");
+            }
             if (i == size / 2) {
                 host.runtime = new GraphJobRuntime<>(host.runtime.snapshot());
                 check(host.runtime.backend() == backend && host.runtime.committedRuns().size() == i,

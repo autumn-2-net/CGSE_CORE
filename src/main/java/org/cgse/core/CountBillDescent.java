@@ -49,9 +49,12 @@ final class CountBillDescent<K> implements AutoCloseable {
     private BigInteger up, down, steps, delta;
     private Offer offer, wake;
     private Arc arc;
-    private boolean shared;
+    private boolean shared, priceRaw;
+
+    void priceRawInputs() { priceRaw = true; }
+    private final BitSet produces = new BitSet(), coproduct = new BitSet();
     private enum Phase {
-        COUNTS, PLAN, ORDER, ROWS, PAIR, TEST, RAISE, LOWER,
+        COUNTS, PLAN, ORDER, ROWS, PAIR, TEST, DISCOUNT, RAISE, LOWER,
         QUEUE, TRIM, REDUCE, REPAIR, FUND, DONE, FAIL
     }
     private Phase phase = Phase.COUNTS;
@@ -126,7 +129,7 @@ final class CountBillDescent<K> implements AutoCloseable {
                 }
                 case ROWS -> load();
                 case PAIR -> pair();
-                case TEST -> test();
+                case TEST, DISCOUNT -> test();
                 case RAISE, LOWER, REDUCE, FUND -> adjust();
                 case QUEUE -> {
                     if (count[index].signum() > 0) enqueue(index);
@@ -160,7 +163,11 @@ final class CountBillDescent<K> implements AutoCloseable {
             if (n.signum() == 0 || unit.signum() == 0 || !reserve(112)) return;
             slack[index] = CountBounds.addProduct(slack[index], unit, n);
             inputs[v] = new Arc(index, unit, inputs[v]);
-            if (unit.signum() > 0) suppliers[index] = new Offer(v, unit, suppliers[index]);
+            if (unit.signum() > 0) {
+                if (produces.get(v)) coproduct.set(v);
+                else produces.set(v);
+                suppliers[index] = new Offer(v, unit, suppliers[index]);
+            }
         } else {
             terms = null;
             if (++index == materials.size()) { index = 0; phase = Phase.PAIR; }
@@ -187,7 +194,23 @@ final class CountBillDescent<K> implements AutoCloseable {
     }
 
     private void test() {
-        if (arc != null && steps.signum() > 0) {
+        // Two single-output lots exchange q/g runs for p/g without
+        // changing the delivered amount. Stop at the first raw deficit
+        // we can close. The existing repair and replay still have to
+        // pay every additional upstream input at the new lot counts.
+        if (phase == Phase.DISCOUNT && arc != null) {
+            var m = materials.get(arc.row);
+            if (m.raw && slack[arc.row].signum() < 0 && arc.unit.signum() < 0) {
+                var saved = m.terms.getOrDefault(variable, ZERO).multiply(up).subtract(arc.unit.multiply(down));
+                if (saved.signum() > 0) {
+                    steps = steps.min(CheckedAmounts.ceilDiv(slack[arc.row].negate(), saved));
+                    shared = true;
+                    arc = null;
+                    return;
+                }
+            }
+            arc = arc.next;
+        } else if (arc != null && steps.signum() > 0) {
             var m = materials.get(arc.row);
             if (arc.unit.signum() < 0) {
                 var lost = m.terms.get(other);
@@ -203,7 +226,12 @@ final class CountBillDescent<K> implements AutoCloseable {
             var extra = steps.multiply(up);
             limit[variable] = limit[variable].add(extra);
             change(extra, Phase.RAISE);
+        } else if (priceRaw && phase == Phase.TEST && steps.signum() > 0 &&
+                !coproduct.get(variable) && !coproduct.get(other)) {
+            arc = inputs[other];
+            phase = Phase.DISCOUNT;
         } else if (offer != null) {
+            phase = Phase.TEST;
             other = variable;
             variable = offer.recipe;
             offer = null;

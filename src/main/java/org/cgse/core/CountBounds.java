@@ -111,6 +111,19 @@ final class CountBounds implements AutoCloseable {
         return new CountBounds(variables, rows, budget, -1, null, false);
     }
 
+    /** Identical columns can be replaced by their sum. The representative
+     * carries the proven lower bound for that sum, its aliases are fixed at
+     * zero. Used for propagation only, never for recovering a physical word. */
+    static CountBounds groupedPropagation(BigInteger[] floors, List<ExactLinearProgram.Constraint> rows,
+                                          PlanningBudget budget) {
+        var result = propagationOnly(floors.length, rows, budget);
+        for (int i = 0; i < floors.length; i++) {
+            if (floors[i] == null) result.upper[i] = BigInteger.ZERO;
+            else result.lower[i] = floors[i];
+        }
+        return result;
+    }
+
     private CountBounds(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget,
                         int assumptionStart, Seed seed, boolean combine) {
         this.rows = new ArrayList<>(rows);
