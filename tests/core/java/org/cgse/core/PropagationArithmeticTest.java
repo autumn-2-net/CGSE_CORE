@@ -22,11 +22,17 @@ public final class PropagationArithmeticTest {
         for (BigInteger limit : VALUES) for (BigInteger finite : VALUES) for (BigInteger coefficient : VALUES) for (BigInteger bound : VALUES)
             check(limit.subtract(finite.subtract(coefficient.multiply(bound))).equals(residual.invoke(null, limit, finite, coefficient, bound)),
                     "residual overflow or cancellation");
-        var quotient = CountBounds.class.getDeclaredMethod("lowerQuotient", BigInteger.class, BigInteger.class);
-        quotient.setAccessible(true);
-        for (BigInteger limit : VALUES) for (BigInteger coefficient : VALUES) if (coefficient.signum() < 0)
-            check(CheckedAmounts.ceilDiv(limit.negate(), coefficient.negate()).equals(quotient.invoke(null, limit, coefficient)),
-                    "negative quotient changed");
+        for (BigInteger limit : VALUES) for (BigInteger coefficient : VALUES) if (coefficient.signum() < 0) {
+            // The kernel may propagate in translated, signed coordinates.
+            // Its answer is the first integer x satisfying coefficient * x <= limit.
+            BigInteger lower = CountBounds.lowerQuotient(limit, coefficient);
+            check(coefficient.multiply(lower).compareTo(limit) <= 0 &&
+                    coefficient.multiply(lower.subtract(BigInteger.ONE)).compareTo(limit) > 0,
+                    "not the tight lower bound for " + coefficient + " * x <= " + limit);
+            // Only physical firing counts intersect this interval with x >= 0.
+            check(CheckedAmounts.ceilDiv(limit.negate(), coefficient.negate()).equals(lower.max(BigInteger.ZERO)),
+                    "nonnegative firing count changed");
+        }
         for (BigInteger a : VALUES) for (BigInteger b : VALUES) if (b.signum() > 0) {
             BigInteger expected = a.signum() <= 0 ? BigInteger.ZERO : a.subtract(BigInteger.ONE).divide(b).add(BigInteger.ONE);
             check(CheckedAmounts.ceilDiv(a, b).equals(expected), "ceil division changed");
