@@ -70,33 +70,41 @@ final class CountCardinalitySearch implements AutoCloseable {
             complete = true;
             return;
         }
-        long bytes = 4096L + 256L * lower.length + 1024L * rows.size() + 64L * 64 * 32;
-        if (!budget.tryReserve(bytes)) {
+        // Validate the bit-mask domain before requesting the matrix. A
+        // declined view must not reclaim parked work for unused storage.
+        long buffers = 128L + 8L * lower.length;
+        if (!budget.tryReserve(buffers)) {
             complete = true;
             return;
         }
-        memory = bytes;
+        memory = buffers;
         try {
-            int[] indices = new int[lower.length];
+            int[] indices = new int[lower.length], free = new int[lower.length];
+            int size = 0;
             Arrays.fill(indices, -1);
-            var free = new ArrayList<Integer>();
             for (int i = 0; i < lower.length; i++) {
                 charge();
-                if (upper[i] == null || upper[i].subtract(lower[i]).signum() < 0 ||
+                if (upper[i] == null || upper[i].compareTo(lower[i]) < 0 ||
                         upper[i].subtract(lower[i]).compareTo(BigInteger.ONE) > 0) {
                     finish(false, "unsupported_domain");
                     return;
                 }
                 if (!lower[i].equals(upper[i])) {
-                    indices[i] = free.size();
-                    free.add(i);
+                    indices[i] = size;
+                    free[size++] = i;
                 }
             }
-            if (free.size() > 63 || free.isEmpty()) {
+            if (size > 63 || size == 0) {
                 finish(false, "unsupported_size");
                 return;
             }
-            variables = free.stream().mapToInt(Integer::intValue).toArray();
+            long bytes = 4096L + 256L * lower.length + 1024L * rows.size() + 64L * 64 * 32;
+            if (!budget.tryReserve(bytes - memory)) {
+                complete = true;
+                return;
+            }
+            memory = bytes;
+            variables = Arrays.copyOf(free, size);
             all = -1L >>> (64 - variables.length);
             for (var source : rows) {
                 BigInteger bound = source.upper(), scale = null, complemented = BigInteger.ZERO;

@@ -45,17 +45,14 @@ final class CountBinPackingSearch implements AutoCloseable {
             complete = true;
             return;
         }
-        long entries = rows.stream().mapToLong(row -> row.terms().size()).sum();
-        if (entries > 32768) {
+        // Inspect the variable domains using just the mask. Charging a
+        // matrix here can evict an unrelated paused search on rejection.
+        long mask = 64L + 8L * ((lower.length + 63) >>> 6);
+        if (!budget.tryReserve(mask)) {
             complete = true;
             return;
         }
-        long bytes = 8192L + 1024L * lower.length + 256L * rows.size() + 384L * entries;
-        if (!budget.tryReserve(bytes)) {
-            complete = true;
-            return;
-        }
-        memory = bytes;
+        memory = mask;
         try {
             prepare(rows);
         } catch (Stop stopped) {
@@ -67,7 +64,7 @@ final class CountBinPackingSearch implements AutoCloseable {
     }
 
     private void prepare(List<ExactLinearProgram.Constraint> source) {
-        BitSet free = new BitSet();
+        BitSet free = new BitSet(lower.length);
         for (int i = 0; i < lower.length; i++) {
             charge();
             if (upper[i] == null || upper[i].compareTo(lower[i]) < 0 ||
@@ -77,6 +74,21 @@ final class CountBinPackingSearch implements AutoCloseable {
             }
             if (!upper[i].equals(lower[i])) free.set(i);
         }
+        long entries = 0;
+        for (var row : source) {
+            charge();
+            entries += row.terms().size();
+            if (entries > 32768) {
+                complete = true;
+                return;
+            }
+        }
+        long bytes = 8192L + 1024L * lower.length + 256L * source.size() + 384L * entries;
+        if (!budget.tryReserve(bytes - memory)) {
+            complete = true;
+            return;
+        }
+        memory = bytes;
         List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
         for (var row : source) {
             BigInteger bound = row.upper();

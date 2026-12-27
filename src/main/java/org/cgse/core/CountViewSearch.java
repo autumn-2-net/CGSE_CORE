@@ -578,10 +578,9 @@ final class CountViewSearch implements AutoCloseable {
         if (integerLpAttempted || !models.compiledAlternatives()) return false;
         int finite = budget.proofJournal() == null ? models.finiteGains() : 0;
         if (lpViews == models.viewCount() && lpFinite == finite) return false;
-        var candidates = new ArrayList<>(models.available());
+        var candidates = viewsByCost();
         lpViews = candidates.size();
         lpFinite = finite;
-        candidates.sort(Comparator.comparingLong(view -> view.shape().cost()));
         long started = budget.threadTicks();
         long limit = 0;
         for (var view : candidates) {
@@ -1038,6 +1037,13 @@ final class CountViewSearch implements AutoCloseable {
         return sampled && addEqualitySupport(true);
     }
 
+    /** Existing shape metadata only. Stable ties preserve registration order. */
+    private List<CountModelViews.View> viewsByCost() {
+        var views = new ArrayList<>(models.available());
+        views.sort(Comparator.comparingLong(view -> view.shape().cost()));
+        return views;
+    }
+
     private boolean addEqualitySupport(boolean discrete) {
         if ((discrete ? equalityDomainsAttempted : equalitySupportAttempted) || !models.compiledAlternatives() ||
                 (discrete ? work < 16_777_216 : work == 0) ||
@@ -1047,8 +1053,7 @@ final class CountViewSearch implements AutoCloseable {
         // The smaller affine/finite representations retain their established
         // path. This companion addresses sparse narrow domains above their
         // ambient admission, without constructing a dense high-rank lattice.
-        var views = new ArrayList<>(models.available());
-        views.sort(Comparator.comparingLong(view -> view.shape().cost()));
+        var views = viewsByCost();
         for (var view : views) {
             if (!view.shape().weightedPair() || view.shape().variables() <= 128 || view.shape().variables() > 512 ||
                     view.shape().terms() > 12L * view.shape().variables()) continue;
@@ -1092,7 +1097,7 @@ final class CountViewSearch implements AutoCloseable {
         // Preserve the cheap exact and supported paths before trying a different
         // value ordering. Declared bounds keep this private candidate independent
         // of arrival timing of shared facts; every result still passes restoration.
-        for (var view : models.available()) {
+        for (var view : viewsByCost()) {
             var shape = view.shape();
             if (!shape.messageRows() || shape.variables() <= (probe ? 48 : 128) || shape.variables() > 512 ||
                     shape.terms() > 12L * shape.variables()) continue;
@@ -1131,8 +1136,7 @@ final class CountViewSearch implements AutoCloseable {
         if (relaxationNeighborhoodAttempted || !models.compiledAlternatives() ||
                 policy.mode() == CountPortfolioPolicy.Mode.PROOF) return false;
         relaxationNeighborhoodAttempted = true;
-        var views = new ArrayList<>(models.available());
-        views.sort(Comparator.comparingLong(view -> view.shape().cost()));
+        var views = viewsByCost();
         for (var view : views) {
             var domains = models.domains(view);
             var repair = CountRelaxationNeighborhood.create(view, domains, budget, CountPortfolioPolicy.MIN_QUANTUM);
@@ -1154,8 +1158,7 @@ final class CountViewSearch implements AutoCloseable {
                 packingCoreAttempted && !packingCanRetry()) return false;
         packingCoreAttempted = true;
         packingRetryBytes = 0;
-        var views = new ArrayList<>(models.available());
-        views.sort(Comparator.comparingLong(view -> view.shape().cost()));
+        var views = viewsByCost();
         CountModelViews.View projected = null;
         for (var view : views) {
             if (CountPackingStructure.supportsSize(view.lower().length)) {
