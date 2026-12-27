@@ -135,28 +135,29 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
             if (opening != null) {
                 // A paid word may complete its independent replay under
                 // the owner budget even when speculative search must stop.
-                if (service.work() < openingLimit || opening.replaying()) {
-                    if (!opening.step()) return false;
-                    var next = opening.result();
-                    if (next != null) {
-                        memory += opening.takeCharge();
-                        result = approved = next;
-                        closeOpening();
-                        checkedOptions.add(next);
-                        if (next.feasible()) return finish();
-                        tightened = true;
-                        prior = original;
-                        proposal = next;
-                        priorStart = checkedOptions.size();
-                        importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
-                        return false;
-                    }
+                if (!opening.step(service.work() < openingLimit)) return false;
+                var next = opening.result();
+                if (next != null) {
+                    memory += opening.takeCharge();
+                    result = approved = next;
+                    closeOpening();
+                    checkedOptions.add(next);
+                    if (next.feasible()) return finish();
+                    tightened = true;
+                    prior = original;
+                    proposal = next;
+                    priorStart = checkedOptions.size();
+                    importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
+                    return false;
                 }
                 closeOpening();
                 startCanonical();
                 return false;
             }
-            if (service.work() >= allowance) return finish();
+            // Finishing a fixed word includes restoring the original input
+            // bindings and pricing every debit. No new trial is admitted.
+            boolean expired = service.work() >= allowance;
+            if (expired && restoring == null && phase != 4 && work == null) return finish();
             if (rescheduling != null) {
                 if (!rescheduling.step()) return false;
                 result = rescheduling.result();
@@ -183,9 +184,13 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 return false;
             }
             if (work != null) {
-                if (service.work() - trialStarted >= trialAllowance) { endTrial(); return false; }
-                if (!work.step()) return false;
-                proposal = work.result();
+                boolean settle = expired || service.work() - trialStarted >= trialAllowance;
+                proposal = settle ? work.verifiedWord() : null;
+                if (proposal == null) {
+                    if (settle && !work.checkingWord()) { endTrial(); return false; }
+                    if (!work.step()) return false;
+                    proposal = work.result();
+                }
                 if (!proposal.feasible()) { endTrial(); return false; }
                 if (supplyView != null) {
                     restoreTrial();
@@ -201,7 +206,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 }
                 restoring.close(); restoring = null;
                 if (proposal == null || !proposal.feasible()) {
-                    if (prefixProposal) { proposal = null; beginPrefixFallback(); }
+                    if (prefixProposal && !expired) { proposal = null; beginPrefixFallback(); }
                     else endTrial();
                     return false;
                 }

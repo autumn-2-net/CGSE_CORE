@@ -101,13 +101,21 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
-    boolean step() {
+    boolean step() { return step(true); }
+
+    // A slice can revoke permission to search while the scheduled
+    // word still needs its stock, production and seed checks. Only
+    // that word may finish. Its work stays on the request account.
+    boolean step(boolean searchAllowed) {
         if (done) return true;
         long before = budget.threadTicks();
         String detail = budget.failureDetail();
         try {
             budget.checkpoint();
-            if (work >= allowance) return finish();
+            if (!searchAllowed || work >= allowance) {
+                if (candidate == null) return finish();
+                return checkWord(false);
+            }
             if (phase == 0) {
                 // A floor probe already borrows the complete row model.
                 // It cannot restart a fresh projection. Keep its paid
@@ -237,17 +245,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 return project();
             }
             if (reverse != null) return stepReverse();
-            if (candidate != null) {
-                if (!candidate.step()) return false;
-                if (candidate.plan != null && (candidate.plan.feasible() || physicalSupply != null)) {
-                    result = candidate.plan;
-                    return finish();
-                }
-                rememberStartup();
-                candidate.close(); candidate = null;
-                if (reverseCandidate) return afterReverse();
-                return tryReverse();
-            }
+            if (candidate != null) return checkWord(true);
             if (schedule != null) {
                 // A long balanced scan can make tiny progress on a large
                 // shared-input cycle. Try the other endpoint before spending
@@ -265,7 +263,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             return finish();
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
-            if (reverseCandidate && schedule != null) {
+            if (searchAllowed && work < allowance && reverseCandidate && schedule != null) {
                 // Assembly and seed/production checking belong to the optional
                 // reverse attempt too. Its workspace must not discard the
                 // suspended forward scan after the reverse scheduler exits.
@@ -276,6 +274,19 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             close(); budget.failureDetail(detail);
             return finish();
         } finally { work += charges.add(budget, before); }
+    }
+
+    private boolean checkWord(boolean retry) {
+        if (!candidate.step()) return false;
+        if (candidate.plan != null && (candidate.plan.feasible() || physicalSupply != null)) {
+            result = candidate.plan;
+            return finish();
+        }
+        if (!retry) return finish();
+        rememberStartup();
+        candidate.close(); candidate = null;
+        if (reverseCandidate) return afterReverse();
+        return tryReverse();
     }
 
     private boolean beginProjection() {

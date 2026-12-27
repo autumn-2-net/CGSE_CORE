@@ -2161,6 +2161,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } else outcomes.witness(plan, completeDomain());
     }
 
+    boolean checkingWord() { return phase == 4 && validationPending; }
+
     GraphPlan<K> verifiedWord() {
         return verified != null && verified.feasible() && productionApproved(verified) ? verified : null;
     }

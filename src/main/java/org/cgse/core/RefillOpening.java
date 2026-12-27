@@ -58,9 +58,9 @@ final class RefillOpening<K> implements AutoCloseable {
         loans = original.missingExact().entrySet().iterator();
     }
 
-    boolean replaying() { return price != null; }
+    boolean step() { return step(true); }
 
-    boolean step() {
+    boolean step(boolean searchAllowed) {
         if (check != null) return check.reprice(proposal);
         if (price != null) {
             if (!price.step()) return false;
@@ -70,7 +70,8 @@ final class RefillOpening<K> implements AutoCloseable {
             check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
             return false;
         }
-        if (counts != null || work != null) return solve();
+        if (counts != null || work != null) return solve(searchAllowed);
+        if (!searchAllowed) return true;
         if (memory == 0) {
             long bytes = 2048L + 128L * stock.size() + 256L * original.missingExact().size();
             if (!budget.tryReserveSpare(bytes)) return true;
@@ -148,12 +149,14 @@ final class RefillOpening<K> implements AutoCloseable {
         else if (debit > 0) times = Math.min(times, 1 + (have - first) / debit);
     }
 
-    private boolean solve() {
+    private boolean solve(boolean searchAllowed) {
         GraphPlan<K> word;
         if (counts != null) {
-            if (!counts.step()) return false;
+            if (!counts.step(searchAllowed)) return false;
             word = counts.result();
         } else {
+            // A verified word is taken on the same step that produced it.
+            if (!searchAllowed && !work.checkingWord()) return true;
             boolean done = work.step();
             word = work.verifiedWord();
             if (!done && word == null) return false;
