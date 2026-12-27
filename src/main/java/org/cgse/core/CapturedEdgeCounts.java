@@ -893,8 +893,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 total = total.subtract(groups.get(j).need.multiply(weights[j]));
             }
             if (total.signum() < 0 && grain == null) return false;
-            if (grain != null && !fixedPricePerKey && total.signum() <= 0 && balanced(total.negate()))
-                return false;
+            // With surplus, do not preempt the relaxed path unless the
+            // remaining service can at least index and project a whole seed.
+            if (grain != null && !fixedPricePerKey && balanced(total.negate())) return false;
             long remaining = remaining();
             if (remaining <= 0) return false;
             matching = new CapturedStackMatching<>(capacity, budget, null, Math.min(work, remaining));
@@ -1009,6 +1010,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         private boolean tried;
 
         private boolean balanced(BigInteger gap) {
+            if (gap.signum() < 0 && remaining() - edges - capacity.size() <
+                    CountSlotSupply.transferFloor(edges, groups.size(), capacity.size())) return false;
             if (gap.signum() > 0) {
                 K pick = null;
                 BigInteger minimum = null;
@@ -1032,6 +1035,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 if (commonUnit) lower = lower.max(added);
             }
             tried = true;
+            spare = gap.negate().max(ZERO);
             normalized(true);
             added = ZERO;
             credits.clear();
@@ -1081,6 +1085,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 bound = bound.add(bill[0]);
                 fraction |= bill[1].signum() != 0;
             }
+            if (spare.signum() > 0 && !credits.isEmpty()) tried = false;
             if (!commonUnit || credits.isEmpty()) return;
             // An integral purchase vector is a feasible flow with the same
             // bill. Discarding all but one fractional tail is conservative.
@@ -1112,7 +1117,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 }
                 if (propose) {
                     var trial = CountSlotSupply.known(constraints, groups.size(), edges,
-                            spare.signum() == 0, budget, CapturedEdgeCounts.this::remaining);
+                            spare, budget, CapturedEdgeCounts.this::remaining);
                     if (trial != null) {
                         consider(trial, !commonUnit);
                         if (!commonUnit && !credits.isEmpty()) lower = ONE;
