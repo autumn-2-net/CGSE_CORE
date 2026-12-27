@@ -79,7 +79,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private boolean terminalPreview;
     private GraphMode mode;
     private boolean previews, supplying;
-    private boolean approximateDispatch, stockInfeasible;
+    private boolean approximateDispatch, stockInfeasible, countAdmissionLimited;
     private boolean producedChoice, poolsChecked, pooledModel;
     private long rowTerms;
     private CapturedPoolBounds<K> pools;
@@ -211,6 +211,29 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     // rejected binding or workspace refusal does not free another turn.
     boolean countTurnUnclaimed() {
         return !built && buildCost.search() == 0 && (!done || buildCost.compilation() >= buildAllowance);
+    }
+
+    // When neither model setup nor integer indexing got as far as a
+    // search, let the indexed target producers use the idle first turn.
+    // This stock-only projection buys nothing and proves nothing. Use
+    // original units and bindings, never the partly built count rows.
+    boolean tryUnclaimedStock() {
+        if (frontierTried || !done || projected == null || mode != GraphMode.FULL ||
+                sharedWindow || supplying || !advance.isEmpty() || !seeds.isEmpty() ||
+                !refillCaps.isEmpty() || !countAdmissionLimited && !countTurnUnclaimed()) return false;
+        // Only consume an existing, finished key index. With no support
+        // pass, the rows are complete only after draining all providers.
+        if (supported ? !support.directPossible() : resourceRows == null) return false;
+        var keys = supported ? support.indexedInputs(projected) : resources.keySet();
+        var orders = producers.getOrDefault(target, List.of());
+        // With no credit or seeds, lane encoding takes one work unit per key.
+        long left = coldCountGrant(budget) - keys.size();
+        if (left <= 0 || orders.isEmpty()) return false;
+        frontierTried = true;
+        frontier = CapturedStockFrontier.begin(entries, orders.size(), orders::get,
+                keys, Map.of(), target, amount, stock, null, external, seeds, force, budget, left);
+        if (frontier != null) budget.note("candidate_flow", "direct_stock; unclaimed=" + left);
+        return frontier != null;
     }
 
     boolean symbolicWorkRemaining() {
@@ -619,8 +642,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             if (probe && tryFrontier()) return false;
             if (!complete) return false;
             counts = search.counts();
-            if (!supplying && mode != null && restricted == null && !narrowed && counts == null)
+            if (!supplying && mode != null && restricted == null && !narrowed && counts == null) {
                 stockInfeasible = search.infeasible();
+                countAdmissionLimited = search.admissionWorkLimited();
+            }
             boolean uncover = mode == null && counts == null && refillCaps.isEmpty() && !guards.isEmpty() && search.infeasible() && !bindingHints &&
                     solveAllowance - (budget.searchWork() - solveStart) >= 1024;
             search.close(); search = null;
@@ -849,6 +874,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                         // terminal choices and deterministic upstream slots.
                         support = new CapturedFlowSupport<>(entries, producers, stock, external, budget, mode == GraphMode.FULL);
                         support.advances(advance.keySet());
+                        if (projected != null && force) support.watchDirect(target, amount);
                         support.root(target);
                         for (K key : seeds.keySet()) { budget.compilationCheck(); support.root(key); }
                     }

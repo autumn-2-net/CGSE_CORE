@@ -21,6 +21,8 @@ final class CountPackingExchange implements AutoCloseable {
     private final long[] masks, minimum, maximum, spread, stricter;
     private final int[] order, from, to, left, right, building, querying;
     private final Subsets subsets;
+    private final CountPackingPartition partition = new CountPackingPartition();
+    private boolean measured;
     private int cursor, phase, nodes = 1, builds, queries;
     private long memory, assignment, rightMask;
     private boolean complete, feasible;
@@ -292,46 +294,53 @@ final class CountPackingExchange implements AutoCloseable {
         }
     }
 
+    // Width over the unfiltered domain. Free flips are independent; in
+    // each direction the best paid flips are the radius largest gains.
+    // A transferred flip can accompany just one paid left flip. Filtering
+    // may shrink these widths, so only the layout can consult this scale.
+    private void measure() {
+        long[] up = new long[subsets.radius], down = new long[subsets.radius];
+        for (int r = 0; r < dimensions; r++) {
+            long span = 0;
+            budget.operations(PlanningBudget.Operation.SCAN, 0, 2 * subsets.radius + split);
+            budget.operations(PlanningBudget.Operation.INTEGER, 64, split * (subsets.radius + 1) + 2 * subsets.radius);
+            java.util.Arrays.fill(up, 0);
+            java.util.Arrays.fill(down, 0);
+            for (int i = 0; i < split; i++) {
+                long value = seedChange[r * size + i];
+                if ((subsets.flexible & (1L << i)) != 0) span += Math.abs(value);
+                else keep(value > 0 ? up : down, Math.abs(value));
+            }
+            if (transfer != 0) {
+                budget.operations(PlanningBudget.Operation.INTEGER, 64, 3);
+                long value = seedChange[r * size + Long.numberOfTrailingZeros(transfer)];
+                keep(value > 0 ? up : down, Math.abs(value));
+            }
+            for (int i = 0; i < subsets.radius; i++) span += up[i] + down[i];
+            spread[r] = span;
+        }
+    }
+
+    private static void keep(long[] best, long gain) {
+        for (int i = 0; i < best.length; i++) if (gain > best[i]) {
+            long old = best[i];
+            best[i] = gain;
+            gain = old;
+        }
+    }
+
     private void build(int node) {
         int begin = from[node], end = to[node], first = order[begin] * dimensions;
-        if (node == 0) {
-            budget.operations(PlanningBudget.Operation.SCAN, 0, 2 * dimensions);
-            vectors.copy(first, query, 0, dimensions);
-            vectors.copy(first, maximum, 0, dimensions);
-            for (int p = begin + 1; p < end; p++) {
-                budget.operations(PlanningBudget.Operation.INTEGER, 64, 2 * dimensions);
-                int id = order[p] * dimensions;
-                for (int r = 0; r < dimensions; r++) {
-                    query[r] = Math.min(query[r], vectors.get(id + r));
-                    maximum[r] = Math.max(maximum[r], vectors.get(id + r));
-                }
-            }
-            budget.operations(PlanningBudget.Operation.INTEGER, 64, dimensions);
-            for (int r = 0; r < dimensions; r++) spread[r] = maximum[r] - query[r];
+        if (node == 0 && end - begin > leafSize && !measured) {
+            measure();
+            measured = true;
         }
         if (end - begin > leafSize) {
-            // Samples choose a partition axis only; they never become query bounds.
-            if (node != 0) {
-                budget.operations(PlanningBudget.Operation.SCAN, 0, 2 * dimensions);
-                vectors.copy(first, query, 0, dimensions);
-                vectors.copy(first, maximum, 0, dimensions);
-                for (int sample = 1; sample < 8; sample++) {
-                    int id = order[begin + sample * (end - begin - 1) / 7] * dimensions;
-                    budget.operations(PlanningBudget.Operation.INTEGER, 64, 2 * dimensions);
-                    for (int r = 0; r < dimensions; r++) {
-                        query[r] = Math.min(query[r], vectors.get(id + r));
-                        maximum[r] = Math.max(maximum[r], vectors.get(id + r));
-                    }
-                }
-            }
-            int axis = 0; double widest = -1;
-            for (int r = 0; r < dimensions; r++) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                double relative = (double) (maximum[r] - query[r]) / Math.max(1, spread[r]);
-                if (relative > widest) { widest = relative; axis = r; }
+            if (!partition.step(vectors, order, begin, end, spread, query, maximum, node == 0, budget)) {
+                building[builds++] = node;
+                return;
             }
             int middle = (begin + end) >>> 1;
-            partition(begin, end, middle, axis);
             int a = nodes++, b = nodes++;
             left[node] = a; right[node] = b;
             from[a] = begin; to[a] = middle; from[b] = middle; to[b] = end;
@@ -349,33 +358,6 @@ final class CountPackingExchange implements AutoCloseable {
 
     private void join(int node) {
         CountPackingQuery.join(minimum, stricter, dimensions, node, left[node], right[node], budget);
-    }
-
-    private void partition(int begin, int end, int middle, int axis) {
-        int low = begin, high = end - 1;
-        while (low < high) {
-            int pivot = order[(low + high) >>> 1], i = low, j = high;
-            while (i <= j) {
-                while (compare(order[i], pivot, axis) < 0) i++;
-                while (compare(order[j], pivot, axis) > 0) j--;
-                if (i <= j) {
-                    int t = order[i];
-                    order[i++] = order[j];
-                    order[j--] = t;
-                }
-
-            }
-
-            if (middle <= j) high = j;
-            else if (middle >= i) low = i;
-            else break;
-        }
-
-    }
-    private int compare(int a, int b, int axis) {
-        budget.operation(PlanningBudget.Operation.SCAN, 0);
-        int c = Long.compare(vectors.get(a * dimensions + axis), vectors.get(b * dimensions + axis));
-        return c != 0 ? c : Integer.compare(a, b);
     }
 
     boolean feasible() {

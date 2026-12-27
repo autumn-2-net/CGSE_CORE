@@ -1087,7 +1087,15 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         // Once established, do not spend it around the same closed component
         // and repeatedly reopen the target. The remaining cycle input is a
         // real supply boundary; alternate executable cycles remain searchable.
-        return protectProductionCredit && next.signum() < 0 || !simpleSourcesOnly && targetProduction.signum() > 0 &&
+        if (forceCraft && next.signum() < 0) {
+            if (protectProductionCredit) return true;
+            // Spending target stock for a final reserve requires a way to
+            // replace it. Emission can fund inputs but cannot manufacture
+            // the requested output. Only admitted net producers can repay.
+            var target = order.get(original.target());
+            if (target == null || target.sources.isEmpty()) return true;
+        }
+        return !simpleSourcesOnly && targetProduction.signum() > 0 &&
                 targetDelta.compareTo(targetProduction) >= 0 && next.compareTo(targetProduction) < 0;
     }
     private void enqueue(K key) {

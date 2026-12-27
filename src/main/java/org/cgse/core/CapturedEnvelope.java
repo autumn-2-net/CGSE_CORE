@@ -285,7 +285,7 @@ final class CapturedEnvelope {
         Questions(Certificate current, Set<Integer> protectedKeys, boolean search) {
             var e = current.evidence();
             this.protectedKeys = protectedKeys;
-            bill = e.bill();
+            bill = CapturedProof.refillBill(e.bill(), order.target());
             var word = current.witness() != null ? current.witness() : e.conditional();
             seeds = word == null ? Map.of() : word.seeds();
             if (current.witness() == null) open.add(ORIGINAL_INFEASIBLE);

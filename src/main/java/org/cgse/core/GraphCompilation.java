@@ -24,6 +24,19 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     private final GraphCompiler<K> compiler;
     private final Map<K, Integer> choices;
     private final Set<String> excluded;
+    private Set<String> active;
+
+    /**
+     * Optional re-batching uses only bindings from a verified plan. The
+     * projection can be narrower than the source branch and must never
+     * populate the branch cache or contribute a negative conclusion.
+     */
+    static <K> GraphCompilation<K> forWitness(GraphCompiler<K> compiler, K target, Set<String> active,
+                                               PlanningBudget budget) {
+        var view = compiler.begin(target, Map.of(), Set.of(), budget);
+        view.active = active;
+        return view;
+    }
     private final Set<K> stockLeaves;
     private final PlanningBudget budget;
     private final Map<K, GraphRecipe<K>> selected = new LinkedHashMap<>();
@@ -207,6 +220,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 return;
             }
             GraphRecipe<K> recipe = candidates.next();
+            if (active != null && !active.contains(recipe.id())) return;
             if (excluded.contains(recipe.id()) || candidateIndex-- > 0) return;
             selected.put(currentKey, recipe);
             if (recipes.putIfAbsent(recipe.id(), recipe) == null) {

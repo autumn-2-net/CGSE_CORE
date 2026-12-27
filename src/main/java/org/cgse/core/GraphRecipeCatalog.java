@@ -34,6 +34,11 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
         return sources != null && sources.size() == 1 && sources.get(0) == recipe;
     }
 
+    boolean onlySourceIn(Object key, Map<String, ?> region) {
+        var sources = producers == null ? null : producers.get(key);
+        return sources != null && sources.size() == 1 && region.containsKey(sources.get(0).id());
+    }
+
     boolean hasProducer(Object key) {
         // Explicit orderings may include keys with zero physical producers.
         var recipes = producers == null ? null : producers.get(key);

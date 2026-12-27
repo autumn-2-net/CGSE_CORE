@@ -617,6 +617,7 @@ final class CountPackingCore implements CountContinuation {
         if (expandedScout) return Math.max(0, scoutLimit - measuredWork());
         return scouting && !wideScout ? Math.max(0, flexibleLimit - measuredWork()) : 0;
     }
+    long completionDeadline(long grant) { return charges.deadline(budget, grant); }
     long expandedCompletionWork() { return memory != 0 && !complete && search != null && expandedScout ? roundingContinuationWork() : 0; }
     long failedRoundingWork() { return failedRoundingWork; }
     private long measuredWork() { return work + (stepStart == -1 ? 0 : charges.pending(budget, stepStart)); }

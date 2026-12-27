@@ -491,6 +491,16 @@ public final class PlanningBudget {
             return combinedUnits(ticks, additional) - combinedUnits(ticks, 0);
         }
 
+        /** Convert a local integral grant into a request-wide expiry. For
+         * total ticks R, local ticks L and any later local work x,
+         * floor((R-L)/scale) + ceil((L+x)/scale) <= ceil((R+x)/scale).
+         * Rounding both clocks up independently can grant one extra unit.
+         * Read only between owner visits. Other arms can only shorten it. */
+        long deadline(PlanningBudget budget, long allowance) {
+            long request = budget.nodes.get() + budget.compilationNodes.get();
+            return Long.divideUnsigned(request - ticks, WORK_SCALE) + combinedUnits(ticks, 0) + allowance;
+        }
+
         long addTicks(long additional) {
             long units = pendingTicks(additional);
             ticks += additional;

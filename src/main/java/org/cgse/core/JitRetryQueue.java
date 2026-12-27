@@ -32,12 +32,17 @@ final class JitRetryQueue {
         }
     }
 
-    private static final class Provider {
+    private static final class Provider extends JitIndexedHeap.Node<Provider> {
         final Object token;
         final long sequence;
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
         boolean delivery;
+        long receipts, granted;
+
+        @Override boolean ahead(Provider other) {
+            return granted != other.granted ? granted > other.granted : sequence < other.sequence;
+        }
 
         Provider(Object token, long sequence) {
             this.token = token;
@@ -142,6 +147,9 @@ final class JitRetryQueue {
             // Keep one alarm for the queue. Only the owner can renew it, by
             // probing again. A changed binding naturally leaves its old queue.
             var group = pools.computeIfAbsent(pool, token -> new Provider(token, ++sequence));
+            // A fresh busy observation supersedes a grant in this turn.
+            // Do not erase outstanding returns on an unrelated timer renewal.
+            spare.remove(group);
             group.delivery |= delivery;
             group.waiters.add(node, score);
             if (group.alarm == null || group.alarm.due < due) {
@@ -209,7 +217,9 @@ final class JitRetryQueue {
         // individual retry. That exact ticket still has first call.
         if (watching.containsKey(owner)) return -1;
         var group = pools.get(pool);
-        return group == null ? -1 : promote(group, new Probe(group.alarm, false));
+        if (group == null) return -1;
+        group.receipts++;
+        return promote(group, new Probe(group.alarm, false));
     }
 
     // Only inspect the next binding of this release. No other pool or
@@ -256,6 +266,7 @@ final class JitRetryQueue {
         // probes must not spend the priority turns of actual releases.
         int node = probe && group.delivery ? group.waiters.poll(false) : group.waiters.pollProvider();
         if (group.waiters.isEmpty()) {
+            spare.remove(group);
             pools.remove(group.token);
             timers.remove(group.alarm);
         } else timers.add(group.alarm);
@@ -277,6 +288,31 @@ final class JitRetryQueue {
         if (retry == null) return;
         if (now >= retry.due) promoted.remove(node);
         else early++;
+    }
+
+    // FIFO receipt order can differ from physical slot order. Count hints
+    // only while this exact pool has waiters. All grants spend them,
+    // including ordinary ready work that won a slot before a woken node.
+    private final JitIndexedHeap<Provider> spare = new JitIndexedHeap<>();
+
+    void accepted(Object pool, long now) {
+        if (pool == null || pools.isEmpty()) return;
+        var group = pools.get(pool);
+        if (group == null || group.receipts == 0) return;
+        spare.remove(group);
+        if (--group.receipts > 0 && now < group.alarm.due) {
+            group.granted = now;
+            spare.add(group);
+        }
+    }
+
+    // Only after normal work drains. One real grant permits at most
+    // one additional check, in this turn. It must pass capacity again.
+    int afterGrant(long now) {
+        var group = spare.first();
+        if (group == null || group.granted != now) return -1;
+        spare.remove(group);
+        return promote(group, new Probe(group.alarm, false));
     }
 
     void clear(int node, boolean accepted) {

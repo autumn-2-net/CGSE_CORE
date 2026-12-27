@@ -86,12 +86,15 @@ final class CapturedCertification<K> implements AutoCloseable {
             return pattern.complete() ? new CapturedBounds.Rule<>(pattern.inputs(), pattern.outputs(), pattern.external()) : null;
         });
         var prior = base.evidence();
+        continuation.bill = CapturedProof.refillBill(prior.bill(), req.target());
+        continuation.claims.addAll(prior.claims());
+        // A target loan admits only a stock query. Do not treat this
+        // conditional execution as a funded word when its bill is hidden.
+        if (prior.conditional() != null && continuation.bill.isEmpty()) return continuation;
         var witness = base.witness() != null ? base.witness() : prior.conditional();
         if (witness != null)
             continuation.word = new Word<>(witness.initial(), witness.seeds(), req.preserve(), witness.recipes());
         continuation.checkedStartup = input.accounted();
-        continuation.bill = prior.bill();
-        continuation.claims.addAll(prior.claims());
         // Admission has already checked all inequalities. A bound can
         // separate a whole set of purchases without forcing a single key.
         // Defer this optional inference to the continuation's own budget.

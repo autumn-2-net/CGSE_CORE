@@ -81,7 +81,15 @@ public final class CapturedProof {
         }
     }
 
+    /** Refill objectives compare purchases at fixed original target stock. */
     public enum Claim { ORIGINAL_INFEASIBLE, REFILL_TYPES, REFILL_PARETO, SEED_TYPES, SEED_PARETO }
+
+    // A physical word may borrow the target to start production. A bill
+    // changing that coordinate is outside the refill objective. The original
+    // stock question is independent of any purchases and can still be proved.
+    static <K> Map<K, BigInteger> refillBill(Map<K, BigInteger> bill, K target) {
+        return bill.containsKey(target) ? Map.of() : bill;
+    }
 
     /** Rebuild independently from the caller's input, not from the archive. */
     public record Target(Snapshot snapshot, Request request, GraphMode mode) {}
@@ -161,7 +169,7 @@ public final class CapturedProof {
         static <K> Receipt<K> live(Subject<K> subject, GraphPlan<K> word, Receipt<K> shortage) {
             var facts = CapturedBounds.Facts.<K>empty();
             if (!word.feasible() && shortage != null && subject == shortage.subject) {
-                facts = shortage.facts.funded(word.missingExact());
+                facts = shortage.facts.funded(refillBill(word.missingExact(), subject.order.target()));
             }
             // The solver may still be writing the physical binding report.
             // Never inspect its mutable cursor. The exporter can recover the
@@ -509,7 +517,7 @@ public final class CapturedProof {
         if (there.claims().contains(Claim.ORIGINAL_INFEASIBLE)) {
             require(current.witness() == null);
             joined.add(Claim.ORIGINAL_INFEASIBLE);
-            if (here.bill().size() == 1) joined.add(Claim.REFILL_TYPES);
+            if (refillBill(here.bill(), current.request().target()).size() == 1) joined.add(Claim.REFILL_TYPES);
         }
         if (here.bill().equals(there.bill())) {
             for (var claim : List.of(Claim.REFILL_TYPES, Claim.REFILL_PARETO))
@@ -724,6 +732,7 @@ public final class CapturedProof {
                     require(model.pooled() == pooled);
                     return model;
                 });
+                var bill = e.bill();
                 Integer key = cut.key();
                 if (claim == Claim.ORIGINAL_INFEASIBLE) {
                     require(key == null && projection.new Check(Map.of(), null, null).verifies(cut.rows()));
@@ -761,6 +770,8 @@ public final class CapturedProof {
                     req.requiredSeeds(), req.forceCraft());
             var bounds = new CapturedBounds<>(all, order, () -> { guard.work(); guard.keep(192); }, guard::integer);
             var claims = e.claims();
+            var bill = refillBill(e.bill(), req.target());
+            if (e.conditional() != null && bill.isEmpty()) require(claims.equals(Set.of(Claim.ORIGINAL_INFEASIBLE)));
             if (claims.contains(Claim.ORIGINAL_INFEASIBLE)) require(proof.witness() == null);
             CapturedBounds<Integer>.Units units = null;
             int supportFloor = 0;
@@ -1057,10 +1068,9 @@ public final class CapturedProof {
             require(visited == actions.size());
         }
 
-        private Map<Integer, BigInteger> bill = Map.of(), finalGoals = Map.of();
+        private Map<Integer, BigInteger> finalGoals = Map.of();
 
         void execution(Witness witness, Map<Integer, BigInteger> bill) {
-            this.bill = bill;
             amounts(witness.seeds());
             int loans = 0;
             for (var e : witness.initial().entrySet()) {
@@ -1068,7 +1078,7 @@ public final class CapturedProof {
                 if (proof.request().external().contains(e.getKey())) continue;
                 var missing = e.getValue().subtract(PlanningInventory.exactAmount(proof.request().stock(), e.getKey()));
                 if (missing.signum() > 0) {
-                    require(proof.request().target() != e.getKey() && missing.equals(bill.get(e.getKey())));
+                    require(missing.equals(bill.get(e.getKey())));
                     loans++;
                 }
             }
@@ -1126,6 +1136,14 @@ public final class CapturedProof {
             for (var e : goals.entrySet()) {
                 guard.work(); require(witness.initial().getOrDefault(e.getKey(), BigInteger.ZERO)
                         .add(total.delta.getOrDefault(e.getKey(), BigInteger.ZERO)).compareTo(e.getValue()) >= 0);
+            }
+            int target = proof.request().target();
+            if (bill.containsKey(target)) {
+                // Accept only the target required by a prefix or final goal.
+                // A paid target cannot replace the production check below.
+                var required = goals.get(target).subtract(total.delta.getOrDefault(target, BigInteger.ZERO))
+                        .max(total.need.getOrDefault(target, BigInteger.ZERO));
+                require(required.equals(witness.initial().get(target)));
             }
             if (proof.request().forceCraft()) {
                 BigInteger net = total.delta.getOrDefault(proof.request().target(), BigInteger.ZERO);

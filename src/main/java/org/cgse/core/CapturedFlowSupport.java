@@ -19,7 +19,7 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
         Rule(CapturedRecipe<K> recipe, int index) { this.recipe = recipe; this.index = index; }
         boolean ready() { return enabled.cardinality() == recipe.inputs().size(); }
     }
-    private record Edge<K>(Rule<K> rule, int slot, K returned) {}
+    private record Edge<K>(Rule<K> rule, int slot, K returned, long capacity) {}
 
     private final List<CapturedCatalog.Entry<K>> entries;
     private final Map<K, List<Integer>> producers;
@@ -39,6 +39,15 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
     private int slot, candidate;
     private boolean complete, declined;
     private long memory;
+    private K directTarget;
+    private long directDue, directRuns, slotCapacity, requiredUnits, availableUnits;
+
+    // During the ordinary support scan also check a necessary condition
+    // for the direct target producers. Check every finite slot alone,
+    // then all finite slots together. Different recipes may spend the
+    // same opening stock. Never infer a shortage in the whole graph.
+    void watchDirect(K target, long amount) { directTarget = target; directDue = amount; }
+    boolean directPossible() { return complete && directDue == 0; }
 
     CapturedFlowSupport(List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
                         Map<K, Long> stock, Set<K> external, PlanningBudget budget) {
@@ -96,6 +105,11 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
                     break;
                 }
                 reading = new Rule<>(recipe, id);
+                var outputs = recipe.outputs();
+                if (outputs.size() != 1) directDue = 0; // Co-products can replenish other slots.
+                requiredUnits = availableUnits = 0;
+                directRuns = directDue > 0 && directTarget.equals(outputs.get(0).what()) ?
+                        Long.MAX_VALUE : 0;
                 rules.put(id, reading);
                 slot = candidate = 0;
                 if (reading.ready()) publishing.addLast(reading);
@@ -124,11 +138,23 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
 
     private void index() {
         if (slot == reading.recipe.inputs().size()) {
+            if (directRuns > 0) {
+                if (requiredUnits > 0 && availableUnits < Long.MAX_VALUE)
+                    directRuns = Math.min(directRuns, availableUnits / requiredUnits);
+                long output = reading.recipe.outputs().get(0).amount();
+                if (output > 0)
+                    directDue = directRuns > (directDue - 1) / output ? 0 : directDue - directRuns * output;
+            }
             reading = null;
             return;
         }
         var input = reading.recipe.inputs().get(slot);
         if (candidate == input.candidates().size()) {
+            if (directRuns > 0 && slotCapacity < Long.MAX_VALUE && input.multiplier() > 0) {
+                directRuns = Math.min(directRuns, slotCapacity / input.multiplier());
+                requiredUnits += Math.min(Long.MAX_VALUE - requiredUnits, input.multiplier());
+            }
+            slotCapacity = 0;
             slot++;
             candidate = 0;
             return;
@@ -136,8 +162,28 @@ final class CapturedFlowSupport<K> implements AutoCloseable {
         var value = input.candidates().get(candidate++);
         K key = value.stack().what();
         root(key);
+        if (!reserve(128)) return;
+        var list = consumers.get(key);
+        long capacity = 0;
+        if (directRuns > 0) {
+            // Input edges of this recipe are consecutive within each key.
+            // Its cheapest option bounds how many units the key can fund.
+            var previous = list.peekLast();
+            if (previous != null && previous.rule == reading) capacity = previous.capacity;
+            long have = stock.getOrDefault(key, 0L), each = value.stack().amount();
+            if (each <= 0 || have == Long.MAX_VALUE || external.contains(key) ||
+                    directTarget.equals(key) || have > 0 && key.equals(value.remaining())) slotCapacity = Long.MAX_VALUE;
+            else if (have > 0) {
+                long count = have / each;
+                slotCapacity += Math.min(Long.MAX_VALUE - slotCapacity, count);
+                if (count > capacity) {
+                    availableUnits += Math.min(Long.MAX_VALUE - availableUnits, count - capacity);
+                    capacity = count;
+                }
+            }
+        }
         hasReturns |= value.remaining() != null;
-        if (reserve(128)) consumers.get(key).addLast(new Edge<>(reading, slot, value.remaining()));
+        list.addLast(new Edge<>(reading, slot, value.remaining(), capacity));
     }
 
     private void propagate() {

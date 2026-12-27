@@ -244,6 +244,7 @@ final class CountLcg implements AutoCloseable {
     private final List<CountLpLearning.Cut> sharedRows = new ArrayList<>();
     private boolean shareRows;
     private long allowance;
+    private final boolean admissionWorkLimited;
     private List<Literal> conflict;
     private BigInteger[] counts;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
@@ -478,7 +479,8 @@ final class CountLcg implements AutoCloseable {
         // below charge one unit per column, row and incidence. Admit them
         // when the slice covers indexing and leaves work for propagation.
         boolean fits = flowBranching && allowance > lower.length + (long) rows.size() + terms;
-        boolean admitted = (fits || allowance >= 1024) &&
+        admissionWorkLimited = !fits && allowance < 1024;
+        boolean admitted = !admissionWorkLimited &&
                 CountModelViews.admissible(lower.length, rows.size(), terms, budget);
         long bytes = admitted ? workspaceBytes(lower.length, rows.size(), terms) : 0;
         admitted = admitted && budget.tryReserve(bytes);
@@ -2032,6 +2034,9 @@ final class CountLcg implements AutoCloseable {
         workTicks += budget.operation(PlanningBudget.Operation.INTEGER, Math.max(a.bitLength(), b.bitLength()));
         work = PlanningBudget.units(workTicks);
     }
+
+    // Distinct from workspace refusal, a propagation limit and a proof.
+    boolean admissionWorkLimited() { return admissionWorkLimited; }
 
     boolean paused() {
         return paused;

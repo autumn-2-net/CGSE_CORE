@@ -20,7 +20,7 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
     private final Object second = new Object();
     private final GraphJobRuntime<String> job;
     private int probes, paid;
-    private boolean busy, granted;
+    private boolean busy, granted, secondSlot;
 
     private JitProviderPoolTest(Hint mode, int width) {
         this.mode = mode;
@@ -40,6 +40,8 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
     public static void main(String[] args) {
         for (Hint mode : Hint.values()) new JitProviderPoolTest(mode, 2).completion();
         new JitProviderPoolTest(Hint.SHARED, 512).competition();
+        for (boolean crossDeadline : new boolean[]{false, true})
+            new JitProviderPoolTest(Hint.SHARED, 4).splitReleases(crossDeadline);
         fairness();
         alarms();
         stolenSlot();
@@ -50,6 +52,7 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         collision(false);
         funding();
         completedLot();
+        singleUse();
         mixed();
         System.out.println("JitProviderPoolTest PASS");
     }
@@ -284,6 +287,53 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         check(paid == 512 && job.expected().isEmpty() && job.held("raw") == 0, "lost shared work");
     }
 
+    private void splitReleases(boolean crossDeadline) {
+        secondSlot = true;
+        check(tick(0) == 2 && paid == 2 && busy, "parallel grant");
+        // A returns its product, B its remainders. FIFO pays one owner,
+        // but each lane still owes at least one key.
+        check(job.accept("out", 1, false) == 1 && job.accept("remainder", 2, false) == 2, "first halves");
+        check(tick(1) == 0 && job.held("raw") == 2 && paid == 2, "unpaid capacity");
+        if (crossDeadline) check(tick(5) == 0 && paid == 2, "timer while occupied");
+        int release = crossDeadline ? 6 : 2;
+        busy = false;
+        secondSlot = true;
+        check(job.accept("remainder", 2, false) == 2 && job.accept("out", 1, false) == 1, "last halves");
+        int checked = probes;
+        check(job.tick(this, release, 0, () -> 0) == 0 && probes == checked, "zero grant");
+        check(tick(release) == 2 && probes == checked + 2 && paid == 4 && busy, "stranded shared slot");
+        check(job.accept("out", 2, false) == 2 && job.accept("remainder", 4, false) == 4, "last wave");
+        check(tick(release + 1) == 0 && job.finished() && job.owned().isEmpty() && job.expected().isEmpty(),
+                "residual credit became a dispatch");
+    }
+
+    private static void singleUse() {
+        var q = new JitRetryQueue();
+        var pools = new Object[]{new Object(), new Object()};
+        for (int i = 0; i < pools.length; i++) {
+            Object pool = pools[i];
+            for (int k = 0; k < 4; k++) q.schedule(4 * i + k, 0, 5, 0, pool, 1);
+            for (int j = 0; j < 2; j++) {
+                int n = q.poolReturned(10 + i * 2 + j, pool);
+                q.selected(n, j + 1);
+                if (j == 0) q.schedule(n, 1, 6, 0, pool, 1);
+                else {
+                    q.clear(n, true);
+                    q.accepted(pool, 2);
+                }
+            }
+        }
+        int left = q.afterGrant(2);
+        int right = q.afterGrant(2);
+        check(left >= 0 && right >= 0 && left / 4 != right / 4 && q.afterGrant(2) < 0, "shared recheck");
+        q.selected(left, 2);
+        q.schedule(left, 2, 7, 0, pools[left / 4], 1);
+        q.selected(right, 2);
+        q.clear(right, true);
+        q.accepted(pools[right / 4], 2);
+        check(q.afterGrant(2) < 0 && q.due(4) < 0 && q.nextDue() == 5, "unbounded hint or stale alarm");
+    }
+
     private static void mixed() {
         // FIFO receipt accounting does not identify the machine when pools differ.
         var debt = new OutputObligations<String>(Map.of());
@@ -328,7 +378,8 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
 
     public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long n, Map<String, Long> escrow) {
         check(granted && !busy && n == 1 && escrow.equals(Map.of("raw", 1L)), "unapproved push");
-        busy = true;
+        busy = !secondSlot;
+        secondSlot = false;
         granted = false;
         paid++;
         return GraphJobRuntime.Outcome.ACCEPTED;

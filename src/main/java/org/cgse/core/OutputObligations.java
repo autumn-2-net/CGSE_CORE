@@ -507,10 +507,15 @@ public final class OutputObligations<K> {
     // A key already returned in full may be absent or point at a newer dispatch.
     // The oldest unfinished dispatch must head at least one remaining FIFO.
     // Inspect only this recipe's outputs, never the full in-flight ledger.
-    long multiOutputProbeTicket(GraphRecipe<K> recipe, JitExecutionGraph<K> graph, boolean lastOnly) {
+    long multiOutputProbeTicket(GraphRecipe<K> recipe, JitExecutionGraph<K> graph, boolean lastOnly,
+                                ExecutionCounts<String> runs, ExecutionCounts<K> produced) {
         long oldest = Long.MAX_VALUE;
         for (K key : recipe.executionOutputs().keySet()) {
-            if (!graph.singleSource(key) || external.containsKey(key)) return 0;
+            if (external.containsKey(key)) return 0;
+            // Several patterns may produce a catalyst. After priming,
+            // the pending suffix can still have a single live producer.
+            if (!graph.singleSource(key) &&
+                    !soleRemaining(recipe, key, runs, produced)) return 0;
             var head = byKey.get(key);
             if (head == null) continue;
             var ticket = head.owner;
@@ -523,14 +528,44 @@ public final class OutputObligations<K> {
         return oldest == Long.MAX_VALUE ? 0 : oldest;
     }
 
+    private static <K> boolean soleRemaining(GraphRecipe<K> recipe, K key, ExecutionCounts<String> runs,
+                                              ExecutionCounts<K> produced) {
+        long units = recipe.executionOutputs().get(key);
+        long pending = produced.capped(key);
+        // Do not infer equality of two saturated totals.
+        if (pending == Long.MAX_VALUE)
+            return produced.exact(key).equals(runs.exact(recipe.id()).multiply(java.math.BigInteger.valueOf(units)));
+        return pending % units == 0 && pending / units == runs.capped(recipe.id());
+    }
+
+    // A carrier can be produced by a startup recipe and then owned by a
+    // single running stage. Use the same suffix test as split-output stages.
+    long outputProbeTicket(K key, GraphRecipe<K> recipe, JitExecutionGraph<K> graph,
+                           ExecutionCounts<String> runs, ExecutionCounts<K> produced) {
+        boolean single = graph.singleSource(key) || soleRemaining(recipe, key, runs, produced);
+        return outputProbeTicket(key, recipe.id(), Long.MAX_VALUE, single);
+    }
+
     // A single-source pool may free one slot before the entire pool drains.
-    // Only the final key of a complete ledger entry warrants a fresh probe.
     long outputProbeTicket(K key, String recipe, long receipt, boolean singleSource) {
         var head = byKey.get(key);
-        if (head == null || !singleSource && head.newer != head || external.containsKey(key)) return 0;
+        if (head == null || !singleSource && head.newer != head ||
+                recipe != null && !recipe.equals(head.owner.recipe)) return 0;
+        return completing(head, receipt);
+    }
+
+    // Source eligibility belongs to subscription. The wake is addressed
+    // to one exact ticket. Its last key may be a shared co-product, in
+    // either receipt order. A wake only allows a new capacity check.
+    long completingOwner(K key, long receipt) {
+        var head = byKey.get(key);
+        return head == null ? 0 : completing(head, receipt);
+    }
+
+    private long completing(Due<K> head, long receipt) {
         var ticket = head.owner;
         if (ticket.first != ticket.last || receipt < head.amount) return 0;
-        if (ticket.ambiguous || !ticket.choices.isEmpty() || recipe != null && !recipe.equals(ticket.recipe)) return 0;
+        if (ticket.ambiguous || !ticket.choices.isEmpty() || external.containsKey(head.key)) return 0;
         return ticket.id;
     }
 

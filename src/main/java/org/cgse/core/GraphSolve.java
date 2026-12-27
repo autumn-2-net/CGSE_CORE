@@ -88,6 +88,10 @@ final class GraphSolve<K> implements AutoCloseable {
         seeds.putAll(requiredSeeds);
     }
 
+    private CatalystWaves<K> waves;
+
+    void regroup(CatalystWaves<K> waves) { this.waves = waves; }
+
     GraphSolve<K> startupCatalog(Collection<GraphRecipe<K>> available, Set<String> excluded) {
         if (regionIndex != 0) throw new IllegalStateException("Graph solve already started");
         startupRecipes = available; startupExcluded = excluded;
@@ -223,9 +227,13 @@ final class GraphSolve<K> implements AutoCloseable {
                 ordinaryEntries = ordinaryPorts == null ? ordinary.outputs().entrySet().iterator() : null;
                 ordinaryCount = BigInteger.ZERO;
                 ordinaryPhase = 0;
-            } else selection = new RegionSelection<>(region, demand, stock, target, amount,
+            } else {
+                selection = new RegionSelection<>(region, demand, stock, target, amount,
                     preserve && mode == GraphMode.FULL, forceCraft && !targetProduced, external, budget, catalystPolicy, catalystStock)
                     .allowTargetSeedConsumption(consumeTargetSeed).seedCredits(requiredSeeds).scoutRegions(regionScout);
+                if (startupRecipes instanceof GraphRecipeCatalog<?> catalog) selection.startupSources(catalog);
+                if (waves != null && region.cyclic()) selection.regroup(waves);
+            }
         } else if (!targetProduced) {
             budget.note("selected_graph", "target_not_produced; target=" + target + "; recipes=" + graph.recipes().size() + "; force_craft=" + forceCraft);
             result = failure(GraphPlan.Result.UNKNOWN);

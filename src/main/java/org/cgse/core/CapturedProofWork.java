@@ -54,6 +54,8 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
     public boolean step() {
         if (search == null && envelope == null) return true;
         try {
+            // Even a zero-charge transition can publish a completed claim.
+            account.checkpoint();
             if (envelope != null) {
                 if (!envelope.step()) return false;
                 if (envelope.result() != null) latest = envelope.result();
@@ -101,6 +103,7 @@ public final class CapturedProofWork implements PlanningScheduler.Work<Certifica
 
     @Override public Certificate limited(PlanningBudget.Exhausted stop) {
         close();
+        account.checkCancellation();
         return latest;
     }
 

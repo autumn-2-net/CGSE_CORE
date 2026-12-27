@@ -841,10 +841,11 @@ public final class GraphJobRuntime<K> {
         if (!intelligentScheduling() || recipe.executionOutputs().isEmpty()) return 0;
         long ticket;
         if (recipe.executionOutputs().size() > 1) {
-            ticket = obligations.multiOutputProbeTicket(recipe, plan.executionGraph(), jit.probingProvider());
+            ticket = obligations.multiOutputProbeTicket(recipe, plan.executionGraph(), jit.probingProvider(),
+                    pendingWork.runs, pendingWork.outputs);
         } else {
             K key = recipe.dispatch().outputs().get(0).key();
-            ticket = obligations.outputProbeTicket(key, recipe.id(), Long.MAX_VALUE, plan.executionGraph().singleSource(key));
+            ticket = obligations.outputProbeTicket(key, recipe, plan.executionGraph(), pendingWork.runs, pendingWork.outputs);
             if (ticket == 0) {
                 K sibling = jit.peerReturn(recipe);
                 if (sibling != null) ticket = obligations.outputProbeTicket(sibling, null, Long.MAX_VALUE, true);
@@ -990,7 +991,7 @@ public final class GraphJobRuntime<K> {
         // results and callbacks during a provider handoff cannot wake a retry.
         long ticket = jit != null && preparedInputs == null && jit.watchingProvider() &&
                 state == State.RUNNING && !suspended && !replanning && !needsStateReplan &&
-                intelligentScheduling() ? obligations.outputProbeTicket(key, null, accepted, plan.executionGraph().singleSource(key)) : 0;
+                intelligentScheduling() ? obligations.completingOwner(key, accepted) : 0;
         var notices = adaptive.observing() || jit != null && jit.watchingPools() ? returnNotices : null;
         K predicted = obligations.hasChoices() ? obligations.prediction(key) : key;
         boolean substituted = predicted != key && !predicted.equals(key);

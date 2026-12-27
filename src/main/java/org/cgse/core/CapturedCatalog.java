@@ -931,6 +931,8 @@ public final class CapturedCatalog<K> {
                     relaxFirst = counts.relaxFirst();
                     stockUnresolved = !inventoryProof && counts.stockUnresolved();
                     coldFlow = counts.unreachable();
+                    if (suspended == null && !stockRejected && stockUnresolved && !coldFlow &&
+                            canSupply() && counts.tryUnclaimedStock()) return;
                 }
                 counts.close();
                 counts = null;
@@ -1619,8 +1621,9 @@ public final class CapturedCatalog<K> {
             // a checked bound on the entire order can be joined with a bill.
             if (certified(CapturedProof.Claim.ORIGINAL_INFEASIBLE)) {
                 var receipt = restrict(plan, reason);
-                publishBound(receipt, publication.facts().funded(receipt.missingExact()));
-                if (limitedHandoff || receipt.missingExact().isEmpty() || budget.remainingWork() == 0) {
+                var bill = CapturedProof.refillBill(receipt.missingExact(), target);
+                publishBound(receipt, publication.facts().funded(bill));
+                if (limitedHandoff || bill.isEmpty() || budget.remainingWork() == 0) {
                     settlePublication();
                 } else {
                     certification = symbolic.stockCheck;

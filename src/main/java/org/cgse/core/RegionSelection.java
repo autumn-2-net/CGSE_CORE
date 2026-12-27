@@ -132,6 +132,19 @@ public final class RegionSelection<K> implements AutoCloseable {
         return work + charges.pending(budget, stepStarted);
     }
 
+    private GraphRecipeCatalog<?> startupSources;
+    void startupSources(GraphRecipeCatalog<?> sources) { startupSources = sources; }
+
+    private CatalystWaves<K> waves;
+
+    /** Try the paid route once, without starting another order search. */
+    void regroup(CatalystWaves<K> schedule) {
+        waves = schedule;
+        var order = schedule.order(region);
+        if (order.size() != region.recipes().size()) phase = 8;
+        else preferredOrder = order;
+    }
+
     private boolean advance() {
         budget.check();
         budget.phase(PlanningBudget.Phase.SOLVE);
@@ -171,7 +184,8 @@ public final class RegionSelection<K> implements AutoCloseable {
                     if (recipes.size() <= 6 && recipe.outputs().size() == 1)
                         multipleUnits |= recipe.outputs().values().iterator().next() > 1;
                 } else {
-                    // Preserve recovery contracts and partial region scouts.
+                    if (waves != null) { phase = 1; return false; }
+                // Preserve recovery contracts and partial region scouts.
                     if (!triedPeriod && region.cyclic() && !regionScout &&
                             seedCredits.isEmpty() && recipes.size() > 1 && recipes.size() <= 1024 &&
                             (recipes.size() > 6 || multipleUnits && !stock.isEmpty())) {
@@ -232,10 +246,17 @@ public final class RegionSelection<K> implements AutoCloseable {
                     if (!scaled && region.cyclic()) {
                         scaled = true;
                         workingCopies = (int) Math.min(catalystPolicy.parallelism(), amount);
-                        for (K key : produced) if (summary.required(key).signum() > 0)
+                        for (K key : produced) if (summary.required(key).signum() > 0) {
+                            int allowance = waves == null ? catalystPolicy.maxExtraCopies() : waves.allowance(key);
+                            // A closed carrier cannot pay for an extra lane. A
+                            // bootstrap excludes these same rows. This limits
+                            // the optional grouping, never a growth trial.
+                            if (allowance != 0 && startupSources != null && !external.contains(key) &&
+                                    summary.delta(key).signum() == 0 && startupSources.onlySourceIn(key, byId)) allowance = 0;
                             workingCopies = (int) Math.min(workingCopies, PlanningInventory.exactAmount(catalystStock, key)
-                                    .divide(summary.required(key)).add(BigInteger.valueOf(catalystPolicy.maxExtraCopies()))
+                                    .divide(summary.required(key)).add(BigInteger.valueOf(allowance))
                                     .min(BigInteger.valueOf(Integer.MAX_VALUE)).longValue());
+                        }
                         // A productive singleton may spend unreserved copies
                         // during a retry. Its net attempt already priced all
                         // parallel working copies against actual stock.
@@ -362,7 +383,9 @@ public final class RegionSelection<K> implements AutoCloseable {
                         missing++;
                     }
                 } else {
-                    consider(new Choice<>(body, summary, runs, PlanningInventory.orderedCopy(reserve)));
+                    var choice = new Choice<>(body, summary, runs, PlanningInventory.orderedCopy(reserve));
+                if (waves != null) { best = choice; phase = 8; return true; }
+                consider(choice);
                     if (missing == 0) phase = 8;
                     else if (region.cyclic() && recipes.size() > 2 && recipes.size() <= 6 &&
                             !triedReturnCounts && !regionScout && (!preserve || catalystPolicy.maxExtraCopies() == 0) &&
@@ -484,6 +507,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private boolean complete() {
+        if (waves != null) return phase == 8;
         if (phase == 8 && (best == null || region.recipes().size() <= 6 && best.runs().signum() > 0) &&
                 region.cyclic() && region.recipes().size() > 1 && !triedSingles) {
             triedSingles = true;
@@ -623,6 +647,7 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     private void nextTrial() {
+        if (waves != null) { phase = 8; return; }
         int size = region.recipes().size();
         int rotations = size + (preferredOrder == null ? 0 : 1);
         // Only materialize the extra orders if the preferred order and rotations failed.

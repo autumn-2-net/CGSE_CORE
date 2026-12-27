@@ -488,6 +488,7 @@ final class JitGraphScheduler<K> {
     void confirmed(GraphRecipe<K> recipe, Map<K, Long> expected, long runs, boolean receivedHere, Object pool) {
         if (!timing.enabled()) return;
         var outputs = recipe.dispatch().outputs();
+        retries.accepted(pool, lastPoll);
         if (receivedHere) inlineReceipt(recipe, expected, pool);
         if (outputs.size() > 1) {
             // Permit a second release signal only for a wait registered
@@ -733,11 +734,13 @@ final class JitGraphScheduler<K> {
         } else if (!flow.isEmpty() && (preferFlow || ready.isEmpty())) {
             active = flow.poll(timing.enabled());
             preferFlow = false;
-        } else {
-            if (ready.isEmpty()) {
+        } else if (ready.isEmpty()) {
+            active = retries.afterGrant(tick);
+            if (active < 0) {
                 drained = true;
                 return null;
             }
+        } else {
             boolean preferLast = !fifoTurn && ready.size() > 1 &&
                     timing.score(recipes.get(leaves.get(ready.getLast()).recipe())) >
                     timing.score(recipes.get(leaves.get(ready.getFirst()).recipe()));

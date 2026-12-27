@@ -88,14 +88,22 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         final int entry;
         final List<Options> choices = new ArrayList<>();
         long cost, credit, radixBits, uses;
-        long terms, tuples = 1;
+        int arity, branching;
         long floor, minimum, pool;
         int independent;
         boolean nonexpanding;
 
         Arc(int entry) { this.entry = entry; }
 
-        boolean wide() { return terms > 0 && tuples > terms; }
+        // For non-singleton slots the product of their widths exceeds
+        // the sum exactly for three or more slots, or two with at least
+        // one wider than binary. Track this without forming the product.
+        static int extend(int width, int count) {
+            return width > 2 ? width : width + (count == 2 ? 1 : 2);
+        }
+
+        boolean wide() { return arity > 2; }
+        boolean manyChoices() { return branching > 2; }
 
         // Each slot borrows only what even the entire initial stock cannot
         // pay for that slot. This underestimates a shared terminal deficit.
@@ -444,7 +452,10 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             }
         }
         arc = op;
-        scout = !state.replay && op.wide();
+        // Only skip the speculative pass on an independently budgeted
+        // stock turn. Keep the paid search's first bill and replay order.
+        boolean stockPass = !priceDebt || settlement > 0 && state.price == 0;
+        scout = !state.replay && (stockPass ? op.manyChoices() : op.wide());
         current.clear();
         next.clear();
         current.put(rest, BigInteger.ZERO);
@@ -711,8 +722,6 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                     toolIndex = -1;
                     arc.minimum = Long.MAX_VALUE;
                     arc.radixBits += Integer.SIZE - Integer.numberOfLeadingZeros(n - 1);
-                    arc.terms += n;
-                    arc.tuples = arc.tuples > Long.MAX_VALUE / n ? Long.MAX_VALUE : arc.tuples * n;
                 }
                 long option = cost();
                 var options = arc.choices.get(arc.choices.size() - 1);
@@ -734,6 +743,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                         options.keys = marker(0);
                         arc.uses |= marker(toolCost);
                     }
+                    // A prepaid return or external option forces one
+                    // successor in debit(). Keep the full digit for replay
+                    // and debt filtering, but exclude it from scout width.
+                    arc.arity = Arc.extend(arc.arity, n);
+                    if ((options.keys & Long.MIN_VALUE) == 0)
+                        arc.branching = Arc.extend(arc.branching, n);
                     // A set of slots with pairwise disjoint payment keys.
                     // Each must use a different nonempty field or borrow
                     // at least one unit. Ignore slots with a free option.

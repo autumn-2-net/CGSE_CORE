@@ -12,6 +12,7 @@ final class CountPackingTail implements AutoCloseable {
     private final int offset, size, dimensions, points;
     private final long[][] coefficients;
     private final CountPackingValues vectors;
+    private final CountPackingPartition partition = new CountPackingPartition();
     private final boolean compact;
     private final long[] minimum, maximum, spread, common, possible, query, stricter;
     private final long[] suffixMinimum, positive, negative;
@@ -182,29 +183,11 @@ final class CountPackingTail implements AutoCloseable {
     private void build(int node) {
         int begin = from[node], end = to[node], start = order[begin];
         if (end - begin > 8) {
-            // A sample chooses the partition axis only. No sampled minimum is
-            // retained as a bound: exact leaf minima are joined after both
-            // children complete. Repeated full scans at every tree level would
-            // cost the same suffix work this index is intended to avoid.
-            budget.operations(PlanningBudget.Operation.SCAN, 0, 2 * dimensions);
-            vectors.copy(start * dimensions, query, 0, dimensions);
-            vectors.copy(start * dimensions, maximum, 0, dimensions);
-            for (int sample = 1; sample < 8; sample++) {
-                int id = order[begin + sample * (end - begin - 1) / 7];
-                budget.operations(PlanningBudget.Operation.INTEGER, 64, 2 * dimensions);
-                for (int r = 0; r < dimensions; r++) {
-                    long value = vectors.get(id * dimensions + r);
-                    query[r] = Math.min(query[r], value); maximum[r] = Math.max(maximum[r], value);
-                }
-            }
-            int axis = 0; double widest = -1;
-            for (int r = 0; r < dimensions; r++) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                double width = (double) (maximum[r] - query[r]) / Math.max(1, spread[r]);
-                if (width > widest) { widest = width; axis = r; }
+            if (!partition.step(vectors, order, begin, end, spread, query, maximum, false, budget)) {
+                stack[pending++] = node;
+                return;
             }
             int middle = (begin + end) >>> 1;
-            partition(begin, end, middle, axis);
             int a = nodes++, b = nodes++;
             left[node] = a; right[node] = b;
             from[a] = begin; to[a] = middle; from[b] = middle; to[b] = end;
@@ -232,25 +215,6 @@ final class CountPackingTail implements AutoCloseable {
         common[node] = common[a] & common[b]; possible[node] = possible[a] | possible[b];
     }
 
-    private void partition(int begin, int end, int middle, int axis) {
-        int low = begin, high = end - 1;
-        while (low < high) {
-            int pivot = order[(low + high) >>> 1], i = low, j = high;
-            while (i <= j) {
-                while (compare(order[i], pivot, axis) < 0) i++;
-                while (compare(order[j], pivot, axis) > 0) j--;
-                if (i <= j) { int value = order[i]; order[i++] = order[j]; order[j--] = value; }
-            }
-            if (middle <= j) high = j;
-            else if (middle >= i) low = i;
-            else break;
-        }
-    }
-    private int compare(int first, int second, int axis) {
-        budget.operation(PlanningBudget.Operation.SCAN, 0);
-        int result = Long.compare(vectors.get(first * dimensions + axis), vectors.get(second * dimensions + axis));
-        return result == 0 ? Integer.compare(first, second) : result;
-    }
     boolean feasible() { return feasible; }
     long assignment() {
         if (!feasible) throw new IllegalStateException("No suffix witness");
