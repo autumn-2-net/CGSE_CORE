@@ -1518,7 +1518,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void afterBounds() {
         if (!rowBalanceAttempted && current.isEmpty() && auxiliaryMode == 0 && !proofTask && !candidateOnly) {
             rowBalanceAttempted = true;
-            rowBalance = CountRowBalance.open(model.constraints, model.recipes.size(), true, budget, budget.remainingWork());
+            rowBalance = CountRowBalance.physical(model.constraints, model.recipes.size(), budget, budget.remainingWork());
             if (rowBalance != null) return;
         }
         if (current.isEmpty() && auxiliaryMode == 0)

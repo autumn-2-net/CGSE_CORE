@@ -10,12 +10,13 @@ import java.util.concurrent.*;
 /** Only service delivered to the packing companion can offset its next turn. */
 public final class CountViewOwnerTest {
     public static void main(String[] args) throws Exception {
-        handoff(false);
-        handoff(true);
+        handoff(false, 0);
+        for (int i = 0; i * PlanningBudget.Operation.SCAN.ticks < PlanningBudget.WORK_SCALE; i++)
+            handoff(true, i);
         System.out.println("Packing companion service is exclusive across mode changes");
     }
 
-    private static void handoff(boolean proof) throws Exception {
+    private static void handoff(boolean proof, int offset) throws Exception {
         var random = new Random(4917);
         var weights = new long[11][100];
         var stock = new LinkedHashMap<String, Long>();
@@ -53,18 +54,20 @@ public final class CountViewOwnerTest {
             }
             var packing = branch.packing;
             var views = branch.viewSearch;
-            long ordinaryWork = packing.work(), totalWork = budget.nodes();
+            budget.operations(PlanningBudget.Operation.SCAN, 0, offset);
+            long before = budget.searchTicks(), unrelated = 0;
             var arms = (List<?>) get(views, "searches");
             CountPackingCore core = null;
             for (Object arm : arms) if (get(arm, "specialist") instanceof CountPackingCore value) core = value;
             check(core != null && core.initialOpportunity(), "Missing owned initial packing frontier");
-            long coreWork = core.work(), maximum = (long) get(core, "maximumWork");
+            long coreWork = core.work();
             var mode = proof ? CountPortfolioPolicy.Mode.PROOF : CountPortfolioPolicy.Mode.FIRST_WITNESS;
             long initial = views.work();
             var meter = new PlanningBudget.Meter();
             int visits = 0;
             while (branch.viewStage == IntegerCountBranch.AfterView.PACKING) {
                 final int count = ++visits;
+                unrelated += PlanningBudget.Operation.SCAN.ticks * (count % 3 + 1);
                 Runnable visit = () -> {
                     budget.operations(PlanningBudget.Operation.SCAN, 0, count % 3 + 1);
                     try (var ignored = meter.enter(budget)) {
@@ -79,7 +82,13 @@ public final class CountViewOwnerTest {
             long service = core.work() - coreWork;
             long credit = (long) get(branch, "packingServiceCredit");
             System.out.println("mode=" + mode + " core=" + service + " credit=" + credit + " all=" + (views.work() - initial));
-            check(views.work() > initial && budget.nodes() > totalWork, "Missing turn");
+            // A positive visit can fit completely inside the last rounded
+            // request unit. Require actual service after subtracting every
+            // injected scan, including those on the other worker.
+            long elapsed = budget.searchTicks() - before - unrelated;
+            check(views.work() > initial && elapsed > 0, "Missing turn");
+            check(PlanningBudget.units(elapsed) == meter.search(), "Worker charge changed on handoff");
+            check(meter.work() >= views.work() - initial, "Uncharged portfolio service");
             check(proof == (service == 0), "Unexpected companion progress");
             check(credit == service, "Unrelated work consumed the packing companion's next turn");
         } finally { worker.shutdownNow(); }

@@ -29,15 +29,32 @@ final class CountRowBalance implements AutoCloseable {
     private final boolean[] seen, queued;
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private int cursor, used, count;
-    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, END }
+    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, SURVEY, PRIORITY, DROP, END }
     private Stage stage = Stage.INDEX;
     private final long[] sum;
     private final BigInteger[] price;
     private BigInteger rhs = ZERO;
     private boolean valid;
+    private final boolean nonnegative;
+    private boolean residual;
+    private boolean surveyed;
+    private long gap, cap;
+    private int shared, closed;
+    private PriorityQueue<Integer> rank;
+
+    // A positive residual is a valid row for nonnegative physical counts.
+    // Signed or projected coordinates still require exact cancellation.
+    static CountRowBalance physical(List<ExactLinearProgram.Constraint> rows, int n, PlanningBudget b, long quantum) {
+        return open(rows,n,true,true,b,quantum);
+    }
 
     static CountRowBalance open(List<ExactLinearProgram.Constraint> rows, int n, boolean projectEndpoints,
                                 PlanningBudget budget, long quantum) {
+        return open(rows,n,projectEndpoints,false,budget,quantum);
+    }
+
+    private static CountRowBalance open(List<ExactLinearProgram.Constraint> rows, int n, boolean projectEndpoints,
+                                        boolean nonnegative, PlanningBudget budget, long quantum) {
         int m = rows.size();
         long grant = Math.min(quantum, budget.remainingWork());
         if (m < 2 || n < 1 || grant < (long)m + n) return null;
@@ -48,7 +65,7 @@ final class CountRowBalance implements AutoCloseable {
         long bytes = 8192L + 256L*n + 352L*m + 144L*entries;
         if (!budget.tryReserve(bytes)) return null;
         try {
-            var trial = new CountRowBalance(rows,n,(int)entries,projectEndpoints,budget,grant,bytes);
+            var trial = new CountRowBalance(rows,n,(int)entries,projectEndpoints,nonnegative,budget,grant,bytes);
             trial.service.includeSearchTicks(budget.threadTicks() - mark);
             return trial;
         } catch (RuntimeException | Error ex) {
@@ -69,9 +86,10 @@ final class CountRowBalance implements AutoCloseable {
     }
 
     private CountRowBalance(List<ExactLinearProgram.Constraint> rows, int n, int entries, boolean projectEndpoints,
-                            PlanningBudget budget, long allowance, long bytes) {
+                            boolean nonnegative, PlanningBudget budget, long allowance, long bytes) {
         this.rows = rows; this.budget = budget; this.n = n; this.m = rows.size();
         this.projectEndpoints = projectEndpoints;
+        this.nonnegative = nonnegative;
         memory = bytes;
         this.allowance = allowance;
         maxBits = 62 - (32 - Integer.numberOfLeadingZeros(m - 1));
@@ -95,7 +113,7 @@ final class CountRowBalance implements AutoCloseable {
                     if (!add(cursor)) return decline();
                     if (++cursor == m) {
                         cursor = 0;
-                        if (balanced()) stage = normalize ? Stage.LCM : Stage.LIFT;
+                        if (balanced() || (residual = affordable())) stage = normalize ? Stage.LCM : Stage.LIFT;
                         else {
                             budget.wordOperations(0,n);
                             for (int j = 0; j < n; j++) enqueue(j);
@@ -141,6 +159,15 @@ final class CountRowBalance implements AutoCloseable {
                             valid = true;
                             stage = Stage.END;
                         }
+                    }
+                }
+                case SURVEY, PRIORITY, DROP -> {
+                    try {
+                        if (service.work() >= cap) return decline();
+                        repair();
+                    } catch (ArithmeticException unsupported) {
+                        // Unavailable endpoint or checked arithmetic overflow.
+                        return decline();
                     }
                 }
                 case SCALE -> {
@@ -214,7 +241,7 @@ final class CountRowBalance implements AutoCloseable {
     // The original rows may already balance despite having different
     // common factors. Only a missed discovery can justify a second pass.
     private boolean retry() {
-        if (normalize || !content) return decline();
+        if (normalize || !content || surveyed) return survey();
         if (estimate(n,m,weight.length) > Math.min(allowance-service.work(), budget.remainingWork())) return decline();
         budget.wordOperations(0,n);
         Arrays.fill(first,-1);
@@ -291,6 +318,136 @@ final class CountRowBalance implements AutoCloseable {
         }
     }
 
+    // For selected rows S, score G(S) = sum(b_i) - sum_j min(c_j*x_j),
+    // c_j = sum_i a_ij. Use only explicit singleton bounds and physical
+    // nonnegativity. A smaller G gets closer to a tight row combination.
+    // Scores never certify anything. LIFT reconstructs original prices and
+    // the caller independently checks any proposed negative certificate.
+    private boolean survey() {
+        if (surveyed || !nonnegative || used == 0) return decline();
+        // Fund a single ordering from previously observed cancellation.
+        // Without residual closure the ordinary searches retain their turn.
+        if (closed == 0) return decline();
+        // closed <= shared. Split the product to avoid overflowing a
+        // request whose work counter is close to Long.MAX_VALUE.
+        long paid = service.work();
+        long grant = Math.min(allowance-paid, paid/shared*closed + paid%shared*closed/shared);
+        // Mandatory scans before the first deletion. Heap comparisons
+        // and the live re-evaluation of winning rows are paid as they occur.
+        long setup = PlanningBudget.units((m + 7L*used + 3L*n)*PlanningBudget.Operation.INTEGER.ticks +
+                (2L*n + 3L*m + 5L*used)*PlanningBudget.Operation.SCAN.ticks);
+        if (grant < setup) return decline();
+        long extra = 256L + 96L*m;
+        if (!budget.tryReserveSpare(extra)) return decline();
+        memory += extra;
+        cap = paid + grant;
+        surveyed = residual = true;
+        normalize = false;
+        lcm = 1;
+        stage = Stage.SURVEY;
+        cursor = count = 0;
+        rhs = ZERO;
+        budget.wordOperations(0,n+m);
+        Arrays.fill(sum,0);
+        Arrays.fill(price,ZERO);
+        rank = new PriorityQueue<>((a,c) -> {
+            budget.wordOperations(1,2);
+            int v = Long.compare(balance[c], balance[a]);
+            return v!=0?v:Integer.compare(a,c);
+        });
+        return false;
+    }
+
+    private long min(int j,long a) {
+        if (a==0) return 0;
+        if (a>0) return lower[j]==0?0:Math.multiplyExact(a,Math.negateExact(rows.get(lower[j]-1).upper().longValueExact()));
+        if (upper[j]==0) throw new ArithmeticException();
+        return Math.multiplyExact(a,rows.get(upper[j]-1).upper().longValueExact());
+    }
+
+    // Exact score reduction G(S) - G(S without row i).
+    private long gain(int i) {
+        var r = rows.get(i);
+        long d = r.upper().longValueExact();
+        budget.wordOperations(6*r.terms().size(),4*r.terms().size());
+        for (var e : r.terms().entrySet()) {
+            int j=e.getKey();
+            long c=sum[j];
+            d = Math.addExact(d,Math.subtractExact(min(j,Math.subtractExact(c,e.getValue().longValueExact())),min(j,c)));
+        }
+        return d;
+    }
+
+    private void repair() {
+        if (stage == Stage.SURVEY) {
+            var r = rows.get(cursor);
+            budget.wordOperations(1,1);
+            if (r.terms().size() > 1) {
+                price[cursor] = ONE;
+                count++;
+                rhs = rhs.add(r.upper());
+                budget.wordOperations(r.terms().size(),r.terms().size());
+                for (var e : r.terms().entrySet())
+                    sum[e.getKey()] = Math.addExact(sum[e.getKey()],e.getValue().longValueExact());
+            }
+            if (++cursor == m) {
+                gap = rhs.longValueExact();
+                budget.wordOperations(3*n,n);
+                for (int j=0; j<n; j++) gap = Math.subtractExact(gap,min(j,sum[j]));
+                cursor = 0;
+                stage = Stage.PRIORITY;
+            }
+        } else if (stage == Stage.PRIORITY) {
+            int i = cursor++;
+            budget.wordOperations(0,1);
+            if (price[i].signum() > 0 && (balance[i] = gain(i)) > 0) rank.add(i);
+            if (cursor == m) {
+                cursor = 0;
+                stage = Stage.DROP;
+            }
+        } else if (rank.isEmpty()) {
+            decline();
+        } else {
+            // Queue priorities may be stale after a deletion. Reprice on
+            // the live sum before modifying the selected row set.
+            int i = rank.remove();
+            long improvement = gain(i);
+            if (improvement <= 0) return;
+            var r = rows.get(i);
+            price[i] = ZERO;
+            count--;
+            rhs = rhs.subtract(r.upper());
+            gap = Math.subtractExact(gap,improvement);
+            budget.wordOperations(r.terms().size()+2,r.terms().size());
+            for (var e : r.terms().entrySet())
+                sum[e.getKey()] = Math.subtractExact(sum[e.getKey()],e.getValue().longValueExact());
+            if (gap <= 0 && count > 0) stage = Stage.LIFT;
+        }
+    }
+
+    private boolean affordable() {
+        if (!nonnegative || count == 0) return false;
+        BigInteger d = rhs;
+        boolean supported = true;
+        budget.wordOperations(0,n);
+        for (int j = 0; j < n; j++) {
+            long v = sum[j];
+            if (!normalize && signs[j] == 3) {
+                shared++;
+                if (v == 0) closed++;
+            }
+            if (v == 0 || !supported) continue;
+            int id = (v > 0 ? lower[j] : upper[j])-1;
+            if (id < 0) {
+                if (v < 0) supported = false;
+            } else {
+                budget.wordOperations(3,1);
+                d = d.add(BigInteger.valueOf(Math.abs(v)).multiply(rows.get(id).upper()));
+            }
+        }
+        return supported && d.signum() <= 0;
+    }
+
     private boolean balanced() {
         budget.wordOperations(0,n);
         for (int j = 0; j < n; j++)
@@ -359,7 +516,7 @@ final class CountRowBalance implements AutoCloseable {
         long value = sum[j];
         if (value == 0) return true;
         int id = (value>0 ? lower[j] : upper[j])-1;
-        if (id < 0) return false;
+        if (id < 0) return residual && value > 0;
         budget.wordOperations(3,1);
         price[id] = BigInteger.valueOf(Math.abs(value));
         rhs = rhs.add(price[id].multiply(rows.get(id).upper()));
@@ -372,6 +529,7 @@ final class CountRowBalance implements AutoCloseable {
     BigInteger right() { return valid ? rhs : null; }
 
     @Override public void close() {
+        rank = null;
         budget.release(memory);
         memory = 0;
     }
