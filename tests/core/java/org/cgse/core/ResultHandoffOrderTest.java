@@ -117,13 +117,21 @@ public final class ResultHandoffOrderTest {
     }
 
     private static void seed(boolean early, boolean owner, boolean force, Exit exit) throws Exception {
+        seed(early, owner, force, exit, owner);
+    }
+
+    private static void seed(boolean early, boolean owner, boolean force, Exit exit, boolean cycle) throws Exception {
+        long price = cycle ? 2 : 1;
         var maker = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("S", 8),
                 new GraphRecipe.Slot<>("R", 1)), Map.of("T", 1L, "S", 8L));
-        // A single batch may retire atomically with the seed child.
-        // A two-batch word reaches the subsequent source-expansion handoff.
+        // Terminal invoices can retire atomically with the seed
+        // result. Retain that case and exercise transfer to the
+        // expansion owner with a producible input as well.
         var chain = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("S", 8),
                 new GraphRecipe.Slot<>("ingot", 1)), Map.of("T", 1L, "S", 8L));
-        var choices = owner ? List.of(recipe("cast", "R", 1, "ingot"), chain) : List.of(maker);
+        var cast = recipe("cast", "R", price, "ingot");
+        var choices = !owner ? List.of(maker) : !cycle ? List.of(cast, chain) :
+                List.of(cast, chain, recipe("return", "ingot", 1, "R"));
         var f = new Fixture(choices, "T", 1, Map.of("S", 8L), true, force);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
@@ -139,19 +147,28 @@ public final class ResultHandoffOrderTest {
             var proof = best.seedOptimality();
             if (proof == null || !proof.cardinalityProven() || !proof.fundedPreview() || proof.types() != 1 ||
                     proof.lowerTypeBound() != 1 || proof.quantitiesParetoProven() == early ||
-                    !best.seeds().equals(Map.of("S", 8L)) || !best.missing().equals(Map.of("R", 1L)) ||
+                    !best.seeds().equals(Map.of("S", 8L)) || !best.missing().equals(Map.of("R", price)) ||
                     !first.conditionalPreview() || first.seedOptimality() != null ||
                     !first.initialExact().equals(best.initialExact()) || !first.missingExact().equals(best.missingExact()))
                 throw new AssertionError("Missed seed checkpoint " + proof);
             PlanVerifier.verify(first.fundedForVerification());
             PlanVerifier.verify(best.fundedForVerification());
-            var result = f.finish(exit, owner && w.step());
+            if (cycle) {
+                var paid = w.latest().plan();
+                if (!PlanRetention.sameWitness(paid, best) || !proof.equals(paid.seedOptimality()))
+                    throw new AssertionError("Missing checked replacement before expansion");
+                if (PlanRetention.sameWitness(first, paid))
+                    throw new AssertionError("Expected distinct programs at the same price");
+            }
+            var result = f.finish(exit, cycle && w.step());
             if (result == null) return;
             if (result.feasible() || !result.initialExact().equals(best.initialExact()) ||
                     !result.missingExact().equals(best.missingExact()) || !result.seeds().equals(best.seeds()) ||
                     !proof.equals(result.seedOptimality()) || !result.patternTimes().equals(
                     owner ? Map.of("cast", 1L, "make", 1L) : Map.of("make", 1L)))
                 throw new AssertionError("Seed proof overwritten " + exit + " " + result.seedOptimality());
+            if (cycle && !PlanRetention.sameWitness(result, best))
+                throw new AssertionError("A certificate crossed physical words");
             PlanVerifier.verify(result.fundedForVerification());
         } finally {
             f.close();
@@ -277,6 +294,7 @@ public final class ResultHandoffOrderTest {
                 for (int count : new int[]{0, 1, 5})
                     for (boolean cheap : List.of(false, true)) price(cheap, count, owner, exit);
             }
+            seed(false, true, true, exit, false);
             seed(false, false, false, exit);
             if (exit != Exit.COMPLETE) seed(true, false, true, exit);
         }

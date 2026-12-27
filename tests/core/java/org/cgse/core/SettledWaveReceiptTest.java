@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /** A completed exceptional join may not hide a verified conditional bill.
- * First try raw -> T, then a 520-stage route from the supplied ore.
+ * First try raw -> T, then a short or long route from the supplied ore.
  * No private state or candidate is written by the fixture. */
 public final class SettledWaveReceiptTest {
     private static final class Probe extends IllegalStateException {}
@@ -71,12 +71,15 @@ public final class SettledWaveReceiptTest {
         var rows = new ArrayList<GraphRecipe<String>>();
         if (!mode.startsWith("early")) rows.add(row("direct","raw","T"));
         String prev = "ore";
-        // The short alternate is now found by the count projection.
-        // Use a separate uncached chain for the real exceptional join.
-        int stages = mode.endsWith("Wave") ? 17_000 : 520;
+        // Both straight chains can now finish in the supply pass. Retain
+        // both controls. Add a reversible stage to exercise a real parallel
+        // edge scan after the direct route has published its receipt.
+        boolean wave = mode.endsWith("Wave");
+        int stages = wave || mode.equals("controlLong") ? 17_000 : 520;
         for (int i = 1; i <= stages; i++) {
             String next = i == stages ? "T" : "m" + i;
             rows.add(row("p" + i,prev,next));
+            if (wave && i == 2) rows.add(row("return", next, prev));
             prev = next;
         }
         var pool = new PlanningMemory(128L<<20);
@@ -118,7 +121,7 @@ public final class SettledWaveReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
+        if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlLong controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
         for (String mode : args) test(mode);
     }
 }

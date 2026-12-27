@@ -1913,8 +1913,29 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (phase == 28) phase = result == null ? 0 : 8;
     }
 
+    // A conditional word may have paid for exactly this opening and
+    // bill before seed optimization. A second verified program can add
+    // an explicit return guarantee without changing a single withdrawal.
+    // Keep the new program, not a certificate on the old program.
+    private GraphPlan<K> seedReceipt;
+
+    private boolean samePayment(Map<K, BigInteger> left, Map<K, BigInteger> right) {
+        if (left == right) return true;
+        if (left.size() != right.size()) return false;
+        for (var entry : left.entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (!entry.getValue().equals(right.get(entry.getKey()))) return false;
+        }
+        return true;
+    }
+
     private void publishSeedWinner(GraphPlan<K> winner) {
         if (!productionApproved(winner) && !seedOptimization.productionVerifiedResult(winner)) return;
+        if (PlanRetention.sameWitness(seedReceipt, winner) &&
+                PlanRetention.strongerSeedEvidence(winner, refillChoice)) {
+            refillChoice = winner.alternatives().isEmpty() ? winner : winner.withAlternatives(List.of());
+            outcomes.improve(refillChoice, completeDomain());
+        }
         // A seed improvement may add a nondominated alternative while
         // leaving the primary untouched. Preserve this entire checked prefix
         // before a later expansion, cancellation or archive merge can fail.
@@ -1951,6 +1972,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         seedOptimization.close();
         seedOptimization = null;
+        seedReceipt = null;
         return winner;
     }
 
@@ -2656,6 +2678,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // the attained refill bound independently of that second objective.
         if (refillChoice == null && seedEntryApproved && verifiedMinimum(returnMinimum, plan))
             refillChoice = plan;
+        // Compare prices once, on entry. Neither a stop handler nor
+        // a publication callback may start another inventory walk.
+        if (seedEntryApproved && missingPreview && PlanRetention.preview(plan) &&
+                positiveRefillVerified != null && refillChoice == positiveRefillVerified &&
+                refillChoice.seeds().isEmpty() && refillChoice.alternatives().isEmpty() &&
+                samePayment(plan.missingExact(), refillChoice.missingExact()) &&
+                samePayment(plan.initialExact(), refillChoice.initialExact()))
+            seedReceipt = plan;
         seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, excluded, forceCraft,
                 budget, verifying);
         seedOptimization.publishTo(this::publishSeedWinner);
