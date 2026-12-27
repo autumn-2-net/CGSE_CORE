@@ -10,8 +10,36 @@ import java.util.*;
 
 /** Standalone exact count-model corpus; all returned witnesses checked independently. */
 public final class CountModelRegression {
+    // Measure only solve(), including the exceptional exits. The independent
+    // oracle and the log writer must not change the reported search cost.
+    private static final boolean PROFILE = Boolean.getBoolean("cgse.test.reportClocks");
+    private static final java.lang.management.ThreadMXBean THREADS =
+            PROFILE ? java.lang.management.ManagementFactory.getThreadMXBean() : null;
+
+    private static long allocated() {
+        return THREADS instanceof com.sun.management.ThreadMXBean t && t.isThreadAllocatedMemorySupported()
+                && t.isThreadAllocatedMemoryEnabled() ? t.getCurrentThreadAllocatedBytes() : -1;
+    }
+
+    private static CountModelReplay.Result measured(String id, String engine, List<ExactLinearProgram.Constraint> rows,
+                                                    BigInteger[] low, BigInteger[] high, PlanningBudget budget, long cap) {
+        boolean measureCpu = THREADS.isCurrentThreadCpuTimeSupported() && THREADS.isThreadCpuTimeEnabled();
+        long heap = allocated(), cpu = measureCpu ? THREADS.getCurrentThreadCpuTime() : -1;
+        long before = System.nanoTime();
+        try {
+            return CountModelReplay.solve(engine, rows, low, high, budget, cap);
+        } finally {
+            long elapsed = System.nanoTime() - before;
+            long consumed = cpu < 0 ? -1 : THREADS.getCurrentThreadCpuTime() - cpu;
+            long bytes = heap < 0 ? -1 : allocated() - heap;
+            System.out.println("COST " + id + " " + budget.nodes() + " " + budget.searchWork() + " " +
+                    budget.compilationWork() + " " + budget.peakBytes() + " " + budget.reservedBytes() + " " +
+                    elapsed + " " + consumed + " " + bytes);
+        }
+    }
+
     static BigInteger integer(DataInputStream input) throws IOException {
-        String value = GraphFixtureRegression.string(input);
+        String value = PrimitivePlanOracle.string(input);
         return value.isEmpty() ? null : new BigInteger(value);
     }
 
@@ -64,11 +92,13 @@ public final class CountModelRegression {
         String engine = args.length > 3 ? args[3] : "lcg-first";
         if (!Set.of("lcg-first", "lcg-retained", "lp-retained", "integer-lp-retained", "pb-retained", "affine-retained", "mitm-retained", "views", "main-counts").contains(engine))
             throw new IllegalArgumentException("Unknown model engine: " + engine);
-        System.out.println("ENGINE " + engine + " milliseconds=" + args[1] + " work=" + args[2] + " memory_bytes=" + (256L << 20));
+        long memory = Long.getLong("cgse.test.memoryBytes", 256L << 20);
+        if (memory <= 0) throw new IllegalArgumentException("Non-positive memory cap");
+        System.out.println("ENGINE " + engine + " milliseconds=" + args[1] + " work=" + args[2] + " memory_bytes=" + memory);
         int solved = 0, unresolved = 0, unsupported = 0, failed = 0;
         try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of(args[0]))))) {
             for (int left = input.readInt(); left > 0; left--) {
-                String id = GraphFixtureRegression.string(input), expected = GraphFixtureRegression.string(input);
+                String id = PrimitivePlanOracle.string(input), expected = PrimitivePlanOracle.string(input);
                 int size = input.readInt();
                 BigInteger[] lower = new BigInteger[size], upper = new BigInteger[size];
                 for (int i = 0; i < size; i++) { lower[i] = integer(input); upper[i] = integer(input); }
@@ -83,10 +113,14 @@ public final class CountModelRegression {
                     }
                     rows.add(new ExactLinearProgram.Constraint(terms, bound));
                 }
-                var budget = new PlanningBudget(Long.parseLong(args[1]), Long.parseLong(args[2]), 256L << 20, () -> false, System::nanoTime);
+                var budget = new PlanningBudget(Long.parseLong(args[1]), Long.parseLong(args[2]), memory, () -> false, System::nanoTime);
                 try {
-                    var result = CountModelReplay.solve(engine, new ArrayList<>(rows), lower.clone(), upper.clone(),
-                            budget, Long.parseLong(args[2]));
+                    var request = new ArrayList<>(rows);
+                    var low = lower.clone();
+                    var high = upper.clone();
+                    long cap = Long.parseLong(args[2]);
+                    var result = PROFILE ? measured(id, engine, request, low, high, budget, cap)
+                            : CountModelReplay.solve(engine, request, low, high, budget, cap);
                     if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased solver memory: " + budget.reservedBytes());
                     String negative = check(expected, rows, lower, upper, result);
                     if (result.counts() == null && (!result.infeasible() || negative.equals("pending"))) {

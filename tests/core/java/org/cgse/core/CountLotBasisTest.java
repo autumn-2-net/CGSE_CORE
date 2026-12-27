@@ -99,11 +99,14 @@ public final class CountLotBasisTest {
         if (!check(a, b)) throw new AssertionError("sliced chain");
         b[b.length - 1]++;
         if (check(a, b)) throw new AssertionError("inconsistent last row");
-        if (solved < 100 || check(new long[][]{{2}}, new long[]{3}) ||
-                check(new long[][]{{-1}}, new long[]{Long.MIN_VALUE}) ||
-                check(new long[][]{{1, Long.MAX_VALUE}, {3, 1}}, new long[]{0, 0}) ||
+        if (solved < 100) throw new AssertionError("candidate coverage " + solved);
+        if (check(new long[][]{{2}}, new long[]{3}) ||
                 check(new long[][]{{-2, 1}, {3, 2}}, new long[]{2, 1}))
-            throw new AssertionError("candidate rejection");
+            throw new AssertionError("accepted infeasible equations");
+        // Exact solutions are 2^63 and (0, 0). The bounded kernel may decline
+        // either case. Any accepted point must still pass the BigInteger replay.
+        check(new long[][]{{-1}}, new long[]{Long.MIN_VALUE});
+        check(new long[][]{{1, Long.MAX_VALUE}, {3, 1}}, new long[]{0, 0});
         System.out.println("CountLotBasisTest 1024 exact replay checks, proposed=" + solved);
     }
 }

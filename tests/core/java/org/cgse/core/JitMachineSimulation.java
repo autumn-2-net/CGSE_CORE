@@ -130,12 +130,14 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
     void measure(Meter meter) { this.meter = meter; }
     private final Map<String, Long> stock, waiting = new LinkedHashMap<>(), refunds = new LinkedHashMap<>();
     private final Map<String, Long> runsByRecipe = new LinkedHashMap<>();
+    private final GraphPlan<String> submitted;
     private GraphJobRuntime<String> job;
     private int now, pushes, partial, peakFlights, reordered, lastReturned;
     private long delivered, grant, probes, receipts;
     private String authorized;
 
     JitMachineSimulation(GraphPlan<String> plan, GraphJobRuntime.Backend backend, Map<String, Provider> providers) {
+        submitted = plan;
         job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(), backend);
         stock = new LinkedHashMap<>(plan.initial());
         for (String id : plan.recipes().keySet()) {
@@ -238,8 +240,12 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
         }
         check(job.state() == GraphJobRuntime.State.COMPLETED, "timeout " + job.reason());
         check(restoreAt <= now, "restore never reached");
-        check(delivered == job.plan().amount() && flights.isEmpty() && stock.isEmpty(), "incomplete settlement");
-        check(job.plan().patternTimes().equals(runsByRecipe), "incorrect recipe counts");
+        check(delivered == submitted.amount() && flights.isEmpty() && stock.isEmpty(), "incomplete settlement");
+        submitted.seeds().forEach((key, amount) ->
+                check(refunds.getOrDefault(key, 0L) >= amount, "missing seed " + key));
+        var counts = submitted.patternTimesExact();
+        check(counts.size() == runsByRecipe.size() && counts.entrySet().stream().allMatch(entry ->
+                entry.getValue().longValueExact() == runsByRecipe.getOrDefault(entry.getKey(), 0L)), "incorrect recipe counts");
         check(dispatches + job.dispatches() == pushes, "dispatch counter");
         var metrics = new LinkedHashMap<String, Machine>();
         pools.forEach((name, pool) -> metrics.put(name, pool.metrics()));
@@ -265,6 +271,7 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
     }
 
     public long capacity(GraphRecipe<String> recipe, long requested) {
+        requireRecipe(submitted, recipe);
         var route = routes.get(recipe.id());
         var pool = route.pool();
         pool.probes++;
@@ -277,24 +284,16 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
     }
 
     public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs) {
+        requireRecipe(submitted, recipe);
         var route = routes.get(recipe.id());
         var pool = route.pool();
         check(recipe.id().equals(authorized) && runs > 0 && runs <= grant, "invalid grant");
         authorized = null;
         check(pool.active < pool.slots(now) && now >= pool.provider.onlineAt(), "provider unavailable");
         pool.measure(now);
-        var payment = new LinkedHashMap<String, Long>();
-        for (var slot : recipe.slots()) {
-            if (!slot.reusable()) payment.merge(slot.key(), slot.amount() * (slot.configuration() ? 1 : runs), Long::sum);
-        }
-        check(payment.equals(inputs), "incorrect payment " + inputs);
-        payment.forEach((key, count) -> debit(stock, key, count));
-        recipe.reusableInputs().forEach((key, count) -> check(stock.getOrDefault(key, 0L) >= count, "missing token"));
-        var outputs = new LinkedHashMap<>(recipe.outputs());
-        recipe.reusableInputs().forEach((key, count) -> debit(outputs, key, count));
-        outputs.replaceAll((key, count) -> count * runs);
-        outputs.forEach((key, count) -> waiting.merge(key, count, Long::sum));
-        runsByRecipe.merge(recipe.id(), runs, Long::sum);
+        var outputs = pay(recipe, runs, inputs, stock);
+        outputs.forEach((key, count) -> waiting.merge(key, count, Math::addExact));
+        runsByRecipe.merge(recipe.id(), runs, Math::addExact);
         int duration = route.provider().duration().applyAsInt(++pool.pushes);
         check(duration >= 0, "negative delay");
         if (trace != null) trace.add(new Dispatch(now, recipe.id(), runs, duration));
@@ -318,26 +317,59 @@ final class JitMachineSimulation implements GraphJobRuntime.Adapter<String> {
             receipts++;
             debit(waiting, key, count);
             check(job.accept(key, count, false) == count, "unexpected receipt " + key);
-            stock.merge(key, count, Long::sum);
+            stock.merge(key, count, Math::addExact);
         });
     }
 
     public long deliver(String key, long amount) {
-        check(job.plan().target().equals(key), "wrong target");
+        check(submitted.target().equals(key), "wrong target");
         debit(stock, key, amount);
-        delivered += amount;
+        delivered = Math.addExact(delivered, amount);
         return amount;
     }
 
     public long refund(String key, long amount) {
         debit(stock, key, amount);
-        refunds.merge(key, amount, Long::sum);
+        refunds.merge(key, amount, Math::addExact);
         return amount;
     }
 
-    private void debit(Map<String, Long> ledger, String key, long amount) {
-        long left = ledger.getOrDefault(key, 0L) - amount;
-        check(left >= 0 && amount > 0, "unfunded transfer " + key);
+    // The adapter can receive a reconstructed recipe after a restore. Compare the
+    // physical binding and slots against the submission before trusting its bill.
+    static void requireRecipe(GraphPlan<String> submitted, GraphRecipe<String> recipe) {
+        if (!recipe.equals(submitted.recipes().get(recipe.id())))
+            throw new AssertionError("different physical recipe " + recipe.id());
+    }
+
+    // Both immediate and delayed hosts settle from primitive slots, independently
+    // of the runtime's batched payment, return maps and per-recipe accounting.
+    static Map<String, Long> pay(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs,
+                                 Map<String, Long> stock) {
+        if (runs <= 0) throw new AssertionError("empty payment");
+        var payment = new LinkedHashMap<String, Long>();
+        Map<String, Long> tokens = null;
+        for (var slot : recipe.slots()) {
+            if (slot.reusable()) {
+                if (tokens == null) tokens = new LinkedHashMap<>();
+                tokens.merge(slot.key(), slot.amount(), Math::addExact);
+            } else payment.merge(slot.key(), Math.multiplyExact(slot.amount(), slot.configuration() ? 1 : runs),
+                    Math::addExact);
+        }
+        if (!payment.equals(inputs)) throw new AssertionError("incorrect payment " + inputs);
+        payment.forEach((key, count) -> debit(stock, key, count));
+        var outputs = new LinkedHashMap<>(recipe.outputs());
+        if (tokens != null) tokens.forEach((key, count) -> {
+            if (stock.getOrDefault(key, 0L) < count) throw new AssertionError("missing token " + key);
+            debit(outputs, key, count);
+        });
+        outputs.replaceAll((key, count) -> Math.multiplyExact(count, runs));
+        return outputs;
+    }
+
+    static void debit(Map<String, Long> ledger, String key, long amount) {
+        long available = ledger.getOrDefault(key, 0L);
+        if (amount <= 0 || amount > available) throw new AssertionError("unfunded transfer " + key);
+        long left = available - amount;
         if (left == 0) ledger.remove(key);
         else ledger.put(key, left);
     }

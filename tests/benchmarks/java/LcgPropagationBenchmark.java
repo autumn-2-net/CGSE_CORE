@@ -17,8 +17,8 @@ public final class LcgPropagationBenchmark {
         var models = new ArrayList<Model>();
         try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of(args[0]))))) {
             for (int left = input.readInt(); left > 0; left--) {
-                GraphFixtureRegression.string(input);
-                GraphFixtureRegression.string(input);
+                PrimitivePlanOracle.string(input);
+                PrimitivePlanOracle.string(input);
                 int size = input.readInt();
                 var low = new BigInteger[size];
                 var high = new BigInteger[size];

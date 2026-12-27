@@ -58,7 +58,7 @@ public final class CountPackingCompletionTest {
 
         // An observation is not ownership: removal from both queues invalidates it.
         pending.remove(branch); deferred.remove(branch);
-        check(!search.preferPackingCompletion(core, budget.nodes() + 262144), "Stale observed queue member admitted");
+        check(!search.preferPackingCompletion(core, budget.searchWork() + 262144), "Stale observed queue member admitted");
         deferred.addLast(branch);
         rescan(search, budget);
         check(get(search, "packingCompletionObserved") == branch, "A sole deferred owner was invisible");
@@ -74,7 +74,7 @@ public final class CountPackingCompletionTest {
         check(get(search, "packingCompletionObserved") == null, "Clearing an unadopted observation retained its branch");
         check(rescan(search, budget) == core, "Cleanup permanently suppressed an eligible owner");
 
-        long until = budget.nodes() + 262144;
+        long until = budget.searchWork() + 262144;
         check(search.preferPackingCompletion(core, until) && search.ownsPackingCompletion(core), "Finite owner grant declined");
         check(!search.preferPackingCompletion(core, until + 1_000_000) &&
                 (long) get(search, "packingCompletionUntil") == until, "Repeated grant renewed the deadline");
@@ -88,6 +88,13 @@ public final class CountPackingCompletionTest {
         long localLimit = (long) get(core, "maximumWork");
         var worker = Executors.newSingleThreadExecutor();
         try {
+            long beforeCooling = budget.searchWork();
+            worker.submit(() -> {
+                budget.dispatch(262144);
+                budget.compilationCharge(262144);
+            }).get();
+            check(budget.searchWork() == beforeCooling && search.ownsPackingCompletion(core),
+                    "Another worker's compilation expired a granted owner");
             for (int turns = 0; core.work() == local && turns < 32; turns++) {
                 var wave = (List<IntegerCountBranch<String>>) invoke(search, "take", new Class<?>[]{int.class, int.class}, 4, 8);
                 check(wave.size() == 1 && wave.get(0) == branch, "Captured owner lost dispatch to ordinary siblings");
@@ -124,13 +131,22 @@ public final class CountPackingCompletionTest {
         // Reuse the live, independently prepared owner. Only coordinator phase and
         // completed competing-work observations are controlled here; no solution,
         // conflict or solver domain is injected into the search.
-        if (budget.nodes() < 16_777_216) budget.charge(16_777_216 - budget.nodes());
         budget.charge(65_536);
         long coreLimit = (long) get(core, "maximumWork");
         var work = new GraphPlanner<>(new GraphCompiler<>(fixture.recipes))
                 .begin("goal", fixture.amount, fixture.stock, false, true, budget);
         try {
             set(work, "phase", 14); set(work, "countSearch", search);
+            // Reach the same logical boundary even when structural work
+            // changes. A compile miss cannot finish the initial window.
+            if (budget.searchWork() < 16_777_216) {
+                budget.charge(16_777_215 - budget.searchWork());
+                budget.compilationCheck();
+                invoke(work, "updatePackingCompletion", new Class<?>[]{});
+                check(!(boolean) get(work, "packingCompletionAttempted") &&
+                        get(work, "packingCompletionOwner") == null, "Early outer grant after compilation");
+                budget.check();
+            }
             set(work, "stockCountTurn", true); set(work, "stockCountWork", 29L);
             set(work, "stockCountStarted", budget.searchWork() - 17);
             check(!work.step(), "Ownership hook manufactured a completed plan");
@@ -138,8 +154,8 @@ public final class CountPackingCompletionTest {
                     get(work, "packingCompletionOwner") == core && search.ownsPackingCompletion(core),
                     "Coordinator did not retain the actual owner");
             long until = (long) get(work, "packingCompletionUntil");
-            check(until > budget.nodes() && until - budget.nodes() <= 8_388_608 &&
-                    until - budget.nodes() <= core.expandedCompletionWork(), "Outer window exceeded its captured owner allowance");
+            check(until > budget.searchWork() && until - budget.searchWork() <= 8_388_608 &&
+                    until - budget.searchWork() <= core.expandedCompletionWork(), "Outer window exceeded its captured owner allowance");
             long settled = (long) get(work, "stockCountWork");
             check(!(boolean) get(work, "stockCountTurn") && settled >= 46 && settled < 4096,
                     "Prior stock credit was not settled before the extra window");
@@ -153,7 +169,12 @@ public final class CountPackingCompletionTest {
                     "Outer service was free or changed the local solver budget");
             // A competing owner may consume the last window units. The captured
             // request deadline must expire without renewing this one's allowance.
-            budget.charge(Math.max(0, until - budget.nodes()));
+            long left = until - budget.searchWork();
+            check(left > 1, "Expected a partially spent grant");
+            budget.charge(left - 1);
+            budget.compilationCheck();
+            check(search.ownsPackingCompletion(core), "One compilation operation consumed the last search unit");
+            budget.check();
             work.step();
             check(get(work, "packingCompletionOwner") == null &&
                     (long) get(work, "packingCompletionUntil") == 0 && !search.ownsPackingCompletion(core),

@@ -3,18 +3,35 @@
 
 package org.cgse.core;
 
+import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.math.BigInteger;
 import java.util.*;
 
 /** Independent primitive-arc prefix arithmetic; does not call the production validator. */
 final class PrimitivePlanOracle {
+    static String string(DataInputStream input) throws IOException {
+        int length = input.readInt();
+        if (length < 0 || length > 1_000_000) throw new IOException("Invalid fixture string");
+        byte[] bytes = input.readNBytes(length);
+        if (bytes.length != length) throw new EOFException();
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    static Map<String, Long> amounts(DataInputStream input) throws IOException {
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (int remaining = input.readInt(); remaining > 0; remaining--) result.put(string(input), input.readLong());
+        return result;
+    }
+
     record Summary(Map<String, BigInteger> need, Map<String, BigInteger> delta) {}
 
     static Summary summary(PlanStep step, Map<String, GraphRecipe<String>> recipes, Map<PlanStep, Summary> memo) {
         if (memo.containsKey(step)) return memo.get(step);
         Map<String, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>();
         if (step instanceof PlanStep.Batch batch) {
-            GraphRecipe<String> recipe = Objects.requireNonNull(recipes.get(batch.recipe()));
+            GraphRecipe<String> recipe = recipes.get(batch.recipe());
+            if (recipe == null) throw new AssertionError("No binding for " + batch.recipe());
             BigInteger times = BigInteger.valueOf(batch.runs());
             Set<String> keys = new HashSet<>(recipe.inputs().keySet());
             keys.addAll(recipe.outputs().keySet());

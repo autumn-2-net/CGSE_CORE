@@ -1245,10 +1245,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             result = limited(countSearch.terminalLimit());
             return true;
         }
-        if (countSearch.paused() && budget.nodes() < packingCompletionUntil &&
+        if (countSearch.paused() && packingCompletionOwner != null &&
                 countSearch.activePackingCompletion() == packingCompletionOwner) {
-            countSearch.resumeBounded(packingCompletionUntil - budget.nodes());
-            return false;
+            long left = packingCompletionUntil - budget.searchWork();
+            if (left > 0) {
+                countSearch.resumeBounded(left);
+                return false;
+            }
         }
         if (stockCountTurn) {
             stockCountWork += budget.searchWork() - stockCountStarted;
@@ -1620,6 +1623,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (candidate != null && !candidate.missingExact().isEmpty()) displacedSource = candidate;
     }
 
+    private boolean advanceBalance() {
+        if (supplySearch == null) return balance.step();
+        var previous = budget.parked(supplySearch);
+        try { return balance.step(); }
+        finally { budget.parked(previous); }
+    }
+
     private void stepBalance() {
         // A degenerate stock basis is about to retry with a different pivot
         // order. First let the integer views try the same material model.
@@ -1646,7 +1656,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         GraphPlan<K> plan = null;
         try {
-            if (!balance.step()) {
+            if (!advanceBalance()) {
                 // The first source selection may be a tiny DAG that omits
                 // an entire feedback route. Count only reachable recipes
                 // already observed on this order, not the network catalog.
@@ -2350,9 +2360,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         phase = 6;
     }
 
-    /** Keep this rare handoff out of the coordinator's hot bytecode body. */
+    /** The request's search clock is shared by the owner and competing
+     * frontiers. Compilation can yield a slice without buying or expiring
+     * a search grant. Keep this rare handoff outside the hot loop. */
     private void updatePackingCompletion() {
-        if (packingCompletionOwner != null && (budget.nodes() >= packingCompletionUntil ||
+        if (packingCompletionOwner != null && (budget.searchWork() >= packingCompletionUntil ||
                 packingCompletionOwner.expandedCompletionWork() == 0 ||
                 (countSearch == null || !countSearch.ownsPackingCompletion(packingCompletionOwner)) &&
                 (parkedCounts == null || !parkedCounts.ownsPackingCompletion(packingCompletionOwner)))) {
@@ -2363,7 +2375,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (!packingCompletionAttempted &&
                 (phase == 14 || parkedCounts != null && (phase == 0 || phase == 5 || phase == 6 || phase == 9 || phase == 19)) &&
-                (terminalLots || budget.nodes() >= 16_777_216)) {
+                (terminalLots || budget.searchWork() >= 16_777_216)) {
             var retained = phase == 14 ? countSearch : parkedCounts;
             var owner = retained.activePackingCompletion();
             if (owner != null) {

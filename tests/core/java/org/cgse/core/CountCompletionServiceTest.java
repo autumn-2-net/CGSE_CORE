@@ -124,21 +124,21 @@ public final class CountCompletionServiceTest {
                 embedded.stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
             @SuppressWarnings("unchecked")
             var branch = ((Deque<IntegerCountBranch<String>>) get(search, "pending")).getFirst();
-            while (branch.viewStage != 2) {
+            while (branch.viewStage != IntegerCountBranch.AfterView.CONGRUENCE) {
                 check(branch.state == IntegerCountBranch.State.OPEN, "Fixture closed before compiled service");
                 branch.run(4096, List.of(), List.of(), List.of(), null, () -> false);
             }
             var views = branch.viewSearch;
             long firstDeadline = number(views, "until");
             while (views.work() < firstDeadline) {
-                check(branch.viewStage == 2, "Fixture left its first compiled sample early");
+                check(branch.viewStage == IntegerCountBranch.AfterView.CONGRUENCE, "Fixture left its first compiled sample early");
                 branch.run(4096, List.of(), List.of(), List.of(), null, () -> false);
             }
             // Cross the actual outer deadline on another worker. The original
             // branch must keep its compiled portfolio and avoid starting an
             // unrelated whole-model scout while completion is still eligible.
             worker.submit(() -> branch.run(1, List.of(), List.of(), List.of(), null, () -> false)).get();
-            check(branch.viewSearch == views && branch.viewStage == 2 && branch.congruence == null &&
+            check(branch.viewSearch == views && branch.viewStage == IntegerCountBranch.AfterView.CONGRUENCE && branch.congruence == null &&
                     number(views, "until") > firstDeadline, "Outer sample stranded the structural frontier");
             if (cancel) {
                 budget.cancel();

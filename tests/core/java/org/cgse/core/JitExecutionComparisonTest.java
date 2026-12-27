@@ -9,7 +9,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Deterministic single-owner comparison. Logical ticks are not a server TPS measurement. */
+/** Immediate receipts isolate grant and batching behavior. Finite processing
+ * time, slot contention and pipeline throughput are tested by JitPipelineTest. */
 public final class JitExecutionComparisonTest {
     private enum Mode { GRAPH, SYNC, TEMPLATE }
 
@@ -30,6 +31,7 @@ public final class JitExecutionComparisonTest {
         long sync = run(order, "shrink", Mode.SYNC, 13, false);
         long optimized = run(order, "shrink", Mode.TEMPLATE, 13, false);
         check(optimized == 170 && sync == optimized, "ten provider grants per funded block, even without a worker");
+        guardReceipts(order);
         templateLifecycle(order);
         poolHints();
         System.out.println("JitExecutionComparisonTest PASS");
@@ -78,11 +80,34 @@ public final class JitExecutionComparisonTest {
             host.job.tick(host, host.tick, 8, () -> 0L);
             if (mode == Mode.TEMPLATE && !host.job.finished()) host.submit();
         }
-        check(host.job.finished() && host.delivered == order.amount(), "target " + name);
-        check(host.accepted.equals(order.patternTimesExact()), "exact counts " + name);
-        check(host.refunded == order.seeds().getOrDefault("k0", 0L), "seed " + name);
+        host.checkComplete(name);
         System.out.printf("%s,%s,%d,%d,%d%n", name, mode, host.tick, host.job.dispatches(), host.job.checks());
         return host.job.dispatches();
+    }
+
+    private static void guardReceipts(GraphPlan<String> order) {
+        var host = new Host(order, Mode.SYNC, 1);
+        var recipe = order.recipes().get("r0");
+        // Equal ids and amounts can still denote a different binding or input slot.
+        var copy = new GraphRecipe<>(recipe.id(), recipe.binding(), recipe.slots(), recipe.outputs());
+        var stale = new GraphRecipe<>(recipe.id(), "retired", recipe.slots(), recipe.outputs());
+        var slot = new GraphRecipe<>(recipe.id(), recipe.binding(),
+                List.of(new GraphRecipe.Slot<>("k0", 1, 7, false)), recipe.outputs());
+        check(host.capacity(copy, 1) == 1, "equivalent restored recipe");
+        rejected(() -> host.push(stale, 1, Map.of("k0", 1L)));
+        rejected(() -> host.push(slot, 1, Map.of("k0", 1L)));
+        rejected(() -> host.deliver("k0", 1));
+        rejected(() -> host.refund("missing", 1));
+        check(host.stock.equals(order.initial()) && host.accepted.isEmpty(), "invalid handoff moved stock");
+    }
+
+    private static void rejected(Runnable action) {
+        try {
+            action.run();
+        } catch (AssertionError expected) {
+            return;
+        }
+        throw new AssertionError("oracle accepted incorrect transfer");
     }
 
     private static void templateLifecycle(GraphPlan<String> order) {
@@ -107,8 +132,7 @@ public final class JitExecutionComparisonTest {
         restored.job = new GraphJobRuntime<>(restored.job.snapshot());
         for (long tick = 1; !restored.job.finished() && tick < 300; tick++)
             restored.job.tick(restored, tick, 8, () -> 0L);
-        check(restored.accepted.equals(order.patternTimesExact()) && restored.delivered == 128 &&
-                restored.refunded == 128, "resume grouped suffix");
+        restored.checkComplete("resume grouped suffix");
     }
 
     private static void poolHints() {
@@ -130,12 +154,17 @@ public final class JitExecutionComparisonTest {
         final long limit;
         final String tail;
         GraphJobRuntime<String> job;
-        long delivered, refunded, tick;
+        final GraphPlan<String> submitted;
+        final Map<String, Long> stock, refunds = new LinkedHashMap<>();
+        long delivered, tick, authorized;
+        String offered;
         boolean offline;
 
         Host(GraphPlan<String> plan, Mode mode, long limit) {
             job = new GraphJobRuntime<>(plan, plan.initial(), Map.of(), Map.of(),
                     mode == Mode.GRAPH ? GraphJobRuntime.Backend.GRAPH : GraphJobRuntime.Backend.JIT_GRAPH);
+            submitted = plan;
+            stock = new LinkedHashMap<>(plan.initial());
             this.limit = limit;
             tail = "r" + (plan.recipes().size() - 1);
         }
@@ -145,19 +174,44 @@ public final class JitExecutionComparisonTest {
         }
 
         public long capacity(GraphRecipe<String> recipe, long requested) {
-            return offline && !recipe.id().equals(tail) ? 0 : Math.min(limit, requested);
+            JitMachineSimulation.requireRecipe(submitted, recipe);
+            offered = recipe.id();
+            authorized = offline && !recipe.id().equals(tail) ? 0 : Math.min(limit, requested);
+            return authorized;
         }
 
         public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs) {
-            check(recipe.dispatchInputs(runs).equals(inputs), "payment");
+            JitMachineSimulation.requireRecipe(submitted, recipe);
+            check(recipe.id().equals(offered) && runs > 0 && runs <= authorized, "invalid grant");
+            authorized = 0;
+            var outputs = JitMachineSimulation.pay(recipe, runs, inputs, stock);
             accepted.merge(recipe.id(), java.math.BigInteger.valueOf(runs), java.math.BigInteger::add);
-            recipe.executionOutputs().forEach((key, count) ->
-                    check(job.accept(key, count * runs, false) == count * runs, "receipt"));
+            outputs.forEach((key, count) -> {
+                check(job.accept(key, count, false) == count, "receipt");
+                stock.merge(key, count, Math::addExact);
+            });
             return GraphJobRuntime.Outcome.ACCEPTED;
         }
 
-        public long deliver(String key, long amount) { delivered += amount; return amount; }
-        public long refund(String key, long amount) { refunded += amount; return amount; }
+        public long deliver(String key, long amount) {
+            check(submitted.target().equals(key), "wrong target");
+            JitMachineSimulation.debit(stock, key, amount);
+            delivered = Math.addExact(delivered, amount);
+            return amount;
+        }
+
+        public long refund(String key, long amount) {
+            JitMachineSimulation.debit(stock, key, amount);
+            refunds.merge(key, amount, Math::addExact);
+            return amount;
+        }
+
+        void checkComplete(String name) {
+            check(job.state() == GraphJobRuntime.State.COMPLETED && delivered == submitted.amount(), "target " + name);
+            check(accepted.equals(submitted.patternTimesExact()), "exact counts " + name);
+            check(refunds.equals(submitted.seeds()), "seed " + name);
+            check(stock.isEmpty() && job.owned().isEmpty() && job.expected().isEmpty(), "unsettled " + name);
+        }
     }
 
     private static void check(boolean success, String detail) { if (!success) throw new AssertionError(detail); }

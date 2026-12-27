@@ -47,7 +47,7 @@ public final class CountPackingServiceTest {
                 Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
             @SuppressWarnings("unchecked")
             var branch = ((Deque<IntegerCountBranch<String>>) get(search, "pending")).getFirst();
-            while (branch.viewStage != 10) {
+            while (branch.viewStage != IntegerCountBranch.AfterView.PACKING) {
                 check(branch.state == IntegerCountBranch.State.OPEN, "Fixture closed before complementary service");
                 branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
             }
@@ -59,7 +59,7 @@ public final class CountPackingServiceTest {
             for (Object arm : arms) if (get(arm, "specialist") instanceof CountPackingCore value) core = value;
             check(core != null && core.initialOpportunity(), "Missing owned initial packing frontier");
             long coreWork = core.work(), maximum = (long) get(core, "maximumWork");
-            while (branch.viewStage == 10) {
+            while (branch.viewStage == IntegerCountBranch.AfterView.PACKING) {
                 worker.submit(() -> branch.run(1, List.of(), List.of(), List.of(), null, () -> false)).get();
                 check(branch.state == IntegerCountBranch.State.OPEN, "Fixture closed during the handoff");
             }

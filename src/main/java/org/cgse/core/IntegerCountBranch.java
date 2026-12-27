@@ -27,6 +27,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     final Set<K> external;
     final boolean preserve, force;
     boolean preprocessingOnly;
+    private boolean sampled, sampling;
+    // Park only an exact fractional result. The numerical matrix has
+    // already been released or transferred into an optional hint.
+    private ExactLinearProgram deferred;
+    private CountSparseRelaxation.Snapshot inheritedHint, sharedHint;
     final PlanningBudget budget;
     final List<ExactLinearProgram.Constraint> current;
     final List<List<ExactLinearProgram.Constraint>> children = new ArrayList<>();
@@ -96,7 +101,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountLpSearch lpSearch;
     boolean lpTried, lpActive, lpResuming, preferLpResume = true;
     boolean lpScoutsSampled, lpAfterScouts;
-    int viewStage, viewCandidateStage;
+    // A candidate temporarily lends the continuation to the physical scheduler.
+    // Rejection returns to exactly the same caller as a view yielding no point.
+    enum AfterView {
+        NONE, REDUCE, CONGRUENCE, DIAGRAM, YIELD, PORTFOLIO, GROUPS,
+        BOOLEAN, RESUME_LP, PACKING, MATCH, LINEAR
+    }
+    AfterView viewStage = AfterView.NONE, viewCandidateStage = AfterView.NONE;
     CountLcg auxiliaryLcg;
     int auxiliaryMode;
     long auxiliaryWork;
@@ -304,11 +315,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     String strategy = activeStrategy();
                     long start = System.nanoTime();
                     try {
-                        advance(before, quantum, stopped);
+                        advance(before, turn, quantum, stopped);
                     } finally {
                         budget.strategyTicks(strategy, budget.threadTicks() - scheduleBefore, System.nanoTime() - start);
                     }
-                } else advance(before, quantum, stopped);
+                } else advance(before, turn, quantum, stopped);
                 if (inSchedule) schedulingWork += scheduleCharges.add(budget, scheduleBefore);
                 // When all domains are singletons there is no other vector
                 // to scout. Keep advancing this schedule in normal slices.
@@ -366,7 +377,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         learnedChoices.add(new CountConflict(current));
     }
 
-    private void advance(long runStart, long quantum, BooleanSupplier stopped) {
+    private void advance(long runStart, long turn, long quantum, BooleanSupplier stopped) {
         if (upper != null) while (checkedChoices < knownChoices.size()) {
             var conflict = knownChoices.get(checkedChoices++);
             if (conflict.impliedBy(lower, upper, budget)) {
@@ -535,7 +546,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (candidateQuantum > 0) {
                     lpActive = false;
                     viewSearch.resume(candidateQuantum);
-                    viewStage = 9;
+                    viewStage = AfterView.RESUME_LP;
                 }
                 return;
             }
@@ -549,7 +560,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // The initial LP turn precedes registration of reduced views.
             // Return through the portfolio entrance before ordinary strategies;
             // a retained LP search must not hide those equivalent coordinates.
-            int continuation = lpAfterScouts ? 8 : lpResuming ? 4 : 5;
+            AfterView continuation = lpAfterScouts ? AfterView.BOOLEAN :
+                    lpResuming ? AfterView.YIELD : AfterView.PORTFOLIO;
             lpAfterScouts = false;
             if (counts != null) {
                 viewCandidateStage = continuation;
@@ -559,17 +571,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else afterViewSearch(continuation);
             return;
         }
-        if (viewStage != 0) {
+        if (viewStage != AfterView.NONE) {
             long before = viewSearch.packingService();
             boolean done;
             try { done = viewSearch.step(); }
             finally {
-                if (viewStage == 10)
+                if (viewStage == AfterView.PACKING)
                     packingServiceCredit += Math.min(viewSearch.packingService() - before, Long.MAX_VALUE - packingServiceCredit);
             }
             if (!done) return;
-            int continuation = viewStage;
-            viewStage = 0;
+            AfterView continuation = viewStage;
+            viewStage = AfterView.NONE;
             counts = viewSearch.counts();
             if (counts != null) {
                 candidateOrigin = viewSearch.candidateOrigin();
@@ -580,7 +592,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 learnContradiction();
             } else {
                 long completion = viewSearch.roundingCompletionQuantum();
-                if (completion == 0 && continuation == 2) completion = viewSearch.allocationCompletionQuantum();
+                if (completion == 0 && continuation == AfterView.CONGRUENCE) completion = viewSearch.allocationCompletionQuantum();
                 if (completion == 0) completion = viewSearch.messageCompletionQuantum();
                 if (completion > 0) {
                     // Finish the owned candidate completion window, then
@@ -611,7 +623,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 equationScout = false;
                 if (counts == null) beginMatchingScout();
                 else {
-                    viewCandidateStage = 11;
+                    viewCandidateStage = AfterView.MATCH;
                     beginScheduling();
                 }
                 return;
@@ -685,7 +697,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     packingViewWork = 0;
                     if (quantumForViews > 0) {
                         viewSearch.resume(quantumForViews);
-                        viewStage = 10;
+                        viewStage = AfterView.PACKING;
                     }
                 }
                 return;
@@ -804,12 +816,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     if (term.getValue().signum() < 0) lower[id] = lower[id].max(row.upper().negate());
                     else upper[id] = upper[id] == null ? row.upper() : upper[id].min(row.upper());
                 }
+                // The tightened model gets its own reduction, view portfolio and
+                // sample. probed prevents an immediate repeat of the early LP visit.
                 closeViews();
+                sampled = false;
                 if (parkedStructural != null) parkedStructural.close();
                 parkedStructural = null;
                 structureScouted = structureEarly = structureResuming = false;
                 reduction.close();
-                reduction = new CountReduction(linearConstraints, lower, upper, budget);
+                beginReduction();
                 compiled = false;
                 triedBinary = false;
                 triedCdcl = false;
@@ -834,7 +849,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (scaling.paused()) parkedScaling = scaling;
             else scaling.close();
             scaling = null;
-            int continuation = scalingResuming ? 4 : 7;
+            AfterView continuation = scalingResuming ? AfterView.YIELD : AfterView.GROUPS;
             if (counts != null) {
                 viewCandidateStage = continuation;
                 beginScheduling();
@@ -942,7 +957,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             matchingScout = false;
             if (counts != null) {
                 if (scout) {
-                    viewCandidateStage = 5;
+                    viewCandidateStage = AfterView.PORTFOLIO;
                     beginScheduling();
                 } else if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
@@ -968,7 +983,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 triedCdcl = true;
                 if (viewSearch != null && viewSearch.retained()) {
                     viewSearch.resume(1_048_576);
-                    viewStage = 3;
+                    viewStage = AfterView.DIAGRAM;
                 } else cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 1_048_576).retained();
             } else afterBoolean();
             return;
@@ -1133,7 +1148,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // cost once rather than recharging order-wide compilation.
                 viewSearch.commonWork(measuredWork());
                 viewSearch.resume(Math.max(1, auxiliaryUntil - auxiliaryWork - charges.pending(budget, runStarted)));
-                viewStage = 6;
+                viewStage = AfterView.YIELD;
             } else if (auxiliaryMode == 1) cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 131072, CountCdcl.Branching.LEARNING_RATE).retained();
             else if (auxiliaryMode >= 2) {
                 if (auxiliaryMode == 4 && !CountIntegerLpLearning.hasBoundedIntegerSupport(
@@ -1165,8 +1180,38 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             return;
         }
-        if (!linear.step()) return;
+        // Offer the remaining service in this visit, preserving at least one
+        // operation when dispatch overhead alone filled a one-unit quantum.
+        long lpVisit = quantum - budget.serviceSince(turn);
+        if (auxiliaryMode != 0) lpVisit = Math.min(lpVisit, auxiliaryUntil - auxiliaryWork - charges.pending(budget, runStart));
+        if (!linear.visit(lpVisit)) return;
         var status = linear.result();
+        if (sampling) {
+            sampling = false;
+            if (status == ExactLinearProgram.Result.OPTIMAL) {
+                BigInteger[] candidate = ExactLinearProgram.integralPoint(linear.point());
+                if (candidate != null) {
+                    counts = reducedLinear ? reduction.expand(candidate) : candidate;
+                    linear.close();
+                    linear = null;
+                    viewCandidateStage = AfterView.PORTFOLIO;
+                    beginScheduling();
+                    return;
+                }
+                deferred = linear;
+            }
+            if (status != ExactLinearProgram.Result.INFEASIBLE) {
+                if (deferred == null) linear.close();
+                linear = null;
+                beginCompiledPortfolio();
+                return;
+            }
+        }
+        if (linear.probing() && status == ExactLinearProgram.Result.UNKNOWN && !preprocessingOnly) {
+            linear.close();
+            ordinaryLinear(true);
+            return;
+        }
         ExactRational[] point = reducedLinear ? reduction.expand(linear.point()) : linear.point();
         if (status == ExactLinearProgram.Result.INFEASIBLE && !current.isEmpty() &&
                 !reducedLinear && !linear.hot() && relaxationCuts.isEmpty()) {
@@ -1182,6 +1227,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (sharedBasis != null) sharedBasis.close();
         sharedBasis = linear.takeBasis();
+        if (sharedHint != null) sharedHint.close();
+        sharedHint = linear.takeHint();
         sharedBasisOriginal = !reducedLinear;
         linear.close();
         linear = null;
@@ -1220,7 +1267,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (supportSearch != null) return "count_support";
         if (rescue) return "count_assemble";
         if (lpActive) return lpSearch.activeStrategy();
-        if (viewStage != 0) return "count_views";
+        if (viewStage != AfterView.NONE) return "count_views";
         if (congruence != null) return "count_congruence";
         if (diophantine != null) return "count_diophantine";
         if (structural != null) return "count_structure";
@@ -1306,6 +1353,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             inheritedBasis = sharedBasis == null ? null : sharedBasis.retain();
             inheritedBasisOriginal = sharedBasisOriginal;
             inheritedCoordinates = reduction.coordinates();
+            inheritHint(this);
             beginLinear();
         }
     }
@@ -1325,8 +1373,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (earlyBinary) {
             if (!probed) beginProbing();
             else beginCompiledStrategies();
-        } else if (preprocessingOnly) finishCountSearch();
-        else beginLinear();
+        } else beginLinear();
         earlyBinary = false;
     }
 
@@ -1341,9 +1388,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else afterStructure();
             return;
         }
-        if (viewCandidateStage != 0) {
-            int continuation = viewCandidateStage;
-            viewCandidateStage = 0;
+        if (viewCandidateStage != AfterView.NONE) {
+            AfterView continuation = viewCandidateStage;
+            viewCandidateStage = AfterView.NONE;
             afterViewSearch(continuation);
             return;
         }
@@ -1433,10 +1480,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch.mode(portfolioMode);
                 viewSearch.commonWork(commonCompilationWork);
                 if (viewSearch.startResourceFlow()) {
-                    viewStage = 1;
+                    viewStage = AfterView.REDUCE;
                 } else if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
                     viewSearch.resume(32768);
-                    viewStage = 1;
+                    viewStage = AfterView.REDUCE;
                 }
             }
         }
@@ -1445,7 +1492,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void beginCompiledStrategies() {
         if (current.isEmpty() && compileRecovery) recovery = new CountRecovery<>(this);
         else if (current.isEmpty()) beginGroups();
-        else if (preprocessingOnly) state = State.UNRESOLVED;
         else beginLinear();
     }
 
@@ -1472,6 +1518,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
         }
+        if (!sampled && current.isEmpty() && !probed) {
+            sampled = true;
+            // Before the large portfolio, try an integral vertex or a
+            // separator. Fractional solutions feed the regular LP turn.
+            if (reuseLinear() && startProbe()) {
+                sampling = true;
+                return;
+            }
+        }
         if (modelViews != null) {
             long compilationStarted = budget.threadTicks();
             modelViews.compileLight();
@@ -1479,7 +1534,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             viewSearch.commonSince(compilationStarted);
             if (!CountBoolean.preferred(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
                 viewSearch.resumeCompiled(262144);
-                viewStage = 2;
+                viewStage = AfterView.CONGRUENCE;
                 return;
             }
         }
@@ -1541,8 +1596,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // A local cutoff falls through to other representations, but revisiting
         // the identical rows and bounds would merely repeat the same search.
         if (triedBinary) {
-            if (preprocessingOnly) finishCountSearch();
-            else beginLinear();
+            beginLinear();
         } else {
             triedBinary = true;
             binary = new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
@@ -1618,12 +1672,56 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         state = State.SPLIT;
     }
 
+    void inheritHint(IntegerCountBranch<K> parent) {
+        if (inheritedHint != null) inheritedHint.close();
+        inheritedHint = null;
+        if (parent.sharedHint != null)
+            PlanRetention.optional(budget, "lp_inherit", () -> inheritedHint = parent.sharedHint.retain());
+    }
+
+    private boolean reuseLinear() {
+        // The tiny LP path has no tableau caching cost and stable tie breaking.
+        return (model.recipes.size() + 2L) * (model.constraints.size() + 2L) > 256;
+    }
+
+    private boolean startProbe() {
+        reducedLinear = !mediumBooleanLp() && reduction.variables() != model.recipes.size();
+        try {
+            linear = ExactLinearProgram.probe(relaxationRows(),
+                    reducedLinear ? reduction.objective(model.objective(true)) : model.objective(true),
+                    budget, inheritedHint);
+            return linear != null;
+        } finally {
+            if (inheritedHint != null) inheritedHint.close();
+            inheritedHint = null;
+        }
+    }
+
     private void beginLinear() {
-        // Tiny tableaux are cheap to rebuild. Keep their canonical recipe
-        // ordering instead of paying for basis reuse and changing degenerate ties.
-        boolean reuse = (model.recipes.size() + 2L) * (model.constraints.size() + 2L) > 256;
-        // Fixing a Boolean variable in each child must not renumber every
-        // surviving column and discard its parent's exact simplex basis.
+        if (deferred != null) {
+            // A fractional point only suggests a split. Let a productive, already
+            // funded elimination finish before creating competing child branches.
+            if (viewSearch != null && viewSearch.hasPendingElimination() && viewSearch.resumable(262144)) {
+                viewSearch.resume(262144);
+                viewStage = AfterView.LINEAR;
+                return;
+            }
+            linear = deferred;
+            deferred = null;
+            return;
+        }
+        boolean reuse = reuseLinear();
+        // A row extension has its own replay. Never repeat a failed
+        // numerical visit on exactly the same root and bounds.
+        if ((!sampled || !relaxationCuts.isEmpty()) && inheritedBasis == null &&
+                (preprocessingOnly || reuse) && startProbe()) return;
+        if (preprocessingOnly) finishCountSearch();
+        else ordinaryLinear(reuse);
+    }
+
+    private void ordinaryLinear(boolean reuse) {
+        // Leave columns in place when a small Boolean change would
+        // otherwise renumber an ancestor's exact basis.
         reducedLinear = reuse && !mediumBooleanLp() && reduction.variables() != model.recipes.size();
         linear = new ExactLinearProgram(reducedLinear ? reduction.variables() : model.recipes.size(),
                 relaxationRows(),
@@ -1636,7 +1734,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean speculativeCandidate() {
-        return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || jumpCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || structuralCandidate || viewCandidateStage != 0;
+        return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || jumpCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || structuralCandidate || viewCandidateStage != AfterView.NONE;
     }
 
     private void learnUnexecutableCounts() {
@@ -1956,9 +2054,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (limit != null || viewSearch == null || !viewSearch.resumable(auxiliaryUntil - auxiliaryWork)) return false;
             clearCandidate();
             counts = null;
-            viewCandidateStage = 0;
+            viewCandidateStage = AfterView.NONE;
             viewSearch.resume(auxiliaryUntil - auxiliaryWork);
-            viewStage = 6;
+            viewStage = AfterView.YIELD;
             state = State.OPEN;
             return true;
         }
@@ -1984,7 +2082,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
             counts = null;
-            viewCandidateStage = 0;
+            viewCandidateStage = AfterView.NONE;
             structural = parkedStructural;
             parkedStructural = null;
             structural.resume(262144);
@@ -1998,7 +2096,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 (preferLpResume || viewSearch == null || !viewSearch.resumable(262144))) {
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
-            viewCandidateStage = 0;
+            viewCandidateStage = AfterView.NONE;
             counts = null;
             lpSearch.resume(262144);
             lpActive = lpResuming = true;
@@ -2014,10 +2112,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // A rejected assembly must not run again ahead of the resumed view.
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
-            viewCandidateStage = 0;
+            viewCandidateStage = AfterView.NONE;
             counts = null;
             viewSearch.resume(262144);
-            viewStage = 4;
+            viewStage = AfterView.YIELD;
             preferLpResume = true;
             preferStructureResume = true;
             preferScaleResume = true;
@@ -2052,7 +2150,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         clearCandidate();
         jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
         counts = null;
-        viewCandidateStage = 0;
+        viewCandidateStage = AfterView.NONE;
         scaling = parkedScaling;
         parkedScaling = null;
         scaling.resume(262144);
@@ -2357,30 +2455,35 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         return quantum - credited;
     }
 
-    private void afterViewSearch(int continuation) {
-        if (continuation == 2) congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
-        else if (continuation == 3) diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget, 65536).retained();
-        else if (continuation == 4 || continuation == 6) state = State.UNRESOLVED;
-        else if (continuation == 5) beginCompiledPortfolio();
-        else if (continuation == 7) groups = new CountGroups(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-        else if (continuation == 8) beginBoolean();
-        // A rejected packing candidate also returns to the same LP batch.
-        // Its prior resume has already charged/granted the next local slice.
-        else if (continuation == 9) lpActive = true;
-        // Completion or rejection returns to the same ordinary packing stack.
-        else if (continuation == 10) return;
-        // An algebraic balance may have no physical order. Keep the original matching opportunity.
-        else if (continuation == 11) beginMatchingScout();
-        // Stage 1 resumes compilation, preserving the untouched original model.
+    private void afterViewSearch(AfterView continuation) {
+        switch (continuation) {
+            case NONE -> throw new IllegalStateException("No view continuation");
+            case CONGRUENCE -> congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+            case DIAGRAM -> diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(),
+                    budget, 65536).retained();
+            case YIELD -> state = State.UNRESOLVED;
+            case PORTFOLIO -> beginCompiledPortfolio();
+            case GROUPS -> groups = new CountGroups(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+            case BOOLEAN -> beginBoolean();
+            case RESUME_LP -> lpActive = true; // Its next slice was already granted.
+            case MATCH -> beginMatchingScout();
+            case LINEAR -> beginLinear();
+            case REDUCE, PACKING -> { } // The owning stack is still on the branch.
+        }
     }
 
     private void closeViews() {
+        // Probing may fix a bound and replace the reduction. A result
+        // from the old coordinates cannot be lifted through the new one.
+        if (deferred != null) deferred.close();
+        deferred = null;
         candidateFeedback(CountViewSearch.CandidateOutcome.UNRESOLVED);
         if (viewSearch != null) viewSearch.close();
+        if (lpSearch != null) lpSearch.detachView();
         if (modelViews != null) modelViews.close();
         viewSearch = null;
         modelViews = null;
-        viewStage = viewCandidateStage = 0;
+        viewStage = viewCandidateStage = AfterView.NONE;
         packingServiceCredit = 0;
     }
 
@@ -2407,6 +2510,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             inheritedBasis.close();
             inheritedBasis = null;
         }
+        if (sharedHint != null) sharedHint.close();
+        if (inheritedHint != null) inheritedHint.close();
+        sharedHint = inheritedHint = null;
         if (sharedBasis != null) {
             sharedBasis.close();
             sharedBasis = null;

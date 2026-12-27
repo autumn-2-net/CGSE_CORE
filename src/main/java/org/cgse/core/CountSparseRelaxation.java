@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.cgse.core.ExactLinearProgram.Constraint;
 import org.cgse.core.CountNumericRelaxation.Result;
 
@@ -34,8 +35,186 @@ final class CountSparseRelaxation implements AutoCloseable {
     /** A prepared owner may lend immutable row and cost arrays until close. */
     CountSparseRelaxation(boolean borrowed) { this.borrowed = borrowed; }
 
+    // Only a completed, non-ray basis can be exported. Arrays changed by
+    // pivots/RHS updates are frozen; the matrix, scales and completed etas
+    // are never mutated. An actor and its children can now run concurrently.
+    private static final class Frozen {
+        final PlanningBudget owner;
+        final long bytes, factorBytes;
+        final int nnz;
+        final List<Constraint> rows;
+        final BigInteger[] costs;
+        final Matrix base, border;
+        final int[] basic, position, firstRead;
+        final double[] scale, rhs, x, price;
+        final double costScale;
+        final long[] latest;
+        final Eta[] factors;
+        final AtomicInteger owners = new AtomicInteger(1);
+
+        Frozen(CountSparseRelaxation s, long bytes) {
+            owner = s.budget;
+            this.bytes = bytes;
+            factorBytes = s.factorBytes;
+            nnz = s.nnz;
+            rows = List.copyOf(s.rows);
+            costs = s.costs.clone();
+            base = s.base;
+            border = s.border;
+            scale = s.scale;
+            costScale = s.costScale;
+            basic = s.basic.clone();
+            position = s.position.clone();
+            x = s.x.clone();
+            price = s.price.clone();
+            rhs = s.rhs.clone();
+            latest = s.latest.clone();
+            firstRead = s.firstRead.clone();
+            factors = s.factors.toArray(Eta[]::new);
+        }
+    }
+
+    static final class Snapshot implements AutoCloseable {
+        private static final long HANDLE_BYTES = 40;
+        private volatile Frozen data;
+        private Snapshot(Frozen data) { this.data = data; }
+
+        // A live lease already funds the frozen matrix. An extension rebuilds
+        // the entire border, including rows added before the last snapshot.
+        // Compatibility and all actual reservations still belong to solve().
+        boolean fitsProjection(int n, int m, long entries, long grant, long available, PlanningBudget account,
+                               boolean zeroFeasible) {
+            var saved = data;
+            if (saved == null || saved.owner != account || saved.costs.length != n || saved.rows.size() > m ||
+                    entries < saved.nnz || entries >= Integer.MAX_VALUE) return false;
+            int old = saved.rows.size();
+            boolean grows = m > old;
+            if (!grows && entries != saved.nnz) return false;
+            long border = grows ? entries - saved.base.index.length : 0;
+            // Check objective, copy basis, scan old RHS. Only the rebuilt
+            // border pays a matrix setup. A ray may skip the optimality scans.
+            long ticks = 3L * n + 7L * old + saved.factors.length;
+            if (grows) ticks += n + 2L * border + (m - saved.base.start.length + 1L)
+                    + (m - old) + (entries - saved.nnz);
+            if (zeroFeasible) ticks += n + 3L * m + entries;
+            return (ticks + OPS - 1) / OPS <= grant &&
+                    HANDLE_BYTES + 32L * saved.factors.length + workspace(n, m, border) <= available;
+        }
+
+        // tryReserve can invoke arbitrary cancellation hooks. Never hold a
+        // handle lock across that call or resurrect a concurrently closed lease.
+        Snapshot retain() {
+            var state = data;
+            if (state == null || !state.owner.tryReserve(HANDLE_BYTES)) return null;
+            boolean kept = false;
+            try {
+                synchronized (this) {
+                    if (state != data) return null;
+                    var lease = new Snapshot(state);
+                    state.owners.incrementAndGet();
+                    kept = true;
+                    return lease;
+                }
+            } finally {
+                if (!kept) state.owner.release(HANDLE_BYTES);
+            }
+        }
+
+        @Override
+        public synchronized void close() {
+            if (data == null) return;
+            var state = data;
+            data = null;
+            state.owner.release(HANDLE_BYTES + (state.owners.decrementAndGet() == 0 ? state.bytes : 0));
+        }
+    }
+
+    private Snapshot inherited;
+    private long factorBytes;
+    private double[] sums;
+
+    CountSparseRelaxation(Snapshot ancestor) { this(ancestor, false); }
+    /** Borrowing skips repeated same-projection checks only after the first
+     * exact comparison against the ancestor, never across ownership. */
+    CountSparseRelaxation(Snapshot ancestor, boolean borrowed) {
+        this(borrowed);
+        inherited = ancestor == null ? null : ancestor.retain();
+        if (inherited != null) budget = inherited.data.owner;
+    }
+
+    Snapshot snapshot() {
+        if (rows == null || pending || artificial || leavingId >= 0 || violationCount != 0) return null;
+        long copy = 3L * n + 8L * m + factors.size();
+        long bytes = 4096L + 96L * total + 32L * nnz + 256L * ((long) total + nnz) + factorBytes;
+        // On the first freeze transfer immutable storage from the actor,
+        // rather than charging the matrix and factors twice. Further
+        // snapshots have independent accounts and never pin ancestor chains.
+        boolean first = inherited == null;
+        long matrix = 32L * nnz + (borrowed ? 0 : 256L * ((long) n + nnz));
+        long transfer = first ? matrix + factorBytes - 32L * factors.size() : 0;
+        long extra = bytes - transfer + (first ? 2 : 1) * Snapshot.HANDLE_BYTES;
+        if (!budget.tryCacheCharge((copy + OPS - 1) / OPS) || !budget.tryReserve(extra)) return null;
+        try {
+            var frozen = new Frozen(this, bytes);
+            var result = new Snapshot(frozen);
+            budget.checkpoint();
+            if (first) {
+                inherited = new Snapshot(frozen);
+                frozen.owners.incrementAndGet();
+                held -= transfer;
+                layout -= matrix;
+            }
+            return result;
+        } catch (RuntimeException | Error failure) {
+            budget.release(extra);
+            throw failure;
+        }
+    }
+
+    private void restore(Frozen saved, List<Constraint> model) {
+        int old = m;
+        total = n + model.size();
+        nnz = saved.nnz;
+        base = saved.base;
+        border = saved.border;
+        scale = saved.scale;
+        costScale = saved.costScale;
+        // Allocate branch-local state exactly once, at the final dimensions.
+        // Existing coefficients and factors are funded by the inherited lease.
+        reserve(32L * saved.factors.length);
+        boolean grows = model.size() > old;
+        if (grows) layout = reserveMatrix(model);
+        else {
+            layout = 4096L + 192L * total + (borrowed ? 0 : 256L * m);
+            reserve(layout);
+        }
+        if (2L * n + 6L * old + saved.factors.length > maximumTicks - ticks) throw new Stop();
+        if (grows) {
+            if (borrowed) rows = model;
+        } else {
+            rows = retainRows(model);
+            latest = new long[m];
+            firstRead = new int[m];
+            rhs = new double[m];
+            vectors();
+        }
+        basic = new int[model.size()];
+        position = new int[total];
+        x = new double[model.size()];
+        price = new double[total];
+        factors.ensureCapacity(saved.factors.length);
+        factorBytes = saved.factorBytes;
+        sums = new double[saved.factors.length];
+        violations = new int[model.size()];
+        heapIndex = new int[model.size()];
+        budget.checkpoint();
+    }
+
+    private Rebase rebasing;
+
     private PlanningBudget budget;
     private long held, ticks, charged, maximumTicks;
+    private int prepaid;
     private int pivots, leavingId = -1;
     int[] basic() { return basic; }
     int leaving() { return leavingId; }
@@ -43,8 +222,13 @@ final class CountSparseRelaxation implements AutoCloseable {
     private int n, m, total;
     private List<Constraint> rows;
     private BigInteger[] costs;
-    private int[] start, index, colStart, rowIndex;
-    private double[] value, colValue, scale, rhs;
+    // At most two immutable strips: the original matrix and all rows
+    // added since it was frozen. Rebuild only the strip containing new
+    // constraints. No per-ancestor traversal on a column lookup.
+    private record Matrix(int[] start, int[] colStart, int[] index, int[] rowIndex,
+                          double[] value, double[] colValue) {}
+    private Matrix base, border;
+    private double[] scale, rhs;
     private double costScale;
     private int[] basic, position;
     private double[] x, price;
@@ -75,31 +259,71 @@ final class CountSparseRelaxation implements AutoCloseable {
                 if (variables < 1 || variables != c.length || quantum <= 0 || allowance <= 0 ||
                         (long) variables + model.size() >= Integer.MAX_VALUE)
                     throw new Stop();
-                boolean same = rows != null && compatible(variables, model, c);
-                boolean continuation = pending && same;
-            if (!continuation) {
-                if (!same) {
-                    close();
-                    initialize(variables, model, c);
-                } else {
-                    warm = true;
-                    update(model);
+                if (comparing != null && (model != comparing || c != comparingCost)) close();
+                boolean importing = rows == null && inherited != null || comparing != null;
+                if (importing) {
+                    rows = inherited.data.rows;
+                    costs = inherited.data.costs;
+                    n = costs.length;
+                    m = rows.size();
                 }
-                pending = true;
-            }
-            while (true) {
-                    if (units() >= allowance) throw new Stop();
+                Boolean same;
+                if (installing != null) same = variables == n && model == installing.model && c == installing.c;
+                else if (rows == null) same = false;
+                else same = compatible(variables, model, c, borrowed ? quantum : Long.MAX_VALUE);
+                if (same == null) {
+                    comparing = model;
+                    comparingCost = c;
+                    pending = true;
+                    return null;
+                }
+                if (importing) pending = false;
+                resetComparison();
+                boolean continuation = pending && same;
+                // A borrowed continuation compares identities without scans.
+                // Spend the last billed unit before rounding the next batch.
+                if (continuation && borrowed) ticks = -prepaid;
+                if (!continuation) {
+                    if (!same) {
+                        close();
+                        n = variables;
+                        installing = new Installation(model, c);
+                    } else {
+                        warm = true;
+                        if (importing && borrowed) costs = c;
+                        rebasing = new Rebase(importing ? inherited.data : null, model);
+                    }
+                    pending = true;
+                }
+                if (installing != null) {
+                    if (!installing.advance(borrowed ? quantum : Long.MAX_VALUE)) return null;
+                    installing = null;
+                    continuation = false;
+                }
+                if (rebasing != null) {
+                    if (!rebasing.advance(borrowed ? quantum : Long.MAX_VALUE)) return null;
+                    rebasing = null;
+                    continuation = false;
+                }
+                if (checking != null) return checking.advance(quantum);
+                while (true) {
+                    // A partly used final work unit is already paid. Finish
+                    // its remaining scalar operations before retiring the visit.
+                    if (ticks >= maximumTicks) throw new Stop();
                     // Rechecking an unowned model can cost a whole visit.
-                // On resume make one step before yielding again. The
-                // cumulative cap remains active inside every operation.
-                if (units() >= quantum && !continuation) return null;
-                continuation = false;
+                    // On resume make one step before yielding again. The
+                    // cumulative cap remains active inside every operation.
+                    if (units() >= quantum && units() < allowance && !continuation) return null;
+                    continuation = false;
                     int leaving = choose();
                     if (leaving >= 0) {
                         int r = position[leaving];
                         productRow(r);
                         int entering = select();
-                        if (entering < 0) { leavingId = leaving; return ray(); }
+                        if (entering < 0) {
+                            checking = new Completion(leaving);
+                            return checking.advance(borrowed ? quantum : Long.MAX_VALUE);
+                        }
                         column(entering);
                         pivot(r, entering, -1);
                         continue;
@@ -108,8 +332,14 @@ final class CountSparseRelaxation implements AutoCloseable {
                         artificial = false;
                         recomputePrices();
                     }
-                    int entering = improving();
-                    if (entering < 0) return optimum();
+                    if (!improving(borrowed ? quantum : Long.MAX_VALUE)) return null;
+                    int entering = bestPrice;
+                    priceCursor = 0;
+                    bestPrice = -1;
+                    if (entering < 0) {
+                        checking = new Completion(-1);
+                        return checking.advance(borrowed ? quantum : Long.MAX_VALUE);
+                    }
                     column(entering);
                     int r = ratioTest();
                     if (r < 0) throw new Stop();
@@ -118,6 +348,7 @@ final class CountSparseRelaxation implements AutoCloseable {
                 }
             } finally {
                 flush();
+                prepaid = pending && borrowed ? (int) (charged * OPS - ticks) : 0;
             }
         } catch (Stop stopped) {
             close();
@@ -128,62 +359,67 @@ final class CountSparseRelaxation implements AutoCloseable {
         }
     }
 
-    private boolean compatible(int variables, List<Constraint> model, BigInteger[] c) {
-        // A prepared projection is private and immutable until close.
-        // Revalidating all nonzeros can alone exceed a whole visit.
-        if (borrowed) return variables == n && rows == model && c == costs;
-        if (variables != n || model.size() < m || pending && model.size() != m) return false;
-        for (int i = 0; i < n; i++) {
+    private List<Constraint> comparing;
+    private BigInteger[] comparingCost;
+    private int costIndex, rowIndex;
+    private Iterator<Map.Entry<Integer, BigInteger>> termCursor;
+
+    private void resetComparison() {
+        comparing = null;
+        comparingCost = null;
+        costIndex = rowIndex = 0;
+        termCursor = null;
+    }
+
+    /** A borrowed projection can suspend its first comparison against the
+     * immutable ancestor. Pending comparisons have not adopted an RHS yet. */
+    private Boolean compatible(int variables, List<Constraint> model, BigInteger[] c, long quantum) {
+        if (borrowed && basic != null) return variables == n && rows == model && c == costs;
+        boolean resume = pending && comparing == null;
+        if (variables != n || model.size() < m || resume && model.size() != m) return false;
+        while (costIndex < n) {
+            if (yieldAt(quantum)) return null;
             op();
-            if (!costs[i].equals(c[i])) return false;
+            if (!costs[costIndex].equals(c[costIndex])) return false;
+            costIndex++;
         }
         if (model == rows) return true;
-        for (int i = 0; i < m; i++) {
-            op();
-            var a = rows.get(i);
-            var b = model.get(i);
-            if (pending && !a.upper().equals(b.upper())) return false;
-            if (a.terms() == b.terms()) continue;
-            if (a.terms().size() != b.terms().size()) return false;
-            for (var e : a.terms().entrySet()) {
+        while (rowIndex < m) {
+            var a = rows.get(rowIndex);
+            var b = model.get(rowIndex);
+            if (termCursor == null) {
+                if (yieldAt(quantum)) return null;
                 op();
+                if (resume && !a.upper().equals(b.upper())) return false;
+                if (a.terms() == b.terms()) { rowIndex++; continue; }
+                if (a.terms().size() != b.terms().size()) return false;
+                termCursor = a.terms().entrySet().iterator();
+            }
+            while (termCursor.hasNext()) {
+                if (yieldAt(quantum)) return null;
+                op();
+                var e = termCursor.next();
                 if (!e.getValue().equals(b.terms().get(e.getKey()))) return false;
             }
+            termCursor = null;
+            rowIndex++;
         }
         return true;
     }
 
     private long layout;
-    private void initialize(int variables, List<Constraint> model, BigInteger[] c) {
-        n = variables;
-        layout = reserveMatrix(model);
-        boolean needsPhase = false;
-        costs = borrowed ? c : c.clone();
-        costScale = 1;
-        for (BigInteger v : costs) {
-            op();
-            needsPhase |= v.signum() > 0;
-            costScale = Math.max(costScale, Math.abs(finite(v.doubleValue())));
-        }
-        installMatrix(model);
-        basic = new int[m];
-        position = new int[total];
-        Arrays.fill(position, -1);
-        x = rhs.clone();
-        price = new double[total];
-        violations = new int[m];
-        heapIndex = new int[m];
-        for (int r = 0; r < m; r++) {
-            op();
-            basic[r] = n + r;
-            position[n + r] = r;
-            mark(r);
-        }
-        artificial = violationCount > 0 && needsPhase;
-        if (!artificial) for (int j = 0; j < n; j++) {
-            op();
-            price[j] = -finite(c[j].doubleValue() / costScale);
-        }
+    private Installation installing;
+    private Completion checking;
+
+    // Never lose fractional operation ticks when pausing a long scan.
+    private boolean yieldAt(long quantum) {
+        return ticks < maximumTicks && ticks % OPS == 0 && ticks / OPS >= quantum;
+    }
+
+    // A composite operation can cross a work boundary without landing on it.
+    // Immutable state retains the prepaid tail. Never pause in the final unit.
+    private boolean afterBlock(long quantum) {
+        return ticks <= maximumTicks - OPS && units() >= quantum;
     }
 
     private int nnz;
@@ -192,11 +428,31 @@ final class CountSparseRelaxation implements AutoCloseable {
         return 4096L + 192L * ((long) columns + rows) + 32L * entries;
     }
 
+    private static long setupTicks(int n, int m, long entries) {
+        return 2L * (entries + n) + m;
+    }
+
+    static long setupWork(int n, int m, long entries) {
+        return (setupTicks(n, m, entries) + OPS - 1) / OPS;
+    }
+
+    /** Mandatory cold work only. Count rows before installation. A feasible
+     * zero starts with prices, and an optimum requires one improving scan,
+     * basic extraction and residual replay. A ray can skip these passes. */
+    static long coldProposalWork(int n, int m, long entries, boolean zeroFeasible) {
+        long ticks = m + setupTicks(n, m, entries);
+        if (zeroFeasible) ticks += n + ((long) n + m) + 2L * m + entries;
+        return (ticks + OPS - 1) / OPS;
+    }
+
     static boolean canStart(int n, int m, long entries, long grant, long available) {
-        // Installation needs two orientations plus a row and column pass.
+        return grant > 0 && fits(n, m, entries, Math.min(Long.MAX_VALUE / OPS, grant) * OPS, available);
+    }
+
+    private static boolean fits(int n, int m, long entries, long remainingTicks, long available) {
+        // The row count scan may have spent a fraction of an operation bundle.
         return n > 0 && m >= 0 && entries >= 0 && entries < Integer.MAX_VALUE &&
-                (long) n + m < Integer.MAX_VALUE && grant > 0 &&
-                (2L * (entries + n) + m + OPS - 1) / OPS <= grant &&
+                (long) n + m < Integer.MAX_VALUE && setupTicks(n, m, entries) <= remainingTicks &&
                 workspace(n, m, entries) <= available;
     }
 
@@ -214,79 +470,190 @@ final class CountSparseRelaxation implements AutoCloseable {
     }
 
     private long reserveMatrix(List<Constraint> model) {
+        int first = inherited == null ? 0 : base.start.length - 1;
         long count = 0;
-        for (var row : model) {
+        for (int i = first; i < model.size(); i++) {
             op();
-            count += row.terms().size();
+            count += model.get(i).terms().size();
         }
-        if (count >= Integer.MAX_VALUE ||
-                !canStart(n, model.size(), count, (maximumTicks - ticks) / OPS, budget.availableBytes())) throw new Stop();
-        nnz = (int) count;
-        long bytes = workspace(n, model.size(), count);
-        if (!borrowed) bytes += 256L * ((long) n + model.size() + count);
+        return reserveMatrix(model.size(), first, count);
+    }
+
+    private long reserveMatrix(int size, int first, long count) {
+        long entries = count + (first == 0 ? 0 : base.index.length);
+        if (entries >= Integer.MAX_VALUE ||
+                !fits(n, size, count, maximumTicks - ticks, budget.availableBytes())) throw new Stop();
+        nnz = (int) entries;
+        long bytes = workspace(n, size, count);
+        if (!borrowed) bytes += 256L * ((first == 0 ? n : 0L) + size + count);
         reserve(bytes);
         return bytes;
     }
 
-    private void installMatrix(List<Constraint> model) {
-        rows = borrowed ? model : List.copyOf(model);
-        m = model.size();
-        total = m + n;
-        latest = latest == null ? new long[m] : Arrays.copyOf(latest, m);
-        int old = firstRead == null ? 0 : firstRead.length;
-        firstRead = old == 0 ? new int[m] : Arrays.copyOf(firstRead, m);
-        Arrays.fill(firstRead, old, m, Integer.MAX_VALUE);
-        start = new int[m + 1];
-        colStart = new int[n + 1];
-        rowIndex = new int[nnz];
-        index = new int[nnz];
-        value = new double[nnz];
-        colValue = new double[nnz];
-        rhs = new double[m];
-        double[] previousScale = scale;
-        scale = new double[m];
+    private List<Constraint> retainRows(List<Constraint> model) {
+        if (borrowed) return model;
+        if (inherited == null) return List.copyOf(model);
+        // Equal models may have separate coefficient objects. Keep paid
+        // coefficients and the current exact RHS for pending resumes.
+        var next = new ArrayList<Constraint>(model.size());
+        for (int i = 0; i < model.size(); i++) {
+            op();
+            var b = model.get(i);
+            next.add(i >= m || rows.get(i).terms() == b.terms() ? b
+                    : new Constraint(rows.get(i).terms(), b.upper()));
+        }
+        return List.copyOf(next);
+    }
+
+    private void vectors() {
         w = new Vector(m);
         d = new Vector(m);
         alpha = new Vector(total);
-        int k = 0;
-        for (int i = 0; i < m; i++) {
-            var row = rows.get(i);
-            double a = 1;
-            for (var e : row.terms().entrySet()) {
-                op();
-                int j = e.getKey();
-                if (j < 0 || j >= n) throw new Stop();
-                index[k] = j;
-                colStart[j + 1]++;
-                value[k] = finite(e.getValue().doubleValue());
-                a = Math.max(a, Math.abs(value[k++]));
+    }
+
+    private void installMatrix(List<Constraint> model) {
+        // An RHS/border change still owns its whole update transaction.
+        new Installation(model, null).advance(Long.MAX_VALUE);
+    }
+
+    /** Build each orientation once. Only an immutable borrowed cold request
+     * can retain a partly written matrix between visits. */
+    private final class Installation {
+        final List<Constraint> model;
+        final BigInteger[] c;
+        final int first;
+        private boolean needsPhase;
+        private long count;
+        private int at, column = 1, k, row, q, seed, priceId;
+        private final double[] previousScale = scale;
+        private Matrix matrix;
+        private int[] write;
+        private double norm = 1;
+        private Iterator<Map.Entry<Integer, BigInteger>> input;
+
+        Installation(List<Constraint> model, BigInteger[] c) {
+            this.model = model;
+            this.c = c;
+            first = inherited == null ? 0 : base.start.length - 1;
+            row = first;
+        }
+
+        private void allocate() {
+            rows = retainRows(model);
+            m = model.size();
+            total = m + n;
+            latest = latest == null ? new long[m] : Arrays.copyOf(latest, m);
+            int old = firstRead == null ? 0 : firstRead.length;
+            firstRead = old == 0 ? new int[m] : Arrays.copyOf(firstRead, m);
+            Arrays.fill(firstRead, old, m, Integer.MAX_VALUE);
+            int entries = nnz - (first == 0 ? 0 : base.index.length);
+            matrix = new Matrix(new int[m + 1], new int[n + 1], new int[entries],
+                    new int[entries], new double[entries], new double[entries]);
+            rhs = new double[m];
+            scale = first == 0 ? new double[m] : Arrays.copyOf(scale, m);
+            vectors();
+        }
+
+        boolean advance(long quantum) {
+            if (matrix == null) {
+                if (c != null) {
+                    if (costs == null) {
+                        while (at < model.size()) {
+                            if (yieldAt(quantum)) return false;
+                            op();
+                            count += model.get(at++).terms().size();
+                        }
+                        layout = reserveMatrix(model.size(), first, count);
+                        costs = borrowed ? c : c.clone();
+                        costScale = 1;
+                        at = 0;
+                    }
+                    while (at < n) {
+                        if (yieldAt(quantum)) return false;
+                        op();
+                        BigInteger v = costs[at++];
+                        needsPhase |= v.signum() > 0;
+                        costScale = Math.max(costScale, Math.abs(finite(v.doubleValue())));
+                    }
+                }
+                allocate();
             }
-            // Keep a small nonzero obligation visible beside large coefficients.
-            double bound = Math.abs(finite(row.upper().doubleValue()));
-            if (bound != 0 && bound < a * EPS) a = bound;
-            // A border and a changed RHS can arrive together. The eta
-            // product still represents the old row scaling.
-            if (previousScale != null && i < previousScale.length) a = previousScale[i];
-            scale[i] = a;
-            rhs[i] = finite(row.upper().doubleValue() / a);
-            start[i + 1] = k;
-        }
-        for (int j = 1; j <= n; j++) {
-            op();
-            colStart[j] += colStart[j - 1];
-        }
-        var write = colStart.clone();
-        for (int i = 0; i < m; i++) for (int q = start[i]; q < start[i + 1]; q++) {
-            op();
-            int offset = write[index[q]]++;
-            rowIndex[offset] = i;
-            colValue[offset] = value[q] /= scale[i];
+            if (write == null) {
+                while (row < m) {
+                    var r = rows.get(row);
+                    if (input == null) input = r.terms().entrySet().iterator();
+                    while (input.hasNext()) {
+                        if (yieldAt(quantum)) return false;
+                        op();
+                        var term = input.next();
+                        int j = term.getKey();
+                        if (j < 0 || j >= n) throw new Stop();
+                        matrix.index[k] = j;
+                        matrix.colStart[j + 1]++;
+                        matrix.value[k] = finite(term.getValue().doubleValue());
+                        norm = Math.max(norm, Math.abs(matrix.value[k++]));
+                    }
+                    // Preserve small obligations and the scaling of existing etas.
+                    double bound = Math.abs(finite(r.upper().doubleValue()));
+                    if (bound != 0 && bound < norm * EPS) norm = bound;
+                    if (previousScale != null && row < previousScale.length) norm = previousScale[row];
+                    scale[row] = norm;
+                    rhs[row] = finite(r.upper().doubleValue() / norm);
+                    matrix.start[++row] = k;
+                    norm = 1;
+                    input = null;
+                }
+                while (column <= n) {
+                    if (yieldAt(quantum)) return false;
+                    op();
+                    matrix.colStart[column] += matrix.colStart[column - 1];
+                    column++;
+                }
+                write = matrix.colStart.clone();
+                row = first;
+            }
+            while (row < m) {
+                while (q < matrix.start[row + 1]) {
+                    if (yieldAt(quantum)) return false;
+                    op();
+                    int offset = write[matrix.index[q]]++;
+                    matrix.rowIndex[offset] = row;
+                    matrix.colValue[offset] = matrix.value[q] /= scale[row];
+                    q++;
+                }
+                row++;
+            }
+            if (first == 0) base = matrix;
+            else border = matrix;
+            if (c == null) return true;
+            if (basic == null) {
+                basic = new int[m];
+                position = new int[total];
+                Arrays.fill(position, -1);
+                x = rhs.clone();
+                price = new double[total];
+                violations = new int[m];
+                heapIndex = new int[m];
+            }
+            while (seed < m) {
+                if (yieldAt(quantum)) return false;
+                op();
+                basic[seed] = n + seed;
+                position[n + seed] = seed;
+                mark(seed++);
+            }
+            artificial = violationCount > 0 && needsPhase;
+            if (!artificial) while (priceId < n) {
+                if (yieldAt(quantum)) return false;
+                op();
+                price[priceId] = -finite(c[priceId].doubleValue() / costScale);
+                priceId++;
+            }
+            return true;
         }
     }
 
     private void update(List<Constraint> model) {
-        int old = m;
-        double[] before = rhs;
         if (model.size() > m) {
             long bytes = reserveMatrix(model);
             installMatrix(model);
@@ -296,44 +663,129 @@ final class CountSparseRelaxation implements AutoCloseable {
             position = Arrays.copyOf(position, total);
             price = Arrays.copyOf(price, total);
             x = Arrays.copyOf(x, m);
-            // A new basic slack gives [B 0; g_B 1]. Its inverse needs
-            // one extra row operation, even when the cut is violated.
-            for (int r = old; r < m; r++) {
-                op();
-                basic[r] = n + r;
-                position[n + r] = r;
-                d.clear();
-                double slack = rhs[r];
-                for (int k = start[r]; k < start[r + 1]; k++) {
-                    op();
-                    int i = position[index[k]];
-                    if (i < 0) continue;
-                    slack -= value[k] * x[i];
-                    d.set(i, value[k]);
-                }
-                x[r] = finite(slack);
-                mark(r);
-                addFactor(r, d, true);
-            }
             release(layout);
             layout = bytes;
-        } else rows = borrowed ? model : List.copyOf(model);
-        d.clear();
-        for (int i = 0; i < old; i++) {
-            op();
-            double b = finite(rows.get(i).upper().doubleValue() / scale[i]);
-            if (b != before[i]) d.set(i, finite(b - before[i]));
-            rhs[i] = b;
+        } else rows = retainRows(model);
+    }
+
+    /** A pending import owns a lease on the immutable predecessor until
+     * close. Partial vectors are never eligible for snapshot or a pivot. */
+    private final class Rebase {
+        private final Frozen saved;
+        private final int old = m;
+        private final double[] before;
+        private int row, column, factor, slack = old, rhsIndex, delta;
+        private boolean seeded, propagated;
+        private int visited, nextFactor = Integer.MAX_VALUE;
+        private Installation extension;
+
+        Rebase(Frozen saved, List<Constraint> model) {
+            this.saved = saved;
+            before = saved == null ? rhs : saved.rhs;
+            if (saved == null) update(model);
+            else {
+                restore(saved, model);
+                if (model.size() > old) extension = new Installation(model, null);
+            }
         }
-        if (d.count != 0) {
-            forward(d);
-            for (int i = 0; i < d.count; i++) {
+
+        // Charge the scalar copies made here, not a reservation for future visits.
+        private int block(int left, int width, long quantum) {
+            long end = quantum < maximumTicks / OPS ? quantum * OPS : maximumTicks;
+            long count = Math.min(left, (end - ticks) / width);
+            if (count <= 0) {
+                if (end == maximumTicks) throw new Stop();
+                return 0;
+            }
+            ticks += count * width;
+            flush();
+            return (int) count;
+        }
+
+        private boolean copy(long quantum) {
+            while (row < old) {
+                int k = block(old - row, 6, quantum);
+                if (k == 0) return false;
+                System.arraycopy(saved.latest, row, latest, row, k);
+                System.arraycopy(saved.firstRead, row, firstRead, row, k);
+                System.arraycopy(saved.basic, row, basic, row, k);
+                System.arraycopy(saved.x, row, x, row, k);
+                System.arraycopy(saved.position, n + row, position, n + row, k);
+                System.arraycopy(saved.price, n + row, price, n + row, k);
+                row += k;
+            }
+            while (column < n) {
+                int k = block(n - column, 2, quantum);
+                if (k == 0) return false;
+                System.arraycopy(saved.position, column, position, column, k);
+                System.arraycopy(saved.price, column, price, column, k);
+                column += k;
+            }
+            while (factor < saved.factors.length) {
+                if (yieldAt(quantum)) return false;
                 op();
-                int r = d.idx[i];
+                factors.add(saved.factors[factor++]);
+            }
+            return true;
+        }
+
+        boolean advance(long quantum) {
+            if (!seeded) {
+                if (extension != null) {
+                    if (!extension.advance(quantum)) return false;
+                    extension = null;
+                }
+                if (saved != null && !copy(quantum)) return false;
+                while (slack < m) {
+                    if (afterBlock(quantum)) return false;
+                    addSlack(slack++);
+                }
+                d.clear();
+                seeded = true;
+            }
+            while (rhsIndex < old) {
+                if (yieldAt(quantum)) return false;
+                op();
+                int i = rhsIndex++;
+                double b = finite(rows.get(i).upper().doubleValue() / scale[i]);
+                if (b != before[i]) d.set(i, finite(b - before[i]));
+                rhs[i] = b;
+            }
+            if (!propagated) {
+                if (yieldAt(quantum)) return false;
+                if (d.count != 0 && !forward(d, this, quantum)) return false;
+                propagated = true;
+            }
+            while (delta < d.count) {
+                if (afterBlock(quantum)) return false;
+                op();
+                int r = d.idx[delta++];
                 x[r] = finite(x[r] + d.val[r]);
                 mark(r);
             }
+            return true;
         }
+    }
+
+    // A new basic slack gives [B 0; g_B 1]. Its inverse needs
+    // one extra row operation, even when the cut is violated.
+    private void addSlack(int r) {
+        op();
+        basic[r] = n + r;
+        position[n + r] = r;
+        d.clear();
+        double slack = rhs[r];
+        var a = matrix(r);
+        for (int k = a.start[r]; k < a.start[r + 1]; k++) {
+            op();
+            int i = position[a.index[k]];
+            if (i < 0) continue;
+            slack -= a.value[k] * x[i];
+            d.set(i, a.value[k]);
+        }
+        x[r] = finite(slack);
+        mark(r);
+        addFactor(r, d, true);
     }
 
     private static final class Vector {
@@ -371,7 +823,6 @@ final class CountSparseRelaxation implements AutoCloseable {
         final boolean row;
         final long[] prior;
         final long previous;
-        double sum;
 
         Eta(int pivot, double divisor, int[] indices, double[] values, boolean row, long previous) {
             this.pivot = pivot;
@@ -400,6 +851,7 @@ final class CountSparseRelaxation implements AutoCloseable {
             if (t != r && v.val[t] != 0) size++;
         }
         reserve(160L + 20L * size);
+        factorBytes += 160L + 20L * size;
         var id = new int[size];
         var coef = new double[size];
         int k = 0;
@@ -427,17 +879,29 @@ final class CountSparseRelaxation implements AutoCloseable {
 
     // The inverse basis is a product of elementary column updates
     // and row updates (appended slacks). All are in original row IDs.
-    private void forward(Vector v) {
-        int begin = factors.size();
-        for (int j = 0; j < v.count && begin > 0; j++) {
+    private boolean forward(Vector v, Rebase state, long quantum) {
+        int begin = state == null ? factors.size() : Math.min(factors.size(), state.nextFactor);
+        for (int j = state == null ? 0 : state.visited; j < v.count && begin > 0; j++) {
+            if (state != null && afterBlock(quantum)) {
+                state.visited = j;
+                state.nextFactor = begin;
+                return false;
+            }
             op();
             begin = Math.min(begin, firstRead[v.idx[j]]);
         }
         for (int k = begin; k < factors.size(); k++) {
+            if (state != null && afterBlock(quantum)) {
+                // Elementary updates can grow v. Never repeat the first-read scan.
+                state.visited = Integer.MAX_VALUE;
+                state.nextFactor = k;
+                return false;
+            }
             op();
             var e = factors.get(k);
             apply(v, e, e.row);
         }
+        return true;
     }
 
     // Reverse substitution on the dependency graph of the updates.
@@ -452,12 +916,16 @@ final class CountSparseRelaxation implements AutoCloseable {
             int i = (int) link;
             if (i < 0) return;
             Eta e = factors.get(k);
-            e.sum = finite(e.sum + value * e.values[i]);
+            sums[k] = finite(sums[k] + value * e.values[i]);
             link = e.prior[i];
         }
     }
 
     private void backward(Vector v) {
+        // Reverse substitution scratch is private, empty at each pivot
+        // boundary, and covered by the per-factor workspace reservation.
+        if (sums == null || sums.length < factors.size())
+            sums = new double[Math.max(factors.size(), sums == null ? 0 : sums.length + sums.length / 2)];
         for (int i = 0; i < v.count; i++) {
             op();
             int r = v.idx[i];
@@ -472,8 +940,8 @@ final class CountSparseRelaxation implements AutoCloseable {
             var e = factors.get(k);
             double y = v.val[e.pivot];
             if (!e.row) {
-                y = finite((y - e.sum) / e.divisor);
-                e.sum = 0;
+                y = finite((y - sums[k]) / e.divisor);
+                sums[k] = 0;
                 v.set(e.pivot, y);
                 distribute(e.previous, y);
             } else if (y != 0) {
@@ -509,14 +977,23 @@ final class CountSparseRelaxation implements AutoCloseable {
         }
     }
 
+    private Matrix matrix(int r) { return r < base.start.length - 1 ? base : border; }
+
+    private void addColumn(Matrix a, int id) {
+        for (int k = a.colStart[id]; k < a.colStart[id + 1]; k++) {
+            op();
+            d.set(a.rowIndex[k], a.colValue[k]);
+        }
+    }
+
     private void column(int id) {
         d.clear();
         if (id >= n) d.set(id - n, 1);
-        else for (int k = colStart[id]; k < colStart[id + 1]; k++) {
-            op();
-            d.set(rowIndex[k], colValue[k]);
+        else {
+            addColumn(base, id);
+            if (border != null) addColumn(border, id);
         }
-        forward(d);
+        forward(d, null, Long.MAX_VALUE);
     }
 
     private void productRow(int r) {
@@ -534,10 +1011,11 @@ final class CountSparseRelaxation implements AutoCloseable {
             double y = w.val[r];
             if (y == 0) continue;
             if (position[n + r] < 0) alpha.set(n + r, y);
-            for (int k = start[r]; k < start[r + 1]; k++) {
+            var a = matrix(r);
+            for (int k = a.start[r]; k < a.start[r + 1]; k++) {
                 op();
-                int j = index[k];
-                if (position[j] < 0) alpha.set(j, alpha.val[j] + y * value[k]);
+                int j = a.index[k];
+                if (position[j] < 0) alpha.set(j, alpha.val[j] + y * a.value[k]);
             }
         }
     }
@@ -573,13 +1051,16 @@ final class CountSparseRelaxation implements AutoCloseable {
         return best;
     }
 
-    private int improving() {
-        int best = -1;
-        for (int j = 0; j < total; j++) {
+    private int bestPrice = -1, priceCursor;
+
+    private boolean improving(long quantum) {
+        while (priceCursor < total) {
+            if (yieldAt(quantum)) return false;
             op();
-            if (price[j] < -EPS && (best < 0 || price[j] < price[best])) best = j;
+            int j = priceCursor++;
+            if (price[j] < -EPS && (bestPrice < 0 || price[j] < price[bestPrice])) bestPrice = j;
         }
-        return best;
+        return true;
     }
 
     private int ratioTest() {
@@ -672,41 +1153,64 @@ final class CountSparseRelaxation implements AutoCloseable {
         put(i, r);
     }
 
-    private Result optimum() {
-        var point = new double[n];
-        var dual = new double[m];
-        for (int r = 0; r < m; r++) {
-            op();
-            if (basic[r] < n) point[basic[r]] = Math.max(0, x[r]);
-            dual[r] = finite(price[n + r] * costScale / scale[r]);
-        }
-        for (int r = 0; r < m; r++) {
-            op();
-            double s = rhs[r];
-            double norm = 1 + Math.abs(s);
-            for (int k = start[r]; k < start[r + 1]; k++) {
-                op();
-                double t = value[k] * point[index[k]];
-                s -= t;
-                norm += Math.abs(t);
-            }
-            int p = position[n + r];
-            if (p >= 0) s -= x[p];
-            if (!(Math.abs(s) <= 1e-7 * finite(norm))) throw new Stop();
-        }
-        pending = false;
-        return new Result(point, dual, false, units(), pivots);
-    }
+    private final class Completion {
+        private final int leaving;
+        private final double[] point, dual = new double[m];
+        private int basicRow, row, offset = -1;
+        private double residual, norm;
 
-    private Result ray() {
-        var dual = new double[m];
-        for (int i = 0; i < w.count; i++) {
-            op();
-            int r = w.idx[i];
-            dual[r] = finite(Math.max(0, w.val[r]) / scale[r]);
+        Completion(int leaving) {
+            this.leaving = leaving;
+            point = leaving < 0 ? new double[n] : null;
         }
-        pending = false;
-        return new Result(null, dual, true, units(), pivots);
+
+        Result advance(long quantum) {
+            if (leaving >= 0) {
+                while (basicRow < w.count) {
+                    if (yieldAt(quantum)) return null;
+                    op();
+                    int r = w.idx[basicRow++];
+                    dual[r] = finite(Math.max(0, w.val[r]) / scale[r]);
+                }
+                leavingId = leaving;
+                pending = false;
+                checking = null;
+                return new Result(null, dual, true, units(), pivots);
+            }
+            while (basicRow < m) {
+                if (yieldAt(quantum)) return null;
+                op();
+                int r = basicRow++;
+                if (basic[r] < n) point[basic[r]] = Math.max(0, x[r]);
+                dual[r] = finite(price[n + r] * costScale / scale[r]);
+            }
+            while (row < m) {
+                var a = matrix(row);
+                if (offset < 0) {
+                    if (yieldAt(quantum)) return null;
+                    op();
+                    residual = rhs[row];
+                    norm = 1 + Math.abs(residual);
+                    offset = a.start[row];
+                }
+                while (offset < a.start[row + 1]) {
+                    if (yieldAt(quantum)) return null;
+                    op();
+                    double t = a.value[offset] * point[a.index[offset]];
+                    residual -= t;
+                    norm += Math.abs(t);
+                    offset++;
+                }
+                int p = position[n + row];
+                if (p >= 0) residual -= x[p];
+                if (!(Math.abs(residual) <= 1e-7 * finite(norm))) throw new Stop();
+                row++;
+                offset = -1;
+            }
+            pending = false;
+            checking = null;
+            return new Result(point, dual, false, units(), pivots);
+        }
     }
 
     private static double finite(double v) {
@@ -737,8 +1241,15 @@ final class CountSparseRelaxation implements AutoCloseable {
 
     @Override
     public void close() {
-        start = index = colStart = rowIndex = basic = position = null;
-        value = colValue = scale = rhs = price = x = null;
+        resetComparison();
+        rebasing = null;
+        installing = null;
+        checking = null;
+        prepaid = priceCursor = 0;
+        bestPrice = -1;
+        base = border = null;
+        basic = position = null;
+        scale = rhs = price = x = null;
         d = w = alpha = null;
         rows = null;
         costs = null;
@@ -750,6 +1261,11 @@ final class CountSparseRelaxation implements AutoCloseable {
         firstRead = null;
         affected = new BitSet();
         if (held > 0) release(held);
+        if (inherited != null) inherited.close();
+        inherited = null;
+        sums = null;
+        factorBytes = 0;
+        artificial = false;
         leavingId = -1;
         pending = warm = false;
     }

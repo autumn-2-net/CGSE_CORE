@@ -77,7 +77,7 @@ public final class CountFeedbackCloseTest {
         branch.viewSearch=new CountViewSearch(branch.modelViews,b);
         branch.viewSearch.mode(CountPortfolioPolicy.Mode.IMPROVEMENT);
         branch.viewSearch.resume(65536);
-        branch.viewStage=1;
+        branch.viewStage=IntegerCountBranch.AfterView.REDUCE;
         queue.addLast(branch);
         Throwable stopped=null, cleanup=null;
         try { while (!owner.step()) {} }

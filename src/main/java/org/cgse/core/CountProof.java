@@ -2135,69 +2135,78 @@ public final class CountProof {
         return journal;
     }
 
-    public static void main(String[] args) throws IOException {
-        Journal journal = read(Path.of(args[0]));
-        boolean valid = !journal.truncated();
+    /** A checked transcript of local facts does not close the root model. */
+    record LocalChecks(int verified, int invalid, int incomplete, boolean truncated) {}
+
+    static LocalChecks checkEntries(Journal journal, long perEntryWork, PrintStream out) {
+        int[] counts = new int[Verdict.values().length];
         for (var proof : journal.entries()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; closed=" + proof.closed);
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; closed=" + proof.closed);
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.executions()) {
-            Verdict result = ExecutionProof.verify(proof, 20_000_000);
-            System.out.println(proof.scope() + ": " + result + "; kind=" + proof.kind());
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = ExecutionProof.verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope() + ": " + result + "; kind=" + proof.kind());
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.divisibility()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; integer_divisibility");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; integer_divisibility");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.rounding()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; integer_rounding");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; integer_rounding");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.cliques()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; mutual_exclusion_clique");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; mutual_exclusion_clique");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.derivations()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; integer_derivation");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; integer_derivation");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.knapsacks()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; lifted_cover");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; lifted_cover");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.diagrams()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; decision_diagram");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; decision_diagram");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.symmetries()) {
-            Verdict result = verify(proof, 20_000_000);
-            System.out.println(proof.scope + ": " + result + "; Boolean_orbit_lex_leaders");
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = verify(proof, perEntryWork);
+            if (out != null) out.println(proof.scope + ": " + result + "; Boolean_orbit_lex_leaders");
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.inductions()) {
-            Verdict result = CountInduction.verify(proof, 20_000_000, unused -> {});
-            System.out.println("token_sum_k_induction: " + result + "; depth=" + proof.depth());
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = CountInduction.verify(proof, perEntryWork, unused -> {});
+            if (out != null) out.println("token_sum_k_induction: " + result + "; depth=" + proof.depth());
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.affine()) {
-            Verdict result = CountAffineProof.verify(proof, 20_000_000);
-            System.out.println("affine_cut_transfer: " + result);
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = CountAffineProof.verify(proof, perEntryWork);
+            if (out != null) out.println("affine_cut_transfer: " + result);
+            counts[result.ordinal()]++;
         }
         for (var proof : journal.affineConflicts()) {
-            Verdict result = CountAffineConflictProof.verify(proof, 20_000_000);
-            System.out.println("affine_conflict_transfer: " + result);
-            valid &= result == Verdict.VERIFIED;
+            Verdict result = CountAffineConflictProof.verify(proof, perEntryWork);
+            if (out != null) out.println("affine_conflict_transfer: " + result);
+            counts[result.ordinal()]++;
         }
-        if (!valid) throw new IllegalStateException("Incomplete or invalid proof archive");
+        return new LocalChecks(counts[Verdict.VERIFIED.ordinal()], counts[Verdict.INVALID.ordinal()],
+                counts[Verdict.INCOMPLETE.ordinal()], journal.truncated());
+    }
+
+    public static void main(String[] args) throws IOException {
+        var checks = checkEntries(read(Path.of(args[0])), 20_000_000, System.out);
+        if (checks.invalid() != 0 || checks.incomplete() != 0 || checks.truncated())
+            throw new IllegalStateException("Incomplete or invalid proof archive");
     }
 }

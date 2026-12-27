@@ -101,7 +101,7 @@ final class CountModelReplay {
                     // independently of SequenceSummary and the solver verifier.
                     var primitives = new HashMap<String, GraphRecipe<String>>();
                     embedded.recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
-                    var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());
+                    var summary = PrimitivePlanOracle.summary(plan.steps(), primitives, new IdentityHashMap<>());
                     for (var need : summary.need().entrySet()) {
                         if (BigInteger.valueOf(embedded.stock.getOrDefault(need.getKey(), 0L)).compareTo(need.getValue()) < 0 ||
                                 plan.initialExact().getOrDefault(need.getKey(), BigInteger.ZERO).compareTo(need.getValue()) < 0)

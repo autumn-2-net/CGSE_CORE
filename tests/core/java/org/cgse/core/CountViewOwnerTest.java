@@ -47,7 +47,7 @@ public final class CountViewOwnerTest {
                 Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
             @SuppressWarnings("unchecked")
             var branch = ((Deque<IntegerCountBranch<String>>) get(search, "pending")).getFirst();
-            while (branch.viewStage != 10) {
+            while (branch.viewStage != IntegerCountBranch.AfterView.PACKING) {
                 check(branch.state == IntegerCountBranch.State.OPEN, "Fixture closed before complementary service");
                 branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
             }
@@ -63,7 +63,7 @@ public final class CountViewOwnerTest {
             long initial = views.work();
             var meter = new PlanningBudget.Meter();
             int visits = 0;
-            while (branch.viewStage == 10) {
+            while (branch.viewStage == IntegerCountBranch.AfterView.PACKING) {
                 final int count = ++visits;
                 Runnable visit = () -> {
                     budget.operations(PlanningBudget.Operation.SCAN, 0, count % 3 + 1);

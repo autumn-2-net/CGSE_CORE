@@ -161,6 +161,119 @@ final class ExactLinearProgram implements AutoCloseable {
     private final boolean allowPricing;
     private boolean pricingTried;
     private boolean numericalTried;
+    private CountSparseRelaxation probe;
+    private CountSparseRelaxation.Snapshot savedHint;
+    private CountNumericRelaxation.Result hint;
+    private boolean reconstructed;
+    private ExactBasisCheck exact;
+
+    /** Numerical basis discovery and exact replay share one bounded visit.
+     * Bound rows cost work to replay but do not couple variables. Estimate
+     * the alternative using the dimensions of the coupled tableau only. */
+    static ExactLinearProgram probe(List<Constraint> rows, BigInteger[] cost, PlanningBudget budget,
+                                    CountSparseRelaxation.Snapshot ancestor) {
+        int n = cost.length, m = rows.size();
+        long grant = ExactRevisedProgram.grant(budget);
+        if (n == 0 || m == 0 || (long) n + m >= Integer.MAX_VALUE || grant < 2L * n + 2L * m) return null;
+        long entries = 0;
+        int coupled = 0;
+        boolean zeroFeasible = true;
+        for (var row : rows) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int degree = row.terms().size();
+            if (degree > 1) coupled++;
+            entries += degree;
+            if (2L * n + 2L * m + entries > grant || row.upper() == null) return null;
+            zeroFeasible &= row.upper().signum() >= 0;
+        }
+        long replay = 2L * n + m + entries;
+        if (coupled == 0 || replay + CountSparseRelaxation.setupWork(n, m, entries)
+                >= (coupled + 2L) * (n + 2L)) return null;
+        long bytes = 2048L + 768L * ((long) n + m);
+        grant = Math.min(grant, ExactRevisedProgram.grant(budget));
+        // A cold matrix and a borrowed warm basis have different setup costs.
+        // The raw tableau estimate above remains only a representation choice.
+        long available = budget.availableBytes() - bytes;
+        long proposal = grant - replay - ExactBasisCheck.preparationWork(n, m, zeroFeasible);
+        if (ancestor != null && !ancestor.fitsProjection(n, m, entries, proposal, available, budget, zeroFeasible))
+            ancestor = null;
+        if (ancestor == null && (CountSparseRelaxation.coldProposalWork(n, m, entries, zeroFeasible) > proposal
+                || !CountSparseRelaxation.canStart(n, m, entries, proposal, available))) return null;
+        if (!budget.tryReserve(bytes)) return null;
+        try {
+            return new ExactLinearProgram(rows, cost, budget, bytes, grant, ancestor);
+        } catch (RuntimeException | Error failure) {
+            budget.release(bytes);
+            throw failure;
+        }
+    }
+
+    private ExactLinearProgram(List<Constraint> rows, BigInteger[] cost, PlanningBudget budget,
+                               long bytes, long grant, CountSparseRelaxation.Snapshot ancestor) {
+        this.budget = budget;
+        this.constraints = rows;
+        this.objective = cost;
+        this.variables = cost.length;
+        this.rows = rows.size();
+        this.memory = bytes;
+        this.allowance = grant;
+        inputRows = null;
+        keepBasis = allowPricing = false;
+        probe = new CountSparseRelaxation(ancestor, true);
+    }
+
+    private boolean probeStep(long quantum) {
+        long start = budget.threadTicks();
+        try {
+            if (hint == null) {
+                hint = probe.solve(variables, constraints, objective, budget, allowance - work,
+                        quantum);
+                if (probe.pending() || hint != null) return false;
+                result = Result.UNKNOWN;
+                return true;
+            }
+            if (exact == null) {
+                exact = reconstructed ? ExactBasisCheck.checking(variables, constraints, objective,
+                        probe.basic(), probe.leaving(), budget, allowance - work)
+                        : ExactBasisCheck.replaying(constraints, objective, hint, budget, allowance - work);
+            }
+            var replay = exact == null ? ExactBasisCheck.UNKNOWN : exact.advance(quantum);
+            if (replay == null) return false;
+            exact = null;
+            if (!reconstructed) {
+                reconstructed = true;
+                if (replay.status() == Result.UNKNOWN) return false;
+            }
+            point = replay.point();
+            result = replay.status();
+            if (result == Result.INFEASIBLE) {
+                certificate = replay.dual();
+                budget.exportProof(sink -> sink.addCertificate("sparse_basis_check", variables,
+                        constraints, List.of(), certificate, true));
+            } else if (result == Result.OPTIMAL) {
+                optimumDual = replay.dual();
+                // A fractional optimum can be tightened or split. The
+                // numerical history is never an exact tableau for cuts.
+                if (Arrays.stream(point).anyMatch(x -> !x.integral()))
+                    PlanRetention.optional(budget, "lp_hint", () -> savedHint = probe.snapshot());
+            }
+            return true;
+        } finally {
+            work += budget.workSince(start);
+            if (result != null) {
+                probe.close();
+                hint = null;
+            }
+        }
+    }
+
+    boolean probing() { return probe != null; }
+
+    CountSparseRelaxation.Snapshot takeHint() {
+        var result = savedHint;
+        savedHint = null;
+        return result;
+    }
 
     /** Completed tableau owned by a reference-counted immutable ancestor. */
     static final class Basis implements AutoCloseable {
@@ -226,8 +339,8 @@ final class ExactLinearProgram implements AutoCloseable {
         // The exact revised snapshot stores only a basis index vector.
         // A changed RHS does not alter dual feasibility for fixed A and c.
         // Preserve the CURRENT b, including a loosening in a sibling.
-        boolean rhs = ancestor != null && ancestor.revised != null &&
-                ExactRevisedProgram.sameMatrix(ancestor.constraints, constraints, budget);
+        var match = ExactRevisedProgram.match(ancestor, constraints, budget);
+        boolean rhs = match != null;
         if (ancestor != null && !rhs && !retainsConstraints(constraints, ancestor.constraints, budget)) ancestor = null;
         List<Constraint> combined = constraints;
         if (ancestor != null && !rhs) {
@@ -240,7 +353,7 @@ final class ExactLinearProgram implements AutoCloseable {
                 combined = constraints;
             }
         }
-        this.constraints = List.copyOf(combined);
+        this.constraints = rhs ? match.rows : List.copyOf(combined);
         inputRows = this.constraints.equals(requestedRows) ? null : List.copyOf(requestedRows);
         this.objective = objective.clone();
         this.budget = budget;
@@ -272,7 +385,7 @@ final class ExactLinearProgram implements AutoCloseable {
         }
         if (ancestor != null && ancestor.revised != null) {
             if (rhs) budget.note("count_revised_matrix", "reuse_indices_only; rows=" + rows);
-            sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget, ancestor);
+            sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget, ancestor, match);
             return;
         }
         if (allowance < 1024 || variables > 384 || rows > 512 || cells > 65_536 || !budget.tryReserve(bytes)) {
@@ -393,7 +506,12 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     boolean step() {
+        return visit(CountPortfolioPolicy.MIN_QUANTUM);
+    }
+
+    boolean visit(long quantum) {
         if (result != null) { budget.checkCancellation(); return true; }
+        if (probe != null) return probeStep(Math.max(1, Math.min(quantum, CountPortfolioPolicy.MIN_QUANTUM)));
         budget.check();
         if (priced != null) {
             if (!priced.step()) return false;
@@ -768,6 +886,19 @@ final class ExactLinearProgram implements AutoCloseable {
 
     @Override
     public void close() {
+        if (exact != null) {
+            exact.close();
+            exact = null;
+        }
+        if (probe != null) {
+            probe.close();
+            probe = null;
+            hint = null;
+        }
+        if (savedHint != null) {
+            savedHint.close();
+            savedHint = null;
+        }
         if (priced != null) {
             priced.close();
             priced = null;

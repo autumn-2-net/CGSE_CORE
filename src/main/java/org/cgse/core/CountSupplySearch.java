@@ -10,7 +10,8 @@ import java.util.*;
  * A separate model of the original order must prove that the unmodified
  * inventory cannot suffice. A search failure or a price is never such a proof.
  */
-final class CountSupplySearch<K> implements AutoCloseable {
+final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked {
+    private static final long TERMINAL_BYTES = 352;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private enum Phase { LOAD, SEEDS, BOUNDS, DOMAIN, LOTS, PROPOSE, REPLAY, DESCENT, RESIDUAL, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
 
@@ -91,6 +92,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
                 case SEEDS -> seedFloors(left);
                 case BOUNDS -> {
                     boolean ready = advanceBounds();
+                    if (ready && blocked) floors.discardSupport();
                     // A producer-free deficit already excludes a funded
                     // order. Only a preview needs the other price floors.
                     if (ready || floors.circulating()) phase = Phase.DOMAIN;
@@ -128,13 +130,18 @@ final class CountSupplySearch<K> implements AutoCloseable {
     private boolean load(long left) {
         model = RecipeCountModel.forProofs(compiler, target, amount, stock, Map.of(), external, Set.of(), true, budget);
         if (model == null) return finish();
-        long bytes = 1024L + 192L * external.size() + 352L * model.rowKeys.size();
-        if (!budget.tryReserve(bytes)) return finish();
-        memory += bytes;
-        for (var key : external) {
-            budget.compilationCheck();
-            supplied.add(key);
-            required.add(key);
+        long bytes = 1024L + 192L * external.size() + TERMINAL_BYTES * model.rowKeys.size();
+        // The parked view may have surrendered only its derived model.
+        // Reuse the same domain reservation and external sets on reload.
+        if (bytes > memory && !budget.tryReserve(bytes - memory)) return finish();
+        boolean fresh = memory == 0;
+        memory = Math.max(memory, bytes);
+        if (fresh) {
+            for (var key : external) {
+                budget.compilationCheck();
+                supplied.add(key);
+                required.add(key);
+            }
         }
         if (preserve && !splitOnly && !stock.isEmpty() && compiler.mode() == GraphMode.FULL) {
             seeds = new CountSeedFloor<>(model, compiler, budget);
@@ -162,6 +169,17 @@ final class CountSupplySearch<K> implements AutoCloseable {
         return phase == Phase.DOMAIN && !blocked && !floors.stockDominated() && !floors.hasMix() && !floors.circulating();
     }
 
+    // Only before the first terminal scan. There is no bill, proof, split,
+    // or paused propagation to retain. Rebuilding uses the same cumulative
+    // allowance if the direct trial fails, never a fresh local budget.
+    @Override public boolean releaseFor(long shortage) {
+        if (index != 0 || !preferBalance() || checked != null || shortage > model.memory + floors.retainedBytes())
+            return false;
+        releaseModel();
+        phase = Phase.LOAD;
+        return true;
+    }
+
     private boolean domain(long left) {
         if (splitOnly && !floors.hasMix()) return finish();
         for (int i = 0; i < 64 && index < model.rowKeys.size(); i++, index++) {
@@ -181,6 +199,11 @@ final class CountSupplySearch<K> implements AutoCloseable {
         if (index < model.rowKeys.size()) return false;
         index = 0;
         if (supplied.size() == external.size()) return finish();
+        // No later pass adds an intermediate key. Prices, retained stock
+        // and debit checks all range over these terminals or a subset.
+        long unused = TERMINAL_BYTES * Math.max(0, model.rowKeys.size() - supplied.size());
+        memory -= unused;
+        budget.release(unused);
         boolean fullTrial = floors.stockDominated() || floors.hasMix();
         // When only part of the raw supply needs replenishing, keep the
         // other stock bounds while repairing the existing vector. This

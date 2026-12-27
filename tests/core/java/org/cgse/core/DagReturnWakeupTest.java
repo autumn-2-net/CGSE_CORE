@@ -166,6 +166,7 @@ public final class DagReturnWakeupTest {
     }
 
     private static final class Host implements GraphJobRuntime.Adapter<String> {
+        final GraphPlan<String> submitted;
         GraphJobRuntime<String> runtime;
         Map<String, Long> outputs = Map.of();
         final Map<String, Long> refunded = new LinkedHashMap<>();
@@ -173,10 +174,14 @@ public final class DagReturnWakeupTest {
         int pushes;
         long delivered;
 
-        Host(GraphPlan<String> plan) { runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of()); }
+        Host(GraphPlan<String> plan) {
+            submitted = plan;
+            runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
+        }
         int tick(long tick, int work) { return runtime.tick(this, tick, work, () -> 0L); }
         public long capacity(GraphRecipe<String> recipe, long requested) { return Math.min(1, requested); }
         public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs) {
+            check(recipe.equals(submitted.recipes().get(recipe.id())), "Changed physical recipe");
             check(outputs.isEmpty(), "One entity was simultaneously dispatched twice");
             check(runs == 1 && inputs.equals(recipe.inputs()), "Exact physical dispatch inputs changed");
             outputs = recipe.executionOutputs();

@@ -52,15 +52,15 @@ public final class CountPackingScheduleTest {
             throw new AssertionError("Cancelled structural analysis ran");
         } catch (CancellationException expected) {}
         deferredHandoff();
+        expansionHandoff(false);
+        expansionHandoff(true);
         competingWork(false);
         competingWork(true);
         System.out.println("Coverage, capacity coupling, inventory scope, permutations, competing work, deferred handoff and fixed ceilings passed");
     }
 
-    /** Controlled completed-work observations, charged to the real account;
-     * only the phase handoff is under test, not a fabricated SAT/UNSAT oracle. */
-    private static void competingWork(boolean liveScout) throws Exception {
-        int n = 64;
+    // Selecting exactly the even columns supplies the target.
+    private static CountModelViews.View planted(int n) {
         var lo = new BigInteger[n]; var hi = new BigInteger[n];
         Arrays.fill(lo, BigInteger.ZERO); Arrays.fill(hi, BigInteger.ONE);
         var random = new Random(161017); var rows = new ArrayList<ExactLinearProgram.Constraint>();
@@ -75,8 +75,37 @@ public final class CountPackingScheduleTest {
             rows.add(new ExactLinearProgram.Constraint(terms, capacity)); target = target.add(capacity);
         }
         rows.add(new ExactLinearProgram.Constraint(demand, target.negate()));
-        var view = new CountModelViews.View("competing-work", rows, lo, hi,
+        return new CountModelViews.View("competing-work", rows, lo, hi,
                 new CountModelViews.Shape(n, 6L * n, 64, n), null, CountModelViews.Semantics.EQUIVALENT, null);
+    }
+
+    private static void expansionHandoff(boolean roomy) throws Exception {
+        var view = planted(192);
+        var budget = roomy ? budget() : new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
+        var domains = new CountModelViews.Domains(view.lower(), view.upper(), 0);
+        try (var core = CountPackingCore.create(view, domains, budget, Long.MAX_VALUE)) {
+            while (field(core, "search") == null) check(!core.step(), "Early closure before LP");
+            Object saved = field(core, "search");
+            invoke(core, "beginScout");
+            check(!(boolean) invoke(core, "scheduleFlexibleScout") && (boolean) field(core, "flexiblePending"),
+                    "Incorrect fixture, missing earned service");
+            long at = (long) field(core, "flexibleAt");
+            invoke(core, "endScout");
+            invoke(core, "beginExpandedScout");
+            check((boolean) field(core, "expandedScout") == roomy, "Expansion ignored the retained interval");
+            if (roomy) invoke(core, "endScout");
+            check(field(core, "search") == saved && (boolean) field(core, "flexiblePending") &&
+                    (long) field(core, "flexibleAt") >= at && core.counts() == null,
+                    "Lost the retained frontier or promoted a local result");
+        }
+        check(budget.reservedBytes() == 0, "Competing expansion leaked");
+    }
+
+    /** Controlled completed-work observations, charged to the real account;
+     * only the phase handoff is under test, not a fabricated SAT/UNSAT oracle. */
+    private static void competingWork(boolean liveScout) throws Exception {
+        var view = planted(64);
+        var lo = view.lower(); var hi = view.upper();
         var budget = budget(); var worker = Executors.newSingleThreadExecutor();
         try (var core = CountPackingCore.create(view, new CountModelViews.Domains(lo, hi, 0), budget, Long.MAX_VALUE)) {
             while (field(core, "search") == null) check(!core.step(), "Fixture closed before LP preparation");

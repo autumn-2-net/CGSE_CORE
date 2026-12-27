@@ -53,6 +53,7 @@ public final class CountNeighborhoodReceiptTest {
         if (!o.trace().contains("verified_incumbent_neighborhood; stage=3;"))
             throw new AssertionError("incorrect acceptance stage " + o.trace());
         if(x==null) throw new AssertionError("lost improving witness: "+o);
+        if (x.length != o.extras() + 4) throw new AssertionError("wrong witness dimension " + x.length);
         // The strict improvement is unique. No hidden supplementary material or cost rounding.
         for(int i=0;i<x.length;i++)
             if (!x[i].equals(i>=o.extras() && i<x.length-1 ? ONE : ZERO))

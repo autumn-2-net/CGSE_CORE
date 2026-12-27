@@ -31,6 +31,7 @@ final class CountViewSearch implements AutoCloseable {
     private boolean groupedPartitionAttempted;
     private boolean relaxationNeighborhoodAttempted;
     private boolean packingCoreAttempted;
+    private CountModelViews.View projectedPacking;
     private boolean equalitySupportAttempted, equalityDomainsAttempted, equalityMessageAttempted;
     private boolean earlyEqualityMessage, sampledEqualityMessage;
     private record PartitionCheck(long version, int fixed) {}
@@ -111,6 +112,12 @@ final class CountViewSearch implements AutoCloseable {
             this.view = view;
             this.scheduling = scheduling;
             this.engine = engine;
+        }
+
+        boolean activeElimination() {
+            return !done && scheduling.eligible && continuationLimit > work &&
+                    (progress > continuationProgress || work - continuationCheckpoint < 262144) &&
+                    specialist instanceof CountDiophantine numeric && numeric.hasCoupledElimination();
         }
 
         boolean started() {
@@ -823,13 +830,16 @@ final class CountViewSearch implements AutoCloseable {
             boolean equations = visits == 1 && policy.selections(active.scheduling) > 1 &&
                     active.engine == Engine.LCG && policy.mode() == CountPortfolioPolicy.Mode.FIRST_WITNESS &&
                     !sampledEqualityMessage && models.reduced() != null;
-            if ((sampled || equations) && counts == null && !infeasible) {
+            boolean projected = active.engine == Engine.LCG && active.view == projectedPacking &&
+                    policy.mode() != CountPortfolioPolicy.Mode.PROOF;
+            if ((sampled || equations || projected) && counts == null && !infeasible) {
                 long scoutStarted = budget.threadTicks();
                 boolean added;
                 try {
-                    added = sampled && (addIntegerLp() || addRelaxationNeighborhood() || addPackingCore() ||
-                            addEqualitySupport(false) || addEqualitySupport(true));
-                    if (!added) added = addEqualityMessage();
+                    added = projected && addPackingCore(active.view);
+                    if (!added && sampled) added = addIntegerLp() || addRelaxationNeighborhood() || addPackingCore() ||
+                            addEqualitySupport(false) || addEqualitySupport(true);
+                    if (!added && (sampled || equations)) added = addEqualityMessage();
                     if (added || (sampled && addIntegerJump())) stalled = false;
                 } finally {
                     long addedTicks = budget.threadTicks() - scoutStarted;
@@ -907,7 +917,7 @@ final class CountViewSearch implements AutoCloseable {
     private boolean addEqualityMessage() {
         if (equalityMessageAttempted || !models.compiledAlternatives() ||
                 policy.mode() == CountPortfolioPolicy.Mode.PROOF || budget.proofJournal() != null) return false;
-        boolean early = budget.nodes() < 16_777_216;
+        boolean early = budget.searchWork() < 16_777_216;
         // Reached after the original searches have all stalled or
         // taken their first slices. Probe a sparse coupled model once,
         // without waiting for the later exact domain support checkpoint.
@@ -974,17 +984,34 @@ final class CountViewSearch implements AutoCloseable {
         packingCoreAttempted = true;
         var views = new ArrayList<>(models.available());
         views.sort(Comparator.comparingLong(view -> view.shape().cost()));
+        CountModelViews.View projected = null;
         for (var view : views) {
-            var structure = models.packingStructure(view);
-            if (structure == null) continue;
-            var core = CountPackingCore.create(structure, budget, CountPortfolioPolicy.MIN_QUANTUM);
-            if (core == null) continue;
-            Search search = new Search(view, policy.add(view.shape().cost(), Engine.PACKING_CORE), Engine.PACKING_CORE);
-            search.scope = new CountModelViews.Domains(view.lower(), view.upper(), 0);
-            search.specialist = core; searches.add(search);
-            return true;
+            if (CountPackingStructure.supportsSize(view.lower().length)) {
+                if (addPackingCore(view)) return true;
+            } else if (projected == null && CountPackingStructure.supportsProjection(view, budget))
+                projected = view;
         }
+        // Protect the first LCG visit on this view. Its workspace might
+        // already have been used before the alternatives were compiled.
+        if (projected != null) for (var search : searches)
+            if (search.engine == Engine.LCG && search.view == projected) {
+                if (search.done) return addPackingCore(projected);
+                projectedPacking = projected;
+                break;
+            }
         return false;
+    }
+
+    private boolean addPackingCore(CountModelViews.View view) {
+        projectedPacking = null;
+        var structure = models.packingStructure(view);
+        if (structure == null) return false;
+        var core = CountPackingCore.create(structure, budget, CountPortfolioPolicy.MIN_QUANTUM);
+        if (core == null) return false;
+        Search search = new Search(view, policy.add(view.shape().cost(), Engine.PACKING_CORE), Engine.PACKING_CORE);
+        search.scope = new CountModelViews.Domains(view.lower(), view.upper(), 0);
+        search.specialist = core; searches.add(search);
+        return true;
     }
 
     private boolean addIntegerJump() {
@@ -1069,7 +1096,7 @@ final class CountViewSearch implements AutoCloseable {
             // The one-time work ceiling and a charged-work stagnation window
             // bound this preference. Ordinary selection resumes after either;
             // the retained state and its undecided domain are never discarded.
-            if (search.work < search.continuationLimit && search.work - search.continuationCheckpoint < 262144)
+            if (search.activeElimination())
                 return search;
         }
         // Across differently reduced binary models, raw progress counts also
@@ -1191,6 +1218,12 @@ final class CountViewSearch implements AutoCloseable {
 
     boolean resumable(long allowance) {
         return continuationGrant(allowance) > 0 && retained();
+    }
+
+    /** The coupled elimination frontier has a charged grant which survives a handoff.
+     * Reuse its original deadline and stagnation test; never issue a second preference. */
+    boolean hasPendingElimination() {
+        return searches.stream().anyMatch(Search::activeElimination);
     }
 
     boolean retained() {

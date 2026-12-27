@@ -619,6 +619,12 @@ public final class GraphCoreTest {
                     recipe("ba", Map.of("B", 1L + random.nextInt(2)), Map.of("A", 1L, "P", 1L)));
             Map<String, Long> stock = Map.of("A", (long) random.nextInt(3), "B", (long) random.nextInt(3), "R", 4L);
             GraphPlan<String> plan = raw(recipes, "P", 3, stock, true, true);
+            // Three ab,ba pairs deliver P and restore both A and B when ab pays
+            // for ba. With only B to start, reverse each pair. R has no producer
+            // and is the only net input, so this also witnesses seed preservation.
+            long needB = recipes.get(1).inputs().get("B");
+            if (recipes.get(0).outputs().get("B") >= needB && (stock.get("A") > 0 || stock.get("B") >= needB))
+                check(plan.result() != GraphPlan.Result.INFEASIBLE, "Contradicted funded cycle at trial " + trial);
             if (!plan.feasible()) continue; // bounded search is intentionally incomplete
             feasible++;
             interpret(plan, 200);

@@ -91,10 +91,10 @@ final class CountPackingCore implements CountContinuation {
                 8192L + 128L * structure.lower.length + 64L * (m + 3) * (n + m + 2) :
                 4096L + 80L * n + 64L * m + 8L * m * (n + m);
         if (!budget.tryReserve(bytes)) return null;
-        long started = budget.threadTicks();
+        long started = budget.threadSearchTicks();
         try {
             var result = new CountPackingCore(structure, budget, quantum, bytes, ownsStructure);
-            result.work = result.charges.add(budget, started);
+            result.work = result.charges.addSearch(budget, started);
             bytes = 0;
             return result;
         } finally { budget.release(bytes); }
@@ -120,7 +120,7 @@ final class CountPackingCore implements CountContinuation {
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) { paused = true; return true; }
-        long before = budget.threadTicks();
+        long before = budget.threadSearchTicks();
         stepStart = before;
         try {
             if (scouting && work >= scoutLimit && !nextCenter()) {
@@ -222,7 +222,7 @@ final class CountPackingCore implements CountContinuation {
             coreSize = Math.min(Math.min(64, columns.length), coreSize + 8);
             beginCore();
             return false;
-        } finally { work += charges.add(budget, before); stepStart = -1; }
+        } finally { work += charges.addSearch(budget, before); stepStart = -1; }
     }
 
     private boolean repairPressureDue() {
@@ -311,7 +311,7 @@ final class CountPackingCore implements CountContinuation {
         projection = CountPackingSchedule.projection(n, fractional, matrix.length);
         if (projection == Projection.RANKED ||
                 projection == Projection.UNIFORM && CountPackingSchedule.canRank(n, fractional)) pending = Price.INITIAL;
-        expandedServiceAfter = budget.nodes();
+        expandedServiceAfter = budget.searchWork();
         if (projection == Projection.ROUNDING)
             expandedServiceAfter += Math.min(ENUMERATION_LIMIT, budget.remainingWork() / 3);
         scoutAt = work + Math.min(262144, normalWork);
@@ -527,7 +527,11 @@ final class CountPackingCore implements CountContinuation {
     }
 
     private void beginExpandedScout() {
-        if (expandedAttempted || projection == Projection.NONE || expansionService() < EXPANSION_MINIMUM) return;
+        if (expandedAttempted || projection == Projection.NONE) return;
+        // If the earned DFS service alone would rule out admitting
+        // this larger projection, keep the existing attempt first.
+        long retained = flexiblePending ? Math.max(0, flexibleAt - measuredWork()) : 0;
+        if (expansionService() - retained < EXPANSION_MINIMUM) return;
         expandedAttempted = true;
         if (projection == Projection.RANKED) {
             rankedWindow = CountPackingSchedule.ranked(columns.length, fractional, matrix.length + 1,
@@ -709,6 +713,10 @@ final class CountPackingCore implements CountContinuation {
 
     CountPackingPopulation continuedPopulation() {
         if (ownsStructure || !complete || ranked == null || counts != null) return null;
+        // Skip a redundant heuristic only after exhaustive failure on
+        // the entire Boolean box. No negative result leaves this arm.
+        if (!scouting && phase != Phase.DISTANCE_REPAIR && coreSize == columns.length &&
+                search != null && search.provedInfeasible()) return null;
         return CountPackingPopulation.create(structure, lp, ranked, budget);
     }
 
@@ -732,11 +740,11 @@ final class CountPackingCore implements CountContinuation {
     }
     // One completed, owned scout; neither resuming nor observing adds work.
     long restoredScoutWork() { return wideScoutWork; }
-    int completionEpoch() { return (phase == Phase.RESUMED_ENUMERATION ? 2 : phase.ordinal()) + (wideScoutWork > 0 ? 1 : 0) + (expandedAttempted && budget.nodes() >= expandedServiceAfter ? 4 : 0); }
+    int completionEpoch() { return (phase == Phase.RESUMED_ENUMERATION ? 2 : phase.ordinal()) + (wideScoutWork > 0 ? 1 : 0) + (expandedAttempted && budget.searchWork() >= expandedServiceAfter ? 4 : 0); }
     long remainingAllowance() { return Math.max(0, maximumWork - work); }
     private boolean expandedServiceReady() {
         return projection != Projection.NONE &&
-                budget.nodes() >= expandedServiceAfter && (expandedScout || !expandedAttempted &&
+                budget.searchWork() >= expandedServiceAfter && (expandedScout || !expandedAttempted &&
                 expansionService() >= EXPANSION_MINIMUM);
     }
     long roundingContinuationWork() {
@@ -744,10 +752,10 @@ final class CountPackingCore implements CountContinuation {
         if (expandedScout) return Math.max(0, scoutLimit - measuredWork());
         return scouting && !wideScout ? Math.max(0, flexibleLimit - measuredWork()) : 0;
     }
-    long completionDeadline(long grant) { return charges.deadline(budget, grant); }
+    long completionDeadline(long grant) { return charges.deadline(budget.searchTicks(), grant); }
     long expandedCompletionWork() { return memory != 0 && !complete && search != null && expandedScout ? roundingContinuationWork() : 0; }
     long failedRoundingWork() { return failedRoundingWork; }
-    private long measuredWork() { return work + (stepStart == -1 ? 0 : charges.pending(budget, stepStart)); }
+    private long measuredWork() { return work + (stepStart == -1 ? 0 : charges.pendingSearch(budget, stepStart)); }
     // Completed numerical pivots/bound flips are retained progress too. Waiting
     // for the final LP point hid this frontier from the bounded completion grant.
     @Override public long progress() { return relaxationSteps + nodes; }

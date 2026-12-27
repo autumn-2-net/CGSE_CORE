@@ -36,12 +36,17 @@ public final class CountPackingObservationTest {
                     long after = budget.nodes(), deadline = (long) get(search, "packingCompletionProbeAfter");
                     check(budget.serviceSince(service) == size, "Owner scan was free or charged repeatedly");
                     check(after == start, "Queue length displaced actual search");
-                    check(deadline == start + 65536,
+                    check(deadline == budget.searchWork() + 65536,
                             "Scan renewed small-queue timing or consumed its own large-queue cooldown");
                     for (int repeat = 0; repeat < 8; repeat++)
                         check(search.activePackingCompletion() == null, "Repeated observation invented an owner");
                     check(budget.nodes() == after && budget.serviceSince(service) == size && budget.reservedBytes() == memory,
                             "Immediate observations rescanned or allocated workspace");
+                    budget.compilationCharge(65536);
+                    long afterCompile = budget.serviceTicks();
+                    check(search.activePackingCompletion() == null && budget.serviceTicks() == afterCompile &&
+                          (long) get(search, "packingCompletionProbeAfter") == deadline,
+                            "Compilation released the search cooldown");
                     budget.charge(65536);
                     long beforeNext = budget.nodes(), second = budget.serviceTicks();
                     check(search.activePackingCompletion() == null && budget.nodes() == beforeNext && budget.serviceSince(second) == size,

@@ -194,8 +194,10 @@ public final class CountResidueJoinTest {
             var budget = budget(work, 64L << 20);
             var executor = Executors.newFixedThreadPool(4);
             try {
+                var receipts = new java.util.concurrent.atomic.AtomicLong();
                 var tasks = new ArrayList<Callable<Boolean>>();
                 for (int i = 0; i < 4; i++) tasks.add(() -> {
+                    long mark = budget.threadSearchTicks();
                     try (var match = new CountMeetInMiddle(model.rows, model.low, model.high, budget, 1024).retained()) {
                         for (;;) {
                             while (!match.step()) {}
@@ -208,17 +210,55 @@ public final class CountResidueJoinTest {
                     } catch (PlanningBudget.Exhausted limit) {
                         check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong parallel limit");
                         return false;
+                    } finally {
+                        receipts.addAndGet(budget.threadSearchTicks() - mark);
                     }
                 });
                 int solved = 0;
                 for (var result : executor.invokeAll(tasks)) if (result.get()) solved++;
-                check(work == 20_000 ? solved < 4 : solved == 4, "Per-worker budget or failed dense join");
+                check(receipts.get() > 0 && PlanningBudget.units(receipts.get()) == budget.searchWork(),
+                        "Worker receipts and shared join cost disagree");
+                if (work == 2_000_000) check(solved == 4, "Failed dense join");
+                else {
+                    // Solving all four with less work is legal. Prove the shared cap with
+                    // a known, inelastic debit instead of requiring a failed search.
+                    System.out.println("Join coverage at " + work + " work: " + solved + "/4");
+                    sharedLimit(executor);
+                }
             } finally {
                 executor.shutdownNow();
                 check(executor.awaitTermination(10, TimeUnit.SECONDS), "Join workers remained live");
             }
             check(budget.searchWork() <= work + 4 && budget.reservedBytes() == 0, "Shared work/memory cap escaped");
         }
+    }
+
+    private static void sharedLimit(ExecutorService executor) throws Exception {
+        int workers = 4, perWorker = 5_000;
+        var budget = budget((long) workers * perWorker, 64L << 20);
+        var barrier = new CyclicBarrier(workers);
+        Callable<Integer> task = () -> {
+            barrier.await(10, TimeUnit.SECONDS);
+            int paid = 0;
+            try {
+                while (paid <= perWorker) {
+                    budget.check();
+                    paid++;
+                }
+            } catch (PlanningBudget.Exhausted e) {
+                check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong scripted stop");
+            }
+            return paid;
+        };
+        int total = 0, rejected = 0;
+        for (var job : executor.invokeAll(Collections.nCopies(workers, task))) {
+            int paid = job.get();
+            total += paid;
+            if (paid <= perWorker) rejected++;
+        }
+        check(total == workers * perWorker && rejected > 0, "Workers did not share one search credit");
+        check(budget.searchWork() == total + rejected && budget.reservedBytes() == 0,
+                "Failed attempts must not grant work or leak memory");
     }
 
     private static long sum(long[] values, long mask) {

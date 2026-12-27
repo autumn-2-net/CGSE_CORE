@@ -63,6 +63,21 @@ public final class GraphFallbackTest {
         check(inventory.get(p.target()).signum()>=0,"missing delivery");
         p.seeds().forEach((key,n)->check(inventory.getOrDefault(key,BigInteger.ZERO).compareTo(BigInteger.valueOf(n))>=0,"lost restoration"));
     }
+    // These random fixtures have only physical slots. If every productive
+    // firing outputs the full order, no subword with fewer outputs can keep
+    // a positive target gain. This permits an indivisible target-consuming lot.
+    static boolean indivisibleGain(GraphPlan<String> p, BigInteger gain, int quantity) {
+        if (gain.signum()<=0) return false;
+        boolean productive=false;
+        for (String id:p.patternTimesExact().keySet()) {
+            var recipe=p.recipes().get(id);
+            long output=recipe.executionOutputs().getOrDefault("k0",0L);
+            if (output<=recipe.inputs().getOrDefault("k0",0L)) continue;
+            if (output<quantity) return false;
+            productive=true;
+        }
+        return productive;
+    }
     public static void main(String[] args) {run();}
     public static void run() {
         var chain=List.of(r("plate",Map.of("ore",2L),Map.of("plate",3L)),r("p",Map.of("plate",2L),Map.of("p",1L)));
@@ -122,20 +137,30 @@ public final class GraphFallbackTest {
             int quantity=1+random.nextInt(6);
             try { p=plan(recipes,"k0",quantity,stock); }
             catch (PlanningBudget.Exhausted limit) { throw new AssertionError("trial="+trial+"; amount="+quantity+"; stock="+stock+"; recipes="+recipes,limit); }
+            check(p.result()!=GraphPlan.Result.INFEASIBLE, "ACYCLIC published a global proof: " + trial);
+            check(!p.feasible() || p.missingExact().isEmpty(), "ACYCLIC unfunded success: " + trial);
+            // Historical coverage on original stock. An ACYCLIC preview with a
+            // shortage still needs a funded FULL witness, just like an empty result.
+            if (!p.feasible() && BASELINE_FUNDED.contains(trial)) {
+                var fullBudgetCase=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
+                var fullCase=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("k0",quantity,stock,true,true,fullBudgetCase);
+                check(fullCase.feasible() && fullCase.missingExact().isEmpty(), "FULL lost old funded fixture: " + trial);
+                check(fullCase.target().equals("k0") && fullCase.amount()==quantity, "FULL changed order: " + trial);
+                for (var e:fullCase.initialExact().entrySet())
+                    check(e.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(e.getKey(),0L)))<=0,
+                            "FULL exceeded original stock: " + trial);
+                var gain=SequenceSummary.of(fullCase.steps(),fullCase.recipes()).delta("k0");
+                // Keep the old net-production gate for empty ACYCLIC results.
+                check(gain.compareTo(BigInteger.valueOf(quantity))>=0 ||
+                        (!p.missingExact().isEmpty() && indivisibleGain(fullCase,gain,quantity)),
+                        "FULL manufacturing shortfall: " + trial);
+                PlanVerifier.verify(fullCase);
+                verify(fullCase);
+                check(fullBudgetCase.reservedBytes()==0,"FULL fixture workspace retained");
+            }
             if (!p.feasible() && p.missingExact().isEmpty()) {
                 check(p.result()==GraphPlan.Result.INCOMPLETE_MODEL && p.patternTimesExact().isEmpty(),
                         "restricted search published a proof or partial word: " + trial);
-                if (BASELINE_FUNDED.contains(trial)) {
-                    // Every old funded case remains a gate, even when a new
-                    // strict domain loses a different case after a later edit.
-                    var fullBudgetCase=new PlanningBudget(0,131072,16L<<20,()->false,System::nanoTime);
-                    var fullCase=new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("k0",quantity,stock,true,true,fullBudgetCase);
-                    check(fullCase.feasible(), "FULL lost old funded fixture: " + trial);
-                    check(SequenceSummary.of(fullCase.steps(),fullCase.recipes()).delta("k0")
-                            .compareTo(BigInteger.valueOf(quantity))>=0, "FULL manufacturing shortfall: " + trial);
-                    PlanVerifier.verify(fullCase);
-                    check(fullBudgetCase.reservedBytes()==0,"FULL fixture workspace retained");
-                }
                 // Old supply-only target previews are not manufactured words.
                 // They never supply an invented positive oracle for FULL.
                 continue;

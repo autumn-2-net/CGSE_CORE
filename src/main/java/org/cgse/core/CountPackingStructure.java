@@ -9,6 +9,8 @@ import java.util.*;
 /** Immutable analysis of one declared compiler view. Prices only propose exact row combinations.
  * Fixed coordinates are substituted exactly; every omitted row is implied by that same box. */
 final class CountPackingStructure implements AutoCloseable {
+    private static final int MAX_COLUMNS = 512;
+    private static final long MIN_WORK = 524288;
     final List<ExactLinearProgram.Constraint> rows;
     final BigInteger[] lower, upper;
     final int[] columns, ranks;
@@ -29,8 +31,10 @@ final class CountPackingStructure implements AutoCloseable {
                                    PlanningBudget budget) {
         var low = domains.lower(); var high = domains.upper();
         int n = low.length;
-        if (!supportsSize(n) || view.rows().size() > 2048 || view.shape().terms() > 32768 ||
-                budget.remainingWork() < 524288) return null;
+        if (n != view.lower().length || high.length != n) return null;
+        if (supportsSize(n)) {
+            if (!fitsRows(view) || budget.remainingWork() < MIN_WORK) return null;
+        } else if (!supportsProjection(view, budget)) return null;
         // The view owns its sparse rows. Keep references, cloned bounds
         // and column maps here. Charge each retained dense row separately,
         // including sparse inputs with only one coefficient per row.
@@ -50,6 +54,7 @@ final class CountPackingStructure implements AutoCloseable {
                 if (!low[i].equals(high[i])) {
                     wide += 8 * (limbs - 1);
                     shifted |= high[i].compareTo(BigInteger.ONE) > 0;
+                    if (ids.size() == MAX_COLUMNS) return null;
                     ids.add(i);
                 }
             }
@@ -181,6 +186,8 @@ final class CountPackingStructure implements AutoCloseable {
                     ids.stream().mapToInt(Integer::intValue).toArray(), packed.toArray(long[][]::new),
                     bounds.stream().mapToLong(Long::longValue).toArray(), gross, threshold,
                     sources.stream().mapToInt(Integer::intValue).toArray(), grossRow, span, reversed, budget, bytes);
+            // Avoid retaining a projection if setup crossed the core's work floor.
+            if (n > MAX_COLUMNS && budget.remainingWork() < MIN_WORK) return null;
             bytes = 0;
             return result;
         } finally { budget.release(bytes + scratch); }
@@ -279,8 +286,21 @@ final class CountPackingStructure implements AutoCloseable {
         ranks = rankColumns();
     }
 
+    private static boolean fitsRows(CountModelViews.View view) {
+        return view.rows().size() <= 2048 && view.shape().terms() <= 32768;
+    }
+
+    // Keep the raw indexing limits. The dense packing matrix contains
+    // only free columns. Recheck its actual width while constructing it.
+    static boolean supportsProjection(CountModelViews.View view, PlanningBudget budget) {
+        int n = view.lower().length, free = view.shape().unfixed();
+        return n > MAX_COLUMNS && free >= 2 && free <= MAX_COLUMNS && fitsRows(view) &&
+                budget.remainingWork() >= MIN_WORK + n + view.shape().terms() &&
+                CountModelViews.admissible(n, view.rows().size(), view.shape().terms(), budget);
+    }
+
     static boolean supportsSize(int choices) {
-        return choices >= 64 && choices <= 512;
+        return choices >= 64 && choices <= MAX_COLUMNS;
     }
 
     static long priceWeight(double price) {

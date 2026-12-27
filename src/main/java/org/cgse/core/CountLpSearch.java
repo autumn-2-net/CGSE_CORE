@@ -23,7 +23,7 @@ final class CountLpSearch implements AutoCloseable {
     private int idleProgressTurns;
     private boolean progressFinished;
     private CountModelViews.View sharingView;
-    private final CountFactCursor publishedCuts = new CountFactCursor();
+    private CountFactCursor publishedCuts = new CountFactCursor();
     private CountLpProximity proximity;
     private boolean proximityTried;
     private boolean pricedProximityTried;
@@ -242,8 +242,15 @@ final class CountLpSearch implements AutoCloseable {
         search.shareRows();
     }
 
+    // Keep the solver's own inverse. Its writer and any blocked cut
+    // belong only to the old view pool, even for equal-looking domains.
+    void detachView() {
+        sharingView = null;
+        publishedCuts = null;
+    }
+
     void publishCuts(CountModelViews models, CountReduction reduction) {
-        if (models == null) return;
+        if (models == null || publishedCuts == null) return;
         var cuts = search.sharedRows();
         if (!publishedCuts.ready(cuts.size(), budget)) return;
         if (sharingView == null) sharingView = models.registerLp(reduction, canonical);

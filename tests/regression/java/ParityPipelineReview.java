@@ -25,7 +25,7 @@ public final class ParityPipelineReview {
                     if (!measure) throw new AssertionError("Unresolved parity boundary: " + id + " " + budget.diagnostics());
                     continue;
                 }
-                check(missing == (result.counts() != null), "Contradicted independent cycle oracle: " + id);
+                check(missing == (result.counts() != null) && missing != result.infeasible(), "Contradicted independent cycle oracle: " + id);
                 if (result.counts() != null) verify(model, result.counts());
                 solved++;
                 System.out.println(id + "\t" + (result.infeasible() ? "UNSAT" : "SAT") + "\t" + budget.nodes());

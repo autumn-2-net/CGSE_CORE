@@ -115,6 +115,7 @@ public final class PlanningBudget {
         }
 
         WorkScope scope;
+        Parked parked;
         final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
 
         WorkerWork(Thread thread) { this.thread = thread; }
@@ -498,12 +499,11 @@ public final class PlanningBudget {
         }
 
         /** Convert a local integral grant into a request-wide expiry. For
-         * total ticks R, local ticks L and any later local work x,
+         * request ticks R and local ticks L on the same ledger, and any later local work x,
          * floor((R-L)/scale) + ceil((L+x)/scale) <= ceil((R+x)/scale).
          * Rounding both clocks up independently can grant one extra unit.
          * Read only between owner visits. Other arms can only shorten it. */
-        long deadline(PlanningBudget budget, long allowance) {
-            long request = budget.nodes.get() + budget.compilationNodes.get();
+        long deadline(long request, long allowance) {
             return Long.divideUnsigned(request - ticks, WORK_SCALE) + combinedUnits(ticks, 0) + allowance;
         }
 
@@ -768,10 +768,32 @@ public final class PlanningBudget {
         peakBytes.accumulateAndGet(previous + bytes, Math::max);
     }
 
+    interface Parked { boolean releaseFor(long shortage); }
+
+    // Synchronous and worker-local. A different search must never dismantle
+    // a suspended view, even when both share a planning account.
+    Parked parked(Parked parked) {
+        WorkerWork worker = workerWork();
+        Parked previous = worker.parked;
+        worker.parked = parked;
+        return previous;
+    }
+
     /** Optional strategies may decline a workspace without exhausting the order. */
     boolean tryReserve(long bytes) {
         if (bytes < 0) throw new IllegalArgumentException("Negative memory reservation");
         checkpoint();
+        if (admit(bytes)) return true;
+        var worker = workers.get(Thread.currentThread());
+        var parked = worker == null ? null : worker.parked;
+        if (parked == null) return false;
+        long shortage = bytes - availableBytes();
+        if (shortage > 0 && !parked.releaseFor(shortage)) return false;
+        checkpoint();
+        return admit(bytes);
+    }
+
+    private boolean admit(long bytes) {
         long previous;
         do {
             previous = reservedBytes.get();

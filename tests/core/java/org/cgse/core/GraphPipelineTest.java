@@ -227,6 +227,7 @@ public final class GraphPipelineTest {
             return this;
         }
 
+        final GraphPlan<String> submitted;
         GraphJobRuntime<String> runtime;
         final Map<String, Long> physical = new LinkedHashMap<>(), accepted = new LinkedHashMap<>();
         final Map<String, Long> delivered = new LinkedHashMap<>(), refunded = new LinkedHashMap<>();
@@ -237,6 +238,7 @@ public final class GraphPipelineTest {
         long tick, pushes, overlaps, nanos;
 
         Machines(GraphPlan<String> plan, long seed) {
+            submitted = plan;
             runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
             physical.putAll(plan.initial());
             random = new Random(seed);
@@ -265,9 +267,9 @@ public final class GraphPipelineTest {
 
         void finish() {
             for (int i = 0; i < 30_000 && !runtime.finished(); i++) step();
-            check(runtime.finished(), "Delayed machines eventually finish: " + runtime.reason() + " " + runtime.pendingRuns());
-            eq(runtime.plan().patternTimes(), accepted, "Every planned operation is dispatched exactly once");
-            eq(Map.of("P", runtime.plan().amount()), delivered, "Exact target delivery");
+            check(runtime.state() == GraphJobRuntime.State.COMPLETED, "Delayed machines eventually finish: " + runtime.reason() + " " + runtime.pendingRuns());
+            eq(submitted.patternTimes(), accepted, "Every planned operation is dispatched exactly once");
+            eq(Map.of(submitted.target(), submitted.amount()), delivered, "Exact target delivery");
             check(physical.isEmpty(), "Completed CPU has no unrefunded physical material");
         }
 
@@ -278,6 +280,9 @@ public final class GraphPipelineTest {
 
         @Override
         public GraphJobRuntime.Outcome push(GraphRecipe<String> recipe, long runs, Map<String, Long> inputs) {
+            // This host grants a single run, with ordinary input slots only.
+            eq(submitted.recipes().get(recipe.id()), recipe, "Changed physical recipe");
+            check(runs == 1 && inputs.equals(recipe.inputs()), "Wrong single-run payment");
             inputs.forEach((key, count) -> debit(key, count));
             if (flights.stream().anyMatch(f -> !f.recipe.equals(recipe.id()))) overlaps++;
             long ordinal = accepted.merge(recipe.id(), runs, Math::addExact);
