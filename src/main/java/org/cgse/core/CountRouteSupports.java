@@ -248,6 +248,60 @@ final class CountRouteSupports implements CountContinuation {
         enqueue(row);
     }
 
+    private CountBatchBand band;
+    private int nextBandRow, bandDecisions;
+    private long filtered;
+
+    // Includes transient storage for one decision. The band never
+    // retains frames or participates in ordinary backtracking.
+    private long bandBytes() { return 1280L + 4L * n; }
+
+    private void enterBand() {
+        if (room() < count + 4L * n || !budget.tryReserveSpare(bandBytes())) return;
+        memory += bandBytes();
+        band = new CountBatchBand(width, budget);
+        if (!band.align(lo)) dropBand();
+    }
+
+    private void dropBand() {
+        band = null;
+        release(bandBytes());
+    }
+
+    private void rebuild(boolean restricted) {
+        if (restricted) filtered = 0;
+        remaining = 0;
+        budget.wordOperations(7 * n + count, n + count + pending.size());
+        for (int j = 0; j < n; j++) {
+            int z = -1 >>> (31 - width[j]);
+            if (restricted && width[j] != 0) z &= band.restrict(j);
+            mask[j] = z;
+            if (!fixed(z)) remaining++;
+        }
+        pending.clear();
+        for (int i = 0; i < count; i++) {
+            Row row = rows[i];
+            row.queued = true;
+            row.weight = 1;
+            pending.addLast(row);
+        }
+        stale = true;
+        conflict = false;
+    }
+
+    private void prepass() {
+        if (nextBandRow < count) {
+            var row = rows[nextBandRow++];
+            band.project(row.ids, row.amount, row.rhs, row.exact);
+            return;
+        }
+        nextBandRow++;
+        if (band.choose(false))
+            rebuild(true);
+        else
+            dropBand();
+    }
+
     private void setup() {
         if (useful == 0) {
             done = true;
@@ -278,6 +332,7 @@ final class CountRouteSupports implements CountContinuation {
         scratch = new long[reach];
         before = new int[arity];
         initialized = true;
+        enterBand();
     }
 
     // One-sided rows need only the extremal attainable contribution of
@@ -300,8 +355,30 @@ final class CountRouteSupports implements CountContinuation {
         return true;
     }
 
+    // At a late wakeup the original quote can still price a long
+    // support table even if only two small terms are unfixed. Pay
+    // for a fresh upper estimate only if the original one no longer fits.
+    private boolean affordable(Row r) {
+        if (r.quote <= room()) return true;
+        int n = r.ids.length;
+        if (!r.exact || room() < 12L * n) return false;
+        budget.wordOperations(5 * n, n);
+        long visits = 0;
+        int span = 0, terms = 0;
+        for (int i = 0; i < n; i++) {
+            int bits = mask[r.ids[i]];
+            if (fixed(bits)) continue;
+            visits += Integer.bitCount(bits);
+            terms++;
+            span += abs(r.amount[i]) * (maxVal(bits) - minVal(bits));
+        }
+        // The shorter tail ends no later than half the current span.
+        int words = min(r.words, ((span / 2) >>> 6) + 1);
+        return (2L * visits + 4L * terms + 1) * words + 12L * n <= room();
+    }
+
     private void propagate(Row row) {
-        if (row.quote > room()) {
+        if (!affordable(row)) {
             done = true;
             return;
         }
@@ -322,6 +399,10 @@ final class CountRouteSupports implements CountContinuation {
         for (int k = 0; k < row.ids.length; k++) {
             int j = row.ids[k];
             if (before[k] != mask[j]) {
+                if (band != null && bandDecisions == 0) {
+                    budget.wordOperations(3, 0);
+                    filtered += Integer.bitCount(before[k]) - Integer.bitCount(mask[j]);
+                }
                 if (fixed(mask[j])) remaining--;
                 budget.wordOperations(0, adjacent[j].size());
                 for (Row w : adjacent[j])
@@ -381,12 +462,12 @@ final class CountRouteSupports implements CountContinuation {
         int first;
         Frame(int id) {
             this.id = id;
-            saved = mask.clone();
-            int z = saved[id];
+            saved = band == null ? mask.clone() : null;
+            int z = mask[id];
             int k = Integer.bitCount(z);
             order = new int[k];
             double[] loss = new double[k];
-            budget.wordOperations(k * k + 2 * k, n + k);
+            budget.wordOperations(k * k + 2 * k, (saved == null ? 0 : n) + k);
             for (int i = 0, rest = z; i < k; i++, rest &= rest - 1) order[i] = minVal(rest);
             for (Row r : adjacent[id]) {
                 if (!r.exact && r.delta >= 0) continue;
@@ -424,6 +505,13 @@ final class CountRouteSupports implements CountContinuation {
             return;
         }
         int id = select();
+        if (band != null) {
+            // No frame escapes this single path. Its scratch is included
+            // in bandBytes; only an unrestricted choice needs a snapshot.
+            assign(new Frame(id));
+            depth = max(depth, ++bandDecisions);
+            return;
+        }
         if (!claim(768L + 4L * n)) return;
         var f = new Frame(id);
         stack.push(f);
@@ -475,7 +563,21 @@ final class CountRouteSupports implements CountContinuation {
                 compile(at++);
             else if (!initialized)
                 setup();
-            else if (conflict)
+            else if (band != null && nextBandRow <= count)
+                prepass();
+            else if (band != null && conflict) {
+                // Only a root propagation conflict excludes subintervals.
+                // A failed decision drops the guess and restores every
+                // domain before the ordinary search begins.
+                if (bandDecisions != 0 || !band.choose(true)) dropBand();
+                rebuild(band != null);
+            } else if (band != null && pending.isEmpty() && bandDecisions == 0 && filtered < remaining) {
+                // If even propagation over the whole band removes fewer
+                // than one option per open column, resume the full model
+                // without paying for a long second descent.
+                dropBand();
+                rebuild(false);
+            } else if (conflict)
                 backtrack();
             else if (!pending.isEmpty())
                 propagate(pending.removeFirst());
