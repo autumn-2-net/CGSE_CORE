@@ -45,7 +45,14 @@ final class FirstSupply<K> {
         var sources = compiler.producers(target);
         if (sources.size() == 1) {
             if (graph.selected().size() < 2 || sources.get(0).slots().size() != 1) return null;
-        } else if (!worthChecking(sources, stock.getOrDefault(target, 0L), width)) return null;
+        } else {
+            long opening = stock.getOrDefault(target, 0L);
+            // A return cannot start its own absent target. This index
+            // walk would immediately revisit the target and stop on a
+            // nonproductive hint. Let first-production analysis proceed.
+            if (!worthChecking(sources, opening, width) ||
+                    opening == 0 && sources.get(0).inputs().containsKey(target)) return null;
+        }
         return new FirstSupply<>(compiler, target, stock, width, budget);
     }
 

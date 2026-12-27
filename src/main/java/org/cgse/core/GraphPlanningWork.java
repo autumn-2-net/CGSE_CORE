@@ -170,6 +170,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean openingTried;
     private int openingPhase;
     private FirstProduction<K> activationCheck;
+    private RegenerativePeriod<K> periodTrial;
     private GraphPlan<K> terminalMinimum;
     private GraphPlan<K> returnMinimum;
     private RefillFrontier.Comparison<K> seriesComparison;
@@ -833,7 +834,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean startActivationCheck() {
-        if (!missingPreview || !forceCraft || !requiredSeeds.isEmpty()) return false;
+        if (!forceCraft || !requiredSeeds.isEmpty()) return false;
         activationCheck = FirstProduction.begin(compiler, target, stock, external, excluded, budget);
         if (activationCheck == null) return false;
         openingPhase = phase;
@@ -842,6 +843,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void closeOpening() {
+        if (periodTrial != null) { periodTrial.close(); periodTrial = null; }
         if (activationCheck != null) {
             activationCheck.close();
             activationCheck = null;
@@ -870,19 +872,40 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean firstBlocked = false;
         try {
             if (activationCheck != null) {
-                if (!activationCheck.step()) return false;
+                if (periodTrial == null && !activationCheck.step()) return false;
                 firstBlocked = activationCheck.blocked();
-                closeOpening();
+                if (periodTrial == null) {
+                    if (firstBlocked) blockInventory();
+                    if (firstBlocked && !missingPreview) {
+                        closeOpening();
+                        beginMissingPreview();
+                        return false;
+                    }
+                    periodTrial = RegenerativePeriod.tryBegin(compiler, graph, activationCheck.anchor(),
+                            target, amount, stock, external, preserve, firstBlocked, budget, started);
+                }
+                if (periodTrial != null && !periodTrial.step()) return false;
             } else if (!tryOpening() || phase != 34) return false;
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             closeOpening();
         }
         phase = openingPhase;
+        if (periodTrial != null && periodTrial.result() != null) {
+            var plan = periodTrial.result();
+            if (plan.feasible()) acceptCountPlan(plan, PlanningBudget.CandidateOrigin.ALLOCATION);
+            else {
+                // A one-unit bill attains the integral lower bound only
+                // after the original stock was independently ruled out.
+                receiveShortage(plan, periodTrial.assembly(), true);
+                candidate = returnMinimum = plan;
+                beginMissingPreview();
+            }
+            closeOpening();
+            return false;
+        }
+        closeOpening();
         if (firstBlocked) {
-            // No first target can fire in the full catalog. The paid
-            // request still needs its own complete inventory replay.
-            blockInventory();
             solveRegions();
             return false;
         }
@@ -2629,6 +2652,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         seedAttempted = true;
         seedEntryApproved = productionApproved(plan) &&
                 (plan.alternatives().isEmpty() || alternativesApproved(plan));
+        // A smaller seed support can require a different purchase. Preserve
+        // the attained refill bound independently of that second objective.
+        if (refillChoice == null && seedEntryApproved && verifiedMinimum(returnMinimum, plan))
+            refillChoice = plan;
         seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, excluded, forceCraft,
                 budget, verifying);
         seedOptimization.publishTo(this::publishSeedWinner);
@@ -3140,6 +3167,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private PlanVerification<K> verifyWithAssembly(GraphPlan<K> funded) {
+        if (periodTrial != null && periodTrial.result() == funded)
+            return new PlanVerification<>(funded, budget, periodTrial.assembly());
         if (activationAssembly != null && activationAssembly.plan == funded)
             return new PlanVerification<>(funded, budget, activationAssembly);
         if (sourceFold != null && sourceFold.word() == funded.steps())

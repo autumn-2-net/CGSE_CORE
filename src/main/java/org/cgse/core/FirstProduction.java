@@ -24,7 +24,7 @@ final class FirstProduction<K> implements AutoCloseable {
     private final Set<K> external;
     private final PlanningBudget budget;
     private final K target;
-    private GraphRecipe<K> row;
+    private GraphRecipe<K> row, anchor;
     private Iterator<GraphRecipe<K>> roots;
     private Iterator<Map.Entry<K, Long>> inputs, starter;
     private K immediate, upstream;
@@ -78,6 +78,7 @@ final class FirstProduction<K> implements AutoCloseable {
                 }
                 roots = null;
                 if (row == null) return true;
+                anchor = row;
                 inputs = row.inputs().entrySet().iterator();
             }
             if (suppliers != null) {
@@ -158,6 +159,8 @@ final class FirstProduction<K> implements AutoCloseable {
         }
         return false;
     }
+
+    GraphRecipe<K> anchor() { return anchor; }
 
     boolean blocked() {
         return potential != null ? potential.blocked() : checking && replay.rejectedOriginal();

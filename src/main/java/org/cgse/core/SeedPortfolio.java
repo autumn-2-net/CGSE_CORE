@@ -144,14 +144,17 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (direct != null) return directTrade();
         if (!search.step()) return false;
         best = takeSearchResult();
+        boolean sameDomain = search.unchangedPurchaseDomain();
         search.close();
         search = null;
         // Never turn a runnable order into a refill request. Fixed-material
         // search already considers all actual inventory on feasible orders.
         if (!flexible && !best.feasible() && !best.seeds().isEmpty() && budget.remainingWork() >= 8192) {
             flexible = true;
-            search = searchFor(best);
-            return false;
+            if (!sameDomain) {
+                search = searchFor(best);
+                return false;
+            }
         }
         if (flexible && !best.feasible() && compiler.producers(best.target()).size() > 1) {
             direct = compiler.producers(best.target()).iterator();

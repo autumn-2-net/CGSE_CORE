@@ -56,6 +56,13 @@ final class SeedOptimization<K> implements AutoCloseable {
     private Map<K, BigInteger> supplied;
     private long memory;
     private final boolean flexibleMaterials;
+    private boolean hasTerminal, closureReady;
+
+    // Opening material purchases only relax constraints on keys with no
+    // producer. A changed word can change the loan domain too.
+    boolean unchangedPurchaseDomain() {
+        return closureReady && !hasTerminal && PlanRetention.sameWitness(original, best);
+    }
     private final Set<K> purchased = new LinkedHashSet<>();
     private RefillFrontier<K> staging;
 
@@ -129,7 +136,10 @@ final class SeedOptimization<K> implements AutoCloseable {
                         pending.addAll(recipe.inputs().keySet());
                         produced.addAll(recipe.outputs().keySet());
                     }
+                    if (!produced.contains(key) && !external.contains(key) && !mandatory.containsKey(key)
+                            && !key.equals(original.target())) hasTerminal = true;
                 } else {
+                    closureReady = true;
                     if (summary == null) summarizing = SummaryComputation.borrowed(original.steps(), original.recipes(), budget);
                     phase = 1;
                 }
