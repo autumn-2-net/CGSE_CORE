@@ -174,7 +174,7 @@ final class CountCdcl implements AutoCloseable {
         }
         for (int i = 0; i < lower.length; i++) {
             if (lower[i].equals(upper[i])) continue;
-            if (upper[i] == null || !upper[i].subtract(lower[i]).equals(BigInteger.ONE)) {
+            if (!IntegerBounds.consecutive(lower[i], upper[i])) {
                 complete = true;
                 return;
             }

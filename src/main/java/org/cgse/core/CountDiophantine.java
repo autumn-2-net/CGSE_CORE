@@ -156,11 +156,11 @@ final class CountDiophantine implements CountContinuation {
         BigInteger min = a.multiply(a.signum() > 0 ? lower[x] : upper[x]).add(b.multiply(b.signum() > 0 ? lower[y] : upper[y]));
         BigInteger max = a.multiply(a.signum() > 0 ? upper[x] : lower[x]).add(b.multiply(b.signum() > 0 ? upper[y] : lower[y]));
         if (c.signum() > 0) {
-            next = next.max(ceil(rhs.subtract(max), c));
-            end = end.min(floor(rhs.subtract(min), c));
+            next = next.max(IntegerBounds.ceil(rhs.subtract(max), c));
+            end = end.min(IntegerBounds.floor(rhs.subtract(min), c));
         } else {
-            next = next.max(ceil(rhs.subtract(min), c));
-            end = end.min(floor(rhs.subtract(max), c));
+            next = next.max(IntegerBounds.ceil(rhs.subtract(min), c));
+            end = end.min(IntegerBounds.floor(rhs.subtract(max), c));
         }
         BigInteger divisor = c.gcd(g);
         if (rhs.mod(divisor).signum() != 0) {
@@ -262,10 +262,10 @@ final class CountDiophantine implements CountContinuation {
             }
             BigInteger limit = row.upper().subtract(constant);
             if (slope.signum() > 0) {
-                var bound = floor(limit, slope);
+                var bound = IntegerBounds.floor(limit, slope);
                 high = high == null ? bound : high.min(bound);
             } else if (slope.signum() < 0) {
-                var bound = ceil(limit, slope);
+                var bound = IntegerBounds.ceil(limit, slope);
                 low = low == null ? bound : low.max(bound);
             } else if (limit.signum() < 0) {
                 valid = false;
@@ -388,15 +388,6 @@ final class CountDiophantine implements CountContinuation {
 
     private void charge() {
         budget.check();
-    }
-
-    static BigInteger floor(BigInteger a, BigInteger b) {
-        var qr = a.divideAndRemainder(b);
-        return qr[1].signum() != 0 && a.signum() != b.signum() ? qr[0].subtract(BigInteger.ONE) : qr[0];
-    }
-
-    static BigInteger ceil(BigInteger a, BigInteger b) {
-        return floor(a.negate(), b).negate();
     }
 
     @Override public BigInteger[] counts() {

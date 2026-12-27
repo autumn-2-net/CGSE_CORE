@@ -332,7 +332,6 @@ final class CountRowTemplates {
     private static BigInteger floor(BigInteger upper, BigInteger divisor, Work work) {
         work.check();
         work.operation(PlanningBudget.Operation.INTEGER, Math.max(upper.bitLength(), divisor.bitLength()));
-        var qr = upper.divideAndRemainder(divisor);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
+        return IntegerBounds.floor(upper, divisor);
     }
 }

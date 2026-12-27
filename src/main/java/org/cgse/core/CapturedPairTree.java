@@ -336,7 +336,7 @@ final class CapturedPairTree<K> {
             var den = child == link.left ? link.dy : link.dx;
             var num = child == link.left ? link.dx : link.dy;
             // Inward rounding may reject a fractional price, never add one.
-            link.other(child).bounds(CountDiophantine.ceil(child.low.multiply(num), den),
+            link.other(child).bounds(IntegerBounds.ceil(child.low.multiply(num), den),
                     child.high.multiply(num).divide(den));
         }
         return order.get(0).low.compareTo(order.get(0).high) <= 0;

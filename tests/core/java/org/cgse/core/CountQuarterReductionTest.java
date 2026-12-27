@@ -12,7 +12,11 @@ public final class CountQuarterReductionTest {
     public static void main(String[] args) {
         finiteOracles();
         denseOddQuarters();
-        retainedOriginalCoordinates();
+        // A long-span instance may be solved before the residue join.
+        // Also exercise repeated quarter sums below the closest-vector
+        // crossover without suppressing any algorithm in the engine.
+        retainedOriginalCoordinates(new long[]{3456789012345L, 1987654321099L, 2876543210113L, 4765432101237L}, false);
+        retainedOriginalCoordinates(new long[]{345679L, 198769L, 287659L, 476543L}, true);
         cancellationDuringReduction();
         System.out.println("Quarter reduction: finite signed/zero oracles, dense scratch refusal, " +
                 "large-offset reconstruction, identical sliced work and cancellation passed");
@@ -42,7 +46,7 @@ public final class CountQuarterReductionTest {
                             "Quarter representative failed the original equation");
                     if (budget.diagnostics().contains("truncated=0")) check((answer >= 0) == sums.contains(BigInteger.valueOf(target)),
                             "Exact quarter reduction removed the only sum");
-                    if (!budget.diagnostics().contains("duplicates=0")) duplicates++;
+                    if (budget.diagnostics().contains("duplicates=") && !budget.diagnostics().contains("duplicates=0")) duplicates++;
                 }
                 check(budget.reservedBytes() == 0, "Finite quarter workspace leaked");
             }
@@ -70,9 +74,8 @@ public final class CountQuarterReductionTest {
         }
     }
 
-    private static void retainedOriginalCoordinates() {
+    private static void retainedOriginalCoordinates(long[] types, boolean expectReduction) {
         int n = 48;
-        long[] types = {3456789012345L, 1987654321099L, 2876543210113L, 4765432101237L};
         BigInteger[] low = new BigInteger[n], high = new BigInteger[n];
         var positive = new LinkedHashMap<Integer, BigInteger>();
         var negative = new LinkedHashMap<Integer, BigInteger>();
@@ -110,7 +113,7 @@ public final class CountQuarterReductionTest {
                     actual = actual.add(positive.get(i).multiply(answer[i]));
                 }
                 check(actual.equals(target), "Large-offset original equation rejected the witness");
-                check(budget.diagnostics().contains("duplicates=") && !budget.diagnostics().contains("duplicates=0"),
+                if (expectReduction) check(budget.diagnostics().contains("duplicates=") && !budget.diagnostics().contains("duplicates=0"),
                         "Repeated-coordinate boundary bypassed quarter reduction");
                 if (previous != null) {
                     check(Arrays.equals(previous, answer) && previousWork == budget.searchWork(), "Sliced reduction rebuilt its table");

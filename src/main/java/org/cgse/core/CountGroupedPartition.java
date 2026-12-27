@@ -239,7 +239,7 @@ final class CountGroupedPartition implements CountContinuation {
             Bin target = null;
             for (Bin candidate : bins) if (candidate.vector.equals(vector)) { target = candidate; break; }
             if (target == null) { target = new Bin(vector); bins.add(target); }
-            var quotient = floorDiv(row.upper(), gcd);
+            var quotient = IntegerBounds.floor(row.upper(), gcd);
             if (a.signum() > 0) target.high = target.high == null ? quotient : target.high.min(quotient);
             else target.low = target.low.max(quotient.negate());
         }
@@ -499,10 +499,6 @@ final class CountGroupedPartition implements CountContinuation {
         for (var value : values) bits = Math.max(bits, value.bitLength());
         long units = Math.max(1, (bits + 63L) / 64);
         budget.charge(units); work += units;
-    }
-    private static BigInteger floorDiv(BigInteger value, BigInteger divisor) {
-        var qr = value.divideAndRemainder(divisor);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
     private void clearTable() {
         if (scalar != null) { scalar.close(); scalar = null; }

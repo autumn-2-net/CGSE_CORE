@@ -153,10 +153,10 @@ final class CountPartition implements AutoCloseable {
                 if (vector == null) vector = terms;
                 else if (!vector.equals(terms)) return finish(null); // Shared constraints cannot be dropped.
                 if (positive) {
-                    BigInteger bound = floorDiv(limit, gcd);
+                    BigInteger bound = IntegerBounds.floor(limit, gcd);
                     maximum = maximum == null ? bound : maximum.min(bound);
                 } else {
-                    BigInteger bound = floorDiv(limit, gcd).negate();
+                    BigInteger bound = IntegerBounds.floor(limit, gcd).negate();
                     minimum = minimum == null ? bound : minimum.max(bound);
                 }
             }
@@ -300,11 +300,6 @@ final class CountPartition implements AutoCloseable {
         }
         rowIndex = 0;
         phase = 4;
-    }
-
-    private static BigInteger floorDiv(BigInteger value, BigInteger divisor) {
-        BigInteger[] parts = value.divideAndRemainder(divisor);
-        return parts[1].signum() < 0 ? parts[0].subtract(BigInteger.ONE) : parts[0];
     }
 
     private void charge() {

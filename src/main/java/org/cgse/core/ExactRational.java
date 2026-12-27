@@ -229,14 +229,12 @@ final class ExactRational implements Comparable<ExactRational> {
 
     BigInteger floor() {
         if (integral()) return numerator;
-        BigInteger[] parts = numerator.divideAndRemainder(denominator);
-        return numerator.signum() < 0 && parts[1].signum() != 0 ? parts[0].subtract(BigInteger.ONE) : parts[0];
+        return IntegerBounds.floor(numerator, denominator);
     }
 
     BigInteger ceil() {
         if (integral()) return numerator;
-        BigInteger[] parts = numerator.divideAndRemainder(denominator);
-        return numerator.signum() > 0 && parts[1].signum() != 0 ? parts[0].add(BigInteger.ONE) : parts[0];
+        return IntegerBounds.ceil(numerator, denominator);
     }
 
     boolean integral() {

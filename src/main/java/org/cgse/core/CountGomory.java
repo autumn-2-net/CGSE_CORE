@@ -102,10 +102,10 @@ final class CountGomory {
                 Map<Integer, BigInteger> terms = new TreeMap<>();
                 for (var term : sum.entrySet()) {
                     charge.run();
-                    BigInteger value = floor(term.getValue(), divisor);
+                    BigInteger value = IntegerBounds.floor(term.getValue(), divisor);
                     if (value.signum() != 0) terms.put(term.getKey(), value);
                 }
-                var cut = new ExactLinearProgram.Constraint(terms, floor(bound, divisor));
+                var cut = new ExactLinearProgram.Constraint(terms, IntegerBounds.floor(bound, divisor));
                 var tableau = CountMirCuts.tableau(basis.constraints, weights, sum, bound, divisor, charge);
                 if (tableau != null) cut = tableau;
                 ExactRational activity = ExactRational.ZERO;
@@ -144,8 +144,4 @@ final class CountGomory {
         return result;
     }
 
-    private static BigInteger floor(BigInteger n, BigInteger d) {
-        var qr = n.divideAndRemainder(d);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
-    }
 }

@@ -433,19 +433,8 @@ final class CountModelViews implements AutoCloseable {
                 var expression = view.substitution.coordinates().get(i);
                 if (expression.terms().size() != 1) continue;
                 var term = expression.terms().entrySet().iterator().next();
-                int id = term.getKey();
-                BigInteger a = term.getValue(), offset = expression.constant();
-                if (a.signum() > 0) {
-                    low[id] = low[id].max(ceil(sharedLower[i].subtract(offset), a));
-                    if (sharedUpper[i] != null) {
-                        BigInteger bound = floor(sharedUpper[i].subtract(offset), a);
-                        high[id] = high[id] == null ? bound : high[id].min(bound);
-                    }
-                } else if (a.signum() < 0) {
-                    BigInteger bound = floor(offset.subtract(sharedLower[i]), a.negate());
-                    high[id] = high[id] == null ? bound : high[id].min(bound);
-                    if (sharedUpper[i] != null) low[id] = low[id].max(ceil(offset.subtract(sharedUpper[i]), a.negate()));
-                }
+                IntegerBounds.intersect(low, high, term.getKey(), term.getValue(), expression.constant(),
+                        sharedLower[i], sharedUpper[i], budget);
             }
         }
         return new Domains(low, high, factVersion);
@@ -470,18 +459,9 @@ final class CountModelViews implements AutoCloseable {
         var term = expression.terms().entrySet().iterator().next();
         var scale = term.getValue();
         if (scale.signum() == 0 || scale.bitLength() > 1024 || expression.constant().bitLength() > 1024) return null;
-        budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), expression.constant().bitLength()));
-        value = value.subtract(expression.constant());
-        if (scale.signum() < 0) {
-            scale = scale.negate();
-            value = value.negate();
-            minimum = !minimum;
-        }
-        if (!scale.equals(BigInteger.ONE)) {
-            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), scale.bitLength()));
-            value = minimum ? ceil(value, scale) : floor(value, scale);
-        }
-        return new Endpoint(term.getKey(), minimum, value);
+        if (scale.signum() < 0) minimum = !minimum;
+        return new Endpoint(term.getKey(), minimum,
+                IntegerBounds.preimage(value, scale, expression.constant(), minimum, budget));
     }
 
     // Versions describe publication, not delivery. A replay can stop
@@ -595,15 +575,6 @@ final class CountModelViews implements AutoCloseable {
     int importConflicts(View view, CountFactCursor cursor, Object origin, CountCdcl solver) {
         if (conflicts == null || cursor.next >= conflicts.version() || !sharesBounds(view)) return 0;
         return conflicts.transfer(view, cursor, origin, item -> solver.learn(item, cursor));
-    }
-
-    private static BigInteger floor(BigInteger n, BigInteger positive) {
-        var qr = n.divideAndRemainder(positive);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
-    }
-
-    private static BigInteger ceil(BigInteger n, BigInteger positive) {
-        return floor(n.negate(), positive).negate();
     }
 
     BigInteger[] restoreAndCheck(View view, BigInteger[] counts) {

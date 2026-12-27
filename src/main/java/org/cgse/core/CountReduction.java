@@ -684,8 +684,7 @@ final class CountReduction implements AutoCloseable {
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger divisor = gcd;
         row.terms().forEach((key, value) -> terms.put(key, value.divide(divisor)));
-        BigInteger[] divided = row.upper().divideAndRemainder(divisor);
-        return new ExactLinearProgram.Constraint(terms, divided[1].signum() < 0 ? divided[0].subtract(BigInteger.ONE) : divided[0]);
+        return new ExactLinearProgram.Constraint(terms, IntegerBounds.floor(row.upper(), divisor));
     }
 
     private void finish() {
@@ -714,14 +713,7 @@ final class CountReduction implements AutoCloseable {
         for (int i = 0; i < lower.length; i++) lower[i] = sourceLower[representatives[i]];
         for (int i = 0; i < root.length; i++) if (root[i] >= 0) {
             int id = ids.get(root[i]);
-            boolean positive = factor[i].signum() > 0;
-            BigInteger magnitude = factor[i].abs();
-            BigInteger low = positive ? ceil(sourceLower[i].subtract(offset[i]), magnitude) :
-                    sourceUpper[i] == null ? null : ceil(offset[i].subtract(sourceUpper[i]), magnitude);
-            BigInteger high = positive ? sourceUpper[i] == null ? null : floor(sourceUpper[i].subtract(offset[i]), magnitude) :
-                    floor(offset[i].subtract(sourceLower[i]), magnitude);
-            if (low != null) lower[id] = lower[id].max(low);
-            if (high != null) upper[id] = upper[id] == null ? high : upper[id].min(high);
+            IntegerBounds.intersect(lower, upper, id, factor[i], offset[i], sourceLower[i], sourceUpper[i], budget);
         }
         compiled = true;
         budget.note("count_compile", "variables=" + root.length + "->" + representatives.length +
@@ -818,15 +810,6 @@ final class CountReduction implements AutoCloseable {
 
     Coordinates coordinates() {
         return new Coordinates(Arrays.stream(root).boxed().toList(), List.of(factor), List.of(offset));
-    }
-
-    private static BigInteger floor(BigInteger numerator, BigInteger denominator) {
-        BigInteger[] qr = numerator.divideAndRemainder(denominator);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
-    }
-
-    private static BigInteger ceil(BigInteger numerator, BigInteger denominator) {
-        return floor(numerator.negate(), denominator).negate();
     }
 
     List<ExactLinearProgram.Constraint> rows() {

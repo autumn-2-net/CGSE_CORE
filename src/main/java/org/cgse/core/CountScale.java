@@ -138,7 +138,7 @@ final class CountScale implements AutoCloseable {
             budget.check();
             if (row.terms().isEmpty()) {
                 if (row.upper().signum() < 0) return false;
-            } else reduced.add(new ExactLinearProgram.Constraint(row.terms(), floorDiv(row.upper(), scale)));
+            } else reduced.add(new ExactLinearProgram.Constraint(row.terms(), IntegerBounds.floor(row.upper(), scale)));
         }
         BigInteger[] lo = new BigInteger[lower.length], hi = new BigInteger[upper.length];
         for (int i = 0; i < lo.length; i++) {
@@ -154,11 +154,6 @@ final class CountScale implements AutoCloseable {
         search = new CountQuickSolve(reduced, lo, hi, budget, false, factor, matchingWork);
         budget.note("count_scale", "candidate_factor=" + scale + "; variables=" + lo.length);
         return true;
-    }
-
-    private static BigInteger floorDiv(BigInteger value, BigInteger divisor) {
-        BigInteger[] qr = value.divideAndRemainder(divisor);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
 
     boolean step() {

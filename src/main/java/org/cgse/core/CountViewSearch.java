@@ -696,7 +696,7 @@ final class CountViewSearch implements AutoCloseable {
         for (int i = 0; i < view.lower().length; i++) {
             budget.check();
             var upper = view.upper()[i];
-            if (upper == null || upper.subtract(view.lower()[i]).compareTo(BigInteger.ONE) > 0) return false;
+            if (!view.lower()[i].equals(upper) && !IntegerBounds.consecutive(view.lower()[i], upper)) return false;
         }
         return true;
     }

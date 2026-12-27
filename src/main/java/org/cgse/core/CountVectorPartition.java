@@ -179,7 +179,7 @@ final class CountVectorPartition implements CountContinuation {
             for (var existing : bins) if (Arrays.equals(existing.variables, variables)) { target = existing; break; }
             if (target == null) { target = new Bin(variables); bins.add(target); }
             var interval = target.dimensions.computeIfAbsent(List.of(vector), ignored -> new Interval());
-            var bound = floor(row.upper(), gcd);
+            var bound = IntegerBounds.floor(row.upper(), gcd);
             if (a.signum() > 0) interval.high = interval.high == null ? bound : interval.high.min(bound);
             else interval.low = interval.low.max(bound.negate());
         }
@@ -518,9 +518,6 @@ final class CountVectorPartition implements CountContinuation {
     private void integer(BigInteger... values) {
         int bits = 1; for (var value : values) bits = Math.max(bits, value.bitLength());
         budget.operation(PlanningBudget.Operation.INTEGER, bits);
-    }
-    private static BigInteger floor(BigInteger a, BigInteger b) {
-        var qr = a.divideAndRemainder(b); return a.signum() < 0 && qr[1].signum() != 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
     private boolean finish(String reason) {
         complete = true; paused = false;

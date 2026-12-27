@@ -337,7 +337,7 @@ final class CountLcg implements AutoCloseable {
                 low.length > (integers ? 8192 : 128) || rows.size() > (integers ? 32768 : 512)) return this;
         for (int i = 0; !integers && i < low.length; i++) {
             charge();
-            if (low[i].signum() < 0 || high[i] == null || high[i].compareTo(BigInteger.ONE) > 0) return this;
+            if (!IntegerBounds.binary(low[i], high[i])) return this;
         }
         long perCut = 256L + 128L * Math.min(128, low.length);
         int capacity = (int) Math.min(2048, Math.min(budget.availableBytes() / 16 / perCut,
@@ -867,7 +867,7 @@ final class CountLcg implements AutoCloseable {
                     if (divisor.signum() == 0) divisor = BigInteger.ONE;
                     BigInteger scale = divisor;
                     terms.replaceAll((id, value) -> value.divide(scale));
-                    upper = floor(upper, divisor);
+                    upper = IntegerBounds.floor(upper, divisor);
                     BigInteger minimum = BigInteger.ZERO;
                     for (var term : terms.entrySet()) {
                         charge();
@@ -942,10 +942,10 @@ final class CountLcg implements AutoCloseable {
             if (infinite > (endpoint == null ? 1 : 0)) continue;
             BigInteger other = endpoint == null ? minimum : minimum.subtract(endpoint.multiply(coefficient));
             if (coefficient.signum() < 0) {
-                BigInteger next = floor(row.upper().subtract(other), coefficient.negate()).negate();
+                BigInteger next = IntegerBounds.floor(row.upper().subtract(other), coefficient.negate()).negate();
                 if (next.compareTo(low[id].add(low[id].abs().max(BigInteger.valueOf(16)))) >= 0) return true;
             } else if (high[id] != null) {
-                BigInteger next = floor(row.upper().subtract(other), coefficient);
+                BigInteger next = IntegerBounds.floor(row.upper().subtract(other), coefficient);
                 if (next.compareTo(high[id].subtract(high[id].subtract(low[id]).shiftRight(1).max(BigInteger.valueOf(16)))) <= 0) return true;
             }
         }
@@ -1502,7 +1502,7 @@ final class CountLcg implements AutoCloseable {
             } else {
                 if (infinities == 0 && last != null && covers(residual, a, first, last)) continue;
                 BigInteger magnitude = a.abs();
-                BigInteger distance = floor(residual, magnitude);
+                BigInteger distance = IntegerBounds.floor(residual, magnitude);
                 value = a.signum() > 0 ? first.add(distance) : last == null ? distance.negate() : last.subtract(distance);
                 if (infinities != 0 && value.compareTo(first) <= 0) continue;
                 slack = magnitude.multiply(distance.add(BigInteger.ONE)).subtract(residual).subtract(BigInteger.ONE);
@@ -2063,14 +2063,6 @@ final class CountLcg implements AutoCloseable {
             queued.set(row);
             queue.addLast(row);
         }
-    }
-
-    private static BigInteger floor(BigInteger n, BigInteger d) {
-        if (d.equals(BigInteger.ONE)) return n;
-        if (n.bitLength() <= 63 && d.bitLength() <= 63)
-            return BigInteger.valueOf(Math.floorDiv(n.longValue(), d.longValue()));
-        BigInteger[] qr = n.divideAndRemainder(d);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
 
     // Subtract the service already attributed to this arm from the

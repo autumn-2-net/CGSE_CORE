@@ -132,12 +132,12 @@ final class CountJump implements AutoCloseable {
                     values[i] = initial[i].max(lower[i]);
                     if (upper[i] != null) values[i] = values[i].min(upper[i]);
                 }
-                if (upper[i] == null || upper[i].subtract(lower[i]).compareTo(BigInteger.ONE) > 0) {
+                binaryDomains[i] = IntegerBounds.consecutive(lower[i], upper[i]);
+                if (!binaryDomains[i] && !lower[i].equals(upper[i])) {
                     compoundEligible = false;
                     wideDomains = true;
                 }
                 affected.add(new ArrayList<>());
-                binaryDomains[i] = upper[i] != null && upper[i].subtract(lower[i]).equals(BigInteger.ONE);
             }
             for (int i = 0; i < residual.length; i++) neighbors.add(new ArrayList<>());
             Arrays.fill(weights, 1.0);

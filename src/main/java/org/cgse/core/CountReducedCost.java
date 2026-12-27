@@ -94,7 +94,7 @@ final class CountReducedCost implements AutoCloseable {
                 }
             }
             if (Arrays.stream(reduced).anyMatch(v -> v.signum() < 0)) return finish();
-            objectiveLower = floor(bound, scale).negate();
+            objectiveLower = IntegerBounds.floor(bound, scale).negate();
             if (objectiveLower.compareTo(cutoff) > 0) {
                 infeasible = true;
                 return finish();
@@ -114,7 +114,7 @@ final class CountReducedCost implements AutoCloseable {
             for (int j = 0; j < lower.length; j++) {
                 budget.check();
                 if (reduced[j].signum() == 0) continue;
-                BigInteger endpoint = floor(CountBounds.residual(bound, minimum, reduced[j], lower[j]), reduced[j]);
+                BigInteger endpoint = IntegerBounds.floor(CountBounds.residual(bound, minimum, reduced[j], lower[j]), reduced[j]);
                 if (upper[j] != null && endpoint.compareTo(upper[j]) >= 0) continue;
                 var axioms = new ArrayList<>(scope);
                 var weights = new ArrayList<>(multipliers);
@@ -140,11 +140,6 @@ final class CountReducedCost implements AutoCloseable {
         } finally {
             work += charges.add(budget, before);
         }
-    }
-
-    private static BigInteger floor(BigInteger numerator, BigInteger denominator) {
-        BigInteger[] qr = numerator.divideAndRemainder(denominator);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
 
     private boolean finish() {

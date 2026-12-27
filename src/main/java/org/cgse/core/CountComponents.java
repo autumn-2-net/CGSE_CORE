@@ -253,9 +253,9 @@ final class CountComponents implements AutoCloseable {
             int id = term.getKey();
             BigInteger a = term.getValue();
             if (a.signum() > 0) {
-                BigInteger value = floor(row.upper(), a);
+                BigInteger value = IntegerBounds.floor(row.upper(), a);
                 upper[id] = upper[id] == null ? value : upper[id].min(value);
-            } else if (a.signum() < 0) lower[id] = lower[id].max(floor(row.upper(), a.negate()).negate());
+            } else if (a.signum() < 0) lower[id] = lower[id].max(IntegerBounds.floor(row.upper(), a.negate()).negate());
         }
         widths = new BigInteger[lower.length];
         for (int i = 0; i < lower.length; i++) {
@@ -402,11 +402,6 @@ final class CountComponents implements AutoCloseable {
             id = parent[id];
         }
         return id;
-    }
-
-    private static BigInteger floor(BigInteger a, BigInteger b) {
-        var divided = a.divideAndRemainder(b);
-        return divided[1].signum() < 0 ? divided[0].subtract(BigInteger.ONE) : divided[0];
     }
 
     private void charge() {

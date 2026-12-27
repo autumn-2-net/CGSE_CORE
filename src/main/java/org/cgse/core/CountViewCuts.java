@@ -150,7 +150,7 @@ final class CountViewCuts implements AutoCloseable {
             if (qr[1].signum() != 0) return false;
             term.setValue(qr[0]);
         }
-        return sum.equals(cut.row().terms()) && floor(upper, cut.divisor()).equals(cut.row().upper());
+        return sum.equals(cut.row().terms()) && IntegerBounds.floor(upper, cut.divisor()).equals(cut.row().upper());
     }
 
     /** Clear all denominators with a positive multiplier; negative affine scales retain their sign. */
@@ -250,11 +250,6 @@ final class CountViewCuts implements AutoCloseable {
             if (coefficient.bitLength() > MAX_BITS) return false;
         }
         return true;
-    }
-
-    private static BigInteger floor(BigInteger value, BigInteger divisor) {
-        var qr = value.divideAndRemainder(divisor);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
     }
 
     @Override

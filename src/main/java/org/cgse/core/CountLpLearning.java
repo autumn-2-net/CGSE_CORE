@@ -322,7 +322,7 @@ final class CountLpLearning {
         for (int i = 0; i < variables; i++) {
             check();
             if (high[i] == null || low[i].compareTo(high[i]) > 0 || low[i].bitLength() > 1024 || high[i].bitLength() > 1024 ||
-                    !integerDomains && (low[i].signum() < 0 || high[i].compareTo(BigInteger.ONE) > 0))
+                    !integerDomains && !IntegerBounds.binary(low[i], high[i]))
                 return null;
             unfixed |= !low[i].equals(high[i]);
             if (!low[i].equals(high[i])) {
@@ -564,7 +564,7 @@ final class CountLpLearning {
             return value.divide(common);
         });
         integer(Math.max(bound.bitLength(), divisor.bitLength()));
-        bound = floor(bound, divisor);
+        bound = IntegerBounds.floor(bound, divisor);
         var consequence = new ExactLinearProgram.Constraint(terms, bound);
         BigInteger minimum = BigInteger.ZERO;
         for (var term : terms.entrySet()) {
@@ -619,8 +619,4 @@ final class CountLpLearning {
         return budget.workSince(started);
     }
 
-    private static BigInteger floor(BigInteger value, BigInteger divisor) {
-        var qr = value.divideAndRemainder(divisor);
-        return qr[1].signum() < 0 ? qr[0].subtract(BigInteger.ONE) : qr[0];
-    }
 }
