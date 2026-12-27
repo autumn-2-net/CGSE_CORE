@@ -80,14 +80,15 @@ final class CountPackingExchange implements AutoCloseable {
             int copies = combinations(split, 1, leftFree, budget);
             if (copies <= 65536 - combinations) extra = copies;
         }
-        boolean compact = CountPackingValues.canPack(a, 0, split, budget);
-        boolean extendedCompact = compact && (extra == 0 ||
-                CountPackingValues.canPack(a, 0, Long.numberOfTrailingZeros(movable) + 1, budget));
-        long bytes = workspace(combinations + extra, extendedCompact);
+        var baseWidth = CountPackingValues.width(a, 0, split, budget);
+        var width = extra == 0 || baseWidth == CountPackingValues.Width.LONG ? baseWidth :
+                CountPackingValues.width(a, 0, Long.numberOfTrailingZeros(movable) + 1, budget);
+        long bytes = workspace(combinations + extra, width);
         boolean reserved = budget.tryReserve(bytes);
         if (extra != 0 && !reserved) {
             extra = 0;
-            bytes = workspace(combinations, compact);
+            width = baseWidth;
+            bytes = workspace(combinations, width);
             reserved = budget.tryReserve(bytes);
         }
         transfer = extra == 0 ? 0 : Long.lowestOneBit(movable);
@@ -147,7 +148,7 @@ final class CountPackingExchange implements AutoCloseable {
                 budget.operations(PlanningBudget.Operation.INTEGER, 64, rightRadius + 1);
                 for (long value : best) leftLimit[r] -= value;
             }
-            vectors = new CountPackingValues(points * dimensions, transfer == 0 ? compact : extendedCompact);
+            vectors = new CountPackingValues(points * dimensions, width);
             masks = new long[points];
             order = new int[points];
             minimum = new long[capacity * dimensions];
@@ -179,8 +180,8 @@ final class CountPackingExchange implements AutoCloseable {
         return 2 * leaves;
     }
 
-    private long workspace(int count, boolean compact) {
-        return 8192L + count * (16L + (compact ? 4L : 8L) * dimensions) +
+    private long workspace(int count, CountPackingValues.Width width) {
+        return 8192L + count * (16L + width.bytes * dimensions) +
                 capacity(count) * (28L + 8L * dimensions) + 32L * size * dimensions;
     }
 
@@ -410,6 +411,13 @@ final class CountPackingExchange implements AutoCloseable {
         void reset(int start, int end) {
             this.start = start;
             this.end = end;
+            // The indexed half is completed before probing. On the
+            // streamed half keep half the free prefix as outer branches.
+            // Inside each branch visit suffix sets by increasing largest
+            // changed rank, so increasing the radius need not push every
+            // low-rank combination behind newly admitted expensive flips.
+            reverse = ranked && start > 0
+                    ? start + Long.numberOfTrailingZeros(~(flexible >>> start)) / 2 : end;
             count = 0;
             changed = 0;
             previous = 0;
@@ -418,19 +426,24 @@ final class CountPackingExchange implements AutoCloseable {
             done = false;
         }
 
+        private int reverse;
         private long previous;
         private boolean skip;
 
         void skipChildren() { skip = true; }
 
         private long nextFlexible() {
-            // Enumerate subsets with nondecreasing paid costs and zero-cost
-            // flexible bits. Retain the changed prefix for exact activity reuse.
+            // Siblings always advance in increasing rank. A suffix child
+            // takes a smaller rank than its parent, never the same bit.
+            // Popping still invalidates exactly the changed prefix.
             changed = count;
-            int next = skip ? end : count == 0 ? start : chosen[count - 1] + 1, scans = 0;
+            int parent = count == 0 ? start - 1 : chosen[count - 1];
+            int next = skip ? end : parent < reverse ? parent + 1 : reverse;
+            int scans = 0;
             skip = false;
             for (;;) {
-                while (next < end) {
+                int limit = count > 0 && chosen[count - 1] >= reverse ? chosen[count - 1] : end;
+                while (next < limit) {
                     scans++;
                     int cost = ranked ? next - start + 1 : 1;
                     if (ranked) scans++;
@@ -438,7 +451,7 @@ final class CountPackingExchange implements AutoCloseable {
                         // No ordinary flips remain. Jump directly to the next free bit.
                         next = Long.numberOfTrailingZeros(flexible & (-1L << next));
                         scans += 2;
-                        if (next >= end) break;
+                        if (next >= limit) break;
                     }
                     long bit = 1L << next;
                     if ((flexible & bit) != 0) cost = 0;

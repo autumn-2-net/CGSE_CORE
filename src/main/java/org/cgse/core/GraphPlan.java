@@ -22,6 +22,9 @@ public final class GraphPlan<K> {
     private final RefillOptimality refillOptimality;
     private volatile boolean netProductionVerified;
     private volatile boolean netPrefixVerified;
+    // This instance only. Never read from a save, inherited by a copy,
+    // or inferred from the planner's net production or refill proofs.
+    private volatile boolean fundingChecked;
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
     private Map<K, MissingSource> missingSources = Map.of();
     private java.util.List<java.util.List<GraphRecipe<K>>> refillCycles = java.util.List.of();
@@ -415,6 +418,12 @@ public final class GraphPlan<K> {
     }
 
     boolean netPrefixVerified() { return netPrefixVerified; }
+
+    void verifyFunding(boolean allowReuse) {
+        if (allowReuse && fundingChecked) return;
+        PlanVerifier.checkFunding(this);
+        fundingChecked = true;
+    }
 
     void markNetProductionVerified() { netProductionVerified = true; }
     boolean netProductionVerified() { return netProductionVerified; }

@@ -144,7 +144,7 @@ public final class CountPackingQueryTest {
             for (int size : new int[] {1, 2, 7, 32, 35}) {
                 var query = new long[size];
                 var values = new long[size + 11];
-                var points = new CountPackingValues(values.length, compact);
+                var points = new CountPackingValues(values.length, compact ? CountPackingValues.Width.INT : CountPackingValues.Width.LONG);
                 for (int r = 0; r < size; r++) query[r] = compact ? Integer.MIN_VALUE + r : Long.MIN_VALUE + r;
                 for (int separator = -1; separator < size; separator++) {
                     for (int r = 0; r < size; r++) {
@@ -166,7 +166,7 @@ public final class CountPackingQueryTest {
             }
         }
         var query = new long[35];
-        var values = new CountPackingValues(35, true);
+        var values = new CountPackingValues(35, CountPackingValues.Width.INT);
         for (boolean point : new boolean[] {false, true}) {
             var limited = new PlanningBudget(0, 1, 1L << 20, () -> false, System::nanoTime);
             for (int attempt = 0; attempt < 2; attempt++) {

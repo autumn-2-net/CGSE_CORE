@@ -139,7 +139,7 @@ final class JitMaterialFrontier<K> {
         BigInteger cachedStop, wideEnd;
         long available;
         long largestGrant;
-        boolean parked, feedsOther, yielded;
+        boolean parked, feedsOther, sharedOutput, yielded;
 
         Binding(String id) { this.id = id; }
 
@@ -276,7 +276,10 @@ final class JitMaterialFrontier<K> {
                 var consumers = ports.get(key).readers;
                 if (consumers.size() > 1 || !consumers.isEmpty() && !consumers.get(0).equals(id)) {
                     binding.feedsOther = true;
-                    break;
+                    if (ports.get(key).writers.size() > 1) {
+                        binding.sharedOutput = true;
+                        break;
+                    }
                 }
             }
             binding.paid = positions.cursor(id);
@@ -396,6 +399,13 @@ final class JitMaterialFrontier<K> {
             }
         }
         return claim;
+    }
+
+    // Give each alternative writer a chance to start before another
+    // source fills the shared route repeatedly. One grant is enough.
+    boolean unstartedWriter(String id) {
+        var binding = bindings.get(id);
+        return binding.sharedOutput && binding.largestGrant == 0;
     }
 
     // Keep sinks and partially funded lots in the FIFO rotation. A

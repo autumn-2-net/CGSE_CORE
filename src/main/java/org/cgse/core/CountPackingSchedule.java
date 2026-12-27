@@ -17,19 +17,37 @@ final class CountPackingSchedule {
             if (columns > 2 * Long.SIZE && resources <= 10) return Projection.UNIFORM;
             if (columns <= 2 * Long.SIZE && fractional >= 6) return Projection.ROUNDING;
         }
-        return (fractional + 1) / 2 >= 4 ? Projection.RANKED : Projection.NONE;
+        return canRank(columns, fractional) ? Projection.RANKED : Projection.NONE;
+    }
+
+    static boolean canRank(int columns, int fractional) {
+        int free = (fractional + 1) / 2;
+        return columns >= Long.SIZE && free >= 4 && free < Long.SIZE / 2;
     }
 
     /** Ordinal-distance exchange on a full mask. A four-flip window can
      * spend every edit on LP rounding alone. Keep those choices free;
      * charge other changes by their one-based position in each price list.
      * This restriction guides discovery only. It cannot justify a cut. */
-    record Ranked(int radius, int points, int free) {}
+    record Ranked(int radius, int points, int free, boolean interlaced) {
+        Ranked interlace() { return new Ranked(radius, points, free, true); }
+        // Both sides pay exactly the same ranks. Exchange their roles
+        // on alternate two-pair blocks to separate correlated edits
+        // that exhausted one half's radius. Keep all free bits first.
+        int left(int rank) {
+            boolean swap = interlaced && rank >= free && (rank & 2) != 0;
+            return 2 * rank + (swap ? 0 : 1);
+        }
+
+        // A coarser second grid admits pairs separated by more slack
+        // on one axis. Collisions still have to pass every row test.
+        int splits() { return interlaced ? (free + 1) / 2 : free; }
+    }
 
     static Ranked ranked(int columns, int fractional, int dimensions, long remaining, PlanningBudget budget) {
         final int half = Long.SIZE / 2;
         int free = (fractional + 1) / 2;
-        if (columns < Long.SIZE || free < 4 || free >= half) return null;
+        if (!canRank(columns, fractional)) return null;
         // One index and one streamed point, including both row updates and
         // one probe page. This is a sizing estimate, not a new allowance.
         int axes = CountPackingCells.RANKED_AXES;
@@ -54,7 +72,7 @@ final class CountPackingSchedule {
             while (radius < end && points + byCost[radius + 1] <= limit)
                 points += (int) byCost[++radius];
             budget.operations(PlanningBudget.Operation.SCAN, 0, radius + 1);
-            return radius > free ? new Ranked(radius, points, free) : null;
+            return radius > free ? new Ranked(radius, points, free, false) : null;
         } finally {
             budget.release(bytes);
         }

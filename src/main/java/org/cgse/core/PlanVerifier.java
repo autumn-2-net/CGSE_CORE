@@ -28,6 +28,10 @@ public final class PlanVerifier {
     }
 
     public static <K> void verify(GraphPlan<K> plan) {
+        plan.verifyFunding(false);
+    }
+
+    static <K> void checkFunding(GraphPlan<K> plan) {
         if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
         if (fundedBatches(plan)) return;
         SequenceSummary.funding(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds(), (key, amount) -> {
@@ -42,7 +46,11 @@ public final class PlanVerifier {
      * whole-plan peak is not a submission limit. Never truncate ownership.
      */
     public static <K> void verifyRuntimeInventory(GraphPlan<K> plan) {
-        verify(plan);
+        checkInventory(plan, false);
+    }
+
+    static <K> void checkInventory(GraphPlan<K> plan, boolean allowReuse) {
+        plan.verifyFunding(allowReuse);
         plan.initialExact().values().forEach(CheckedAmounts::amount);
     }
 

@@ -1,0 +1,117 @@
+Finding executable Boolean batches under several capacity constraints
+=====================================================================
+
+Problem and scope
+-----------------
+
+CountPackingCore keeps an exact count frontier while it explores nearby
+integer assignments. After fixing the other choices, a trial on 64 bits has
+the form A x <= b. This includes the production requirement with both
+signs reversed. For a capacity it asks how many units we can spend, and
+for production how much we must receive.
+
+The existing LP can give nearly identical marginal prices to choices with
+very different consequences for the other resources. When its first wide
+window stalls, CountPackingCenter scores the same columns against all rows
+at the requested amount. This changes only the next provisional assignment
+and ordering. The LP, the parked frontier and the original verifier keep
+their own rows and column indices.
+
+Finding a second ordering
+--------------------------
+
+Let p be independent Bernoulli probabilities and s positive real slacks.
+For A p + s = b, maximize the sum of Bernoulli entropies plus
+w sum_i log s_i, where w is a positive slack weight.
+Eliminating p and s for positive prices u gives the convex objective
+
+    F(u) = b' u + sum_j log(1 + exp(-A_j' u)) - w sum_i log(u_i)
+    p_j = 1 / (1 + exp(A_j' u)).
+
+In particular the gradient is b - A p - w/u. This weighting spreads
+changes across capacities, including rows assigned price zero by the LP.
+Estimate a scale by sharing the available price gap between rows and
+fractional columns. For an inactive row start at w over its norm.
+With D = diag(u) and q_j = p_j(1-p_j), compute one damped Newton step by
+solving
+
+    (w I + D A diag(q) A' D) v = D (b - A p) - w
+    u_next = u - t D v.
+
+The identity term makes the scaled matrix positive definite in real
+arithmetic. Cholesky advances one row per turn. Backtracking keeps prices
+positive and requires a decrease. Rows may have no strict interior.
+A finite iterate can still guide the next integer probe. Unusable
+arithmetic only retires this ordering. The iteration ceiling controls
+the cost of scoring and has no mathematical significance for coverage.
+
+Round each p at one half, then rank by increasing |A_j' u|. A second
+window can use the expected Hamming distance sum_j 2 p_j(1-p_j) between
+independent samples to estimate how many choices should be free. Avoid
+a second pass if the free width on each half would be unchanged. Keep
+the original fixed-point LP weights for computing integer row slack.
+
+A wider cutoff can otherwise insert many new costly probes before a
+previously affordable hit. CountPackingExchange.Subsets indexes one
+side completely. On the streamed ranked side it keeps an outer part
+of the free prefix in depth-first order. Inside each branch the suffix
+is visited by increasing largest changed rank. Each subset has exactly
+one representation, with its outer indices increasing and remaining
+indices decreasing. Siblings advance to larger ranks, so skipping an
+over-cost child may still jump forward to the next free bit. The
+retained prefix sum is valid up to the first popped element. An
+interrupted search may still miss a solution at a larger work limit.
+
+Checking a pair
+---------------
+
+For nonnegative integer prices w, any feasible assignment must satisfy
+
+    w b - sum_j min(0, w A_j)
+       = w (b - A x) + sum_j ((w A_j) x_j - min(0, w A_j)).
+
+Each term on the right is nonnegative. Partial changes can therefore
+be discarded when even their known costs exceed this gap. Searching
+only selected adjacent cells is a heuristic. An empty bucket, a price
+failure, or even exhaustion of every bucket proves nothing outside it.
+Every hit has to satisfy every integer row. The last failing row only
+changes the starting position of the next cyclic scan.
+
+If all coefficients in row i have common divisor g > 0, its integer
+constraint is equivalent to (A_i/g) x <= floor(b_i/g). This includes
+negative production bounds, where truncation would admit false hits.
+The left table can use short entries if the sum of absolute scaled
+left coefficients of every row fits. Otherwise it retains wider values.
+For a scaled axis use price g w_i per scaled slack unit. The original
+gap remains conservative because the division residue is nonnegative.
+
+Lifetime and evidence
+---------------------
+
+The first ordering uses w = 1 in the original enumeration interval.
+One later attempt can put more weight on unused capacity. This can
+reverse the relative priority of columns. For a disjoint row with n
+positive unit coefficients the exact stationarity condition is
+b = n/(1 + exp(t)) + w/t. For (n,b) in {(8,2),(56,8)} the smaller
+group has the smaller t at w=1 and the larger t at w=2 and w=3.
+
+After the uniform radius probe, use w=2 if the early search still
+has service. Computing and searching this alternative can use part
+of the interval for pseudo-Boolean repair. Reserve at least its final
+quarter subject to the shared budget, atomic step granularity and
+earlier pressure signals. Otherwise a follow-up after repair uses
+w=3 in the remaining enumeration service. Both choices are scheduling
+heuristics. Neither refreshes a deadline or changes the total cap.
+The absolute ceilings and pending alternative travel with the state
+across threads. Closing the index and center releases their memory.
+
+An assignment is mapped back to the original columns and checked exactly.
+Publication still requires a concrete execution with adequate inventory
+before every debit and with all required deliveries and seeds. No floating
+score, restricted exchange failure or interrupted attempt is a proof of
+infeasibility or minimal refill.
+
+CountPackingCenterTest covers changes of units, price reversal, permutation
+tracking and the search lifetime. CountPackingRankedTest checks the streamed prefix
+against explicit enumeration including forbidden pairs. CountPackingWidthTest
+checks signed row scaling, refusal, accounting and narrowing bounds.

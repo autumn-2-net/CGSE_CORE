@@ -437,6 +437,10 @@ final class JitGraphScheduler<K> {
         if (index < flowStart) return 0;
         var stage = stages.get(index - flowStart);
         var recipe = recipes.get(stage.recipe());
+        // One turn per alternative writer starts independent pipelines.
+        // Ready and provider queues retain their FIFO service guarantees.
+        if (timing.enabled() && index >= materialStart && index < materialEnd && material.unstartedWriter(stage.recipe()))
+            return Long.MAX_VALUE;
         // The forecast already includes this stage's observed service time.
         long priority = shadow != null && shadow.ranked(stage) ? shadow.priority(stage) :
                 JitShadowPlanner.plus(stage.priority(), timing.score(recipe));
@@ -1240,7 +1244,11 @@ final class JitGraphScheduler<K> {
     boolean watchingPools() { return retries.watchingPools(); }
 
     void poolReturned(long owner, Object pool) {
-        int node = retries.poolReturned(owner, pool);
+        poolReturned(owner, pool, false);
+    }
+
+    void poolReturned(long owner, Object pool, boolean tentative) {
+        int node = retries.poolReturned(owner, pool, tentative);
         if (node >= 0) wakeOne(node);
     }
 

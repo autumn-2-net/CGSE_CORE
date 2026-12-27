@@ -44,7 +44,7 @@ public final class CountPackingPageTest {
                 int[] order = new int[end + 1];
                 long[] keys = new long[order.length];
                 boolean compact = pass % 2 == 0;
-                var vectors = new CountPackingValues(order.length, compact);
+                var vectors = new CountPackingValues(order.length, compact ? CountPackingValues.Width.INT : CountPackingValues.Width.LONG);
                 for (int i = from; i < end; i++) {
                     int value = switch (pass % 5) {
                         case 0 -> i;

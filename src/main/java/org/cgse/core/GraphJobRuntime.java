@@ -92,10 +92,13 @@ public final class GraphJobRuntime<K> {
             }
         }
 
-        public void completed(long owner, Object pool) {
+        @Override public void completed(long owner, Object pool) { release(owner, pool, false); }
+        @Override public void possible(long owner, Object pool) { release(owner, pool, true); }
+
+        private void release(long owner, Object pool, boolean tentative) {
             if (jit != null && preparedInputs == null && state == State.RUNNING && !suspended &&
                     !replanning && !needsStateReplan && intelligentScheduling()) {
-                try { jit.poolReturned(owner, pool); }
+                try { jit.poolReturned(owner, pool, tentative); }
                 catch (RuntimeException sample) { PlanRetention.checkSignal(sample); }
             }
         }
@@ -166,7 +169,7 @@ public final class GraphJobRuntime<K> {
 
     public GraphJobRuntime(GraphPlan<K> plan, Map<K, Long> initial, Map<K, Long> emitted,
                            Map<K, BigInteger> deferred, Backend backend) {
-        PlanVerifier.verify(plan);
+        plan.verifyFunding(true);
         this.backend = java.util.Objects.requireNonNull(backend);
         this.plan = plan;
         this.owned = new ResourceLedger<>(initial);
@@ -198,7 +201,7 @@ public final class GraphJobRuntime<K> {
     public GraphJobRuntime(Snapshot<K> saved) {
         this.backend = java.util.Objects.requireNonNull(saved.backend());
         this.plan = saved.plan();
-        PlanVerifier.verify(plan);
+        plan.verifyFunding(true);
         this.owned = new ResourceLedger<>(saved.owned());
         expected.putAll(GraphRecipe.amounts(saved.expected()));
         obligations = new OutputObligations<>(saved.obligations());
@@ -1309,7 +1312,7 @@ public final class GraphJobRuntime<K> {
             throw new IllegalArgumentException("Replan dropped seed preservation");
         for (var seed : plan.seeds().entrySet())
             if (replacement.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue()) throw new IllegalArgumentException("Replan dropped recovery ownership");
-        PlanVerifier.verifyRuntimeInventory(replacement);
+        PlanVerifier.checkInventory(replacement, true);
         extraHeld = GraphRecipe.amounts(extraHeld);
         extraExternal = GraphRecipe.amounts(extraExternal);
         // Rebuild the request window, never the physical tickets. Old

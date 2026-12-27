@@ -38,7 +38,7 @@ final class JitRetryQueue {
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
         boolean delivery;
-        long receipts, granted;
+        long receipts, granted, candidates;
 
         @Override boolean ahead(Provider other) {
             return granted != other.granted ? granted > other.granted : sequence < other.sequence;
@@ -105,6 +105,15 @@ final class JitRetryQueue {
 
     private void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery,
                           boolean split, boolean inline) {
+        if (pool != null) {
+            var blocked = pools.get(pool);
+            if (blocked != null && blocked.candidates != 0) {
+                // The failed task may be sent to cooldown below and bypass
+                // the normal pool registration (including its spare removal).
+                blocked.candidates = 0;
+                if (blocked.receipts == 0) spare.remove(blocked);
+            }
+        }
         var probe = promoted.isEmpty() ? null : promoted.remove(node);
         Retry original = probe == null ? null : probe.alarm;
         boolean follow = false;
@@ -213,11 +222,23 @@ final class JitRetryQueue {
     }
 
     int poolReturned(long owner, Object pool) {
+        return poolReturned(owner, pool, false);
+    }
+
+    int poolReturned(long owner, Object pool, boolean tentative) {
         // A second binding may have joined after the first registered an
         // individual retry. That exact ticket still has first call.
         if (watching.containsKey(owner)) return -1;
         var group = pools.get(pool);
         if (group == null) return -1;
+        // Several simultaneous outputs from a contested key permit
+        // only one speculative capacity probe. Subsequent probes need
+        // actual grants. This never pays a material or renews a timer.
+        if (tentative) {
+            if (group.candidates > group.waiters.size()) return -1;
+            if (++group.candidates != 1 || group.receipts != 0) return -1;
+            return promote(group, new Probe(group.alarm, true));
+        }
         group.receipts++;
         return promote(group, new Probe(group.alarm, false));
     }
@@ -298,9 +319,12 @@ final class JitRetryQueue {
     void accepted(Object pool, long now) {
         if (pool == null || pools.isEmpty()) return;
         var group = pools.get(pool);
-        if (group == null || group.receipts == 0) return;
+        if (group == null) return;
+        if (group.receipts != 0) group.receipts--;
+        else if (group.candidates != 0) group.candidates--;
+        else return;
         spare.remove(group);
-        if (--group.receipts > 0 && now < group.alarm.due) {
+        if ((group.receipts > 0 || group.candidates > 0) && now < group.alarm.due) {
             group.granted = now;
             spare.add(group);
         }
@@ -312,7 +336,7 @@ final class JitRetryQueue {
         var group = spare.first();
         if (group == null || group.granted != now) return -1;
         spare.remove(group);
-        return promote(group, new Probe(group.alarm, false));
+        return promote(group, new Probe(group.alarm, group.receipts == 0));
     }
 
     void clear(int node, boolean accepted) {

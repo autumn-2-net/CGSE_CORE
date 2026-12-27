@@ -27,7 +27,7 @@ final class CountPackingCells implements AutoCloseable {
     private final long[] price, width, flip, prefix, rightBase, masks;
     private final CountPackingValues values;
     private long memory;
-    private int points, offset, hash, bucket, neighbors, link, currentHash;
+    private int points, offset, hash, bucket, neighbors, link, currentHash, blocker;
     private long right, solution;
     private boolean streaming, probing, feasible;
 
@@ -48,12 +48,19 @@ final class CountPackingCells implements AutoCloseable {
         }
         if (count > MAX_POINTS) return null;
         int slots = Integer.highestOneBit(count * 4);
-        boolean packed = CountPackingValues.canPack(a, 0, half, budget);
-        long bytes = 8192L + b.length * 1024L + 4L * slots +
-                (count + 1L) * (16 + (packed ? 4 : 8) * b.length);
+        var storage = CountPackingValues.width(a, 0, half, budget);
+        long bytes = 8192L + b.length * 1024L + 4L * slots;
         if (!budget.tryReserve(bytes)) return null;
         try {
-            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, packed, ranked);
+            long[] units = null;
+            if (storage != CountPackingValues.Width.SHORT) {
+                units = factors(a, half, budget);
+                if (units != null) storage = CountPackingValues.Width.SHORT;
+            }
+            long table = (count + 1L) * (16 + storage.bytes * b.length);
+            if (!budget.tryReserve(table)) return null;
+            bytes += table;
+            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, storage, ranked, units);
             result.memory = bytes;
             bytes = 0;
             return result;
@@ -65,12 +72,39 @@ final class CountPackingCells implements AutoCloseable {
         }
     }
 
+    // If all entries of a row are multiples of u > 0, Ax <= b iff
+    // (A/u)x <= floor(b/u), including the negative production row.
+    // Prove the stored (left) sum fits before narrowing. Unit changes
+    // are local to this index. The original pricing and rows survive.
+    private static long[] factors(long[][] a, int half, PlanningBudget budget) {
+        long[] result = new long[a.length];
+        for (int i = 0; i < a.length; i++) {
+            long sum = 0, unit = 0;
+            int operations = 0;
+            for (int j = 0; j < a[i].length; j++) {
+                long x = a[i][j];
+                if (x == Long.MIN_VALUE) return null;
+                x = Math.abs(x);
+                if (j < half) sum = Math.addExact(sum, x);
+                while (unit != 1 && x != 0) {
+                    long r = unit % x;
+                    unit = x; x = r; operations++;
+                }
+            }
+            budget.operations(INTEGER, 64, operations + a[i].length + half);
+            if (unit == 0) unit = 1;
+            if (sum / unit > Short.MAX_VALUE) return null;
+            result[i] = unit;
+        }
+        return result;
+    }
+
     private CountPackingCells(long[][] a, long[] b, long seed, long flexible, long[] price, int radius,
-                              PlanningBudget budget, int count, int slots, boolean packed,
-                              CountPackingSchedule.Ranked ranked) {
+                              PlanningBudget budget, int count, int slots, CountPackingValues.Width storage,
+                              CountPackingSchedule.Ranked ranked, long[] units) {
         this.budget = budget;
         this.seed = seed;
-        this.price = price;
+        this.price = units == null ? price : price.clone();
         dimensions = b.length;
         columns = a[0].length;
         stride = dimensions + 1;
@@ -80,6 +114,10 @@ final class CountPackingCells implements AutoCloseable {
         long[] span = new long[dimensions];
         long gap = 0;
         for (int i = 0; i < dimensions; i++) {
+            if (units != null) {
+                budget.operations(INTEGER, 64, columns + 1);
+                rightBase[i] = Math.floorDiv(b[i], units[i]);
+            }
             if (price[i] < 0) throw new IllegalArgumentException("Negative row price");
             gap = Math.addExact(gap, Math.multiplyExact(price[i], b[i]));
         }
@@ -91,9 +129,10 @@ final class CountPackingCells implements AutoCloseable {
             long reduced = 0;
             for (int i = 0; i < dimensions; i++) {
                 long v = a[i][j];
-                if (selected) rightBase[i] -= v;
                 reduced = Math.addExact(reduced, Math.multiplyExact(price[i], v));
                 span[i] += Math.abs(v);
+                if (units != null) v /= units[i];
+                if (selected) rightBase[i] -= v;
                 flip[j * stride + i] = selected == (j < columns / 2) ? -v : v;
             }
             if (reduced < 0) gap = Math.subtractExact(gap, reduced);
@@ -103,7 +142,7 @@ final class CountPackingCells implements AutoCloseable {
         prefix[dimensions] = gap;
 
         int size = Math.min(ranked != null ? RANKED_AXES : dimensions <= 6 ? 4 : 5, dimensions);
-        int splits = ranked != null ? ranked.free() : dimensions <= 6 ? 3 : 4;
+        int splits = ranked != null ? ranked.splits() : dimensions <= 6 ? 3 : 4;
         axes = new int[size];
         width = new long[size];
         for (int j = 0; j < size; j++) {
@@ -117,7 +156,10 @@ final class CountPackingCells implements AutoCloseable {
             if (axis < 0) throw new ArithmeticException("Insufficient priced axes");
             span[axis] = 0;
             axes[j] = axis;
-            width[j] = gap / price[axis] / splits + 1;
+            // Adjacent cells are in the new row units. Retain the raw
+            // slack allowance, which also includes b mod u >= 0.
+            if (units != null) this.price[axis] = Math.multiplyExact(units[axis], price[axis]);
+            width[j] = gap / this.price[axis] / splits + 1;
         }
         // Additive hash: all subsets of adjacent cells use the same precomputed shifts.
         delta = new int[1 << size];
@@ -129,7 +171,7 @@ final class CountPackingCells implements AutoCloseable {
         next = new int[count + 1];
         masks = new long[count + 1];
         hashes = new int[count + 1];
-        values = new CountPackingValues((count + 1) * dimensions, packed);
+        values = new CountPackingValues((count + 1) * dimensions, storage);
         subsets = new CountPackingExchange.Subsets(0, columns / 2, radius, flexible, budget, ranked != null);
     }
 
@@ -209,8 +251,16 @@ final class CountPackingCells implements AutoCloseable {
             link = next[p];
             if (hashes[p] != currentHash) continue;
             int j = 0;
-            while (j < dimensions && values.get(p * dimensions + j) <= prefix[offset + j]) j++;
+            int base = p * dimensions;
+            // Entries in the same cell often fail on the same row.
+            // Start there, wrapping once before accepting a witness.
+            int k = blocker;
+            while (j < dimensions && values.get(base + k) <= prefix[offset + k]) {
+                if (++k == dimensions) k = 0;
+                j++;
+            }
             compared += Math.min(dimensions, j + 1);
+            blocker = k;
             if (j == dimensions) {
                 solution = seed ^ masks[p] ^ right;
                 feasible = true;

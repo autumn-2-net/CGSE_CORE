@@ -13,7 +13,6 @@ final class CountPackingTail implements AutoCloseable {
     private final long[][] coefficients;
     private final CountPackingValues vectors;
     private final CountPackingPartition partition = new CountPackingPartition();
-    private final boolean compact;
     private final long[] minimum, maximum, spread, common, possible, query, stricter;
     private final long[] suffixMinimum, positive, negative;
     private final int[] order, from, to, left, right, stack;
@@ -30,19 +29,18 @@ final class CountPackingTail implements AutoCloseable {
         int size = coefficients[0].length - offset;
         if (offset < 0 || size < 1 || size > 12) throw new IllegalArgumentException("Packing tail width");
         int points = 1 << size, nodes = 2 * ((points + 7) / 8);
-        boolean compact = CountPackingValues.canPack(coefficients, offset, coefficients[0].length, budget);
-        long bytes = 8192L + 24L * coefficients.length + points * (8L + (compact ? 4L : 8L) * coefficients.length) + nodes * (44L + 8L * coefficients.length);
+        var width = CountPackingValues.width(coefficients, offset, coefficients[0].length, budget);
+        long bytes = 8192L + 24L * coefficients.length + points * (8L + width.bytes * coefficients.length) + nodes * (44L + 8L * coefficients.length);
         if (!budget.tryReserve(bytes)) return null;
-        try { return new CountPackingTail(coefficients, offset, budget, bytes, compact); }
+        try { return new CountPackingTail(coefficients, offset, budget, bytes, width); }
         catch (RuntimeException failure) { budget.release(bytes); throw failure; }
     }
 
-    private CountPackingTail(long[][] coefficients, int offset, PlanningBudget budget, long memory, boolean compact) {
+    private CountPackingTail(long[][] coefficients, int offset, PlanningBudget budget, long memory, CountPackingValues.Width width) {
         this.coefficients = coefficients; this.offset = offset; this.budget = budget; this.memory = memory;
-        this.compact = compact;
         size = coefficients[0].length - offset; dimensions = coefficients.length; points = 1 << size;
         int capacity = 2 * ((points + 7) / 8);
-        vectors = new CountPackingValues(points * dimensions, compact); minimum = new long[capacity * dimensions];
+        vectors = new CountPackingValues(points * dimensions, width); minimum = new long[capacity * dimensions];
         maximum = new long[dimensions]; spread = new long[dimensions]; query = new long[dimensions];
         suffixMinimum = new long[dimensions]; positive = new long[dimensions]; negative = new long[dimensions];
         common = new long[capacity]; possible = new long[capacity];
@@ -131,7 +129,7 @@ final class CountPackingTail implements AutoCloseable {
             for (int r = 0; r < dimensions; r++) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 if (positive[r] == 0 && negative[r] != 0) {
-                    projection = CountPackingProjection.create(vectors, points, dimensions, r, compact, budget);
+                    projection = CountPackingProjection.create(vectors, points, dimensions, r, budget);
                     break;
                 }
             }

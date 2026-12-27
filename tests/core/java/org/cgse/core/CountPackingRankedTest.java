@@ -40,12 +40,56 @@ public final class CountPackingRankedTest {
         check(budget.reservedBytes() == 0, "iterator retained bytes");
     }
 
+    // The right table is streamed. A pruned prefix must not lose a
+    // sibling; changed must be sufficient to reconstruct the exact mask.
+    private static void prefixes() {
+        var budget = new PlanningBudget(0, 2_000_000, MEMORY, () -> false, System::nanoTime);
+        long[] prefix = new long[13];
+        for (int free = 1; free <= 10; free++) {
+            long freeMask = (1L << free) - 1;
+            for (int radius : new int[] {0, 12, 19, 48}) {
+                var sets = new CountPackingExchange.Subsets(0, 12, radius, freeMask << 52, budget, true);
+                sets.next();
+                sets.reset(52, 64);
+                boolean[] found = new boolean[4096];
+                int forbidden = (1 << (free / 2)) | (1 << 9);
+                for (long word; (word = sets.next()) != -1L;) {
+                    for (int k = sets.changed; k < sets.count; k++)
+                        prefix[k + 1] = prefix[k] | (1L << sets.chosen[k]);
+                    check(prefix[sets.count] == word && Long.bitCount(word) == sets.count, "stale prefix");
+                    int mask = (int) (word >>> 52);
+                    if ((mask & forbidden) == forbidden) {
+                        sets.skipChildren();
+                    } else {
+                        check(!found[mask], mask);
+                        found[mask] = true;
+                    }
+                }
+                for (int mask = 0; mask < found.length; mask++) {
+                    int total = 0;
+                    for (int i = free; i < 12; i++) if ((mask & (1 << i)) != 0) total += i + 1;
+                    check(found[mask] == (total <= radius && (mask & forbidden) != forbidden), mask);
+                }
+            }
+        }
+    }
+
     private static void windows() {
         var budget = new PlanningBudget(0, 30_000_000, MEMORY, () -> false, System::nanoTime);
         for (int f = 7; f <= 30; f += 3) {
             var w = CountPackingSchedule.ranked(65, f, 11, 3_145_728, budget);
             if (w == null) continue;
             check(w.free() == (f + 1) / 2, "wrong free prefix");
+            for (var plan : new CountPackingSchedule.Ranked[] {w, w.interlace()}) {
+                long seen = 0;
+                for (int rank = 0; rank < 32; rank++) {
+                    int left = plan.left(rank);
+                    check(left >= 0 && left < 64 && left / 2 == rank, "price pair was displaced");
+                    check(rank >= plan.free() || (left & 1) == 1, "free prefix was moved");
+                    seen |= (1L << left) | (1L << (left ^ 1));
+                }
+                check(seen == -1L, "missing price column");
+            }
             long prefix = (1L << w.free()) - 1;
             var sets = new CountPackingExchange.Subsets(0, 32, w.radius(), prefix | (prefix << 32), budget, true);
             for (int h = 0; h <= 32; h += 32) {
@@ -95,6 +139,42 @@ public final class CountPackingRankedTest {
         check(budget.reservedBytes() == 0, "closed table retained memory");
     }
 
+    // Choose the same side of two expensive price pairs. Their
+    // joint rank exceeds the radius, but each change fits separately.
+    private static void disjoint() {
+        var budget = new PlanningBudget(0, 20_000_000, MEMORY, () -> false, System::nanoTime);
+        var w = CountPackingSchedule.ranked(64, 9, 8, 3_145_728, budget);
+        check(w != null && w.radius() >= 32 && w.radius() < 62, "fixture radius");
+        long prefix = (1L << w.free()) - 1;
+        long flexible = prefix | prefix << 32;
+        long target = 1L << 59 | 1L << 63;
+        for (var plan : new CountPackingSchedule.Ranked[] {w, w.interlace()}) {
+            long[][] a = new long[8][64];
+            long[] b = new long[8], prices = new long[8];
+            Arrays.fill(prices, 1);
+            for (int i = 0; i < 64; i++) {
+                int j = plan.left(i % 32) ^ (i / 32);
+                int row = 2 * (j / 16);
+                a[row][i] = 1L << (j % 16);
+                a[row + 1][i] = -a[row][i];
+                b[row] = target >>> (j / 16 * 16) & 65535L;
+                b[row + 1] = -b[row];
+            }
+            try (var index = new CountPackingNeighborhood(a, b, 0, budget, flexible, prices, 3, plan)) {
+                while (!index.step()) {}
+                check(!index.provedInfeasible(), "projection made a global claim");
+                check(index.feasible() == plan.interlaced(), "complementary pair");
+                if (index.feasible()) {
+                    long restored = 0;
+                    for (int i = 0; i < 64; i++) if ((index.assignment() & (1L << i)) != 0)
+                        restored |= 1L << (plan.left(i % 32) ^ (i / 32));
+                    check(restored == target, "wrong lifted assignment");
+                }
+            }
+        }
+        check(budget.reservedBytes() == 0, "paired workspace leak");
+    }
+
     private static void interrupted() {
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 1, MEMORY, cancel::get, System::nanoTime);
@@ -116,8 +196,10 @@ public final class CountPackingRankedTest {
 
     public static void main(String[] args) {
         masks();
+        prefixes();
         windows();
         exact();
+        disjoint();
         interrupted();
     }
 }

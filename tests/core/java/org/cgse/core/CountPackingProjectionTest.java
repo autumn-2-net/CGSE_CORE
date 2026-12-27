@@ -27,13 +27,13 @@ public final class CountPackingProjectionTest {
             boolean compact = trial % 3 != 0;
             long scale = compact ? 1 : 1L << 43;
             var raw = new long[count][dimensions];
-            var values = new CountPackingValues(count * dimensions, compact);
+            var values = new CountPackingValues(count * dimensions, compact ? CountPackingValues.Width.INT : CountPackingValues.Width.LONG);
             for (int i = 0; i < count; i++) for (int r = 0; r < dimensions; r++) {
                 raw[i][r] = (random.nextInt(33) - 16) * scale;
                 values.set(i * dimensions + r, raw[i][r]);
             }
             var budget = budget(64L << 20, () -> false);
-            try (var table = CountPackingProjection.create(values, count, dimensions, axis, compact, budget)) {
+            try (var table = CountPackingProjection.create(values, count, dimensions, axis, budget)) {
                 check(table != null, "Projection admission");
                 try { table.rejects(new long[dimensions]); throw new AssertionError("Unprepared projection"); }
                 catch (IllegalStateException expected) {}
@@ -58,10 +58,10 @@ public final class CountPackingProjectionTest {
         }
         // Each pair can pass using a DIFFERENT point. That is not a witness for
         // all rows, and fixed-coordinate restrictions cannot be dropped by callers.
-        var points = new CountPackingValues(6, true);
+        var points = new CountPackingValues(6, CountPackingValues.Width.INT);
         points.put(new long[] {0, 0, 10, 0, 10, 0}, 0, 0, 6);
         var budget = budget(1L << 20, () -> false);
-        try (var table = CountPackingProjection.create(points, 2, 3, 0, true, budget)) {
+        try (var table = CountPackingProjection.create(points, 2, 3, 0, budget)) {
             while (!table.prepare()) {}
             check(!table.rejects(new long[3]), "Confused joint infeasibility with a failed pair");
         }
@@ -108,19 +108,19 @@ public final class CountPackingProjectionTest {
 
     private static void lifecycle() {
         var storage = budget(160L << 10, () -> false);
-        try (var table = CountPackingProjection.create(new CountPackingValues(4096 * 35, true),
-                4096, 35, 0, true, storage)) {
+        try (var table = CountPackingProjection.create(new CountPackingValues(4096 * 35, CountPackingValues.Width.INT),
+                4096, 35, 0, storage)) {
             check(table != null, "Projection retained one dense summary per point");
         }
         check(storage.reservedBytes() == 0, "Block summaries leaked");
-        var values = new CountPackingValues(4096 * 3, true);
+        var values = new CountPackingValues(4096 * 3, CountPackingValues.Width.INT);
         for (int i = 0; i < 4096; i++) { values.set(3 * i, 4095 - i); values.set(3 * i + 1, i); }
         var tiny = budget(1, () -> false);
-        check(CountPackingProjection.create(values, 4096, 3, 0, true, tiny) == null && tiny.reservedBytes() == 0, "Memory refusal");
+        check(CountPackingProjection.create(values, 4096, 3, 0, tiny) == null && tiny.reservedBytes() == 0, "Memory refusal");
         for (int stage : new int[] {0, 1, 64, 768, 900, 1024, 2048}) {
             var stop = new AtomicBoolean();
             var budget = budget(1L << 20, stop::get);
-            try (var table = CountPackingProjection.create(values, 4096, 3, 0, true, budget)) {
+            try (var table = CountPackingProjection.create(values, 4096, 3, 0, budget)) {
                 for (int i = 0; i < stage; i++) table.prepare();
                 stop.set(true);
                 try { table.prepare(); throw new AssertionError("Ignored preparation cancellation"); }
@@ -129,7 +129,7 @@ public final class CountPackingProjectionTest {
             check(budget.reservedBytes() == 0, "Cancelled construction leaked");
         }
         var budget = budget(1L << 20, () -> false);
-        try (var table = CountPackingProjection.create(values, 4096, 3, 0, true, budget)) {
+        try (var table = CountPackingProjection.create(values, 4096, 3, 0, budget)) {
             while (!table.prepare()) {}
             budget.charge(budget.remainingWork() - 1);
             try { table.rejects(new long[] {2048, 2048, 0}); throw new AssertionError("Unpaid projection result"); }

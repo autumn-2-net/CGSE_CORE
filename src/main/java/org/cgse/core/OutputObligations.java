@@ -49,8 +49,9 @@ public final class OutputObligations<K> {
     private int flights;
     private Map<Long, Ticket<K>> index;
     private final Map<K, Due<K>> byKey = new HashMap<>();
-    // Only a homogeneous set of outstanding providers can give a useful
-    // machine availability hint. Forget mixed keys until the queue drains.
+    // Keep unknown (restore, external or variable) distinct from a
+    // known mixture of provider pools. Neither identifies a free slot.
+    private static final Object MIXED = new Object();
     private Map<K, Object> providers = new HashMap<>();
     private final Map<K, ChoiceLine<K>> alternatives = new HashMap<>();
     private long nextId = 1;
@@ -241,6 +242,7 @@ public final class OutputObligations<K> {
     interface ReturnObserver<K> {
         void returned(long owner, K key, long amount);
         default void completed(long owner, Object pool) {}
+        default void possible(long owner, Object pool) {}
     }
 
     K prediction(K key) {
@@ -264,7 +266,7 @@ public final class OutputObligations<K> {
     static final class Notices<K> {
         private Due<K> first, live;
         private long paid;
-        private boolean fixed;
+        private boolean fixed, mixed;
 
         void publish(ReturnObserver<K> observer, K key) {
             var due = first;
@@ -277,8 +279,10 @@ public final class OutputObligations<K> {
                 long portion = due == end ? left : due.amount;
                 left -= portion;
                 observer.returned(ticket.id, key, portion);
-                if (fixed && ticket.first == null && ticket.pool != null)
-                    observer.completed(ticket.id, ticket.pool);
+                if (fixed && ticket.first == null && ticket.pool != null) {
+                    if (mixed) observer.possible(ticket.id, ticket.pool);
+                    else observer.completed(ticket.id, ticket.pool);
+                }
                 due = due.newer;
             }
         }
@@ -335,13 +339,17 @@ public final class OutputObligations<K> {
             notices.live = end;
             notices.paid = amount;
             notices.fixed = group == null;
+            notices.mixed = provider == MIXED;
         }
         long preparing = 0;
         for (var due = head; amount > 0; due = due.newer) {
             var ticket = due.owner;
             long returned = Math.min(amount, due.amount);
             if (ticket.id == preparingId) preparing += returned;
-            if (ticket.pool != provider) ticket.pool = null;
+            // Preserve a contested owner only for a complete final key.
+            // Its identity is FIFO attribution, not evidence of a free slot.
+            boolean last = due.amount == returned && ticket.first == ticket.last;
+            if (ticket.pool != provider && !(provider == MIXED && last)) ticket.pool = null;
             amount -= returned;
             if (group != null) {
                 group.debit(returned);
@@ -418,7 +426,11 @@ public final class OutputObligations<K> {
             for (var due = ticket.first; due != null; due = due.next) {
                 if (pool != null && due.newer == due && !external.containsKey(due.key))
                     providers.put(due.key, pool);
-                else if (providers.get(due.key) != pool) providers.remove(due.key);
+                else if (pool == null) providers.remove(due.key);
+            else {
+                Object known = providers.get(due.key);
+                if (known != null && known != pool && known != MIXED) providers.put(due.key, MIXED);
+            }
             }
         }
     }
