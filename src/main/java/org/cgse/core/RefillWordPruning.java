@@ -358,7 +358,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
                             unitSummary = lastUnitSummary; startUnit();
                         } else {
                             release(lastUnitBytes); lastUnitBytes = 0; lastUnit = null; lastUnitSummary = null;
-                            computation = new SummaryComputation<>(unit, original.recipes(), budget); phase = Phase.SUMMARY;
+                            computation = SummaryComputation.borrowed(unit, original.recipes(), budget); phase = Phase.SUMMARY;
                         }
                     }
                 }

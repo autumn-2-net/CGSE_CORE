@@ -219,7 +219,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                         nextTrial();
                         return complete();
                     }
-                    computation = new SummaryComputation<>(body, byId, budget);
+                    computation = SummaryComputation.borrowed(body, byId, budget);
                     phase = 3;
                 }
             }
@@ -237,7 +237,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                         workingCopies = Math.max(1, workingCopies);
                         if (recipes.size() > 1 && workingCopies > 1) {
                             body = parallelBody(workingCopies);
-                            computation = new SummaryComputation<>(body, byId, budget);
+                            computation = SummaryComputation.borrowed(body, byId, budget);
                             return false;
                         }
                     }
@@ -283,7 +283,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                     if (recipes.size() > 1 && count.signum() > 0 && count.compareTo(BigInteger.valueOf(workingCopies)) < 0) {
                         workingCopies = count.intValueExact();
                         body = parallelBody(workingCopies);
-                        computation = new SummaryComputation<>(body, byId, budget);
+                        computation = SummaryComputation.borrowed(body, byId, budget);
                         phase = 3;
                         return false;
                     }
@@ -308,7 +308,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                                 workingCopies = 1;
                                 body = children.size() == 1 ? children.get(0) : new PlanStep.Sequence(children);
                                 computation.close();
-                                computation = new SummaryComputation<>(body, byId, budget);
+                                computation = SummaryComputation.borrowed(body, byId, budget);
                                 phase = 3;
                             } else nextTrial();
                             return complete();
@@ -334,7 +334,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                             if (full.signum() > 0) waves.add(PlanStep.repeat(body, full));
                             waves.add(parallelBody(tail));
                             body = new PlanStep.Sequence(waves);
-                            computation = new SummaryComputation<>(body, byId, budget);
+                            computation = SummaryComputation.borrowed(body, byId, budget);
                             runs = BigInteger.ONE;
                             phase = 7;
                             return false;

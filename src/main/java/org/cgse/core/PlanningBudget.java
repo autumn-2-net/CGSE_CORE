@@ -103,23 +103,15 @@ public final class PlanningBudget {
 
     private static final class WorkerWork {
         final Thread thread;
-        long total, fraction, search, searchFraction;
-
-        // Each call contributes fewer than 2^63 ticks and the carry is
-        // below WORK_SCALE. Their sum fits in one unsigned word.
-        private static final int SHIFT = Integer.numberOfTrailingZeros(WORK_SCALE);
-        private static final int MASK = WORK_SCALE - 1;
+        // Each component is bounded by its request ledger. Annotations contribute
+        // to slice fairness only, never to a search or compilation allowance.
+        long searchTicks, compilationTicks, annotations;
 
         void advance(long ticks, boolean compilation) {
-            long all = fraction + ticks;
-            total += all >>> SHIFT;
-            fraction = all & MASK;
-            if (!compilation) {
-                long counted = searchFraction + ticks;
-                search += counted >>> SHIFT;
-                searchFraction = counted & MASK;
-            }
+            if (compilation) compilationTicks += ticks;
+            else searchTicks += ticks;
         }
+
         WorkScope scope;
         final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
 
@@ -313,7 +305,7 @@ public final class PlanningBudget {
         refillVisits.incrementAndGet();
         // Yield to queued requests without spending solver, compiler or cache
         // preparation quotas. Metadata cannot displace a later solving view.
-        if (countThreadWork) workerWork().total++;
+        if (countThreadWork) workerWork().annotations++;
         return true;
     }
 
@@ -395,6 +387,12 @@ public final class PlanningBudget {
                 (compilation ? "compilation_work=" : "search_work=") + units(total) + "/" + limit);
     }
 
+    // The sum of two nonnegative tick counters may need the unsigned high bit.
+    private static long combinedUnits(long search, long compilation) {
+        long ticks = search + compilation;
+        return (ticks >>> Integer.numberOfTrailingZeros(WORK_SCALE)) + ((ticks & (WORK_SCALE - 1)) == 0 ? 0 : 1);
+    }
+
     static long units(long ticks) {
         return ticks / WORK_SCALE + (ticks % WORK_SCALE == 0 ? 0 : 1);
     }
@@ -405,17 +403,58 @@ public final class PlanningBudget {
     }
 
     /** Per-thread accounting prevents concurrent branches charging one another's work. */
-    long threadWork() {
+    /**
+     * Service of one retained computation. Only the current call has a worker
+     * baseline. Accumulate fractional ticks before rounding, excluding both
+     * concurrent siblings and other frontiers visited during a suspension.
+     * The request ledger remains the authority for hard limits.
+     */
+    static final class Meter implements AutoCloseable {
+        private WorkerWork worker;
+        private long search, compilation;
+        private long searchStart, compilationStart;
+
+        Meter enter(PlanningBudget budget) {
+            if (worker != null) throw new IllegalStateException("Meter already in use");
+            worker = budget.measuredWorker();
+            searchStart = worker.searchTicks;
+            compilationStart = worker.compilationTicks;
+            return this;
+        }
+
+        private long searchTicks() {
+            return worker == null ? search : search + (worker.searchTicks - searchStart);
+        }
+
+        private long compilationTicks() {
+            return worker == null ? compilation : compilation + (worker.compilationTicks - compilationStart);
+        }
+
+        long search() { return units(searchTicks()); }
+        long compilation() { return units(compilationTicks()); }
+        long work() { return combinedUnits(searchTicks(), compilationTicks()); }
+
+        @Override public void close() {
+            search = searchTicks();
+            compilation = compilationTicks();
+            worker = null;
+        }
+    }
+
+    private WorkerWork measuredWorker() {
         if (!countThreadWork) countThreadWork = true;
-        WorkerWork counter = workerWork();
-        return counter.total + (counter.fraction == 0 ? 0 : 1);
+        return workerWork();
+    }
+
+    long threadWork() {
+        WorkerWork counter = measuredWorker();
+        return combinedUnits(counter.searchTicks, counter.compilationTicks) + counter.annotations;
     }
 
     /** Search continuation quotas exclude structural cache misses as well. */
     long threadSearchWork() {
-        if (!countThreadWork) countThreadWork = true;
-        WorkerWork counter = workerWork();
-        return counter.search + (counter.searchFraction == 0 ? 0 : 1);
+        WorkerWork counter = measuredWorker();
+        return units(counter.searchTicks);
     }
 
     public boolean nextEnabled() { return nextEnabled; }
@@ -708,7 +747,7 @@ public final class PlanningBudget {
         if (!measuring) return null;
         WorkerWork worker = workerWork();
         if (worker.scope != null) throw new IllegalStateException("Nested planning timing scope");
-        WorkScope scope = new WorkScope(initial);
+        WorkScope scope = new WorkScope(worker, initial);
         worker.scope = scope;
         long active = activeWorkers.incrementAndGet();
         // A server-thread snapshot may have warmed the account before
@@ -805,7 +844,10 @@ public final class PlanningBudget {
         private long last = beginning, cpu = cpuNow();
         private boolean closed;
 
-        private WorkScope(Phase initial) {
+        private final WorkerWork worker;
+
+        private WorkScope(WorkerWork worker, Phase initial) {
+            this.worker = worker;
             current = initial;
         }
 
@@ -820,9 +862,10 @@ public final class PlanningBudget {
         @Override
         public void close() {
             if (closed) return;
+            if (worker.thread != Thread.currentThread()) throw new IllegalStateException("Foreign timing scope");
             flush();
             maxSlice.accumulateAndGet(System.nanoTime() - beginning, Math::max);
-            workerWork().scope = null;
+            worker.scope = null;
             activeWorkers.decrementAndGet();
             closed = true;
         }

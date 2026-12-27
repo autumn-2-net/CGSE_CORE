@@ -27,11 +27,13 @@ import static java.math.BigInteger.ZERO;
  * induction in reverse dependency order gives simultaneous minima at
  * the raw inputs. This argument needs the entire producer domain. A
  * private, fully exchangeable return pool can be collapsed to a leaf
- * before this pass. Other cycles, co-products, unmatched arms or incomplete
+ * before this pass. Direct choices drawing several raw materials can
+ * instead attain separate mandatory debit bounds (TerminalBlend).
+ * Other cycles, co-products, unmatched arms or incomplete
  * minima end the trial. Only original recipes go to physical replay.
  */
 final class SeriesBatchAllocation<K> implements AutoCloseable {
-    private enum Phase { DISCOVER, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, PRICE, MIX, EMIT, REFUND, VERIFY }
+    private enum Phase { DISCOVER, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, BLEND, TAKE, PRICE, MIX, EMIT, REFUND, VERIFY }
     private record Lot<K>(K input, BigInteger cost, BigInteger output, BigInteger runs, BigInteger free) {}
 
     private final class Node {
@@ -52,7 +54,8 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean force, preserve;
     private final PlanningBudget budget;
-    private final long start, searchStart, allowance, compileStart, compileAllowance;
+    private final long start, allowance, compileAllowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final Map<K, Node> nodes = new LinkedHashMap<>();
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
     private final ArrayList<Node> order = new ArrayList<>();
@@ -73,7 +76,8 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private AllocationSearch.Candidate<K> assembly;
     private GraphPlan<K> result;
     private long memory;
-    private boolean done;
+    private boolean done, intermediate, severalInputs;
+    private TerminalBlend<K> blend;
 
     SeriesBatchAllocation(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                           Map<K, Long> seeds, Set<K> external, boolean force, boolean preserve,
@@ -88,8 +92,6 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         this.preserve = preserve;
         this.budget = budget;
         this.start = start;
-        searchStart = budget.threadSearchWork();
-        compileStart = budget.compilationWork();
         allowance = budget.remainingWork() / 8;
         compileAllowance = budget.remainingCompilationWork() / 8;
     }
@@ -116,6 +118,12 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
+        try (var turn = service.enter(budget)) {
+            return advance();
+        }
+    }
+
+    private boolean advance() {
         budget.checkpoint();
         if (memory == 0) {
             if (!reserve(1024)) return true;
@@ -131,8 +139,8 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
         // The scout allowance is for finding counts. Once the complete word
         // exists, finish normal physical validation under the shared budget.
-        if (phase != Phase.VERIFY && (budget.threadSearchWork() - searchStart >= allowance ||
-                budget.compilationWork() - compileStart >= compileAllowance)) return done = true;
+        if (phase != Phase.VERIFY && (service.search() >= allowance ||
+                service.compilation() >= compileAllowance)) return done = true;
         switch (phase) {
             case DISCOVER -> discover();
             case RETURNS -> validateReturns();
@@ -155,6 +163,18 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 }
             }
             case DEMAND -> demand();
+            case BLEND -> {
+                if (!blend.step()) return false;
+                if (!blend.matched()) return done = true;
+                phase = Phase.TAKE;
+            }
+            case TAKE -> {
+                emit(current.sources.get(at), BigInteger.valueOf(blend.runs(at)));
+                if (++at == current.sources.size()) {
+                    groups++;
+                    verify();
+                }
+            }
             case PRICE -> price();
             case MIX -> {
                 if (pair != null) {
@@ -219,7 +239,9 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             current = null;
             return;
         }
+        if (!target.equals(current.key)) intermediate = true;
         var recipe = sources.get(at++);
+        if (recipe.inputs().size() > 1) severalInputs = true;
         budget.compilationCheck();
         if (recipe.outputs().size() == 2 && recipe.inputs().size() == 1 && sources.size() == 1 &&
                 compiler.mode() == GraphMode.FULL && budget.nextEnabled()) {
@@ -308,6 +330,15 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         } else if (current.sources.size() == 1) {
             var r = current.sources.get(0);
             emit(r, CheckedAmounts.ceilDiv(need, BigInteger.valueOf(r.outputs().get(current.key))));
+        } else if (!intermediate && severalInputs && target.equals(current.key) && force && pools.isEmpty() &&
+                seeds.isEmpty() && external.isEmpty() && !PlanningInventory.hasWideAmounts(stock) &&
+                compiler.mode() == GraphMode.FULL && compiler.catalog() == compiler.verificationCatalog() &&
+                budget.proofJournal() == null) {
+            if (!reserve(1024L + 128L * nodes.size() + 416L * current.sources.size())) return;
+            blend = new TerminalBlend<>(target, amount, stock, current.sources, shortfall,
+                    k -> nodes.get(k).consumers, this::reserve, budget);
+            at = 0;
+            phase = Phase.BLEND;
         } else {
             options = new ArrayList<>(current.sources.size());
             at = 0;
@@ -390,6 +421,9 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
         batches.add(PlanStep.batch(r.id(), count));
         bindings.put(r.id(), r);
+        // The terminal sweep has already debited the original raw inputs.
+        // Physical assembly independently checks its bill against the floor.
+        if (blend != null) return;
         for (var input : r.inputs().entrySet()) {
             budget.check();
             var n = nodes.get(input.getKey());
@@ -399,6 +433,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
+    boolean packing() { return blend != null && blend.packing(); }
     boolean hasReturns() { return !pools.isEmpty(); }
 
     boolean minimumShortfall() {

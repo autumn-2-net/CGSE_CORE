@@ -130,7 +130,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
                 window = null;
                 if (!admitPorts()) return stop("summary_workspace");
                 budget.note("count_schedule_window", "assembled; work=" + work);
-                summary = new SummaryComputation<>(candidate, bindings(), budget);
+                summary = SummaryComputation.borrowed(candidate, bindings(), budget);
                 phase = 6;
                 return false;
             }
@@ -155,7 +155,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
                 summarize(new PlanStep.Batch(model.recipes.get(members[0]).id(), 1));
             } else if (prefix != null) {
                 checkingPrefix = true;
-                summary = new SummaryComputation<>(prefix, bindings(), budget);
+                summary = SummaryComputation.borrowed(prefix, bindings(), budget);
                 phase = 6;
             } else if (budget.nextEnabled()) reverse = UniqueRegionPeriod.fixed(model, members, counts, null, budget);
             return false;
@@ -274,7 +274,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         program.add(PlanStep.repeat(period, repetitions));
         for (int id : tail) { budget.check(); program.add(PlanStep.batch(model.recipes.get(id).id(), counts[id])); }
         candidate = new PlanStep.Sequence(program);
-        if (prefixSummary == null) summary = new SummaryComputation<>(candidate, bindings(), budget);
+        if (prefixSummary == null) summary = SummaryComputation.borrowed(candidate, bindings(), budget);
         else {
             var known = new IdentityHashMap<PlanStep, SequenceSummary<K>>();
             known.put(prefix, prefixSummary);

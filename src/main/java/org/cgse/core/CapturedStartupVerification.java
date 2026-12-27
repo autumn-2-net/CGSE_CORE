@@ -79,7 +79,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         // Charge the order for those edges and keep room for another trial.
         long remaining = budget.remainingWork() / 2;
         allowance = budget.nextEnabled() ? remaining : Math.min(131072, remaining);
-        computation = new SummaryComputation<>(plan.steps(), plan.recipes(), budget);
+        computation = SummaryComputation.borrowed(plan.steps(), plan.recipes(), budget);
         if (stateFamilies) { stockKeys = stock.keySet().iterator(); wordRecipes = plan.recipes().values().iterator(); phase = -2; }
         if (!plan.preserveSeeds()) { accepted = done = true; reason = "ordinary_order"; }
     }

@@ -3,18 +3,23 @@
 
 package org.cgse.core;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Bounded FIFO work slices shared by orders and their parallel construction batches. */
@@ -40,6 +45,7 @@ public final class PlanningScheduler implements AutoCloseable {
         }
     }
 
+    private volatile boolean closed;
     private final int workers;
     private final int maxRequests;
     private final int stepsPerSlice;
@@ -71,18 +77,30 @@ public final class PlanningScheduler implements AutoCloseable {
     public <T> CompletableFuture<T> submit(Work<T> work, PlanningBudget budget) {
         if (admitted.incrementAndGet() > maxRequests) {
             admitted.decrementAndGet();
-            try { work.close(); } finally { budget.closeMemory(); }
-            return CompletableFuture.failedFuture(new PlanningBudget.Exhausted(PlanningBudget.Limit.QUEUE_LIMIT));
+            var refusal = new PlanningBudget.Exhausted(PlanningBudget.Limit.QUEUE_LIMIT);
+            return CompletableFuture.failedFuture(cleanup(work, budget, refusal));
         }
         Job<T> job = new Job<>(work, budget);
         jobs.add(job);
         job.future.whenComplete((result, error) -> {
             if (error != null) budget.cancel();
             job.releaseAdmission();
-            if (!job.queued.get()) job.dispose();
+            if (!job.queued.get()) job.retire(null);
         });
-        job.enqueue();
+        // Register before checking the gate: a submission racing shutdown
+        // is either visible in jobs or rejected here, including reentry via cancel.
+        if (closed) job.retire(new RejectedExecutionException("Scheduler closed"));
+        else job.enqueue();
         return job.future;
+    }
+
+    private static Throwable cleanup(Work<?> work, PlanningBudget budget, Throwable failure) {
+        try { work.close(); }
+        catch (Throwable cleanup) {
+            if (failure == null) failure = cleanup;
+            else if (failure != cleanup) failure.addSuppressed(cleanup);
+        } finally { budget.closeMemory(); }
+        return failure;
     }
 
     public int parallelism() {
@@ -107,6 +125,7 @@ public final class PlanningScheduler implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         for (Job<?> job : jobs) job.future.cancel(false);
         for (Runnable task : executor.shutdownNow()) if (task instanceof QueuedTask queued) queued.abandon();
     }
@@ -124,10 +143,9 @@ public final class PlanningScheduler implements AutoCloseable {
         private final long workStarted;
         private int steps;
 
-        private Slice(Job<?> owner) {
+        private Slice(Job<?> owner, PlanningBudget account) {
             this.owner = owner;
-            var active = owner.work.activeBudget();
-            this.account = active == null ? owner.budget : active;
+            this.account = account;
             deadline = System.nanoTime() + nanosPerSlice;
             workStarted = account.threadWork();
         }
@@ -191,14 +209,29 @@ public final class PlanningScheduler implements AutoCloseable {
         }
 
         public <R> CompletableFuture<List<R>> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
-            if (partitions.size() > workers) throw new IllegalArgumentException("Too many parallel partitions");
+            return fork(phase, partitions, Function.identity());
+        }
+
+        private <R, T> CompletableFuture<T> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions,
+                                                  Function<List<R>, T> project) {
+            int size = partitions.size();
+            if (size > workers) throw new IllegalArgumentException("Too many parallel partitions");
             // Only immutable labels cross workers, never an active timing scope.
             var context = account.traceContext();
-            var children = new ArrayList<CompletableFuture<R>>();
-            for (Supplier<R> partition : partitions) {
-                CompletableFuture<R> child = new CompletableFuture<>();
-                children.add(child);
+            var children = new ArrayList<CompletableFuture<R>>(size);
+            for (int i = 0; i < size; i++) children.add(new CompletableFuture<>());
+            // Register before submitting. A cancelled public future is not a
+            // signal that the suppliers have dropped their working sets.
+            var drained = CompletableFuture.allOf(children.toArray(CompletableFuture[]::new));
+            var result = drained.thenApply(ignored -> project.apply(children.stream().map(CompletableFuture::join).toList()));
+            // The public projection may be cancelled before the suppliers
+            // exit. Conversely, close() must observe a settled projection
+            // before releasing its own search buffers and global account.
+            owner.track(CompletableFuture.allOf(drained, result));
+            for (int i = 0; i < size; i++) {
+                var child = children.get(i);
                 try {
+                    var partition = partitions.get(i);
                     executor.execute(new QueuedTask() {
 
                         @Override
@@ -227,37 +260,40 @@ public final class PlanningScheduler implements AutoCloseable {
                     });
                 } catch (RuntimeException rejected) {
                     child.completeExceptionally(rejected);
+                } catch (Error failed) {
+                    for (; i < size; i++) children.get(i).completeExceptionally(failed);
+                    throw failed;
                 }
             }
-            return CompletableFuture.allOf(children.toArray(CompletableFuture[]::new))
-                    .thenApply(ignored -> children.stream().map(CompletableFuture::join).toList());
+            return result;
         }
 
         /** Workers claim bounded continuations from the same order queue; no nested pools or blocking joins. */
         public <R> CompletableFuture<List<R>> forkStealing(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
             if (partitions.size() <= workers) return fork(phase, partitions);
             if (partitions.size() > 2 * workers) throw new IllegalArgumentException("Too many resident continuations");
+            var tasks = List.copyOf(partitions);
             var next = new AtomicInteger();
-            var outputs = new java.util.concurrent.atomic.AtomicReferenceArray<R>(partitions.size());
+            var outputs = new java.util.concurrent.atomic.AtomicReferenceArray<R>(tasks.size());
             var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
             List<Supplier<Boolean>> runners = new ArrayList<>();
             for (int worker = 0; worker < workers; worker++) runners.add(() -> {
                 int id;
-                while ((id = next.getAndIncrement()) < partitions.size()) {
+                while ((id = next.getAndIncrement()) < tasks.size()) {
                     try {
                         account.checkpoint();
-                        outputs.set(id, partitions.get(id).get());
+                        outputs.set(id, tasks.get(id).get());
                     } catch (Throwable stopped) {
                         failure.compareAndSet(null, stopped);
                     }
                 }
                 return true;
             });
-            return fork(phase, runners).thenApply(ignored -> {
-                if (failure.get() != null) throw new java.util.concurrent.CompletionException(failure.get());
+            return fork(phase, runners, ignored -> {
+                if (failure.get() != null) throw new CompletionException(failure.get());
                 List<R> values = new ArrayList<>();
-                for (int id = 0; id < partitions.size(); id++) values.add(outputs.get(id));
-                return List.copyOf(values);
+                for (int id = 0; id < tasks.size(); id++) values.add(outputs.get(id));
+                return Collections.unmodifiableList(values);
             });
         }
     }
@@ -279,7 +315,8 @@ public final class PlanningScheduler implements AutoCloseable {
         private final PlanningBudget budget;
         private final CompletableFuture<T> future = new CompletableFuture<>();
         private final AtomicBoolean queued = new AtomicBoolean();
-        private final AtomicBoolean disposed = new AtomicBoolean();
+        private CompletableFuture<Void> draining;
+        private boolean retiring;
         private final AtomicBoolean admissionReleased = new AtomicBoolean();
 
         private Job(Work<T> work, PlanningBudget budget) {
@@ -291,12 +328,9 @@ public final class PlanningScheduler implements AutoCloseable {
             if (future.isDone() || !queued.compareAndSet(false, true)) return;
             try {
                 executor.execute(this);
-            } catch (RuntimeException rejected) {
+            } catch (RuntimeException | Error rejected) {
                 queued.set(false);
-                try { dispose(); }
-                catch (Throwable cleanupFailure) { if (cleanupFailure != rejected) rejected.addSuppressed(cleanupFailure); }
-                releaseAdmission();
-                future.completeExceptionally(rejected);
+                retire(rejected);
             }
         }
 
@@ -304,84 +338,104 @@ public final class PlanningScheduler implements AutoCloseable {
         public void run() {
             if (future.isDone()) {
                 queued.set(false);
-                dispose();
+                retire(null);
                 return;
             }
             long start = enter();
-            boolean again = false, terminal = false;
-            T result = null;
+            boolean terminal = false;
             Throwable terminalFailure = null;
             CompletableFuture<?> waiting = null;
-            var activeAccount = work.activeBudget();
-            if (activeAccount == null) activeAccount = budget;
-            try (var timing = activeAccount.work(activeAccount.phase())) {
-                if (work.advance(new Slice(this))) {
-                    result = work.result();
-                    terminal = true;
-                }
-                else {
-                    waiting = work.waitingFor();
-                    again = waiting == null;
+            try {
+                // Work may finish from a cache without requesting a step.
+                // A staged solve can own a different clock and still shares
+                // the request's cancellation boundary.
+                if (budget.requestCancelled()) throw new java.util.concurrent.CancellationException();
+                var account = work.activeBudget();
+                if (account == null) account = budget;
+                try (var timing = account.work(account.phase())) {
+                    terminal = work.advance(new Slice(this, account));
+                    if (!terminal) waiting = work.waitingFor();
                 }
             } catch (Throwable failure) {
                 terminal = true;
-                Throwable cause = failure;
-                while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) cause = cause.getCause();
-                if (cause instanceof PlanningBudget.Exhausted limit) {
-                    try {
-                        result = work.limited(limit);
-                    } catch (Throwable limitedFailure) {
-                        terminalFailure = limitedFailure;
-                    }
-                } else terminalFailure = failure;
+                terminalFailure = failure;
             } finally {
-                // Do not publish a successful/failed request while its own
-                // synchronous resources and final cost scopes are still live.
-                // External cancellation remains immediate; running child work
-                // retains its existing cooperative release contract.
-                if (terminalFailure != null) budget.cancel();
-                if (terminal || future.isDone()) {
-                    try { dispose(); }
-                    catch (Throwable cleanupFailure) {
-                        terminal = true;
-                        if (terminalFailure == null) terminalFailure = cleanupFailure;
-                        else if (terminalFailure != cleanupFailure) terminalFailure.addSuppressed(cleanupFailure);
-                    }
-                }
                 leave(start);
                 queued.set(false);
-                // Cancellation can race the preceding check while this slice
-                // still owns the queued flag.
-                if (future.isDone()) dispose();
             }
-            if (terminal) {
-                // User completion callbacks can immediately submit the next
-                // order. Do not depend on CompletableFuture callback ordering
-                // to free this request's admission slot.
-                releaseAdmission();
-                if (terminalFailure == null) future.complete(result);
-                else future.completeExceptionally(terminalFailure);
-                return;
+            if (terminal || future.isDone()) retire(terminalFailure);
+            else if (waiting == null) enqueue();
+            else await(waiting);
+        }
+
+        private void await(CompletableFuture<?> dependency) {
+            // The jobs set owns live work. A stalled external dependency must
+            // not pin a cancelled job. A failed registration also ends the job.
+            var owner = new WeakReference<>(this);
+            var signalled = new AtomicBoolean();
+            try {
+                dependency.whenComplete((ignored, failure) -> {
+                    var job = owner.get();
+                    if (job != null && signalled.compareAndSet(false, true)) job.enqueue();
+                });
+            } catch (Throwable failed) {
+                if (signalled.compareAndSet(false, true)) retire(failed);
             }
-            // Register only after releasing this slice: even immediately-completed
-            // dependencies cannot run two coordinator slices concurrently.
-            if (again) enqueue();
-            // The coordinator owns failure handling too: it may have a verified
-            // sibling to retain when one partition exhausts the shared budget.
-            else if (waiting != null) waiting.whenComplete((ignored, failure) -> enqueue());
         }
 
         @Override
         public void abandon() {
             future.cancel(false);
             queued.set(false);
-            dispose();
+            retire(null);
         }
 
-        private void dispose() {
-            if (disposed.compareAndSet(false, true)) {
-                try { work.close(); } finally { budget.closeMemory(); }
+        // Keep the actual join private. Most forks replace an already joined
+        // batch. If several overlap, cleanup must wait for *all* suppliers.
+        private synchronized void track(CompletableFuture<Void> batch) {
+            if (retiring) throw new java.util.concurrent.CancellationException();
+            draining = draining == null || draining.isDone() ? batch : CompletableFuture.allOf(draining, batch);
+        }
+
+        private static Throwable cause(Throwable failure) {
+            while (failure instanceof CompletionException && failure.getCause() != null) failure = failure.getCause();
+            return failure;
+        }
+
+        private void retire(Throwable failure) {
+            CompletableFuture<Void> pending;
+            synchronized (this) {
+                if (retiring) return;
+                retiring = true;
+                pending = draining;
             }
+            if (failure != null && !(cause(failure) instanceof PlanningBudget.Exhausted)) budget.cancel();
+            // Never wait on a worker: it may own the last queued partition.
+            // Cancellation can release admission now, but not the workspace.
+            if (pending != null && !pending.isDone())
+                pending.whenComplete((ignored, error) -> dispose(failure));
+            else dispose(failure);
+        }
+
+        private void dispose(Throwable failure) {
+            // Both callbacks may inspect a verified sibling or retire its
+            // model. Neither may race a supplier writing that state.
+            T result = null;
+            if (!future.isDone()) {
+                try {
+                    if (failure == null) result = work.result();
+                } catch (Throwable failed) { failure = failed; }
+                if (cause(failure) instanceof PlanningBudget.Exhausted limit) {
+                    try {
+                        result = work.limited(limit);
+                        failure = null;
+                    } catch (Throwable failed) { failure = failed; }
+                }
+            }
+            failure = cleanup(work, budget, failure);
+            releaseAdmission();
+            if (failure == null) future.complete(result);
+            else future.completeExceptionally(failure);
         }
 
         private void releaseAdmission() {

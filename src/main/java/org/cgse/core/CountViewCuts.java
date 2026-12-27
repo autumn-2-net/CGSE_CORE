@@ -144,20 +144,25 @@ final class CountViewCuts implements AutoCloseable {
         if (coordinates == null) {
             long bytes = 256L + 96L * view.lower().length;
             if (!budget.tryReserve(bytes)) return null;
-            memory += bytes;
-            coordinates = new Coordinate[view.lower().length];
-            var expressions = view.substitution().coordinates();
-            for (int i = 0; i < expressions.size(); i++) {
-                check();
-                var expression = expressions.get(i);
-                if (expression.terms().size() != 1 || expression.constant().bitLength() > MAX_BITS) continue;
-                var term = expression.terms().entrySet().iterator().next();
-                int id = term.getKey();
-                if (id < 0 || id >= coordinates.length || term.getValue().signum() == 0 || term.getValue().bitLength() > MAX_BITS) continue;
-                if (coordinates[id] == null || term.getValue().abs().compareTo(coordinates[id].scale.abs()) < 0)
-                    coordinates[id] = new Coordinate(i, term.getValue(), expression.constant());
+            try {
+                coordinates = new Coordinate[view.lower().length];
+                var expressions = view.substitution().coordinates();
+                for (int i = 0; i < expressions.size(); i++) {
+                    check();
+                    var expression = expressions.get(i);
+                    if (expression.terms().size() != 1 || expression.constant().bitLength() > MAX_BITS) continue;
+                    var term = expression.terms().entrySet().iterator().next();
+                    int id = term.getKey();
+                    if (id < 0 || id >= coordinates.length || term.getValue().signum() == 0 || term.getValue().bitLength() > MAX_BITS) continue;
+                    if (coordinates[id] == null || term.getValue().abs().compareTo(coordinates[id].scale.abs()) < 0)
+                        coordinates[id] = new Coordinate(i, term.getValue(), expression.constant());
+                }
+                lifts.put(view, coordinates);
+                memory += bytes;
+                bytes = 0;
+            } finally {
+                if (bytes != 0) budget.release(bytes);
             }
-            lifts.put(view, coordinates);
         }
         BigInteger multiplier = BigInteger.ONE;
         for (int id : row.terms().keySet()) {

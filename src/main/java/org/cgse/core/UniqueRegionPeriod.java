@@ -201,7 +201,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                 body = shared.result();
                 if (body == null) { finish("coupled"); return; }
                 repeats = ONE;
-                replay = new SummaryComputation<>(body, bindings, budget);
+                replay = SummaryComputation.borrowed(body, bindings, budget);
                 phase = Phase.REPLAY;
             }
             case RATE -> {
@@ -210,7 +210,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                 rate = null;
                 if (body != null) {
                     repeats = ONE;
-                    replay = new SummaryComputation<>(body, bindings, budget);
+                    replay = SummaryComputation.borrowed(body, bindings, budget);
                     phase = Phase.REPLAY;
                     budget.note("gain_cycle", "length=" + recipes.size());
                 } else if (ratesOnly) finish("skip");
@@ -246,7 +246,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                     budget.operations(PlanningBudget.Operation.SCAN, 0, reverse.size());
                     Collections.reverse(reverse);
                     body = new PlanStep.Sequence(reverse);
-                    replay = new SummaryComputation<>(body, bindings, budget);
+                    replay = SummaryComputation.borrowed(body, bindings, budget);
                     phase = Phase.REPLAY;
                 }
             }

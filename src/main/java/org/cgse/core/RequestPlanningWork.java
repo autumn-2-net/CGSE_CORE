@@ -148,8 +148,11 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         boolean produced = catalog != null ? catalog.hasPotentialProducer(target) : !compiler.producers(target).isEmpty();
         directEmission = this.emitable.contains(target) && !produced;
         unavailableTarget = checkpoint == null && !this.emitable.contains(target) && !produced;
-        capturedTargetStock = PlanningInventory.exactAmount(stock, target);
-        available = PlanningInventory.availability(stock, checkpoint == null ? Map.of() : checkpoint.forecast(),
+        // Reattaching a catalog can change whether the target is emitted
+        // directly. Preserve it from the very same capture as all inputs.
+        var network = checkpoint == null ? PlanningInventory.snapshot(stock) : stock;
+        capturedTargetStock = checkpoint == null ? PlanningInventory.exactAmount(network, target) : java.math.BigInteger.ZERO;
+        available = PlanningInventory.availability(network, checkpoint == null ? Map.of() : checkpoint.forecast(),
                 directEmission && checkpoint == null ? target : null);
         recoverySeeds = PlanningInventory.snapshot(checkpoint == null ? Map.of() : checkpoint.recoverySeeds());
         updateReuseScope();
@@ -239,12 +242,23 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     public Attempts attempts() { return new Attempts(firstReport, secondReport); }
 
+    // A child may return a terminal limit as data instead of throwing it.
+    // Do not promote a transient, recovered lastObservedLimit to an attempt stop.
+    private static PlanningBudget.Limit stoppedBy(PlanningBudget.Limit owner, GraphPlan.Result outcome) {
+        if (owner != null || outcome == null) return owner;
+        return switch (outcome) {
+            case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT ->
+                    PlanningBudget.Limit.valueOf(outcome.name());
+            default -> null;
+        };
+    }
+
     private void recordFirst(GraphPlan.Result outcome) {
         if (firstReport != null) return;
         boolean proof = firstMode == GraphMode.FULL && (originalInventoryProof ||
                 !selectedIncomplete && !partialSearch && outcome == GraphPlan.Result.INFEASIBLE);
         var refill = selected != null && verifiedRefill(selected, selectedIncomplete) ? selected.result() : null;
-        firstReport = new AttemptReport(firstMode, outcome, proof, refill, firstLimit,
+        firstReport = new AttemptReport(firstMode, outcome, proof, refill, stoppedBy(firstLimit, outcome),
                 budget.lastObservedLimit(), budget.elapsedNanos(),
                 budget.cachePreparationWork(), budget.peakBytes());
     }
@@ -302,9 +316,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     }
 
     private void recordOrdinaryProof() {
-        if (!partialSearch && !currentIncomplete && firstMode == GraphMode.FULL &&
-                current instanceof CatalystPlanningWork<?> work)
-            originalInventoryProof |= work.originalProofComplete();
+        if (!partialSearch && firstMode == GraphMode.FULL && current instanceof CatalystPlanningWork<?> work) {
+            if (!currentIncomplete) originalInventoryProof |= work.originalProofComplete();
+            if (firstLimit == null) firstLimit = work.requestStop();
+        }
     }
 
     /** Shared quantity probes stay within their mode and keep its cumulative allowance. */
@@ -606,7 +621,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         fallbackStep = null;
         if (fallbackBudget != null && secondReport == null) {
             var refill = fallbackMode && !selected.feasible() ? selected.result() : null;
-            secondReport = new AttemptReport(GraphMode.ACYCLIC, secondResult, false, refill, secondLimit,
+            secondReport = new AttemptReport(GraphMode.ACYCLIC, secondResult, false, refill, stoppedBy(secondLimit, secondResult),
                     fallbackBudget.lastObservedLimit(), fallbackBudget.elapsedNanos(),
                     fallbackBudget.cachePreparationWork(), fallbackBudget.peakBytes());
         }

@@ -41,7 +41,15 @@ public final class PlanningInventory {
 
     public static <K> Map<K, BigInteger> exactAmounts(Map<K, Long> stock) {
         Map<K, BigInteger> result = new LinkedHashMap<>();
-        stock.forEach((key, value) -> result.put(key, exactAmount(stock, key)));
+        // Validate each ownership source before merging or excluding a key.
+        // A negative forecast cannot be hidden by stock in the wide path.
+        var wide = stock instanceof FrozenAmounts<?> frozen ? frozen.wide : null;
+        stock.forEach((key, value) -> {
+            Objects.requireNonNull(key);
+            CheckedAmounts.nonNegative(value);
+            var exact = wide == null ? null : wide.get(key);
+            result.put(key, exact == null ? BigInteger.valueOf(value) : exact);
+        });
         return Collections.unmodifiableMap(result);
     }
 
@@ -71,8 +79,8 @@ public final class PlanningInventory {
     }
 
     static <K> Map<K, Long> availability(Map<K, Long> network, Map<K, Long> forecast, K excluded) {
-        if (hasWideAmounts(network) || hasWideAmounts(forecast) || forecast.entrySet().stream().anyMatch(
-                entry -> entry.getValue() > Long.MAX_VALUE - network.getOrDefault(entry.getKey(), 0L))) {
+        if (excluded == null && network instanceof FrozenAmounts<?> && forecast.isEmpty()) return network;
+        if (hasWideAmounts(network) || hasWideAmounts(forecast)) {
             Map<K, BigInteger> exact = new LinkedHashMap<>(exactAmounts(network));
             exactAmounts(forecast).forEach((key, count) -> exact.merge(key, count, BigInteger::add));
             if (excluded != null) exact.remove(excluded);
@@ -84,19 +92,24 @@ public final class PlanningInventory {
             CheckedAmounts.nonNegative(count);
             if (count != 0) result.put(key, count);
         });
+        // Decide overflow from the two captured values in this merge.
+        // A preliminary lookup can observe a different inventory revision.
+        Map<K, BigInteger> wide = new LinkedHashMap<>();
         forecast.forEach((key, count) -> {
             Objects.requireNonNull(key);
             CheckedAmounts.nonNegative(count);
             if (count == 0) return;
-            result.merge(key, count, (stored, owned) -> {
-            // Availability is a lower bound for a long-sized request, not an
-            // ownership ledger. Physical inputs, expected outputs and settlement
-            // continue to use exact arithmetic.
-            return stored + Math.min(owned, Long.MAX_VALUE - stored);
-            });
+            long stored = result.getOrDefault(key, 0L);
+            if (count > Long.MAX_VALUE - stored) {
+                wide.put(key, BigInteger.valueOf(stored).add(BigInteger.valueOf(count)));
+                result.put(key, Long.MAX_VALUE);
+            } else result.put(key, stored + count);
         });
-        if (excluded != null) result.remove(excluded);
-        return new FrozenAmounts<>(Collections.unmodifiableMap(result), Map.of());
+        if (excluded != null) {
+            result.remove(excluded);
+            wide.remove(excluded);
+        }
+        return new FrozenAmounts<>(Collections.unmodifiableMap(result), wide.isEmpty() ? Map.of() : Collections.unmodifiableMap(wide));
     }
 
     static final class FrozenAmounts<K> extends AbstractMap<K, Long> {

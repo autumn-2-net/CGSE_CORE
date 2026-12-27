@@ -200,18 +200,22 @@ final class JitOptimizer<K> {
         Runnable next() {
             var started = new AtomicBoolean();
             long queuedAt = System.nanoTime();
+            // The pending entry owns the slice. A discarded executor queue
+            // must not keep the recipe graph or a host callback alive.
+            var owner = new WeakReference<>(this);
             return () -> {
                 if (!started.compareAndSet(false, true)) return;
-                long start = System.nanoTime();
-                queuedNanos += start - queuedAt;
-                pieces++;
-                try {
-                    work.step(start + SLICE_NANOS);
-                } catch (Error error) {
-                    work.failed = work.complete = true;
-                    done = true;
-                    throw error;
-                }
+                var slice = owner.get();
+                if (slice != null) slice.run(queuedAt);
+            };
+        }
+
+        private void run(long queuedAt) {
+            long start = System.nanoTime();
+            queuedNanos += start - queuedAt;
+            pieces++;
+            try {
+                work.step(start + SLICE_NANOS);
                 computeNanos += System.nanoTime() - start;
                 if (!work.complete && !work.cancelled && continuation != null) {
                     try {
@@ -220,15 +224,20 @@ final class JitOptimizer<K> {
                         // The executor stopped or filled up. Keep the cursor.
                     }
                 }
+            } catch (Error error) {
+                work.failed = work.complete = true;
                 done = true;
-            };
+                throw error;
+            }
+            done = true;
         }
     }
 
     final long generation = GENERATIONS.incrementAndGet();
     private final Map<String, GraphRecipe<K>> recipes;
     Map<K, JitWideAnalysis.Funding> funding = Map.of();
-    private final ArrayDeque<Slot<K>> narrow = new ArrayDeque<>(), wide = new ArrayDeque<>();
+    private ArrayDeque<Slot<K>> narrow = new ArrayDeque<>(), wide = new ArrayDeque<>();
+    private int liveNarrow, liveWide;
     private final Map<Slot<K>, Work<K>> resident = new IdentityHashMap<>();
     // Bound owner work per call, independently from graph size or worker count.
     private static final int PREFETCH = 8;
@@ -249,7 +258,10 @@ final class JitOptimizer<K> {
         boolean isWide = turns != 0;
         var slot = new Slot<K>(body, turns);
         (isWide ? wide : narrow).addLast(slot);
-        if (isWide) wideCount++;
+        if (isWide) {
+            wideCount++;
+            liveWide++;
+        } else liveNarrow++;
         return slot;
     }
 
@@ -269,6 +281,14 @@ final class JitOptimizer<K> {
         if (slot == null || !slot.live) return;
         slot.live = false;
         release(slot);
+        // Retired slots may never have reached the worker. Drop an exhausted
+        // queue in O(1) without scanning siblings or waiting for another pump.
+        if (slot.wide) {
+            if (--liveWide == 0) {
+                funding = Map.of();
+                if (!wide.isEmpty()) wide = new ArrayDeque<>();
+            }
+        } else if (--liveNarrow == 0 && !narrow.isEmpty()) narrow = new ArrayDeque<>();
     }
 
     private void release(Slot<K> slot) {
@@ -370,19 +390,26 @@ final class JitOptimizer<K> {
                 preferResume = true;
             } else return false;
             var slice = new Slice<>(slot.work, continuation);
+            // Submission can run inline or reenter the owner. Publish
+            // first and only roll back the exact slice that was rejected.
+            pending.put(slot, slice);
+            if (submitted++ == 0) firstSubmit = slice.submitted;
             try {
                 executor.execute(slice.next());
-                pending.put(slot, slice);
-                if (submitted++ == 0) firstSubmit = slice.submitted;
                 return true;
             } catch (RejectedExecutionException full) {
+                submitted--;
                 rejected++;
-                retryAfter = tick + 4;
-                resume.addLast(slot);
+                if (pending.remove(slot, slice)) {
+                    retryAfter = tick + 4;
+                    resume.addLast(slot);
+                }
                 return false;
-            } catch (RuntimeException unavailable) {
+            } catch (RuntimeException | Error unavailable) {
+                submitted--;
                 failed++;
-                release(slot);
+                if (pending.remove(slot, slice)) release(slot);
+                if (unavailable instanceof Error fatal) throw fatal;
                 return false;
             }
         }

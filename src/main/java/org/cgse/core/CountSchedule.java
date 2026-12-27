@@ -638,7 +638,7 @@ final class CountSchedule<K> implements AutoCloseable {
             return finishPass();
         }
         passBody = new PlanStep.Sequence(pass);
-        summarizing = new SummaryComputation<>(passBody, recipes, budget);
+        summarizing = SummaryComputation.borrowed(passBody, recipes, budget);
         return false;
     }
 

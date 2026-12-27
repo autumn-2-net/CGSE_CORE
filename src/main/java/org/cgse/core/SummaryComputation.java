@@ -38,7 +38,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
     // A nested word or returned input needs the full assembly pass.
     SummaryComputation(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
                        boolean countBatches) {
-        this(step, recipes, budget);
+        this(step, recipes, budget, Map.of());
         if (countBatches && step instanceof PlanStep.Sequence) flat = new LinkedHashMap<>();
     }
 
@@ -47,8 +47,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
         return flat == null ? null : Collections.unmodifiableMap(flat);
     }
 
+    /** A suspended fold must see one binding for every debit and return. */
     public SummaryComputation(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget) {
-        this(step, recipes, budget, Map.of());
+        this(step, Map.copyOf(recipes), budget, Map.of());
+    }
+
+    /** The internal owner keeps these bindings stable until the fold closes. */
+    static <K> SummaryComputation<K> borrowed(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget) {
+        return new SummaryComputation<>(step, recipes, budget, Map.of());
     }
 
     /** Known summaries belong to these immutable recipes and this planning pass. */

@@ -70,7 +70,7 @@ final class CountProgram<K> implements AutoCloseable {
         }
         if (computation == null) {
             if (program == null) program = new PlanStep.Sequence(List.of());
-            computation = new SummaryComputation<>(program, byId, budget);
+            computation = SummaryComputation.borrowed(program, byId, budget);
         }
         return computation.step();
     }

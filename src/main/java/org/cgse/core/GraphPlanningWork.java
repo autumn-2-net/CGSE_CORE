@@ -32,7 +32,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long flowStart, flowAllowance;
     private boolean sharedCountsTried, sharedCountsShared;
     private int sharedCountsResume;
-    private long sharedCountsMemory, sharedCountsModelBytes, sharedCountsStarted, sharedCountsAllowance;
+    private long sharedCountsMemory, sharedCountsModelBytes, sharedCountsRemaining;
     private GraphPlan<K> sharedCountsBase, sharedCountsProposal;
     private Iterator<GraphRecipe<K>> sharedCountsRecipes;
     private Iterator<K> sharedCountsPorts, sharedCountsInitial;
@@ -87,7 +87,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private AllocationSearch<K> allocating;
     private IntegerCountSearch<K> countSearch;
     private IntegerCountSearch<K> parkedCounts;
-    private boolean packingCompletionAttempted;
+    private boolean packingCompletionAttempted, terminalLots;
     private CountPackingCore packingCompletionOwner;
     private long packingCompletionUntil;
     private long countPausedAt;
@@ -193,6 +193,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     boolean independentSupply() { return independentSupply && originalProofComplete(); }
 
+    // Only the ordinary request coordinator guarantees a fixed model across
+    // catalyst trials. A public custom factory can vary stock or recipes.
+    private PlanningBudget.Limit stoppedBy;
+    PlanningBudget.Limit requestStop() { return requestTrial ? stoppedBy : null; }
+
     /** A restricted view owner may discard refill previews but still needs local proofs. */
     GraphPlanningWork<K> missingPreview(boolean enabled) {
         if (startedWork) throw new IllegalStateException("Planning already started");
@@ -296,8 +301,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     /** Synchronous callers drive the exact same retained state machine. */
     public boolean step() {
+        return stepAdmitted(null);
+    }
+
+    // A catalog or a bootstrap has already consumed this slice's dispatch.
+    // Keep the slice for forks, but perform exactly one operation on that permit.
+    boolean stepAdmitted(PlanningScheduler.Slice slice) {
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null, PlanningCostTrace.Stage.OTHER)) {
-            return step(null, costs);
+            return step(slice, costs);
         }
     }
 
@@ -350,6 +361,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
+            stoppedBy = limit.limit();
             result = limited(limit);
         } catch (ArithmeticException overflow) {
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
@@ -548,7 +560,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         budget.release(graphMemory);
         graphMemory = 0;
         if (sourceAttempts == 0) firstGraphStarted = frontierWork();
-        graph = compiler.cached(target, requiredSeeds.keySet(), choices, excluded);
+        graph = compiler.cachedOwned(target, requiredSeeds.keySet(), choices, excluded);
         if (graph == null) compiling = compiler.begin(target, requiredSeeds.keySet(), choices, excluded, budget);
         phase = 1;
         return result != null && finishResult();
@@ -561,7 +573,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (!compiling.step(slice)) return false;
             graph = compiling.result();
             compiling.close();
-            compiler.publish(target, requiredSeeds.keySet(), choices, excluded, graph);
+            compiler.publishOwned(target, requiredSeeds.keySet(), choices, excluded, graph);
             compiling = null;
         }
         long bytes = graph.estimatedBytes();
@@ -1363,6 +1375,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         seriesComparison = null;
         boolean returned = series.hasReturns();
+        terminalLots |= series.packing();
         series.close();
         series = null;
         if (proposal != null && proposal.feasible()) {
@@ -1385,7 +1398,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         // The pooled single-output cover has first refusal on a DAG.
         // Unselected suppliers can still hide coupled co-products.
-        if (!startBalance(32)) afterSeries();
+        if (terminalLots || !startBalance(32)) afterSeries();
     }
 
     private void afterSeries() {
@@ -1539,8 +1552,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         sharedCountsResume = resume; sharedCountsBase = plan;
         sharedCountsRecipes = graph.recipes().values().iterator();
         sharedCountsModelBytes = 4096L + 256L * graph.recipes().size();
-        sharedCountsStarted = budget.threadSearchWork();
-        sharedCountsAllowance = Math.min(8192, budget.remainingWork() / 8);
+        sharedCountsRemaining = Math.min(8192, budget.remainingWork() / 8);
         phase = 26;
         return true;
     }
@@ -1572,7 +1584,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // This bounded discovery only reads selected DAG outputs and terminal
         // inputs. It does not inspect original cycles or infer startup reserves.
         for (int operation = 0; operation < 32; operation++) {
-            if (budget.threadSearchWork() - sharedCountsStarted >= sharedCountsAllowance) { finishSharedCounts(); return; }
+            if (sharedCountsRemaining-- <= 0) { finishSharedCounts(); return; }
             budget.check();
             if (sharedCountsInitial == null) {
                 if (sharedCountsPorts != null && sharedCountsPorts.hasNext()) {
@@ -1851,7 +1863,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (!packingCompletionAttempted &&
                 (phase == 14 || parkedCounts != null && (phase == 0 || phase == 5 || phase == 6 || phase == 9 || phase == 19)) &&
-                budget.nodes() >= 16_777_216) {
+                (terminalLots || budget.nodes() >= 16_777_216)) {
             var retained = phase == 14 ? countSearch : parkedCounts;
             var owner = retained.activePackingCompletion();
             if (owner != null) {
@@ -2524,6 +2536,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (graphMode != GraphMode.ACYCLIC) return plan;
         if (budget.failureDetail().startsWith("PROVEN_INFEASIBLE:"))
             budget.failureDetail("RESTRICTED_PROOF_NOT_TRANSFERRED: ACYCLIC recipe domain");
+        // Restrict feasibility claims, not the reason that stopped the solver.
+        // The owner may receive this result through step() as well as limited().
+        if (switch (plan.result()) {
+            case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT,
+                    AMOUNT_LIMIT, UNSUPPORTED_PATTERN_SEMANTICS -> true;
+            default -> false;
+        }) return plan;
         var reason = plan.feasible() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL;
         return GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), plan.missingExact(), reason, plan.searchNodes())
                 .withMissingSourcesFrom(plan)
@@ -2847,7 +2866,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
             if (seedWork != null) {
-                if (!(slice == null ? seedWork.step() : seedWork.advance(slice))) return false;
+                if (!seedWork.stepAdmitted(slice)) return false;
                 GraphPlan<K> seed = seedWork.result();
                 seedWork.close();
                 seedWork = null;
@@ -2857,7 +2876,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     seed.initialExact().forEach((key, count) -> {
                         if (external.contains(key)) available.merge(key, count, BigInteger::max);
                     });
-                    summary = new SummaryComputation<>(seed.steps(), seed.recipes(), budget);
+                    summary = SummaryComputation.borrowed(seed.steps(), seed.recipes(), budget);
                 } else if (seed.result() == GraphPlan.Result.SEARCH_LIMIT || seed.result() == GraphPlan.Result.GRAPH_LIMIT) {
                     // A seed subproblem's local source frontier is not the
                     // order's budget. This check still propagates a genuinely

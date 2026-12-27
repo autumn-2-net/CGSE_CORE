@@ -84,6 +84,10 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT -> true;
             default -> false;
         }) return finish(best == null ? withPreview(candidate) : unproven(best));
+        // A hard stop during an optional bill cannot undo a completed
+        // inventory proof. Do not start a new trial on the exhausted account.
+        if (candidate.result() == GraphPlan.Result.INFEASIBLE && current.requestStop() != null &&
+                current.originalProofComplete()) return finish(withPreview(candidate));
         if (minimum) return finish(withPreview(candidate));
         if (first) {
             first = false;
@@ -118,6 +122,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         return false;
     }
 
+    PlanningBudget.Limit requestStop() { return current.requestStop(); }
     boolean originalProofComplete() { return inventoryProof && result != null && !result.feasible(); }
 
     private static boolean completedPreview(GraphPlan<?> plan) {

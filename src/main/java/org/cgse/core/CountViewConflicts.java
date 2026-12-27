@@ -147,21 +147,26 @@ final class CountViewConflicts implements AutoCloseable {
         if (result != null) return result;
         long bytes = 256L + 96L * view.lower().length;
         if (!budget.tryReserve(bytes)) return null;
-        memory += bytes;
-        result = new Coordinate[view.lower().length];
-        var expressions = view.substitution().coordinates();
-        for (int i = 0; i < expressions.size(); i++) {
-            budget.check();
-            var expression = expressions.get(i);
-            if (expression.terms().size() != 1 || expression.constant().bitLength() > MAX_BITS) continue;
-            var term = expression.terms().entrySet().iterator().next();
-            int id = term.getKey();
-            BigInteger scale = term.getValue();
-            if (scale.signum() == 0 || scale.bitLength() > MAX_BITS) continue;
-            if (result[id] == null || scale.abs().compareTo(result[id].scale.abs()) < 0)
-                result[id] = new Coordinate(i, scale, expression.constant());
+        try {
+            result = new Coordinate[view.lower().length];
+            var expressions = view.substitution().coordinates();
+            for (int i = 0; i < expressions.size(); i++) {
+                budget.check();
+                var expression = expressions.get(i);
+                if (expression.terms().size() != 1 || expression.constant().bitLength() > MAX_BITS) continue;
+                var term = expression.terms().entrySet().iterator().next();
+                int id = term.getKey();
+                BigInteger scale = term.getValue();
+                if (scale.signum() == 0 || scale.bitLength() > MAX_BITS) continue;
+                if (result[id] == null || scale.abs().compareTo(result[id].scale.abs()) < 0)
+                    result[id] = new Coordinate(i, scale, expression.constant());
+            }
+            lifts.put(view, result);
+            memory += bytes;
+            bytes = 0;
+        } finally {
+            if (bytes != 0) budget.release(bytes);
         }
-        lifts.put(view, result);
         return result;
     }
 

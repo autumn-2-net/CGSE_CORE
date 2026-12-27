@@ -78,7 +78,7 @@ public final class GraphJobRuntime<K> {
     private final Backend backend;
     private JitGraphScheduler<K> jit;
     private JitStateChain<K> stateChain;
-    private boolean inJitTick;
+    private boolean inTick, disableAfterTick;
     private DagScheduler<K> dag;
     private DependencyScheduler<K> pipeline;
     private final AdaptiveScheduling<K> adaptive = new AdaptiveScheduling<>();
@@ -327,7 +327,7 @@ public final class GraphJobRuntime<K> {
     /** Live host policy; disabling drops only optional timing observations, never owned work. */
     public void intelligentScheduling(boolean enabled) {
         adaptive.enabled(enabled);
-        if (!enabled && jit != null) jit.disableShadow();
+        if (!enabled && jit != null) jit.disableTiming();
     }
 
     public boolean intelligentScheduling() { return adaptive.enabled(); }
@@ -355,7 +355,7 @@ public final class GraphJobRuntime<K> {
     }
 
     private boolean jitAvailable() {
-        return jit != null && !inJitTick && state == State.RUNNING && !suspended && !replanning &&
+        return jit != null && !inTick && state == State.RUNNING && !suspended && !replanning &&
                 !needsStateReplan;
     }
 
@@ -372,7 +372,11 @@ public final class GraphJobRuntime<K> {
 
     /** Owner-thread policy change. An accepted tail remains part of the witness. */
     public void disableJitTemplates() {
-        if (jit != null && !inJitTick) jit.disableTemplates();
+        if (jit == null) return;
+        // A paid wave must finish its current handoff with the proof it used.
+        // Retire optional work at the owner boundary, even on failed dispatch.
+        if (inTick) disableAfterTick = true;
+        else jit.disableTemplates();
     }
 
     /** Counters belong to the current suffix. They are not part of the physical save. */
@@ -396,14 +400,17 @@ public final class GraphJobRuntime<K> {
     }
 
     int tick(Adapter<K> adapter, long tick, int workBudget, LongSupplier clock) {
-        if (preparedInputs != null || settlementEscrow != null || inJitTick) return 0;
-        if (jit == null) return dispatch(adapter, tick, workBudget, clock);
+        if (preparedInputs != null || settlementEscrow != null || inTick) return 0;
         // A provider may synchronously deliver or save, but cannot start a second dispatch.
-        inJitTick = true;
+        inTick = true;
         try {
             return dispatch(adapter, tick, workBudget, clock);
         } finally {
-            inJitTick = false;
+            inTick = false;
+            if (disableAfterTick) {
+                disableAfterTick = false;
+                disableJitTemplates();
+            }
         }
     }
 
@@ -414,7 +421,7 @@ public final class GraphJobRuntime<K> {
      */
     long skipIdleTicks(long tick, long limitExclusive) {
         if (tick < 0 || limitExclusive <= tick || limitExclusive - tick <= 1 ||
-                state != State.RUNNING || inJitTick || preparedInputs != null || settlementEscrow != null ||
+                state != State.RUNNING || inTick || preparedInputs != null || settlementEscrow != null ||
                 suspended || replanning || needsStateReplan || expected.isEmpty() && pendingRuns.isEmpty() ||
                 !deferredExternal.isEmpty() || !streamingOutputs.isEmpty()) return 0;
         long limit = limitExclusive - tick - 1;
@@ -431,21 +438,21 @@ public final class GraphJobRuntime<K> {
     }
 
     private int dispatch(Adapter<K> adapter, long tick, int workBudget, LongSupplier clock) {
-        adaptive.tick(tick, state == State.RUNNING && !suspended && !replanning && !needsStateReplan);
+        adaptive.tick(tick, canDispatch());
         if (state == State.SETTLING || state == State.CANCELLING) {
             settle(adapter, workBudget);
             return 0;
         }
-        if (state != State.RUNNING || suspended || replanning || needsStateReplan) return 0;
+        if (!canDispatch()) return 0;
         replenishExternal();
         if (jit != null) jit.timing.tick(tick, intelligentScheduling());
         drainSurplus(adapter, workBudget);
-        if (state != State.RUNNING) return 0;
+        if (!canDispatch()) return 0;
         int pushed = 0;
         long deadline = clock.getAsLong() + 2_000_000L;
         int checkBudget = (int) Math.min(4096L, Math.max(0L, workBudget) +
                 (jit == null ? PipelineScheduler.WINDOW : 64L));
-        for (int work = 0; pushed < workBudget && work < checkBudget && state == State.RUNNING && !needsStateReplan; work++) {
+        for (int work = 0; pushed < workBudget && work < checkBudget && canDispatch(); work++) {
             if (work > 0 && clock.getAsLong() - deadline >= 0) break;
             checks++;
             PlanStep.Batch step = jit != null ? jit.poll(tick, heldAmount, forecastAmount) :
@@ -453,7 +460,7 @@ public final class GraphJobRuntime<K> {
             if (step == null) {
                 if (expected.isEmpty() && deferredExternal.isEmpty() && (jit != null ? jit.finished() : dag == null ? pipeline.finished() : dag.finished())) {
                     if (!seedsHeld()) {
-                        state = State.NEEDS_ATTENTION;
+                        attention();
                         reason = "RECOVERY_UNFUNDED";
                         changed();
                         break;
@@ -538,27 +545,30 @@ public final class GraphJobRuntime<K> {
             // The host can shrink the proposed batch or deliver during preflight.
             long grantVersion = version;
             var selection = jit;
+            Object ownerAtPoll = scheduler();
             long requestedCapacity = batch;
             try {
                 batch = Math.min(batch, Math.max(0, adapter.capacity(recipe, batch)));
             } catch (RuntimeException e) {
-                state = State.NEEDS_ATTENTION;
+                if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
+                attention();
                 reason = "PREFLIGHT_FAILED: " + e.getClass().getSimpleName();
                 changed();
                 break;
             }
-            if (selection != null && staleGrant(selection, grantVersion, tick)) break;
+            if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
             Object providerPool = null;
             boolean probe = true;
             if (selection != null && intelligentScheduling()) {
                 try {
                     providerPool = adapter.providerPool();
+                    if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
                     if (providerPool != null && batch == 0) probe = adapter.retryOnOutput();
                 } catch (RuntimeException unavailable) {
                     providerPool = null;
                     probe = false;
                 }
-                if (staleGrant(selection, grantVersion, tick)) break;
+                if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
                 if (providerPool != null) selection.providerQueue(ports, providerPool, batch == 0 && probe);
             }
             if (batch == 0) {
@@ -570,7 +580,7 @@ public final class GraphJobRuntime<K> {
                 else if (providerPool != null) selection.retryPool(due, providerPool, requestedCapacity);
                 else {
                     long ticket = retryTicket(recipe, adapter);
-                    if (staleGrant(selection, grantVersion, tick)) break;
+                    if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
                     selection.providerBlocked(due, ticket);
                 }
                 continue;
@@ -582,7 +592,7 @@ public final class GraphJobRuntime<K> {
             List<OutputObligations.ReturnChoice<K>> returns;
             try {
                 returns = List.copyOf(adapter.returnChoices(recipe, batch));
-                if (selection != null && staleGrant(selection, grantVersion, tick)) break;
+                if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
                 // Variable returns are guarded by their actual domains and space
                 // below. Only a received change invalidates the remaining witness.
                 for (int i = 0; i < returns.size(); i++) {
@@ -600,7 +610,8 @@ public final class GraphJobRuntime<K> {
                     continue;
                 }
             } catch (RuntimeException e) {
-                state = State.NEEDS_ATTENTION;
+                if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
+                attention();
                 reason = "RETURN_CONTRACT_FAILED: " + e.getClass().getSimpleName();
                 changed();
                 break;
@@ -703,7 +714,7 @@ public final class GraphJobRuntime<K> {
                 uncertainInputs = escrow; // evidence of a possible transfer, NOT held inventory
                 preparedOutputs.apply(expected);
                 owned.restore(synchronousReturns);
-                state = State.NEEDS_ATTENTION;
+                attention();
                 reason = "DISPATCH_IN_DOUBT";
             } else {
                 obligations.reject(preparingOwner);
@@ -780,10 +791,26 @@ public final class GraphJobRuntime<K> {
         }
     }
 
-    private boolean staleGrant(JitGraphScheduler<K> selection, long epoch, long tick) {
-        if (selection == jit && version == epoch && state == State.RUNNING && !replanning &&
-                !suspended && !needsStateReplan) return false;
-        if (selection == jit) selection.defer(tick + 1);
+    private void attention() {
+        state = State.NEEDS_ATTENTION;
+        if (jit != null) jit.invalidateTemplate();
+    }
+
+    private boolean canDispatch() {
+        return state == State.RUNNING && !suspended && !replanning && !needsStateReplan;
+    }
+
+    private Object scheduler() {
+        return jit != null ? jit : dag != null ? dag : pipeline;
+    }
+
+    private boolean staleGrant(Object owner, long epoch, long tick) {
+        // A provider may synchronously suspend, cancel, return inventory or
+        // install a replacement. Only the scheduler that polled owns a ticket.
+        if (owner != scheduler() || state != State.RUNNING) return true;
+        if (version == epoch && canDispatch()) return false;
+        if (jit != null) jit.defer(tick + 1);
+        else retry(tick + 1);
         return true;
     }
 
@@ -944,6 +971,7 @@ public final class GraphJobRuntime<K> {
         obligations.clear();
         remainingDelivery = 0;
         state = State.SETTLING;
+        if (jit != null) jit.invalidateTemplate();
         reason = "PLACEHOLDER_COMPLETION";
         markChanged(plan.target());
         changed();
@@ -955,7 +983,7 @@ public final class GraphJobRuntime<K> {
         if (state == State.SETTLING && remainingDelivery > 0) {
             long available = owned.get(plan.target());
             if (available < remainingDelivery) {
-                state = State.NEEDS_ATTENTION;
+                attention();
                 reason = "UNFUNDED_DELIVERY";
                 changed();
                 return;
@@ -1054,7 +1082,7 @@ public final class GraphJobRuntime<K> {
             // The requester/storage might already have accepted material before
             // throwing. The handoff is not a rollback-capable transaction.
             uncertainInputs = settlementEscrow;
-            state = State.NEEDS_ATTENTION;
+            attention();
             reason = "SETTLEMENT_IN_DOUBT: " + e.getClass().getSimpleName();
             changed();
             return -1;
@@ -1092,7 +1120,7 @@ public final class GraphJobRuntime<K> {
 
     public void suspend(boolean value) {
         if (suspended != value) {
-            if (value && jit != null) jit.disableShadow();
+            if (value) disableJitTemplates();
             suspended = value;
             changed();
         }
@@ -1150,15 +1178,48 @@ public final class GraphJobRuntime<K> {
         for (var seed : plan.seeds().entrySet())
             if (replacement.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue()) throw new IllegalArgumentException("Replan dropped recovery ownership");
         PlanVerifier.verifyRuntimeInventory(replacement);
-        Map<K, Long> projected = new LinkedHashMap<>(forecastInventory());
-        extraHeld.forEach((key, count) -> projected.merge(key, CheckedAmounts.nonNegative(count), CheckedAmounts::add));
-        extraExternal.forEach((key, count) -> projected.merge(key, CheckedAmounts.nonNegative(count), CheckedAmounts::add));
+        extraHeld = GraphRecipe.amounts(extraHeld);
+        extraExternal = GraphRecipe.amounts(extraExternal);
+        // Rebuild the request window, never the physical tickets. Old
+        // external requests can be reduced or retired, even when the new
+        // suffix also produces that key. Only real surplus is refundable.
+        var previous = obligations.external();
+        var requiredWindow = replacement.initial();
+        Map<K, Long> due = new LinkedHashMap<>(expected);
+        previous.forEach((key, n) -> due.compute(key, (k, total) -> total.equals(n) ? null : total - n));
+        Map<K, Long> projected = new LinkedHashMap<>(owned.snapshot());
+        extraHeld.forEach((key, count) -> projected.merge(key, count, CheckedAmounts::add));
+        due.forEach((key, count) -> projected.merge(key, count, CheckedAmounts::add));
+        // Preserve explicit incoming transfers unrelated to retired work
+        // (including those accepted with the replacement). At most the
+        // outstanding input demand of the retired suffix is revocable.
+        Map<K, Long> window = new LinkedHashMap<>(extraExternal);
+        previous.forEach((key, amount) -> {
+            long funded = CheckedAmounts.add(projected.getOrDefault(key, 0L), window.getOrDefault(key, 0L));
+            long unmet = requiredWindow.getOrDefault(key, 0L) - funded;
+            long retain = Math.max(amount - pendingInputs.capped(key), Math.min(amount, unmet));
+            if (retain > 0) window.merge(key, retain, CheckedAmounts::add);
+        });
+        window.forEach((key, amount) -> {
+            projected.merge(key, amount, CheckedAmounts::add);
+            due.merge(key, amount, CheckedAmounts::add);
+        });
         for (var required : replacement.initial().entrySet())
-            if (projected.getOrDefault(required.getKey(), 0L) < required.getValue()) throw new IllegalArgumentException("Unfunded replacement suffix");
+            if (projected.getOrDefault(required.getKey(), 0L) < required.getValue())
+                throw new IllegalArgumentException("Unfunded replacement suffix");
         // Surplus from the old prefix remains owned until an actual refund.
         // Verify the whole initial reservation before replacing the suffix.
-        PlanVerifier.verifyRuntimeInventory(new GraphPlan<>(replacement.target(), replacement.amount(), replacement.preserveSeeds(), replacement.steps(),
-                replacement.recipes(), projected, replacement.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        var funded = GraphPlan.ownedRefill(replacement, replacement.steps(), replacement.recipes(),
+                ExactAmounts.copy(projected), replacement.missingExact(), replacement.result(), replacement.searchNodes());
+        PlanVerifier.verifyRuntimeInventory(funded);
+        // Explicit incoming surplus may be deferred to open a return slot.
+        // A save must still prove that deferred owner against its opening.
+        for (var supply : window.entrySet()) {
+            if (supply.getValue() > requiredWindow.getOrDefault(supply.getKey(), 0L)) {
+                replacement = funded;
+                break;
+            }
+        }
         Map<String, BigInteger> history = new LinkedHashMap<>(committedHistory);
         acceptedRuns.forEach((id, count) -> history.merge(id, count, BigInteger::add));
         var newDag = jit == null ? DagScheduler.create(replacement, Map.of()) : null;
@@ -1166,11 +1227,13 @@ public final class GraphJobRuntime<K> {
         var newJit = jit == null ? null : new JitGraphScheduler<>(replacement, replacement.steps(),
                 replacement.patternTimesExact(), key -> projected.getOrDefault(key, 0L));
         owned.restore(extraHeld);
-        obligations.addExternal(extraExternal);
-        // These were unreceived requests for the old suffix, not held items or
-        // accepted production. The replacement has just proved its own funding.
+        previous.forEach(obligations::deferExternal);
+        obligations.addExternal(window);
+        changes().addAll(previous.keySet());
+        changes().addAll(deferredExternal.keySet());
         deferredExternal.clear();
-        extraExternal.forEach((key, count) -> expected.merge(key, count, CheckedAmounts::add));
+        expected.clear();
+        expected.putAll(due);
         committedHistory.clear();
         committedHistory.putAll(history);
         acceptedRuns.clear();
@@ -1200,7 +1263,7 @@ public final class GraphJobRuntime<K> {
      * requires a fresh grant and exact physical payment for every firing.
      */
     public boolean resumeStateChain(java.util.function.Predicate<GraphRecipe<K>> live) {
-        if (jit == null || suspended || inJitTick || !stateReplanReady() || obligations.ambiguous() ||
+        if (jit == null || suspended || inTick || !stateReplanReady() || obligations.ambiguous() ||
                 !deferredExternal.isEmpty() || !obligations.external().isEmpty() ||
                 remainingDelivery != plan.amount() || !plan.seeds().isEmpty() ||
                 !expected.isEmpty() && (expected.size() != 1 || !expected.containsKey(plan.target()))) return false;
@@ -1401,6 +1464,7 @@ public final class GraphJobRuntime<K> {
     /** Explicit ownership transfer to AE's destruction/drop inventory after cancellation. */
     public Map<K, Long> detachCancelledInventory() {
         if (state != State.CANCELLING && state != State.CANCELLED) throw new IllegalStateException("Task still active");
+        if (settlementEscrow != null) throw new IllegalStateException("Refund in progress");
         Map<K, Long> detached = owned.snapshot();
         detached.forEach(owned::remove);
         state = State.CANCELLED;

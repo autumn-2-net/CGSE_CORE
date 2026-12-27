@@ -189,10 +189,9 @@ final class CountTerminalBalance<K> implements AutoCloseable {
     // Once the initial flow slice expires, keep a live integer search
     // only while it advances. Never borrow from verification or continue
     // an unrestricted purchase search at the expense of other planners.
-    boolean advancing() {
+    boolean advancing(long current) {
         if (search == null) return resumed >= 0 && !general;
         if (general && !payments.isEmpty()) return false;
-        long current = budget.threadSearchWork();
         if (resumed < 0) resumed = current;
         if (current - resumed < MAX_QUANTUM) return true;
         long next = completed + search.progress();

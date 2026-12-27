@@ -250,7 +250,10 @@ final class PlanAssembly<K> implements AutoCloseable {
         if (region.cyclic() || region.recipes().size() != 1 ||
                 !(startupRecipes instanceof GraphRecipeCatalog<?> index)) return false;
         var recipe = region.recipes().get(0);
-        return recipe.outputs().size() == 1 && !recipe.hasInputReturns() &&
+        // Planning reserves enough to survive one-run grants. A larger
+        // physical push can spend fewer configuration items and therefore
+        // fewer inputs upstream. That reserve is not a necessity proof.
+        return recipe.outputs().size() == 1 && !recipe.hasInputReturns() && !recipe.batchSensitiveInputs() &&
                 index.soleProducer(recipe.outputs().keySet().iterator().next(), recipe);
     }
 

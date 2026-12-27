@@ -1959,7 +1959,12 @@ final class CountLcg implements AutoCloseable {
 
     private void remember(List<Literal> literals) {
         if (learned.size() >= 128 && !retainProof) return;
-        reserve(128L + 144L * literals.size());
+        // The checker already proves the final contradiction from the
+        // preceding clauses. A copy of the empty clause is an optional hint.
+        if (literals.isEmpty()) {
+            if (!budget.tryReserve(128)) return;
+            memory += 128;
+        } else reserve(128L + 144L * literals.size());
         var clause = new CountConflict(literals.stream().map(Literal::row).toList());
         if (learned.size() < 128) learned.add(clause);
         if (retainProof) proofSteps.add(clause);

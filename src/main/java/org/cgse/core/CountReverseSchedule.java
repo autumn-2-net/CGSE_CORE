@@ -124,7 +124,7 @@ final class CountReverseSchedule<K> implements AutoCloseable {
                     budget.check();
                     if (!entry.getValue().equals(counting.result().get(entry.getKey()))) return stop();
                 }
-                summary = new SummaryComputation<>(proposed, originals, budget);
+                summary = SummaryComputation.borrowed(proposed, originals, budget);
                 phase = 5;
                 return false;
             }

@@ -157,7 +157,8 @@ final class BalancedFlow<K> implements AutoCloseable {
     private final Map<String, CountLotProjection.Quota> quotas = new HashMap<>();
 
     private Phase phase = Phase.DISCOVER;
-    private long memory, work, stepStart = -1;
+    private long memory, work;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private int at, producer, columns, slot, choice, output;
     private boolean coupled, success, backEdge;
     private Action<K> action;
@@ -580,12 +581,11 @@ final class BalancedFlow<K> implements AutoCloseable {
     // A continuation can be parked for a physical schedule, or resume on
     // another worker. Only local slices belong to the balance trial.
     private long activeWork() {
-        return stepStart < 0 ? work : work + (budget.threadSearchWork() - stepStart);
+        return service.search();
     }
 
     boolean step() {
-        stepStart = budget.threadSearchWork();
-        try {
+        try (var turn = service.enter(budget)) {
             for (int op = 0; op < 32 && phase != Phase.DONE; op++) {
                 boolean maySearch = links != null ? linkedWorkRemaining() :
                         sharedSearch == null ? activeWork() < allowance :
@@ -618,7 +618,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 // and price searches still require local exploration credit.
                 if (!maySearch && phase == Phase.TERMINAL && terminal != null &&
                         sharedSearch == null && budget.remainingWork() > allowance)
-                    maySearch = terminal.advancing();
+                    maySearch = terminal.advancing(activeWork());
                 if (!maySearch && switch (phase) {
                     case PAYMENT, SURPLUS, POINT, EXPAND, SLOTS, CHECK, TRAP, MINIMUM, RECOVER -> false;
                     default -> true;
@@ -895,7 +895,6 @@ final class BalancedFlow<K> implements AutoCloseable {
             return phase == Phase.DONE;
         } finally {
             work = activeWork();
-            stepStart = -1;
         }
     }
 
@@ -966,7 +965,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             // treating them as ordinary DAG balances.
             if (compiler != null && budget.nextEnabled() && compiler.mode() == GraphMode.FULL &&
                     compiler.catalog() == compiler.verificationCatalog() && !coupled &&
-                    jointInputs && alternatives && purchaseDomain == null && returned == null && terminals > 1 &&
+                    order.size() - terminals > 1 && jointInputs && alternatives && purchaseDomain == null && returned == null && terminals > 1 &&
                     CountDiophantine.supportsSize((long) columns + terminals, 2L * order.size() + 2)) {
                 if (!backEdge) beginTerminal(order);
                 else if (reserve(160L + 8L * order.size())) {

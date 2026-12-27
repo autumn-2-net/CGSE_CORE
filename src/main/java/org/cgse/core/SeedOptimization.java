@@ -118,7 +118,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         produced.addAll(recipe.outputs().keySet());
                     }
                 } else {
-                    if (summary == null) summarizing = new SummaryComputation<>(original.steps(), original.recipes(), budget);
+                    if (summary == null) summarizing = SummaryComputation.borrowed(original.steps(), original.recipes(), budget);
                     phase = 1;
                 }
             }
@@ -250,7 +250,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 if (result == BackwardCoverability.Result.WITNESS) {
                     program = searching.witness();
                     counting = new PlanCountComputation(program);
-                    summarizing = new SummaryComputation<>(program, recipes, budget);
+                    summarizing = SummaryComputation.borrowed(program, recipes, budget);
                     phase = 4;
                 } else if (quantityKeys == null) {
                     if (result != BackwardCoverability.Result.CLOSED) {

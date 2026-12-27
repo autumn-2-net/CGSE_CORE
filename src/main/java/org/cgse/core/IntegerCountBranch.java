@@ -217,7 +217,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             knownMaterials = materials;
             if (!initialized && rejectsChoices()) {
                 choicePruned = true;
-                state = State.DEAD;
+                closeContradiction();
                 return;
             }
             if (workspace == 0) {
@@ -306,13 +306,26 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
     }
 
+    // Record the proof before the coordinator can run out of work. Only
+    // unconditional contradictions cover the entire original count domain.
+    // Closing a split's remaining cursor by itself does not establish this.
+    private void closeContradiction() {
+        proofContradiction = current.isEmpty();
+        state = State.DEAD;
+    }
+
+    private void learnContradiction() {
+        learnedChoices.add(new CountConflict(current));
+        closeContradiction();
+    }
+
     private void advance(long runStart, long quantum, BooleanSupplier stopped) {
         if (upper != null) while (checkedChoices < knownChoices.size()) {
             var conflict = knownChoices.get(checkedChoices++);
             if (conflict.impliedBy(lower, upper, budget)) {
                 usedChoices.add(conflict);
                 choicePruned = true;
-                state = State.DEAD;
+                closeContradiction();
                 return;
             }
         }
@@ -479,9 +492,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewCandidateStage = continuation;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                proofContradiction = current.isEmpty();
-                state = State.DEAD;
+                learnContradiction();
             } else afterViewSearch(continuation);
             return;
         }
@@ -500,9 +511,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewCandidateStage = continuation;
                 beginScheduling();
             } else if (viewSearch.infeasible()) {
-                learnedChoices.add(new CountConflict(current));
-                proofContradiction = current.isEmpty();
-                state = State.DEAD;
+                learnContradiction();
             } else {
                 long completion = viewSearch.roundingCompletionQuantum();
                 if (completion == 0 && continuation == 2) completion = viewSearch.allocationCompletionQuantum();
@@ -523,8 +532,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             congruence.close();
             congruence = null;
             if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
             return;
         }
@@ -562,12 +570,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 structuralCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                // The retained structural frontier still covers this entire
-                // count domain. Earlier unresolved children cannot invalidate
-                // its completed root proof; guarded branches stay local.
-                proofContradiction = current.isEmpty();
-                state = State.DEAD;
+                learnContradiction();
             } else if (structureEarly) {
                 // Retaining the early structural frontier must not skip the
                 // remaining root strategies. Resume it only after those have
@@ -714,8 +717,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             probing.close();
             probing = null;
             if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else if (!cuts.isEmpty() && budget.tryReserve(256L * cuts.size())) {
                 workspace += 256L * cuts.size();
                 var mapping = CountMapping.representatives(reduction.representatives());
@@ -775,8 +777,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             return;
         }
@@ -792,12 +793,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                // Component infeasibility covers the complete reduced domain.
-                // A closed unrestricted root remains a proof even if a sibling
-                // previously paused; guarded component proofs stay local.
-                proofContradiction = current.isEmpty();
-                state = State.DEAD;
+                learnContradiction();
             } else {
                 separatorPartial = partial;
                 separator = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
@@ -814,8 +810,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 separatorCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget)
                     .minimize(Arrays.stream(reduction.objective(model.objective(true))).map(BigInteger::negate).toArray(BigInteger[]::new));
             return;
@@ -830,8 +825,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 separatorCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else {
                 conditioning = new CountConditioning(reduction.rows(), reduction.lower(), reduction.upper(), separatorPartial, budget);
                 separatorPartial = null;
@@ -876,8 +870,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 } else if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else if (scout) beginCompiledPortfolio();
             else beginBoolean();
             return;
@@ -893,8 +886,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else if (current.isEmpty() && !triedCdcl) {
                 triedCdcl = true;
                 if (viewSearch != null && viewSearch.retained()) {
@@ -928,8 +920,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 domainCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else state = State.UNRESOLVED;
             return;
         }
@@ -948,8 +939,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 domainCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else if (auxiliaryMode != 0) state = State.UNRESOLVED;
             else diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget, 65536).retained();
             return;
@@ -962,8 +952,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             obbt.close();
             obbt = null;
             if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else if (counts != null) {
                 domainCandidate = true;
                 beginScheduling();
@@ -988,8 +977,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 domainCandidate = true;
                 beginScheduling();
             } else if (impossible) {
-                learnedChoices.add(new CountConflict(current));
-                state = State.DEAD;
+                learnContradiction();
             } else afterBoolean();
             return;
         }
@@ -1036,14 +1024,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             propagating.close();
             propagating = null;
             if (blocked) {
-                proofContradiction = proofTask && current.isEmpty();
-                if (proofContradiction) learnedChoices.add(new CountConflict(List.of()));
-                if (conflict != null) {
+                if (proofTask && current.isEmpty()) learnedChoices.add(new CountConflict(List.of()));
+                else if (conflict != null) {
                     List<ExactLinearProgram.Constraint> used = new ArrayList<>();
                     for (int i = conflict.nextSetBit(0); i >= 0; i = conflict.nextSetBit(i + 1)) used.add(current.get(i));
                     learnedChoices.add(new CountConflict(used));
                 }
-                state = State.DEAD;
+                closeContradiction();
                 return;
             }
             linearConstraints.addAll(tightened);
@@ -1116,8 +1103,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         linear.close();
         linear = null;
         if (status == ExactLinearProgram.Result.INFEASIBLE) {
-            learnedChoices.add(new CountConflict(current));
-            state = State.DEAD;
+            learnContradiction();
             return;
         }
         if (status != ExactLinearProgram.Result.OPTIMAL) {

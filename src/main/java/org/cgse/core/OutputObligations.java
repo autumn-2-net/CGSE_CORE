@@ -235,7 +235,27 @@ public final class OutputObligations<K> {
     }
 
     public Receipt<K> receive(K key, long amount, long preparingId) {
+        // The runtime preflights its own fixed receipts. A public caller
+        // must not consume a prefix of the owners on an invalid over-return.
+        if (!variableKey(key) && !coversFixed(key, CheckedAmounts.nonNegative(amount)))
+            throw new IllegalStateException("Return exceeds owners");
         return receive(key, amount, preparingId, null);
+    }
+
+    private boolean coversFixed(K key, long amount) {
+        // Bound the traversal by this receipt. Outstanding owners taken
+        // together can exceed the long transfer window.
+        long need = amount - external(key);
+        if (need <= 0) return true;
+        var head = byKey.get(key);
+        if (head == null) return false;
+        var due = head;
+        do {
+            need -= due.amount;
+            if (need <= 0) return true;
+            due = due.newer;
+        } while (due != head);
+        return false;
     }
 
     interface ReturnObserver<K> {
@@ -389,9 +409,13 @@ public final class OutputObligations<K> {
     }
 
     public void addExternal(Map<K, Long> additional) {
-        for (K key : additional.keySet()) if (alternatives.containsKey(key)) throw new IllegalStateException("External supply overlaps return domain");
-        if (!providers.isEmpty()) for (K key : additional.keySet()) providers.remove(key);
-        additional.forEach((key, count) -> external.merge(key, CheckedAmounts.nonNegative(count), CheckedAmounts::add));
+        var delta = GraphRecipe.amounts(additional);
+        delta.forEach((key, count) -> {
+            if (alternatives.containsKey(key)) throw new IllegalStateException("External supply overlaps return domain");
+            CheckedAmounts.add(external(key), count);
+        });
+        if (!providers.isEmpty()) for (K key : delta.keySet()) providers.remove(key);
+        delta.forEach((key, count) -> external.merge(key, count, CheckedAmounts::add));
     }
 
     /** Postpone unreceived supply to make room for a physical batch's returns. */

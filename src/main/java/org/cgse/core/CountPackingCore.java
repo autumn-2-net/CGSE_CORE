@@ -37,6 +37,7 @@ final class CountPackingCore implements CountContinuation {
     private boolean scoutAttempted, wideScoutAttempted, wideScout;
     private boolean lpScout;
     private boolean expandedScout, expandedAttempted, deferredRounding;
+    private static final int PRICE_CELLS = 3;
     private int expandedStage;
     private long expandedStart, expandedServiceAfter;
     private Frontier lpFace;
@@ -273,7 +274,8 @@ final class CountPackingCore implements CountContinuation {
         // The normal phase ceiling still ends the sample if it is smaller.
         // Preserve the first third used by ordinary engines of the request before
         // preferring this optional completion. Observation cannot renew it.
-        expandedServiceAfter = budget.nodes() + Math.min(12_582_912, budget.remainingWork() / 3);
+        expandedServiceAfter = budget.nodes() + (cellsEligible() ? 0 :
+                Math.min(12_582_912, budget.remainingWork() / 3));
         scoutAt = work + Math.min(262144, normalWork);
         return coreSize <= 64;
     }
@@ -297,7 +299,7 @@ final class CountPackingCore implements CountContinuation {
 
     private void beginWideScout() {
         wideScoutAttempted = scouting = wideScout = true;
-        wideScoutStart = work;
+        wideScoutStart = measuredWork();
         scoutBase = parkSearch();
         coreSize = Math.min(columns.length, Math.max(40, coreSize)); compiledSize = 0;
         // Reuse the LP seed and ranking. This single late attempt consumes
@@ -320,7 +322,7 @@ final class CountPackingCore implements CountContinuation {
         scoutBase = parkSearch();
         restoreSearch(lpFace); lpFace = null;
         lpScout = scouting = wideScout = true;
-        wideScoutStart = work;
+        wideScoutStart = measuredWork();
         // Defer the unused service rather than extending it. This happens
         // once after the PB handoff, under the original local/request caps.
         scoutLimit = Math.min(maximumWork, measuredWork() + lpAllowance);
@@ -396,14 +398,22 @@ final class CountPackingCore implements CountContinuation {
         return true;
     }
 
-    /** Enumerate all LP-fractional roundings with bounded ordinary exchanges.
-     * A 64-coordinate face must cover at least half of the active variables.
-     * All three geometries share one captured deadline, and the original
-     * frontier remains parked until the attempt completes or is refused. */
+    // Keep the existing roundings when their 64-column face covers at least
+    // half the variables. On larger faces, use the same optional service for
+    // sparse price-cell matching while the original frontier stays parked.
+    private boolean cellsEligible() {
+        return columns.length > 128 && fractional >= 1 && fractional <= 10 && matrix.length <= 10;
+    }
+
     private void beginExpandedScout() {
-        if (expandedAttempted || ranked == null || fractional < 6 || fractional > 10 ||
-                columns.length < 64 || columns.length > 128 || normalWork - measuredWork() < 2_097_152 ||
+        if (expandedAttempted || ranked == null || normalWork - measuredWork() < 2_097_152 ||
                 budget.remainingWork() < 4_194_304) return;
+        if (cellsEligible()) {
+            expandedAttempted = true;
+            startExpansion(PRICE_CELLS);
+            return;
+        }
+        if (fractional < 6 || fractional > 10 || columns.length < 64 || columns.length > 128) return;
         expandedAttempted = true;
         int leftFree = fractional / 2, rightFree = fractional - leftFree;
         int legacy = CountPackingExchange.combinations(20, 4, 0, budget);
@@ -414,15 +424,20 @@ final class CountPackingCore implements CountContinuation {
                 CountPackingExchange.combinations(32, 2, rightFree, budget) > 65536 ||
                 CountPackingExchange.combinations(20, 4, leftFree, budget) > 65536 ||
                 CountPackingExchange.combinations(20, 2, rightFree, budget) > 65536) return;
+        startExpansion(0);
+    }
+
+    private void startExpansion(int stage) {
         scoutBase = parkSearch();
         scouting = flexibleScout = expandedScout = true;
-        expandedStage = 0;
-        coreSize = 64; compiledSize = 0;
+        expandedStage = stage;
+        coreSize = stage == PRICE_CELLS && matrix.length > 5 ? 56 : 64;
+        compiledSize = 0;
         roundingStart = expandedStart = measuredWork();
         scoutLimit = Math.min(normalWork, measuredWork() + Math.min(8_388_608, budget.remainingWork() / 2));
         deferredRounding = flexiblePending; flexiblePending = false;
         beginCore();
-        budget.note("count_packing_roundings", "expanded; left=" + left + "; right=" + right + "; deadline=" + scoutLimit);
+        budget.note("count_packing_roundings", "expanded; stage=" + stage + "; deadline=" + scoutLimit);
     }
 
     private void endScout() {
@@ -438,7 +453,7 @@ final class CountPackingCore implements CountContinuation {
         if (asymmetricScout) asymmetricWork += Math.max(0, measuredWork() - asymmetricStart);
         if (flexibleScout) failedRoundingWork += Math.max(0, measuredWork() - roundingStart);
         if (search != null) search.close();
-        if (wideScout) wideScoutWork += work - wideScoutStart;
+        if (wideScout) wideScoutWork += Math.max(0, measuredWork() - wideScoutStart);
         lpScout = scouting = wideScout = flexibleScout = asymmetricScout = rotateAsymmetric = expandedScout = false;
         restoreSearch(scoutBase); scoutBase = null;
         budget.note("count_packing_core", "resume_original; free=" + coreSize + "; work=" + work);
@@ -478,6 +493,17 @@ final class CountPackingCore implements CountContinuation {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             if (lp.point[free[i]] > 1e-6 && lp.point[free[i]] < 1 - 1e-6) flexible |= 1L << i;
         }
+        if (expandedScout && expandedStage == PRICE_CELLS) {
+            // Balance both halves. For odd fractional rank also make the
+            // cheapest nonfractional column in the left half free to flip.
+            if ((fractional & 1) != 0) flexible |= 1L << (fractional / 2);
+            var weights = new long[residual.length];
+            for (int i = 0; i < matrix.length; i++) weights[i] = CountPackingStructure.priceWeight(lp.price(i));
+            weights[matrix.length] = 65536;
+            search = new CountPackingNeighborhood(coefficients, residual, corePreferred, budget, flexible, weights,
+                    fractional <= 6 ? 4 : 3);
+            return;
+        }
         search = new CountPackingNeighborhood(coefficients, residual, corePreferred, budget, mode, flexible);
         if (lpScout) search.warm(new CountPackingLpSearch.Root(coefficients, residual, budget,
                 lp.tableau, lp.point, lp.cost, lp.basis, lp.scales, lp.objectiveScale, free, seed));
@@ -500,8 +526,14 @@ final class CountPackingCore implements CountContinuation {
             // cheap choices in one half exhausts its radius while leaving the
             // other half's allowance unusable. Original DFS/scouts keep their order.
             int split = free.length / 2;
-            for (int i = 0; i < split; i++) { budget.operation(PlanningBudget.Operation.SCAN, 0); free[i] = ranked[2 * i + 1]; }
-            for (int i = split; i < free.length; i++) { budget.operation(PlanningBudget.Operation.SCAN, 0); free[i] = ranked[2 * (i - split)]; }
+            // In the streamed half, open in the middle of the free block
+            // so that the first subtrees mix rounded and ordinary edits.
+            int shift = expandedScout && expandedStage == PRICE_CELLS ? (fractional + 1) / 4 : 0;
+            for (int i = 0; i < split; i++) {
+                budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
+                free[i] = ranked[2 * i + 1];
+                free[split + i] = ranked[2 * ((i + shift) % split)];
+            }
         } else if (!wideScout) for (int i = 0; i < free.length / 2; i++) { int x = free[i]; free[i] = free[free.length - 1 - i]; free[free.length - 1 - i] = x; }
         if (asymmetricScout && rotateAsymmetric) {
             var before = free.clone();
@@ -570,7 +602,7 @@ final class CountPackingCore implements CountContinuation {
     int completionEpoch() { return (phase == Phase.RESUMED_ENUMERATION ? 2 : phase.ordinal()) + (wideScoutWork > 0 ? 1 : 0) + (expandedAttempted && budget.nodes() >= expandedServiceAfter ? 4 : 0); }
     long remainingAllowance() { return Math.max(0, maximumWork - work); }
     private boolean expandedServiceReady() {
-        return fractional >= 6 && fractional <= 10 && columns.length >= 64 && columns.length <= 128 &&
+        return (cellsEligible() || fractional >= 6 && fractional <= 10 && columns.length >= 64 && columns.length <= 128) &&
                 budget.nodes() >= expandedServiceAfter && (expandedScout || !expandedAttempted &&
                 normalWork - measuredWork() >= 2_097_152 && budget.remainingWork() >= 4_194_304);
     }
@@ -602,7 +634,7 @@ final class CountPackingCore implements CountContinuation {
     }
 
     /** Primal simplex with variable bounds; the tableau has capacity rows only. */
-    private static final class Relaxation {
+    static final class Relaxation {
         final double[][] tableau;
         final double[] point, cost;
         final double[] scales;

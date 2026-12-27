@@ -405,7 +405,7 @@ final class CountPackingExchange implements AutoCloseable {
         long result = count << free;
         return (int) Math.min(Integer.MAX_VALUE, result);
     }
-    private static final class Subsets {
+    static final class Subsets {
         int start, end, count, changed;
         final int[] chosen;
         boolean first = true, done;
@@ -424,30 +424,44 @@ final class CountPackingExchange implements AutoCloseable {
             this.end = end;
             count = 0;
             changed = 0;
+            previous = 0;
+            skip = false;
             first = true;
             done = false;
         }
+
+        private long previous;
+        private boolean skip;
+
+        void skipChildren() { skip = true; }
 
         private long nextFlexible() {
             // Enumerate subsets with unit-cost ordinary bits and zero-cost
             // flexible bits. Retain the changed prefix for exact activity reuse.
             changed = count;
-            int next = count == 0 ? start : chosen[count - 1] + 1, scans = 0;
+            int next = skip ? end : count == 0 ? start : chosen[count - 1] + 1, scans = 0;
+            skip = false;
             for (;;) {
                 while (next < end) {
                     scans++;
-                    int cost = (flexible & (1L << next)) == 0 ? 1 : 0;
-                    if (costs[count] + cost <= radius) {
-                        chosen[count] = next; costs[count + 1] = costs[count] + cost; count++;
-                        long mask = 0;
-                        for (int j = 0; j < count; j++) mask |= 1L << chosen[j];
-                        budget.operations(PlanningBudget.Operation.SCAN, 0, scans + count);
-                        return mask;
+                    if (costs[count] == radius) {
+                        // No ordinary flips remain. Jump directly to the next free bit.
+                        next = Long.numberOfTrailingZeros(flexible & (-1L << next));
+                        scans += 2;
+                        if (next >= end) break;
                     }
-                    next++;
+                    long bit = 1L << next;
+                    int cost = (flexible & bit) == 0 ? 1 : 0;
+                    chosen[count] = next; costs[count + 1] = costs[count] + cost; count++;
+                    previous |= bit;
+                    budget.operations(PlanningBudget.Operation.SCAN, 0, scans + 3);
+                    return previous;
                 }
                 if (count == 0) { done = true; budget.operations(PlanningBudget.Operation.SCAN, 0, scans); return -1L; }
-                count--; changed = count; next = chosen[count] + 1;
+                changed = --count;
+                previous &= ~(1L << chosen[count]);
+                next = chosen[count] + 1;
+                scans++;
             }
         }
         long next() {

@@ -333,7 +333,7 @@ final class PlanSourceCycles<K> {
         return computation.result();
     }
     private SequenceSummary<K> summary(PlanStep word) {
-        try (var computation = new SummaryComputation<>(word, recipes, budget)) {
+        try (var computation = SummaryComputation.borrowed(word, recipes, budget)) {
             while (!computation.step()) charge();
             return computation.result();
         }

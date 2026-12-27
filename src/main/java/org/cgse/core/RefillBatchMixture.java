@@ -93,7 +93,7 @@ final class RefillBatchMixture<K> extends RefillCover<K> {
                     }
                     if (++at == size) {
                         word = FrozenPlanSteps.owned(steps);
-                        computation = new SummaryComputation<>(word, recipes, budget);
+                        computation = SummaryComputation.borrowed(word, recipes, budget);
                         phase = Phase.SUMMARY; return false;
                     }
                 }

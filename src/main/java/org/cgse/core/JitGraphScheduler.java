@@ -182,11 +182,18 @@ final class JitGraphScheduler<K> {
     private boolean request(java.util.concurrent.Executor executor, boolean advanced, boolean legacy,
                             java.util.function.Predicate<Runnable> continuation) {
         if (offered != null) return false;
+        long generation = shadow == null ? 0 : shadow.generation();
         boolean submitted = optimizer.request(executor, lastPoll, advanced, legacy, continuation);
-        if (shadow == null) return submitted;
+        // Submission may synchronously pause or retire this owner.
+        if (shadow == null || shadow.generation() != generation) return submitted;
         if (!advanced || !timing.enabled()) disableShadow();
         else if (shadow.pump(executor, continuation, lastPoll, !submitted)) return true;
         return submitted;
+    }
+
+    void disableTiming() {
+        timing.tick(lastPoll, false);
+        disableShadow();
     }
 
     void disableShadow() {

@@ -228,6 +228,10 @@ final class JitShadowPlanner {
                     if (continuation.test(slice(continuation))) return;
                 } catch (RuntimeException unavailable) {
                     // Retain the cursor for the next owner pump.
+                } catch (Error error) {
+                    failed = true;
+                    pass.returned.add(this);
+                    throw error;
                 }
             }
             pass.returned.add(this);
@@ -321,7 +325,7 @@ final class JitShadowPlanner {
     }
 
     void disable() {
-        if (state != null) generation++;
+        generation++;
         enabled = false;
         if (state != null) state.cancel();
         if (pending != null) discarded++;
@@ -386,18 +390,22 @@ final class JitShadowPlanner {
             task = new Work(pending, next);
             pending.active.add(task);
         }
+        var pass = pending;
         try {
             if (submitted == 0) firstSubmit = System.nanoTime();
             executor.execute(task.slice(continuation));
             submitted++;
             return true;
         } catch (RejectedExecutionException full) {
-            pending.resume.addFirst(task);
             rejected++;
-            retryAt = plus(tick, GraphJobRuntime.PROVIDER_RETRY_TICKS);
-        } catch (RuntimeException stopped) {
+            if (pending == pass) {
+                pass.resume.addFirst(task);
+                retryAt = plus(tick, GraphJobRuntime.PROVIDER_RETRY_TICKS);
+            }
+        } catch (RuntimeException | Error stopped) {
             failures++;
-            disable();
+            if (pending == pass) disable();
+            if (stopped instanceof Error fatal) throw fatal;
         }
         return false;
     }

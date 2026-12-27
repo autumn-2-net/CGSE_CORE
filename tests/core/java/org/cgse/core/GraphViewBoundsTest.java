@@ -165,11 +165,20 @@ public final class GraphViewBoundsTest {
     }
 
     private static void threadedCutoff() throws Exception {
-        // A lossy unseeded cycle can tighten lower bounds indefinitely. Resume
-        // on alternating workers; the local cutoff must not depend on a thread's
-        // absolute counter, and reaching it must remain inconclusive.
-        var graph = compile(List.of(recipe("a", Map.of("a", 1000L), Map.of("b", 999L, "target", 1L)),
-                recipe("b", Map.of("b", 1000L), Map.of("a", 1000L))));
+        // x >= 1, y >= x, 999 x >= 1000 y. CountLowerCycle can now
+        // certify this contradiction well before the local cutoff.
+        threadedBounds(true);
+        threadedBounds(false);
+    }
+
+    private static void threadedBounds(boolean lossy) throws Exception {
+        // The second instance has 1000 y >= 999 x, 1000 x >= 1001 y.
+        // The integer pair (1000,999) is feasible for the relaxation but
+        // naive rounding advances one unit at a time. Alternating workers
+        // must not renew the local allowance or turn it into a proof.
+        var graph = compile(List.of(
+                recipe("a", Map.of("a", lossy ? 1000L : 999L), Map.of("b", lossy ? 999L : 1000L, "target", 1L)),
+                recipe("b", Map.of("b", lossy ? 1000L : 1001L), Map.of("a", 1000L))));
         var budget = budget(64L << 20);
         var first = Executors.newSingleThreadExecutor();
         var second = Executors.newSingleThreadExecutor();
@@ -178,8 +187,12 @@ public final class GraphViewBoundsTest {
             int steps = 0;
             while (!(++steps % 2 == 0 ? first : second).submit(bounds::step).get())
                 check(steps < 1000, "A resumed precheck renewed its allowance");
-            check(!bounds.blocked(), "Local cutoff became contradiction");
-            check(budget.searchWork() >= 1024 && budget.searchWork() < 1100, "Precheck did not retain work across workers");
+            if (lossy) {
+                check(bounds.blocked() && budget.searchWork() < 1024, "Missed lossy-cycle certificate");
+            } else {
+                check(!bounds.blocked(), "Local cutoff became contradiction");
+                check(budget.searchWork() >= 1024 && budget.searchWork() < 1100, "Precheck did not retain work across workers");
+            }
         } finally { first.shutdownNow(); second.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Migrated continuation leaked");
     }

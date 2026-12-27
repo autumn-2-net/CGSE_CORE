@@ -140,7 +140,7 @@ public final class CapturedCatalog<K> {
         this.entries = List.copyOf(entries);
         Set<String> ids = new HashSet<>();
         boolean families = false, fixedTools = false;
-        for (var entry : entries) {
+        for (var entry : this.entries) {
             if (!ids.add(entry.id())) throw new IllegalArgumentException("Duplicate captured recipe id: " + entry.id());
             complete &= !entry.recipe().captureBounded();
             for (var input : entry.recipe().inputs()) for (var candidate : input.candidates()) {
@@ -151,7 +151,7 @@ public final class CapturedCatalog<K> {
         captureComplete = complete;
         stateFamilies = families;
         fixedToolChoices = fixedTools;
-        stateSupports = families && entries.size() > 128 ? new CapturedSupportCache<>() : null;
+        stateSupports = families && this.entries.size() > 128 ? new CapturedSupportCache<>() : null;
         stateProducers = stateSupports == null ? null : new CapturedStateProducers<>();
         stateSourceHints = stateSupports == null ? null : new CapturedStateSources<>();
     }
@@ -444,7 +444,7 @@ public final class CapturedCatalog<K> {
                             GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL);
                 }
             } else {
-                boolean done = slice == null ? solving.step() : solving.advance(slice);
+                boolean done = solving.stepAdmitted(slice);
                 if (done) acceptOrExpand(solving.result());
                 else if (symbolic == null && remaining && waitingFor() == null && budget.searchWork() - solveStarted >= solveAllowance) {
                     // A restricted prefix must not spend the whole allowance before
@@ -1131,6 +1131,14 @@ public final class CapturedCatalog<K> {
                                 requiredSeeds, forceCraft, catalystPolicy, budget);
                         phase = 11;
                     } else finish(plan, GraphPlan.Result.INCOMPLETE_MODEL);
+                } else if (savedPreview == null && switch (plan.result()) {
+                    case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT,
+                            AMOUNT_LIMIT, UNSUPPORTED_PATTERN_SEMANTICS -> true;
+                    default -> false;
+                }) {
+                    // A trial cannot prove a capture negative. A hard stop is
+                    // still a hard stop, exactly as in Work.limited().
+                    finishUnchecked(plan, plan.result());
                 } else unknown();
             }
 

@@ -877,7 +877,12 @@ final class CountCdcl implements AutoCloseable {
         List<ExactLinearProgram.Constraint> assumptions = new ArrayList<>();
         for (int literal : literals) assumptions.add(bound(literal / 2,
                 lower[literal / 2].add((literal & 1) == 0 ? BigInteger.ONE : BigInteger.ZERO), (literal & 1) == 0));
-        reserve(128L + 144L * assumptions.size());
+        // The checker already proves the final contradiction from the
+        // preceding clauses. A copy of the empty clause is an optional hint.
+        if (assumptions.isEmpty()) {
+            if (!budget.tryReserve(128)) return;
+            memory += 128;
+        } else reserve(128L + 144L * assumptions.size());
         var clause = new CountConflict(assumptions);
         if (learned.size() < 128) learned.add(clause);
         if (proofScope != null) proofSteps.add(clause);

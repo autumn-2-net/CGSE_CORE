@@ -159,7 +159,7 @@ final class RegionCounts<K> implements AutoCloseable {
             body = recurrence.witness();
             recurrence.close();
             recurrence = null;
-            if (body != null) computation = new SummaryComputation<>(body, byId, budget);
+            if (body != null) computation = SummaryComputation.borrowed(body, byId, budget);
             else countedProgram = new CountProgram<>(recipes, counts, budget);
         }
         if (countedProgram != null) {
@@ -180,7 +180,7 @@ final class RegionCounts<K> implements AutoCloseable {
             if (!schedule.step()) return false;
             if (schedule.result() == CountSchedule.Result.WITNESS) body = schedule.witness();
             else return finish("schedule_" + schedule.result() + "; funded_preview=" + (result != null));
-            computation = new SummaryComputation<>(body, byId, budget);
+            computation = SummaryComputation.borrowed(body, byId, budget);
         }
         if (!computation.step()) return false;
         SequenceSummary<K> summary = computation.result();

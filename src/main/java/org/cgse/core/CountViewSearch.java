@@ -31,7 +31,8 @@ final class CountViewSearch implements AutoCloseable {
     private boolean packingCoreAttempted;
     private boolean equalitySupportAttempted, equalityDomainsAttempted, equalityMessageAttempted;
     private boolean earlyEqualityMessage, sampledEqualityMessage;
-    private final Set<CountModelViews.View> partitionViews = Collections.newSetFromMap(new IdentityHashMap<>());
+    private record PartitionCheck(long version, int fixed) {}
+    private final Map<CountModelViews.View, PartitionCheck> partitionViews = new IdentityHashMap<>();
     private final Set<CountModelViews.View> wideAllocationViews = Collections.newSetFromMap(new IdentityHashMap<>());
     private long commonWork, reportedCommonWork, restorationWork;
     private CountPortfolioPolicy.Mode candidateMode;
@@ -384,8 +385,27 @@ final class CountViewSearch implements AutoCloseable {
                 // Capacity groups are often clearer before substitution. Keep
                 // that original representation eligible before compilation,
                 // while allowing a later new view one admission check too.
-                if (!partitionViews.add(view)) continue;
+                var last = partitionViews.get(view);
+                long version = budget.proofJournal() == null ? models.boundVersion() : 0;
+                if (last != null && (version <= last.version() || last.fixed() >= view.shape().unfixed())) continue;
+                // Root coordinates can use the publisher's count directly. In
+                // an affine view x=2y, x<=1 can fix y even with x still free.
+                int fixed = models.fixedColumns();
+                if (last != null && view.substitution() == null && fixed <= last.fixed()) continue;
                 var domains = models.domains(view);
+                if (domains.version() == 0) fixed = 0;
+                else if (view.substitution() != null) {
+                    fixed = 0;
+                    for (int i = 0; i < domains.lower().length; i++) {
+                        budget.check();
+                        if (!view.lower()[i].equals(view.upper()[i]) &&
+                                domains.lower()[i].equals(domains.upper()[i])) fixed++;
+                    }
+                }
+                partitionViews.put(view, new PartitionCheck(version, fixed));
+                // Tightenings coalesce until this handoff. Only a change in
+                // the free columns can re-open a declined structural probe.
+                if (last != null && fixed <= last.fixed()) continue;
                 CountContinuation partition = wideAllocationViews.contains(view) ?
                         CountGroupedPartition.createWide(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM) :
                         CountGroupedPartition.createMultiway(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);

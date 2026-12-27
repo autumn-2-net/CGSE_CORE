@@ -1,0 +1,217 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import static org.cgse.core.PlanningBudget.Operation.INTEGER;
+import static org.cgse.core.PlanningBudget.Operation.SCAN;
+
+/**
+ * Match two sparse changes to a rounded packing solution. A feasible point
+ * satisfies A x <= b, including the negative production row. For prices w >= 0
+ * the gap w b - sum min(0, w A_j) pays for ALL deviations from the preferred
+ * sign of each column, plus any slack. Charge only the deviations already
+ * chosen. Hash nearby changes on the most expensive rows; this deliberately
+ * incomplete neighborhood can only return a witness, never exclude a point.
+ */
+final class CountPackingCells implements AutoCloseable {
+    private final PlanningBudget budget;
+    private final int dimensions, stride, columns;
+    private final long seed;
+    private final CountPackingExchange.Subsets subsets;
+    private final int[] axes, delta, first, hashes, next;
+    private final long[] price, width, flip, prefix, rightBase, masks;
+    private final CountPackingValues values;
+    private long memory;
+    private int points, offset, hash, bucket, neighbors, link, currentHash;
+    private long right, solution;
+    private boolean streaming, probing, feasible;
+
+    static CountPackingCells create(long[][] a, long[] b, long seed, long flexible,
+                                    long[] price, int radius, PlanningBudget budget) {
+        int n = a[0].length, half = n / 2;
+        // Prefix reuse requires the depth-first iterator, selected by a nonzero mask.
+        if (flexible == 0 || n > 64 || n < 2 || (n & 1) != 0) return null;
+        int free = Long.bitCount(flexible & ((1L << half) - 1));
+        int count = CountPackingExchange.combinations(half, radius, free, budget);
+        if (count > 262144) return null;
+        int slots = Integer.highestOneBit(count * 4);
+        boolean packed = CountPackingValues.canPack(a, 0, half, budget);
+        long bytes = 8192L + b.length * 1024L + 4L * slots +
+                (count + 1L) * (16 + (packed ? 4 : 8) * b.length);
+        if (!budget.tryReserve(bytes)) return null;
+        try {
+            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, packed);
+            result.memory = bytes;
+            bytes = 0;
+            return result;
+        } catch (ArithmeticException overflow) {
+            // Decline if fixed-point prices are too large for the optional index.
+            return null;
+        } finally {
+            budget.release(bytes);
+        }
+    }
+
+    private CountPackingCells(long[][] a, long[] b, long seed, long flexible, long[] price, int radius,
+                              PlanningBudget budget, int count, int slots, boolean packed) {
+        this.budget = budget;
+        this.seed = seed;
+        this.price = price;
+        dimensions = b.length;
+        columns = a[0].length;
+        stride = dimensions + 1;
+        prefix = new long[33 * stride];
+        flip = new long[columns * stride];
+        rightBase = b.clone();
+        long[] span = new long[dimensions];
+        long gap = 0;
+        for (int i = 0; i < dimensions; i++) {
+            if (price[i] < 0) throw new IllegalArgumentException("Negative row price");
+            gap = Math.addExact(gap, Math.multiplyExact(price[i], b[i]));
+        }
+        // Row absolute sums and residuals already fit by CountPackingStructure.
+        // Store left = A * change, right = b - A * (seed + change).
+        for (int j = 0; j < columns; j++) {
+            budget.operations(INTEGER, 64, dimensions * 4);
+            boolean selected = (seed & (1L << j)) != 0;
+            long reduced = 0;
+            for (int i = 0; i < dimensions; i++) {
+                long v = a[i][j];
+                if (selected) rightBase[i] -= v;
+                reduced = Math.addExact(reduced, Math.multiplyExact(price[i], v));
+                span[i] += Math.abs(v);
+                flip[j * stride + i] = selected == (j < columns / 2) ? -v : v;
+            }
+            if (reduced < 0) gap = Math.subtractExact(gap, reduced);
+            flip[j * stride + dimensions] = selected ? Math.max(0, Math.negateExact(reduced)) : Math.max(0, reduced);
+        }
+        if (gap < 0) throw new ArithmeticException("Empty priced face");
+        prefix[dimensions] = gap;
+
+        int size = Math.min(dimensions <= 6 ? 4 : 5, dimensions);
+        axes = new int[size];
+        width = new long[size];
+        for (int j = 0; j < size; j++) {
+            budget.operations(INTEGER, 64, 2 * dimensions);
+            int axis = -1;
+            double maximum = 0;
+            for (int i = 0; i < dimensions; i++) {
+                double range = (double) span[i] * price[i];
+                if (range > maximum) { maximum = range; axis = i; }
+            }
+            if (axis < 0) throw new ArithmeticException("Insufficient priced axes");
+            span[axis] = 0;
+            axes[j] = axis;
+            width[j] = gap / price[axis] / (dimensions <= 6 ? 3 : 4) + 1;
+        }
+        // Additive hash: all subsets of adjacent cells use the same precomputed shifts.
+        delta = new int[1 << size];
+        for (int i = 1; i < delta.length; i++) {
+            int bit = Integer.numberOfTrailingZeros(i);
+            delta[i] = delta[i & (i - 1)] + (int) (0x9e3779b97f4a7c15L * (bit + 1) >>> (bit * 7));
+        }
+        first = new int[slots];
+        next = new int[count + 1];
+        masks = new long[count + 1];
+        hashes = new int[count + 1];
+        values = new CountPackingValues((count + 1) * dimensions, packed);
+        subsets = new CountPackingExchange.Subsets(0, columns / 2, radius, flexible, budget);
+    }
+
+    boolean step() {
+        if (probing) return probe();
+        long mask = subsets.next();
+        if (mask == -1L) {
+            if (streaming || points == 0) return true;
+            System.arraycopy(rightBase, 0, prefix, 0, dimensions);
+            subsets.reset(columns / 2, columns);
+            streaming = true;
+            return false;
+        }
+        int from = subsets.changed * stride;
+        if (subsets.changed < subsets.count) {
+            int index = subsets.chosen[subsets.changed] * stride;
+            long credit = prefix[from + dimensions] - flip[index + dimensions];
+            budget.operations(INTEGER, 64, stride);
+            if (credit < 0) {
+                subsets.skipChildren();
+                return false;
+            }
+            for (int i = 0; i < dimensions; i++)
+                prefix[from + stride + i] = prefix[from + i] + flip[index + i];
+            from += stride;
+            prefix[from + dimensions] = credit;
+        }
+        int code = 0, active = 0;
+        budget.operations(INTEGER, 64, (streaming ? 4 : 2) * axes.length);
+        for (int j = 0; j < axes.length; j++) {
+            int i = axes[j];
+            long value = prefix[from + i], cell = Math.floorDiv(value, width[j]);
+            code += delta[1 << j] * (int) cell;
+            // In the lower neighboring cell even the closest integer is
+            // (remainder + 1) units away. Cell indices may be negative.
+            if (streaming && Math.floorMod(value, width[j]) < prefix[from + dimensions] / price[i])
+                active |= 1 << j;
+        }
+        if (streaming) {
+            offset = from;
+            right = mask;
+            bucket = neighbors = active;
+            hash = code;
+            probing = true;
+        } else {
+            budget.operations(SCAN, 0, dimensions + 5);
+            int slot = slot(code);
+            int p = ++points;
+            hashes[p] = code;
+            masks[p] = mask;
+            next[p] = first[slot];
+            first[slot] = p;
+            values.put(prefix, from, p * dimensions, dimensions);
+        }
+        return false;
+    }
+
+    private int slot(int h) {
+        h *= 0x9e3779b9;
+        return (h ^ (h >>> 16)) & (first.length - 1);
+    }
+
+    private boolean probe() {
+        int probes = 0, visits = 0, compared = 0;
+        // One bounded page even when all points collide.
+        while (probes + visits < 32) {
+            if (link == 0) {
+                if (bucket < 0) { probing = false; break; }
+                currentHash = hash - delta[bucket];
+                link = first[slot(currentHash)];
+                bucket = bucket == 0 ? -1 : (bucket - 1) & neighbors;
+                probes++;
+                continue;
+            }
+            visits++;
+            int p = link;
+            link = next[p];
+            if (hashes[p] != currentHash) continue;
+            int j = 0;
+            while (j < dimensions && values.get(p * dimensions + j) <= prefix[offset + j]) j++;
+            compared += Math.min(dimensions, j + 1);
+            if (j == dimensions) {
+                solution = seed ^ masks[p] ^ right;
+                feasible = true;
+                break;
+            }
+        }
+        budget.operations(INTEGER, 64, probes * 2 + compared);
+        budget.operations(SCAN, 0, visits * 3);
+        return feasible;
+    }
+
+    boolean feasible() { return feasible; }
+    long assignment() { return solution; }
+    @Override public void close() {
+        budget.release(memory);
+        memory = 0;
+    }
+}

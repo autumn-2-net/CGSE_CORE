@@ -42,8 +42,11 @@ public final class PreparedCatalog<K> {
 
         @Override
         public boolean advance(PlanningScheduler.Slice slice) {
-            if (compiled != null) {
-                result = compiled;
+            var ready = compiled;
+            if (ready != null) {
+                budget.checkpoint();
+                if (budget != slice.budget()) slice.budget().checkpoint();
+                result = ready;
                 return true;
             }
             budget.phase(PlanningBudget.Phase.BUILD);

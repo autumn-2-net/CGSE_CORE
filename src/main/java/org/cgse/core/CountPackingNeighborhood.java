@@ -16,10 +16,19 @@ final class CountPackingNeighborhood implements AutoCloseable {
     private final long[] sourceBounds;
     private CountPackingSearch propagation;
     private CountPackingExchange exchange;
+    private CountPackingCells cells;
     private CountCdcl learning;
     private CountPackingLpSearch relaxation;
     private long memory, assignment;
     private boolean complete, feasible;
+
+    CountPackingNeighborhood(long[][] coefficients, long[] bounds, long seed, PlanningBudget budget,
+                             long flexible, long[] prices, int radius) {
+        this.budget = budget;
+        sourceRows = coefficients; sourceBounds = bounds;
+        cells = CountPackingCells.create(coefficients, bounds, seed, flexible, prices, radius, budget);
+        complete = cells == null;
+    }
 
     CountPackingNeighborhood(long[][] coefficients, long[] bounds, long seed,
                              PlanningBudget budget, boolean learned) {
@@ -95,6 +104,11 @@ final class CountPackingNeighborhood implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
+        if (cells != null) {
+            if (!cells.step()) return false;
+            if (cells.feasible()) { feasible = true; assignment = cells.assignment(); }
+            return complete = true;
+        }
         if (relaxation != null) return complete = relaxation.step();
         if (propagation != null) return complete = propagation.step();
         if (exchange != null) return exchange.step();
@@ -133,6 +147,7 @@ final class CountPackingNeighborhood implements AutoCloseable {
     long forcedValues() { return propagation == null ? 0 : propagation.forcedValues(); }
 
     @Override public void close() {
+        if (cells != null) { cells.close(); cells = null; }
         if (relaxation != null) {
             budget.note("count_packing_lp", relaxation.statistics());
             relaxation.close(); relaxation = null;

@@ -34,7 +34,7 @@ final class CountTerminalLots<K> {
     private int row, index, last;
     private boolean search, back, skipped;
     private long paths = 1;
-    private long start;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final boolean priced;
     private boolean large;
     private final BigInteger[] stride;
@@ -141,7 +141,6 @@ final class CountTerminalLots<K> {
         if (row == materials.size()) {
             if (last != lot.length) return skipped = true;
             search = true;
-            start = budget.threadSearchWork();
             if (large && priced) return skipped = true;
             if (large || paths > lot.length) {
                 cuts = lists(lot.length);
@@ -277,9 +276,15 @@ final class CountTerminalLots<K> {
 
     boolean step() {
         if (!search) return load();
+        try (var turn = service.enter(budget)) {
+            return advance();
+        }
+    }
+
+    private boolean advance() {
         if (build > 0) { coefficients(); return false; }
         budget.check();
-        if (priced && budget.threadSearchWork() - start >= CountPortfolioPolicy.MIN_QUANTUM) return skipped = true;
+        if (priced && service.search() >= CountPortfolioPolicy.MIN_QUANTUM) return skipped = true;
         if (!back) {
             int owner = owner(index);
             var max = limit[index] = ceil(need[owner], lot[order[index]]);

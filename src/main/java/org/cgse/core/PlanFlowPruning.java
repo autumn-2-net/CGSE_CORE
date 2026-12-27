@@ -227,7 +227,7 @@ final class PlanFlowPruning<K> {
     }
 
     private SequenceSummary<K> summarize(PlanStep program) {
-        try (var computation = new SummaryComputation<>(program, recipes, budget)) {
+        try (var computation = SummaryComputation.borrowed(program, recipes, budget)) {
             while (!computation.step()) charge();
             return computation.result();
         }

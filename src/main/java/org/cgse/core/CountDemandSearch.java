@@ -37,6 +37,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private int lowerRow;
     private Iterator<Map.Entry<Integer, BigInteger>> lowerTerms;
     private BigInteger lowerTotal;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private long lowerStarted, lowerAllowance;
     private CountRefinedProjection<K> projection;
     private CountReverseSchedule<K> reverse;
@@ -86,9 +87,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork();
         String previous = budget.failureDetail();
-        try {
+        try (var turn = service.enter(budget)) {
             budget.checkpoint();
             if (work >= allowance) return finish();
             if (phase == 0) {
@@ -140,7 +140,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 counts = proposed;
                 projectedCounts |= projection.refined();
                 if (physicalSupply != null) {
-                    long remaining = Math.max(0, allowance - work - (budget.threadWork() - before));
+                    long remaining = Math.max(0, allowance - service.work());
                     trimming = new CountDemandTrim(model.constraints, counts, budget, remaining / 4);
                 } else scheduleVerifiedCounts();
                 return false;
@@ -218,7 +218,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
             }
             close(); budget.failureDetail(previous);
             return finish();
-        } finally { work += budget.threadWork() - before; }
+        } finally { work = service.work(); }
     }
 
     private AllocationSearch.Candidate<K> assemble(PlanStep word) {
@@ -432,7 +432,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
      * numerical projection, with only this attempt's real work spent. */
     private boolean beginExactLower() {
         if (allowance - work < 33792) return beginProjection();
-        lowerStarted = budget.threadWork();
+        lowerStarted = service.work();
         lowerAllowance = Math.min(8192, (allowance - work - 32768) / 4);
         validatingLower = true; // Also covers a constructor refused before assignment.
         exactLower = CountBounds.propagationOnly(model.recipes.size(), model.constraints, budget);
@@ -441,7 +441,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     private boolean stepExactLower() {
         if (exactLower != null) {
-            if (budget.threadWork() - lowerStarted < lowerAllowance && !exactLower.step()) return false;
+            if (service.work() - lowerStarted < lowerAllowance && !exactLower.step()) return false;
             boolean blocked = exactLower.blocked();
             counts = blocked ? null : exactLower.lowerBounds();
             exactLower.close(); exactLower = null;
@@ -450,7 +450,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         }
         // Validate original rows even if optional propagation stopped early.
         for (int visited = 0; visited < 32; visited++) {
-            if (budget.threadWork() - lowerStarted >= lowerAllowance) {
+            if (service.work() - lowerStarted >= lowerAllowance) {
                 validatingLower = false; lowerTerms = null; counts = null;
                 return beginProjection();
             }

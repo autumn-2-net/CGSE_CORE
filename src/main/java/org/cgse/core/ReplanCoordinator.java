@@ -6,6 +6,8 @@ package org.cgse.core;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 
 /**
@@ -37,98 +39,136 @@ public final class ReplanCoordinator<K, P> {
     }
 
     private final ReplanRetry retry = new ReplanRetry();
-    private PlanningRequest<K, P> request;
-    private GraphJobRuntime.ReplanCheckpoint<K> checkpoint;
-    private boolean dependencyChanged;
+    // Epochs are local to a runtime. A restored job can have the same
+    // numeric epoch. All callbacks belong to exactly one attempt.
+    private static final class Attempt<K, P> {
+        final GraphJobRuntime<K> owner;
+        final GraphJobRuntime.ReplanCheckpoint<K> checkpoint;
+        final AtomicBoolean changed = new AtomicBoolean();
+        PlanningRequest<K, P> request;
+        boolean watching;
+
+        Attempt(GraphJobRuntime<K> runtime) {
+            owner = runtime;
+            checkpoint = runtime.beginReplan();
+        }
+
+        boolean current() {
+            return owner.replanCurrent(checkpoint.epoch());
+        }
+    }
+
+    private volatile Attempt<K, P> active;
 
     public GraphJobRuntime.ReplanCheckpoint<K> checkpoint() {
-        return checkpoint;
+        var attempt = active;
+        return attempt == null ? null : attempt.checkpoint;
     }
 
     public boolean hasRequest() {
-        return request != null;
+        var attempt = active;
+        return attempt != null && attempt.request != null;
     }
 
     public boolean waitingForDependency() {
-        return checkpoint != null && request == null;
+        var attempt = active;
+        return attempt != null && attempt.watching;
     }
 
     public void dependencyChanged() {
-        dependencyChanged = true;
+        var attempt = active;
+        if (attempt != null) attempt.changed.set(true);
     }
 
     public boolean begin(GraphJobRuntime<K> runtime,
                          Function<GraphJobRuntime.ReplanCheckpoint<K>, ? extends PlanningRequest<K, P>> planner) {
         if (runtime.remainingDelivery() <= 0) return false;
-        if (checkpoint != null) throw new IllegalStateException("Replan already active");
-        dependencyChanged = false;
-        checkpoint = runtime.beginReplan();
+        if (active != null) throw new IllegalStateException("Replan already active");
+        var attempt = new Attempt<K, P>(runtime);
+        active = attempt;
         try {
-            request = Objects.requireNonNull(planner.apply(checkpoint));
+            var created = Objects.requireNonNull(planner.apply(attempt.checkpoint));
+            if (active != attempt || !attempt.current()) {
+                var successor = active;
+                if (successor == attempt) active = null;
+                if (successor == null || successor.request != created) created.cancel(false);
+                return false;
+            }
+            attempt.request = created;
             return true;
         } catch (RuntimeException | Error failure) {
-            runtime.abortReplan(checkpoint.epoch(), "REPLAN_START_FAILED");
-            clear(false);
+            if (active == attempt) {
+                active = null;
+                runtime.abortReplan(attempt.checkpoint.epoch(), "REPLAN_START_FAILED");
+            }
             throw failure;
         }
     }
 
     public void clear(boolean resetFailures) {
-        if (request != null) request.cancel(false);
-        request = null;
-        checkpoint = null;
-        dependencyChanged = false;
+        var attempt = active;
+        active = null;
         if (resetFailures) retry.reset();
+        if (attempt == null) return;
+        attempt.owner.abortReplan(attempt.checkpoint.epoch(), "");
+        // cancel() can synchronously start a new attempt.
+        if (attempt.request != null) attempt.request.cancel(false);
     }
 
     /** The host clears its watch after INSTALLED/STALE/RETRY and starts a new request after RETRY. */
     public Update update(GraphJobRuntime<K> runtime, long tick, Host<K, P> host) {
         if (runtime.state() != GraphJobRuntime.State.RUNNING) return Update.STALE;
-        if (request != null) {
-            if (!request.isDone()) return Update.WAITING;
-            PlanningRequest<K, P> completed = request;
-            request = null;
-            if (!runtime.replanCurrent(checkpoint.epoch())) return Update.STALE;
-            String diagnostic;
-            try {
-                diagnostic = host.install(completed.join());
-                if (diagnostic == null) return Update.INSTALLED;
-            } catch (RuntimeException e) {
-                Throwable cause = e;
-                while (cause.getCause() != null) cause = cause.getCause();
-                diagnostic = "REPLAN_" + cause.getClass().getSimpleName() + ": " + cause.getMessage();
-            }
-            Set<K> dependencies = new LinkedHashSet<>(completed.dependencies());
-            // A missing provider can cut its entire branch out of a nonempty
-            // snapshot. Watch its product so registration can reconnect it.
-            // Retired inputs are irrelevant once a suffix was captured.
-            boolean incomplete = dependencies.isEmpty();
-            for (String id : runtime.pendingRuns().keySet()) {
-                var recipe = runtime.plan().recipes().get(id);
-                if (incomplete) dependencies.addAll(recipe.inputs().keySet());
-                dependencies.addAll(recipe.outputs().keySet());
-            }
-            dependencies.add(runtime.plan().target());
-            dependencies.addAll(checkpoint.recoverySeeds().keySet());
-            // Keep events observed during capture. A delayed callback from
-            // a closed subscription cannot wake the next request.
-            var watched = checkpoint;
-            host.watch(dependencies, () -> {
-                if (checkpoint == watched) dependencyChanged();
-            });
-            runtime.waitForReplanDependency(checkpoint.epoch(), diagnostic);
-            int delay = retry.failed(tick);
-            host.failed(diagnostic, new Failure(retry.failures(), delay, retry.shouldLog(tick, diagnostic)));
-            return Update.FAILED;
-        }
-        if (checkpoint != null) {
-            // Events respect the full cooldown. Lost callbacks (e.g. a
-            // replaced network) still get a probe at the longest interval.
-            if (runtime.suspended() || !retry.ready(tick, dependencyChanged)) return Update.WAITING;
-            runtime.abortReplan(checkpoint.epoch(), "");
+        var attempt = active;
+        if (attempt == null) return Update.IDLE;
+        if (runtime != attempt.owner) return Update.STALE;
+        if (attempt.watching) {
+            // The original suffix may have resumed while the watch remains
+            // live. Backoff still applies, even after a missed notification.
+            if (runtime.suspended() || !retry.ready(tick, attempt.changed.get())) return Update.WAITING;
             clear(false);
             return Update.RETRY;
         }
-        return Update.IDLE;
+        var completed = attempt.request;
+        if (completed == null) return Update.WAITING; // inside a host callback
+        if (!attempt.current()) return Update.STALE;
+        if (!completed.isDone()) return Update.WAITING;
+        attempt.request = null;
+        String diagnostic;
+        try {
+            diagnostic = host.install(completed.join());
+        } catch (RuntimeException e) {
+            Throwable cause = e;
+            while (cause instanceof CompletionException && cause.getCause() != null)
+                cause = cause.getCause();
+            diagnostic = "REPLAN_" + cause.getClass().getSimpleName() + ": " + cause.getMessage();
+        }
+        if (active != attempt) return Update.IDLE;
+        if (diagnostic == null) return Update.INSTALLED;
+        if (!attempt.current()) return Update.STALE;
+        Set<K> dependencies = new LinkedHashSet<>(completed.dependencies());
+        // A missing provider can cut its entire branch out of a nonempty
+        // snapshot. Watch its product so registration can reconnect it.
+        boolean incomplete = dependencies.isEmpty();
+        for (String id : runtime.pendingRuns().keySet()) {
+            var recipe = runtime.plan().recipes().get(id);
+            if (incomplete) dependencies.addAll(recipe.inputs().keySet());
+            dependencies.addAll(recipe.outputs().keySet());
+        }
+        dependencies.add(runtime.plan().target());
+        dependencies.addAll(attempt.checkpoint.recoverySeeds().keySet());
+        // An obsolete listener retains only its own signal, never the job.
+        var signal = attempt.changed;
+        try {
+            host.watch(dependencies, () -> signal.set(true));
+        } catch (RuntimeException unavailable) {
+            diagnostic += " WATCH_FAILED: " + unavailable.getClass().getSimpleName();
+        }
+        if (active != attempt) return Update.IDLE;
+        if (!attempt.current()) return Update.STALE;
+        runtime.waitForReplanDependency(attempt.checkpoint.epoch(), diagnostic);
+        attempt.watching = true;
+        int delay = retry.failed(tick);
+        host.failed(diagnostic, new Failure(retry.failures(), delay, retry.shouldLog(tick, diagnostic)));
+        return active == attempt ? Update.FAILED : Update.IDLE;
     }
 }

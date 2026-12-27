@@ -6,6 +6,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,12 +23,12 @@ public final class GraphCompiler<K> {
     private final GraphMode mode;
     private final List<GraphRecipe<K>> verificationCatalog;
     private final Map<K, List<GraphRecipe<K>>> producers;
-    private final Map<CacheKey<K>, Compiled<K>> cache = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<CacheKey<K>, CachedGraph<K>> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<CountKey<K>, CountCatalog<K>> countCatalogs = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<ClosureKey<K>, CountClosure<K>> countClosures = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<ClosureKey<K>, ClosureSize> countClosureLimits = new LinkedHashMap<>(16, 0.75f, true);
     private final Map<GraphTopology<K>, List<Region<K>>> topologies = new LinkedHashMap<>(16, 0.75f, true);
-    private long topologyWeight;
+    private long compiledWeight, topologyWeight;
     private long countClosureWeight;
     private long countCatalogWeight;
     private boolean countCatalogRequested, countCatalogReusable;
@@ -90,12 +91,9 @@ public final class GraphCompiler<K> {
 
     private synchronized CacheMetrics localCacheMetrics() {
         Map<String, CacheEntry> values = new LinkedHashMap<>();
-        long graphWeight = 0, graphBytes = 0;
-        for (var graph : cache.values()) {
-            graphWeight += graph.recipes().size() + graph.selected().size();
-            graphBytes += graph.estimatedBytes();
-        }
-        values.put("compiled", entry("compiled", cache.size(), graphWeight, graphBytes));
+        long graphBytes = 0;
+        for (var entry : cache.values()) graphBytes += entry.estimatedBytes();
+        values.put("compiled", entry("compiled", cache.size(), compiledWeight, graphBytes));
         values.put("topology", entry("topology", topologies.size(), topologyWeight, 64L * topologyWeight));
         // Port-equivalent reuse borrows the existing bounded topology cache.
         values.put("topology_ports", entry("topology_ports", 0, 0, 0));
@@ -614,12 +612,17 @@ public final class GraphCompiler<K> {
     }
 
     public Compiled<K> compile(K target, Map<K, Integer> choices, Set<String> excluded, PlanningBudget budget) {
-        Compiled<K> cached = cached(target, choices, excluded);
+        // Freeze once before the first callback. Lookup, construction and
+        // publication must describe the same selection, including a hit.
+        choices = Map.copyOf(choices);
+        excluded = Set.copyOf(excluded);
+        budget.checkpoint();
+        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded);
         if (cached != null) return cached;
         GraphCompilation<K> work = begin(target, choices, excluded, budget);
         try {
             while (!work.step()) { /* Same continuation, without an executor for synchronous callers. */ }
-            publish(target, choices, excluded, work.result());
+            publishOwned(target, Set.of(), choices, excluded, work.result());
             return work.result();
         } finally {
             work.close();
@@ -644,34 +647,74 @@ public final class GraphCompiler<K> {
         return new GraphCompilation<>(this, target, additional, choices, excluded, stockLeaves, budget);
     }
 
-    public synchronized Compiled<K> cached(K target, Map<K, Integer> choices, Set<String> excluded) {
+    public Compiled<K> cached(K target, Map<K, Integer> choices, Set<String> excluded) {
         return cached(target, Set.of(), choices, excluded);
     }
 
-    public synchronized Compiled<K> cached(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
-        return lookup("compiled", cache.get(new CacheKey<>(target, List.copyOf(additional), choices, excluded)));
+    public Compiled<K> cached(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
+        return compiled(snapshotKey(target, additional, choices, excluded), false);
     }
 
-    public synchronized void publish(K target, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
+    // Internal lookups borrow immutable request inputs only for this probe.
+    Compiled<K> cachedOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
+        return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded), true);
+    }
+
+    private synchronized Compiled<K> compiled(CacheKey<K> key, boolean requireOwned) {
+        var entry = cache.get(key);
+        return lookup("compiled", entry == null || requireOwned && !entry.owned() ? null : entry.graph());
+    }
+
+    public void publish(K target, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
         publish(target, Set.of(), choices, excluded, result);
     }
 
-    public synchronized void publish(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
-        // Do not serialize entire calculations under the cache monitor. Only fully
-        // constructed immutable results become visible to other orders.
-        cache.put(new CacheKey<>(target, List.copyOf(additional), Map.copyOf(choices), Set.copyOf(excluded)), result);
-        long retainedNodes = 0;
-        for (Compiled<K> entry : cache.values()) retainedNodes += entry.recipes().size() + entry.selected().size();
-        // A single successfully compiled graph has already passed request limits.
-        // Retain it alone instead of discarding the result just published.
-        while (cache.size() > 1 && (cache.size() > 128 || retainedNodes > 32_768)) {
-            Compiled<K> removed = cache.remove(cache.keySet().iterator().next());
-            retainedNodes -= removed.recipes().size() + removed.selected().size();
+    /**
+     * Public views remain retrievable via cached(). A detached view carries
+     * no proof of its catalog, domain or selection, so it cannot authorize a
+     * recipe in a solve. Compile on the first internal lookup instead.
+     */
+    public void publish(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
+        var key = snapshotKey(target, additional, choices, excluded);
+        var snapshot = new Compiled<>(Collections.unmodifiableMap(new LinkedHashMap<>(result.recipes())),
+                Collections.unmodifiableMap(new LinkedHashMap<>(result.selected())), List.copyOf(result.regions()));
+        retain(key, snapshot, false);
+    }
+
+    // GraphCompilation transfers private, frozen containers. Keep their
+    // encounter order and identity without copying the graph twice.
+    void publishOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
+        retain(snapshotKey(target, additional, choices, excluded), result, true);
+    }
+
+    private CacheKey<K> snapshotKey(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
+        return new CacheKey<>(target, List.copyOf(additional), Map.copyOf(choices), Set.copyOf(excluded));
+    }
+
+    private synchronized void retain(CacheKey<K> key, Compiled<K> graph, boolean owned) {
+        // The key can dwarf a small selected graph. Account for frozen
+        // preferences and exclusions on both replacement and LRU eviction.
+        long keySize = 1L + key.additional().size() + key.choices().size() + key.excluded().size();
+        var entry = new CachedGraph<>(graph, owned, keySize);
+        var previous = cache.put(key, entry);
+        compiledWeight += entry.weight() - (previous == null ? 0 : previous.weight());
+        // Keep the newest entry on its own if it exceeds the normal allowance.
+        while (cache.size() > 1 && (cache.size() > 128 || compiledWeight > 32_768)) {
+            var oldest = cache.values().iterator();
+            compiledWeight -= oldest.next().weight();
+            oldest.remove();
             evicted("compiled");
         }
     }
 
-    public record Region<K>(List<GraphRecipe<K>> recipes, boolean cyclic) {}
+    private record CachedGraph<K>(Compiled<K> graph, boolean owned, long keySize) {
+        long weight() { return keySize + graph.recipes().size() + graph.selected().size() + graph.regions().size(); }
+        long estimatedBytes() { return graph.estimatedBytes() + 64L * keySize; }
+    }
+
+    public record Region<K>(List<GraphRecipe<K>> recipes, boolean cyclic) {
+        public Region { recipes = List.copyOf(recipes); }
+    }
 
     /** Regions are consumers first, for backward requirement propagation. */
     public record Compiled<K>(Map<String, GraphRecipe<K>> recipes, Map<K, GraphRecipe<K>> selected,

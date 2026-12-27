@@ -129,7 +129,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 if (!searching.step()) return false;
                 if (searching.result() != BackwardCoverability.Result.WITNESS) { endTrial(); return false; }
                 prefix = searching.witness(); searching.close(); searching = null;
-                summarizing = new SummaryComputation<>(prefix, recipes, budget); phase = Phase.SUMMARY; return false;
+                summarizing = SummaryComputation.borrowed(prefix, recipes, budget); phase = Phase.SUMMARY; return false;
             }
             if (phase == Phase.SIZE_SUMMARY) {
                 if (!summarizing.step()) return false;
@@ -141,7 +141,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 BigInteger runs = sizing.result(); sizing = null;
                 if (runs.signum() == 0) { endTrial(); return false; }
                 prefix = PlanStep.repeat(prefix, runs);
-                summarizing.close(); summarizing = new SummaryComputation<>(prefix, recipes, budget);
+                summarizing.close(); summarizing = SummaryComputation.borrowed(prefix, recipes, budget);
                 phase = Phase.SUMMARY; return false;
             }
             if (phase == Phase.SUMMARY) {
@@ -240,7 +240,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 prefix = PlanStep.repeat(optionAction.program(), runs);
                 if (optionTrial == 1 && optionRuns.equals(BigInteger.ONE)) optionTrial = 2;
                 if (optionTrial == 3 || optionTrial == 2 && optionFundedRuns == null) optionAction = null;
-                offered++; summarizing = new SummaryComputation<>(prefix, recipes, budget); phase = Phase.SUMMARY;
+                offered++; summarizing = SummaryComputation.borrowed(prefix, recipes, budget); phase = Phase.SUMMARY;
             }
             case PREFIXES -> {
                 // Only inspect prefixes accepted by THIS search. The original
@@ -267,7 +267,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                     // prefix which contains many copies of that same body.
                     if (frame.step instanceof PlanStep.Sequence sequence && sequence.children().size() > 1) {
                         reserve(512); sizedWords++; base = result; recipes = base.recipes(); prefix = frame.step;
-                        summarizing = new SummaryComputation<>(prefix, recipes, budget); phase = Phase.SIZE_SUMMARY;
+                        summarizing = SummaryComputation.borrowed(prefix, recipes, budget); phase = Phase.SIZE_SUMMARY;
                     }
                 }
             }
@@ -326,7 +326,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                     // summary when an intermediate is also a suffix obligation.
                     reserve(512L * (domain.size() + recipes.size()));
                     macro = compiling.expand(new PlanStep.Batch(compiled.id(), 1));
-                    summarizing = new SummaryComputation<>(macro, recipes, budget); phase = Phase.MACRO_SUMMARY;
+                    summarizing = SummaryComputation.borrowed(macro, recipes, budget); phase = Phase.MACRO_SUMMARY;
                 } else {
                     compiledRecipes = null; compiling.close(); compiling = null;
                     cycling = new RefillCycleActions<>(recipes, macros, root, budget); phase = Phase.CYCLES;

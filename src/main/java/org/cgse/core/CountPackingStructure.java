@@ -24,7 +24,7 @@ final class CountPackingStructure implements AutoCloseable {
                                    PlanningBudget budget) {
         var low = domains.lower(); var high = domains.upper();
         int n = low.length;
-        if (n < 64 || n > 512 || view.rows().size() > 2048 || view.shape().terms() > 32768 ||
+        if (!supportsSize(n) || view.rows().size() > 2048 || view.shape().terms() > 32768 ||
                 budget.remainingWork() < 524288) return null;
         long bytes = 8192L + 128L * n + 128L * view.rows().size() + 96L * view.shape().terms();
         if (!budget.tryReserve(bytes)) return null;
@@ -91,6 +91,14 @@ final class CountPackingStructure implements AutoCloseable {
         ranks = rankColumns();
     }
 
+    static boolean supportsSize(int choices) {
+        return choices >= 64 && choices <= 512;
+    }
+
+    static long priceWeight(double price) {
+        return price > 0 && Double.isFinite(price) && price * 65536 <= 1e12 ? Math.round(price * 65536) : 0;
+    }
+
     /** Prices choose nonnegative integer multipliers, never the validity of the
      * result. Reconstruct from unshifted original rows so fixed coordinates and
      * declared domains cannot become hidden premises of a shared explanation. */
@@ -99,9 +107,7 @@ final class CountPackingStructure implements AutoCloseable {
         var parents = new TreeMap<Integer, BigInteger>();
         parents.put(demandRow, BigInteger.valueOf(65536));
         for (int r = 0; r < prices.length; r++) {
-            double price = prices[r];
-            if (!(price > 0) || !Double.isFinite(price) || price * 65536 > 1e12) continue;
-            long weight = Math.round(price * 65536);
+            long weight = priceWeight(prices[r]);
             if (weight != 0) parents.put(capacityRows[r], BigInteger.valueOf(weight));
         }
         var terms = new TreeMap<Integer, BigInteger>(); var bound = BigInteger.ZERO;

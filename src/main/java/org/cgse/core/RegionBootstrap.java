@@ -247,7 +247,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
                     if (!scheduling.step()) return false;
                     if (scheduling.result() == CountSchedule.Result.WITNESS) {
                         candidateProgram = scheduling.witness();
-                        computation = new SummaryComputation<>(candidateProgram, byId, budget);
+                        computation = SummaryComputation.borrowed(candidateProgram, byId, budget);
                         phase = 8;
                     } else phase = 2;
                     closeSchedule();

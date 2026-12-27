@@ -64,6 +64,10 @@ final class CountModelViews implements AutoCloseable {
     private long memory;
     private BigInteger[] sharedLower, sharedUpper;
     private long factVersion;
+    private int fixedColumns;
+
+    /** Newly fixed original coordinates. Intersections can only tighten. */
+    int fixedColumns() { return fixedColumns; }
     private CountViewConflicts conflicts;
     private CountViewCuts cuts;
     private RecipeCountModel<?> templateModel;
@@ -334,6 +338,7 @@ final class CountModelViews implements AutoCloseable {
             }
             if (tightenLow) sharedLower[i] = l;
             if (tightenHigh) sharedUpper[i] = h;
+            if (sharedLower[i].equals(sharedUpper[i])) fixedColumns++;
             changed++;
         }
         if (changed > 0) {
