@@ -4,9 +4,9 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 
 /** Verifies a concrete serial witness, not just its steady-state material balance. */
 public final class PlanVerifier {
@@ -22,25 +22,15 @@ public final class PlanVerifier {
 
     public static <K> Map<K, BigInteger> initialExact(PlanStep witness, Map<String, GraphRecipe<K>> recipes,
                                                       K target, long amount, Map<K, Long> seeds) {
-        SequenceSummary<K> summary = SequenceSummary.of(witness, recipes);
-        Set<K> keys = summary.keys();
-        keys.add(target);
-        keys.addAll(seeds.keySet());
         Map<K, BigInteger> initial = new LinkedHashMap<>();
-        for (K key : keys) {
-            BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
-            if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
-            BigInteger required = summary.required(key).max(goal.subtract(summary.delta(key)));
-            if (required.signum() != 0) initial.put(key, required);
-        }
-        return ExactAmounts.copy(initial);
+        SequenceSummary.funding(witness, recipes, target, amount, seeds, initial::put);
+        return Collections.unmodifiableMap(initial);
     }
 
     public static <K> void verify(GraphPlan<K> plan) {
         if (!plan.feasible() || !plan.missing().isEmpty()) throw new IllegalArgumentException("Unverified plan");
         if (fundedBatches(plan)) return;
-        Map<K, BigInteger> needed = initialExact(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds());
-        needed.forEach((key, amount) -> {
+        SequenceSummary.funding(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds(), (key, amount) -> {
             if (plan.initialExact().getOrDefault(key, BigInteger.ZERO).compareTo(amount) < 0) throw new IllegalArgumentException("Unfunded prefix: " + key);
         });
     }
@@ -65,11 +55,14 @@ public final class PlanVerifier {
     static <K> boolean fundedBatches(GraphPlan<K> plan) {
         if (!plan.feasible() || !plan.missingExact().isEmpty() ||
                 !(plan.steps() instanceof PlanStep.Sequence sequence)) return false;
+        // Avoid building (and then discarding) a payment ledger for
+        // nested words. The exact prefix verifier handles them as a unit.
+        for (var step : sequence.children()) if (!(step instanceof PlanStep.Batch)) return false;
         var stock = new java.util.HashMap<K, Long>();
         try {
             plan.initialExact().forEach((key, amount) -> stock.put(key, CheckedAmounts.amount(amount)));
             for (var step : sequence.children()) {
-                if (!(step instanceof PlanStep.Batch batch)) return false;
+                var batch = (PlanStep.Batch) step;
                 var recipe = plan.recipes().get(batch.recipe());
                 if (recipe == null || !recipe.configurationInputs().isEmpty()) return false;
                 for (var input : recipe.inputs().entrySet()) {

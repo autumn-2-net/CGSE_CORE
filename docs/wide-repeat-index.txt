@@ -1,0 +1,80 @@
+Arithmetic views of the remaining execution word
+================================================
+
+Problem
+-------
+
+A plan is an immutable DAG of batches, sequences and long repeats. The
+word is its expansion in dispatch order. Returning a saved job to service
+needs exact recipe totals and positions in the unpaid word. The expanded
+word can be larger than addressable memory. Even one integer per opcode
+can be expensive when many nested opcodes carry successively larger
+multipliers.
+
+Two equivalent views
+--------------------
+
+Let M = 2^63 - 1. To represent W^n with n > M, the encoder divides n
+into q M^k + r. It emits (W^q)^(M^k) followed by W^r when r is positive.
+The base case uses one long repeat, or a batch of the same recipe when
+all its runs fit. Induction on the quotients and remainders proves that
+the encoded word is exactly W^n, including the order of distinct recipes.
+
+WideRepeat is an immutable list built only by this encoder. It carries
+(W,n) on the outer sequence. Ordinary iteration and the save codec see
+the original split opcodes. PlanCountComputation, JitRunPositions and
+JitResidualWord may follow a single weighted edge to W. The annotation
+is optional, never read from a save and never supplied by a caller's
+list implementation. Decoding or copying the opcodes loses no semantics.
+A pure tower of repeats needs no annotated sequence. The independent
+inventory proof still reads the physical plan.
+
+An exact prefix identity
+------------------------
+
+For recipe i, let c_i(W) be its count, s_i(k) the position of its
+zero-based occurrence k, and p_i(t) the number of occurrences strictly
+before t. If c_i(W) > 0, occurrence k of W^n has position
+
+    floor(k / c_i(W)) * |W| + s_i(k mod c_i(W)).
+
+For the first a_i accepted runs of each recipe, select t = s_i(k + a_i)
+in the original word. Its new position in the remainder is
+
+    t - sum_j min(a_j, p_j(t)).
+
+This counts exactly the removed predecessors, even with unequal payments
+at different stages. No position of an outstanding run is paid twice.
+Acceptance is an execution-ledger operation. This identity alone never
+authorizes a dispatch, a returned item or a change to a stock balance.
+
+Keeping the auxiliary products small
+------------------------------------
+
+Reverse postorder propagates parent weights to children. For a unary
+repeat chain, each adjacent equal-sized pair of factor blocks is merged
+like a binary carry. Level i holds the product of 2^i consecutive
+factors when the corresponding bit of the block count is set. The
+product of occupied levels stays equal to all factors seen. A chain of
+d long factors thus needs O(log d) pending products and O(d) total
+factor bits in those products. It avoids allocating all d growing prefix
+products. The actual cost also depends on the integer multiply and the
+number of joins in the DAG.
+
+In the sliced count fold, carry only into a positive repeat immediately
+next in reverse postorder and with zero previous weight. All its other
+parents have already been visited. Before a join, complete the product
+and add the weighted contribution to the child's total. Carrying over
+a nonzero child weight would multiply another parent's contribution.
+A pause retains the exact carry state. A zero repeat makes no contribution.
+
+Checks
+------
+
+WideRepeatAccountingTest compares generated and copied opcodes, two
+rounds of unequal payments, analytical positions and inverse ranks, and
+rotated DAGs with parents entering the middle of a deep product. Also
+run PlanProgramFoldTest, JitResidualWordTest, PrefixEnvelopeTest and
+the restore tests. The improvement targets wide arithmetic during index
+construction. It does not remove the costs of cutting a word, verifying
+stock or serializing every opcode.

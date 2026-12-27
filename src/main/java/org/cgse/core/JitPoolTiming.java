@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.function.ToLongFunction;
 
@@ -11,6 +12,109 @@ import java.util.function.ToLongFunction;
  * identify a machine. These estimates cannot change physical authorization. */
 final class JitPoolTiming<K> {
     private final Map<K, Pool> pools = new HashMap<>();
+    private Map<K, Leg<K>> deliveries = Map.of();
+    private Map<K, Fork> joins = Map.of();
+
+    private static final class Slot {
+        int members;
+        boolean busy;
+    }
+
+    // Compare only heads of the same closed fork that actually share a
+    // busy provider. Token equality need not mean machine identity.
+    static final class Fork {
+        final Map<Object, Slot> slots = new IdentityHashMap<>(2);
+        int width;
+        boolean measured;
+        private long lastReturn, ordinary, ranked;
+        private boolean rankByTail, priorRankByTail;
+
+        // A subscriber keeps its score across a refill. Skip the interval
+        // straddling a change of order. On mixed machines, a long tail can
+        // revisit a busy provider and delay the whole fork if sent first.
+        void replenish(long now) {
+            if (lastReturn != 0 && now > lastReturn && priorRankByTail == rankByTail) {
+                long interval = now - lastReturn;
+                if (priorRankByTail) ranked = smooth(ranked, interval);
+                else ordinary = smooth(ordinary, interval);
+            }
+            lastReturn = now;
+            priorRankByTail = rankByTail;
+            rankByTail = ranked < ordinary;
+        }
+
+        private static long smooth(long mean, long value) {
+            return mean == 0 ? value : mean + (value - mean) / 2;
+        }
+
+        void reset() {
+            measured = rankByTail = priorRankByTail = false;
+            lastReturn = ordinary = ranked = 0;
+        }
+    }
+
+    static final class Leg<K> {
+        final K first;
+        final Fork fork;
+        private Object provider;
+        private Slot slot;
+        long returned, cost, previous;
+
+        Leg(K first, Fork fork) {
+            this.first = first;
+            this.fork = fork;
+            fork.width++;
+        }
+
+        void bind(Object token, boolean busy) {
+            // Keep at most one live membership per head. A job may outlive
+            // arbitrarily many replacements of the provider network.
+            if (slot == null || provider != token) {
+                detach();
+                if (token == null) return;
+                provider = token;
+                slot = fork.slots.computeIfAbsent(token, k -> new Slot());
+                slot.members++;
+            }
+            slot.busy |= busy;
+        }
+
+        private void detach() {
+            if (slot != null && --slot.members == 0) fork.slots.remove(provider);
+            slot = null;
+            provider = null;
+        }
+
+        // The original single-machine rule needs no comparison wave.
+        boolean competing() {
+            return fork.measured && slot != null && slot.busy && slot.members > 1 &&
+                    (slot.members == fork.width || fork.rankByTail);
+        }
+
+        void reset() {
+            detach();
+            fork.reset();
+            previous = returned = cost = 0;
+        }
+
+        void finish(long now) {
+            long delay = now - returned;
+            if (returned == 0 || delay <= 0) return;
+            // Several batches can finish after a single head return.
+            // Smooth once per head by measuring every final receipt
+            // against the same prior.
+            fork.measured = true;
+            cost = delay >= previous ? delay : previous + (delay - previous) / 4;
+        }
+    }
+
+    void deliveries(Map<K, Leg<K>> links, Map<K, Fork> feeds) {
+        deliveries = links;
+        joins = feeds;
+    }
+
+    boolean hasDeliveries() { return !deliveries.isEmpty(); }
+
     private boolean enabled, ticking;
     private JitShadowPlanner shadow;
     private Service[] services;
@@ -55,6 +159,7 @@ final class JitPoolTiming<K> {
         if (!enabled && this.enabled) {
             pools.clear();
             services = null;
+            deliveries.values().forEach(Leg::reset);
         }
         this.enabled = enabled;
         if (!enabled) return;
@@ -98,22 +203,24 @@ final class JitPoolTiming<K> {
 
     void confirmed(Map<K, Long> outputs, Map<K, Long> outstanding, int ordinal, long runs, long remaining) {
         if (!enabled) return;
-        for (K key : outputs.keySet()) {
-            var pool = pools.computeIfAbsent(key, ignored -> new Pool());
-            if (pool.start == -1) {
-                pool.single = runs > 0;
-                pool.waitUntil = 0;
-                pool.start = now;
-                pool.ordinal = ordinal;
-                pool.runs = runs;
-            } else {
-                pool.single = false;
-                if (pool.ordinal != ordinal) pool.ordinal = -1;
-                pool.runs = JitShadowPlanner.plus(pool.runs, runs);
-            }
-            pool.remaining = remaining;
-            if (!outstanding.containsKey(key)) drained(key);
+        for (K key : outputs.keySet()) confirmedKey(key, outstanding, ordinal, runs, remaining);
+    }
+
+    void confirmedKey(K key, Map<K, Long> outstanding, int ordinal, long runs, long remaining) {
+        var pool = pools.computeIfAbsent(key, ignored -> new Pool());
+        if (pool.start == -1) {
+            pool.single = runs > 0;
+            pool.waitUntil = 0;
+            pool.start = now;
+            pool.ordinal = ordinal;
+            pool.runs = runs;
+        } else {
+            pool.single = false;
+            if (pool.ordinal != ordinal) pool.ordinal = -1;
+            pool.runs = JitShadowPlanner.plus(pool.runs, runs);
         }
+        pool.remaining = remaining;
+        if (!outstanding.containsKey(key)) drained(key);
     }
 
     void drained(K key) {
@@ -122,6 +229,18 @@ final class JitPoolTiming<K> {
         if (pool == null || pool.start < 0) return;
         long duration = now - pool.start;
         pool.start = -1;
+        if (!deliveries.isEmpty()) {
+            var fork = joins.get(key);
+            if (fork != null) fork.replenish(now);
+            var leg = deliveries.get(key);
+            if (leg != null) {
+                if (leg.first.equals(key)) {
+                    leg.previous = leg.cost;
+                    leg.returned = now;
+                }
+                else if (leg.returned != 0 && pools.get(leg.first).start < 0) leg.finish(now);
+            }
+        }
         pool.samples = Math.min(4, pool.samples + 1);
         pool.mean += (duration - pool.mean) / pool.samples;
         if (shadow != null && duration > 0 && pool.ordinal >= 0 && pool.remaining > 0) {
@@ -162,11 +281,32 @@ final class JitPoolTiming<K> {
         return now < own.waitUntil;
     }
 
+    private Leg<K> head(GraphRecipe.Dispatch<K> ports) {
+        if (ports.outputs().size() != 1) return null;
+        K key = ports.outputs().get(0).key();
+        var leg = deliveries.get(key);
+        return leg != null && leg.first.equals(key) ? leg : null;
+    }
+
+    void bound(GraphRecipe.Dispatch<K> ports, Object token, boolean busy) {
+        var leg = head(ports);
+        if (enabled && leg != null) leg.bind(token, busy);
+    }
+
+    long delivery(GraphRecipe<K> recipe) {
+        var leg = head(recipe.dispatch());
+        if (leg == null || !leg.competing()) return 0;
+        // Zero selects the ordinary ranking. A direct leg gets the
+        // smallest positive score when competing with a longer chain.
+        return Math.max(1, leg.cost);
+    }
+
     long score(GraphRecipe<K> recipe) {
         if (!enabled) return 0;
         long slowest = 0;
-        for (K key : recipe.executionOutputs().keySet()) {
-            var pool = pools.get(key);
+        var outputs = recipe.dispatch().outputs();
+        for (int i = 0; i < outputs.size(); i++) {
+            var pool = pools.get(outputs.get(i).key());
             if (pool != null && pool.samples >= 2 && pool.start < 0) slowest = Math.max(slowest, pool.mean);
         }
         return slowest;

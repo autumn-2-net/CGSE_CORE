@@ -6,7 +6,7 @@ import java.util.*;
 
 /** Exact escrow and output headroom through both runtime backends. */
 public final class JitDispatchLedgerTest {
-    private static final class Host implements GraphJobRuntime.Adapter<String> {
+    private static class Host implements GraphJobRuntime.Adapter<String> {
         long offered;
         Map<String, Long> seen;
         public long capacity(GraphRecipe<String> recipe, long requested) {
@@ -135,7 +135,38 @@ public final class JitDispatchLedgerTest {
             throw new AssertionError("Delivery mismatch");
     }
 
+    // Probe the exact boundary of the surplus queue with a return
+    // still in flight. A configuration is held once per push, so it
+    // cannot be deducted per run from the conservative output bound.
+    private static void surplus(GraphJobRuntime.Backend backend, boolean config, int room) {
+        var slot = new GraphRecipe.Slot<>("x", 1, 0, config);
+        var recipe = new GraphRecipe<>("make", "make", List.of(slot), Map.of("x", 2L, "p", 1L));
+        long held = Long.MAX_VALUE - room - 1;
+        var plan = new GraphPlan<>("p", 2, false, new PlanStep.Batch("make", 2),
+                Map.of("make", recipe), Map.of("x", held + 1), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var original = new GraphJobRuntime<>(plan, Map.of("x", held), Map.of("x", 1L), Map.of(), backend);
+        for (var job : List.of(original, new GraphJobRuntime<>(original.snapshot()))) {
+            var host = new Host() {
+                long refund;
+                public long capacity(GraphRecipe<String> rule, long requested) { return 0; }
+                public long refund(String key, long n) {
+                    if (!key.equals("x") || refund != 0) throw new AssertionError("unexpected surplus");
+                    refund = n;
+                    return 0;
+                }
+            };
+            job.tick(host, 0, 1, () -> 0);
+            long expected = room < (config ? 4 : 2) ? held - 2 : 0;
+            if (host.refund != expected || job.held("x") != held || job.waiting("x") != 1)
+                throw new AssertionError("surplus " + backend + " config=" + config + " room=" + room);
+        }
+    }
+
     public static void main(String[] args) {
+        for (var backend : GraphJobRuntime.Backend.values()) for (int free = 1; free <= 4; free++) {
+            surplus(backend, true, free);
+            surplus(backend, false, free);
+        }
         for (var backend : GraphJobRuntime.Backend.values()) alternating(backend);
         for (var backend : GraphJobRuntime.Backend.values())
             for (long free = 0; free <= 1; free++) for (boolean read : new boolean[]{false, true})

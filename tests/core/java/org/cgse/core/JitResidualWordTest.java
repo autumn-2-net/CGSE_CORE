@@ -32,9 +32,42 @@ public final class JitResidualWordTest {
         invalid(twice, "absent", 1);
         randomWords();
         repeatedBatches();
+        consecutivePeriods();
         huge(pair);
         wide();
         System.out.println("JitResidualWordTest PASS");
+    }
+
+    private static void consecutivePeriods() {
+        var zero = new PlanStep.Batch("b", 0);
+        var first = new PlanStep.Repeat(new PlanStep.Sequence(List.of(A, B, A)), 3);
+        var second = new PlanStep.Repeat(new PlanStep.Sequence(List.of(B, A, zero)), 4);
+        var witness = new PlanStep.Sequence(List.of(first, zero, B, new PlanStep.Repeat(B, 2),
+                new PlanStep.Repeat(A, 0), A, second));
+        // Delete each binding's own prefix, including payments spanning
+        // unlike periods and payments ending exactly between periods.
+        var full = word(witness);
+        for (int a = 0; a <= 33; a++) {
+            for (int b = 0; b <= 10; b++) {
+                int leftA = a, leftB = b;
+                var expected = new StringBuilder();
+                for (char c : full.toCharArray()) {
+                    if ((c == 'a' ? leftA-- : leftB--) <= 0) expected.append(c);
+                }
+                var cuts = Map.of("a", BigInteger.valueOf(a), "b", BigInteger.valueOf(b));
+                check(word(JitResidualWord.remove(witness, cuts)).contentEquals(expected), "period boundary");
+            }
+        }
+        invalid(witness, "a", 34);
+        invalid(witness, "b", 11);
+
+        var batch = new PlanStep.Batch("a", Long.MAX_VALUE);
+        var wide = new PlanStep.Sequence(List.of(
+                new PlanStep.Repeat(new PlanStep.Sequence(List.of(batch, B)), Long.MAX_VALUE),
+                new PlanStep.Repeat(batch, Long.MAX_VALUE)));
+        var m = BigInteger.valueOf(Long.MAX_VALUE);
+        var cuts = Map.of("a", m.multiply(m).shiftLeft(1).subtract(BigInteger.TWO), "b", m.subtract(BigInteger.TWO));
+        check(word(JitResidualWord.remove(wide, cuts)).equals("bbaa"), "wide period carry");
     }
 
     private static void randomWords() {

@@ -26,10 +26,8 @@ import java.util.function.ToLongFunction;
  * paid prefix leaves exactly the uncommitted witness, including partial grants.
  */
 final class JitMaterialFrontier<K> {
-    private static final BigInteger MAX = BigInteger.valueOf(Long.MAX_VALUE);
     private static final class Port {
-        final List<String> readers = new ArrayList<>(), writers = new ArrayList<>();
-        BigInteger need = BigInteger.ZERO, made = BigInteger.ZERO;
+        final List<String> readers = new ArrayList<>(1), writers = new ArrayList<>(1);
         boolean consumes, configured;
     }
 
@@ -163,7 +161,16 @@ final class JitMaterialFrontier<K> {
 
     // Only a parked binding can need an explicit wake. Still advance
     // all ranks and credit production when none is waiting.
+    // The two ends of each branch share a single timing sample.
+    private Map<K, JitPoolTiming.Leg<K>> deliveries = Map.of();
+    private Map<K, JitPoolTiming.Fork> joins = Map.of();
+
+    void trackDeliveries(JitPoolTiming<K> timing) {
+        timing.deliveries(deliveries, joins);
+    }
+
     private int waiters;
+    private boolean hasPayments;
     private final PlanStep witness;
     private Map<K, Claim> writerOrder = Map.of();
     private final Map<String, Binding> bindings = new HashMap<>();
@@ -199,6 +206,12 @@ final class JitMaterialFrontier<K> {
 
     JitMaterialFrontier(PlanStep witness, Map<String, BigInteger> counts, Map<String, GraphRecipe<K>> recipes,
                         ToLongFunction<K> forecast, JitOptimizer<K> optimizer) {
+        this(witness, counts, recipes, forecast, optimizer, Map.of());
+    }
+
+    JitMaterialFrontier(PlanStep witness, Map<String, BigInteger> counts, Map<String, GraphRecipe<K>> recipes,
+                        ToLongFunction<K> forecast, JitOptimizer<K> optimizer,
+                        Map<K, BigInteger> opening) {
         this.witness = witness;
         this.optimizer = optimizer;
         var ports = new HashMap<K, Port>();
@@ -209,20 +222,18 @@ final class JitMaterialFrontier<K> {
                 var port = ports.computeIfAbsent(key, ignored -> new Port());
                 port.readers.add(id);
                 port.configured |= recipe.configurationInputs().containsKey(key);
-                port.need = port.need.add(n.multiply(BigInteger.valueOf(amount)));
                 port.consumes |= amount > recipe.outputs().getOrDefault(key, 0L);
             });
             recipe.executionOutputs().forEach((key, amount) -> {
                 var port = ports.computeIfAbsent(key, ignored -> new Port());
                 port.writers.add(id);
-                port.made = port.made.add(n.multiply(BigInteger.valueOf(amount)));
             });
         });
         var charges = new HashMap<String, List<JitRunPositions.Debit>>();
         var meters = new ArrayList<Claim>();
         ports.forEach((key, port) -> {
             if (port.consumes && port.readers.size() > 1 &&
-                    port.need.compareTo(BigInteger.valueOf(forecast.applyAsLong(key))) > 0) {
+                    exceeds(key, port.readers, counts, recipes, false, forecast.applyAsLong(key))) {
                 var claim = track(port.readers, id -> {
                     var recipe = recipes.get(id);
                     return recipe.inputs().get(key).equals(recipe.reusableInputs().get(key)) &&
@@ -232,6 +243,7 @@ final class JitMaterialFrontier<K> {
                 // A reusable tool or a per-push configuration keeps its
                 // existing read barrier and must not create fictitious funds.
                 if (!port.configured && !port.writers.isEmpty()) {
+                    if (port.writers.size() == 1) recordFork(key, port, ports, recipes, opening);
                     claim.material = new JitRunPositions.Material();
                     claim.initial = forecast.applyAsLong(key);
                     meters.add(claim);
@@ -246,8 +258,8 @@ final class JitMaterialFrontier<K> {
                     }
                 }
             }
-            if (port.writers.size() > 1 && port.made.compareTo(MAX.subtract(
-                    BigInteger.valueOf(forecast.applyAsLong(key)))) > 0) {
+            if (port.writers.size() > 1 && exceeds(key, port.writers, counts, recipes,
+                    true, Long.MAX_VALUE - forecast.applyAsLong(key))) {
                 if (writerOrder.isEmpty()) writerOrder = new HashMap<>();
                 writerOrder.put(key, track(port.writers, id -> false));
             }
@@ -281,6 +293,60 @@ final class JitMaterialFrontier<K> {
         }
     }
 
+    // Only contested ports need totals. All coefficients are positive,
+    // so test each product against the remaining capacity before multiplying.
+    // This also handles counts or totals larger than a signed long.
+    private static <K> boolean exceeds(K key, List<String> ids, Map<String, BigInteger> counts,
+                                       Map<String, GraphRecipe<K>> recipes, boolean output, long capacity) {
+        for (String id : ids) {
+            var n = counts.get(id);
+            if (n.bitLength() > 63) return true;
+            var recipe = recipes.get(id);
+            long unit = (output ? recipe.executionOutputs() : recipe.inputs()).get(key);
+            if (n.longValue() > capacity / unit) return true;
+            capacity -= n.longValue() * unit;
+        }
+        return false;
+    }
+
+    // With one lot of startup stock, output of the join can release
+    // several competing branches together. Follow private links to the
+    // same join. A split or extra input ends the walk. Reusable tools
+    // do not create another physical output or an ordering barrier.
+    private void recordFork(K key, Port feed, Map<K, Port> ports,
+                            Map<String, GraphRecipe<K>> recipes, Map<K, BigInteger> opening) {
+        String join = feed.writers.get(0);
+        var source = recipes.get(join);
+        if (source.inputs().size() < 2 ||
+                !BigInteger.valueOf(source.executionOutputs().get(key)).equals(opening.get(key))) return;
+        var fork = new JitPoolTiming.Fork();
+        for (String id : feed.readers) {
+            var leg = recipes.get(id);
+            K first = null;
+            // A back edge would introduce a second producer, a second
+            // ordinary input or the shared feed, all of which end the walk.
+            while (leg != source && leg.executionOutputs().size() == 1 &&
+                    leg.inputs().size() == leg.reusableInputs().size() + 1) {
+                K output = leg.dispatch().outputs().get(0).key();
+                Port next = ports.get(output);
+                if (next.readers.size() != 1 || next.writers.size() != 1) break;
+                leg = recipes.get(next.readers.get(0));
+                if (leg.configurationInputs().containsKey(output)) break;
+                if (first == null) first = output;
+                if (leg != source) continue;
+                if (deliveries.isEmpty()) deliveries = new HashMap<>();
+                var route = new JitPoolTiming.Leg<>(first, fork);
+                deliveries.put(first, route);
+                deliveries.put(output, route);
+                break;
+            }
+        }
+        if (fork.width > 1) {
+            if (joins.isEmpty()) joins = new HashMap<>();
+            joins.put(key, fork);
+        }
+    }
+
     private void prepareWave(PlanStep.Sequence body, long turns, Map<String, BigInteger> counts,
                              Map<String, GraphRecipe<K>> recipes, Map<K, Port> ports,
                              ToLongFunction<K> forecast, JitOptimizer<K> optimizer) {
@@ -302,8 +368,11 @@ final class JitMaterialFrontier<K> {
                 // Only private, conserved feedback has a stable wave width.
                 // Allow growth and outside supply to fill every new grant
                 // from live stock instead of fixing the first turn's size.
-                if (!port.made.equals(port.need) || port.writers.size() != 1 ||
-                        port.readers.size() != 1 || !ids.contains(port.writers.get(0))) return;
+                if (port.writers.size() != 1 || port.readers.size() != 1) return;
+                String writer = port.writers.get(0);
+                // Both recipes execute once per turn, so the common
+                // repetition count cancels even for very large orders.
+                if (!ids.contains(writer) || !e.getValue().equals(recipes.get(writer).executionOutputs().get(key))) return;
                 long stock = forecast.applyAsLong(key) / e.getValue();
                 if (stock > 0) width = Math.min(width, stock);
             }
@@ -416,6 +485,7 @@ final class JitMaterialFrontier<K> {
         }
         var binding = bindings.get(id);
         binding.paid.credit(runs, 1);
+        hasPayments = true;
         binding.yielded = false;
         binding.largestGrant = Math.max(binding.largestGrant, runs);
         var outputs = binding.credits;
@@ -505,6 +575,7 @@ final class JitMaterialFrontier<K> {
     }
 
     PlanStep snapshot() {
+        if (!hasPayments) return witness;
         return JitResidualWord.remove(witness, bindings, binding -> binding.paid.exact());
     }
 }

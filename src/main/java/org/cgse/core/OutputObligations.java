@@ -235,10 +235,20 @@ public final class OutputObligations<K> {
             if (group.first == null) for (K allowed : contract.allowed()) alternatives.remove(allowed, group);
             return new Receipt<>(predicted, amount, preparing, !predicted.equals(key));
         }
-        long original = amount, preparing = 0;
-        long supplied = Math.min(amount, external.getOrDefault(key, 0L));
-        reduce(external, key, supplied);
-        amount -= supplied;
+        return new Receipt<>(key, amount, receiveFixed(key, amount, preparingId, observer), false);
+    }
+
+    // The owner has already matched this key to a fixed output. Only
+    // synchronous receipts can belong to the batch in escrow.
+    long receiveFixed(K key, long amount, long preparingId, ReturnObserver<K> observer) {
+        CheckedAmounts.nonNegative(amount);
+        if (hasChoices() && variableKey(key)) throw new IllegalStateException("Variable return requires its contract");
+        long preparing = 0;
+        if (!external.isEmpty()) {
+            long supplied = Math.min(amount, external.getOrDefault(key, 0L));
+            if (supplied != 0) reduce(external, key, supplied);
+            amount -= supplied;
+        }
         while (amount > 0) {
             var due = byKey.get(key);
             if (due == null) throw new IllegalStateException("Return has no output owner");
@@ -251,7 +261,7 @@ public final class OutputObligations<K> {
             if (observer != null) observer.returned(ticket.id, key, returned);
             if (due.amount == 0) retire(due, observer);
         }
-        return new Receipt<>(key, original, preparing, false);
+        return preparing;
     }
 
     /** Maximum real receipt; alternative keys do not add inventory to the exact forecast. */

@@ -35,6 +35,7 @@ final class JitRetryQueue {
         final long sequence;
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
+        boolean delivery;
 
         Provider(Object token, long sequence) {
             this.token = token;
@@ -70,6 +71,10 @@ final class JitRetryQueue {
     }
 
     void schedule(int node, long now, long due, long ticket, Object pool, long score) {
+        schedule(node, now, due, ticket, pool, score, false);
+    }
+
+    void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery) {
         Retry original = promoted.isEmpty() ? null : promoted.remove(node);
         if (original != null && now < original.due) {
             // A return can precede real provider readiness. Honor the old
@@ -97,6 +102,7 @@ final class JitRetryQueue {
             // Keep one alarm for the queue. Only the owner can renew it, by
             // probing again. A changed binding naturally leaves its old queue.
             var group = pools.computeIfAbsent(pool, token -> new Provider(token, ++sequence));
+            group.delivery |= delivery;
             group.waiters.add(node, score);
             if (group.alarm == null || group.alarm.due < due) {
                 if (group.alarm != null) timers.remove(group.alarm);
@@ -118,7 +124,7 @@ final class JitRetryQueue {
         if (tick < firstDue || timers.isEmpty()) return -1;
         var retry = timers.pollFirst();
         if (retry.pool != null) dueAlarm = retry;
-        int node = retry.pool == null ? retry.node : take(retry.pool);
+        int node = retry.pool == null ? retry.node : take(retry.pool, true);
         firstDue = timers.isEmpty() ? Long.MAX_VALUE : timers.first().due;
         if (retry.ticket != 0) watching.remove(retry.ticket);
         return node;
@@ -173,13 +179,15 @@ final class JitRetryQueue {
     }
 
     private int promote(Provider group) {
-        int node = take(group);
+        int node = take(group, false);
         promoted.put(node, group.alarm);
         return node;
     }
 
-    private int take(Provider group) {
-        int node = group.waiters.pollProvider();
+    private int take(Provider group, boolean probe) {
+        // Rotate timer checks on a competing fork. Repeated failed
+        // probes must not spend the priority turns of actual releases.
+        int node = probe && group.delivery ? group.waiters.poll(false) : group.waiters.pollProvider();
         if (group.waiters.isEmpty()) {
             pools.remove(group.token);
             timers.remove(group.alarm);

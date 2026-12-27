@@ -1,0 +1,136 @@
+Exact prefix funding and JIT order
+==================================
+
+The planner supplies an executable word of batches, sequences and repeats.
+A producer cannot pay its own input with a future output. This note derives
+the two internal ways of representing a prefix, the use of the word as an
+ordering certificate for shared inventory, and the limits of timing hints.
+
+One material at a time
+----------------------
+
+For a word W write (L,R,H) using the smallest permissible opening stock L.
+R is the ending stock at that opening and H the greatest stock, including
+both endpoints. A run debiting a before crediting b has (a,b,max(a,b)).
+The empty word is (0,0,0). In particular a catalyst a=b still requires a.
+
+All three stocks translate by the same amount if extra stock is supplied.
+For adjacent words A and B, the smallest possible boundary stock is
+
+    J = max(Ra, Lb)
+    s = J - Ra
+    t = J - Lb
+    AB = (La + s, Rb + t, max(Ha + s, Hb + t)).
+
+Necessity follows from the two lower bounds on the boundary. Sufficiency
+follows by translating the traces for A and B by s and t respectively.
+This also proves associativity. To require a final stock F, including both
+delivery and any reserve, the opening is L + max(0,F-R).
+
+For n positive copies of a word, let d = (n-1)*abs(R-L). If R>L, increase R
+and H by d. If L>R, increase L and H by d. The fixed change R-L makes the
+first and last copies attain the extrema. If R=L, any positive number of
+copies has the original triple. Zero copies contribute the empty word.
+The interpreter still checks recipe identities in empty subprograms.
+
+Implementation in SequenceSummary
+---------------------------------
+
+All three values are nonnegative and L,R <= H. Subtracting two of them
+fits a signed long. Compare abs(R-L) to floor((MAX-H)/(n-1)) before scaling
+when n>1. Only one side of a concatenation needs lifting. Check that side's
+raised peak before mutating the row. The join can overflow its peak even
+when both endpoints fit. For example producing MAX, producing one more and
+then consuming one leaves MAX and peaks at MAX+1.
+
+On overflow, promote just this material from the unchanged previous row
+to exact signed coordinates (need,net,peak) = (L,R-L,H-L). In that form
+all incoming requirements are shifted by the running net change. Retain
+the existing fused multiply/add path for large counts and the last-copy
+formula for repetition. This avoids repeatedly translating large peaks
+and endpoints alongside one another. Never saturate stock or counts.
+
+The independent immutable then/repeat operations use signed coordinates.
+PrefixEnvelopeTest compares the batched traversal, including shared bodies,
+zero counts and keys at the signed limit, against that specification.
+PlanVerifier also checks serial payment against the actual reservation.
+The whole-word high water mark is an analysis quantity. During dispatch
+the runtime accounts for withdrawals, credits and external returns using
+the actual capacity at each step.
+
+From a word to remaining work
+----------------------------
+
+For binding i, the ledger removes exactly the first paid[i] occurrences of
+i. This preserves relative order among all remaining occurrences, including
+different recipes producing the same key. On a flat concatenation each
+segment takes its share of each remaining payment, then passes the residue
+to the next segment. Inside a repeated flat body, divide each payment by
+its occurrences per turn. A leaf changes only at the boundary of a paid
+prefix or at one partial turn. Reuse spans with identical remainders.
+Nested or shared words use the general rank/select index. A repeat chain
+can multiply its copy factors before composing the body, even when the
+product exceeds a signed long. PlanStep still serializes long operands.
+
+For a contested consumable, assign a run of cost c at position j the
+half-open interval [D(j), D(j)+c) of the cumulative debit word. If supply
+is S, all positions before the first interval with D(j)+c > S are covered.
+The first unpaid run still obeys competing readers, writers and read-only
+claims. Credits and paid cursors advance on confirmed transitions. This
+permits concurrency without expanding one cell per physical unit. A
+cursor that outgrows a long promotes to exact arithmetic. Conditions for
+configurations, material headroom and holds are checked separately.
+The index does not authorize a physical push by itself.
+
+Progress and service times
+--------------------------
+
+Only accepted grants remove pending runs. A rejection restores escrow.
+Uncertain ownership requires attention. Returned materials are matched
+against obligations, including partial and out-of-order returns. Ownership
+and the saved remainder determine recovery. A provider probe, elapsed time
+or queue position cannot stand in for a receipt.
+
+For a shared service, measure from a capacity refusal to a grant at the
+same route. Do not infer a binding's speed from arbitrary output traffic.
+For a closed fork, measure the delay from the return of a branch head to
+the completion of its downstream leg. Evaluate each partial delivery
+against the preceding head's estimate so splitting one delivery does not
+apply decay repeatedly. Track one provider identity per head. A provider
+becomes a competitor after a busy observation and two head bindings.
+Remove old memberships on rebinding, even across network replacements.
+
+Why use the longer delay first? Consider two simultaneously ready heads
+i,j on a single free slot. Call their processing times p and the remaining
+independent tails q. From the same start, ordering i then j costs
+
+    max(p_i + q_i, p_i + p_j + q_j).
+
+If q_i >= q_j, both terms are at most p_j + p_i + q_i, a lower bound
+on the reversed order. The exchange leaves the slot free at the same
+time. This argument assumes fixed processing times, independent tails
+and no other resource constraints. It motivates the ranking of a
+measured fork with one shared machine.
+
+With multiple machines an early leg can split a later batch, or its
+tail may re-enter a head's provider. CGSE compares observed intervals
+between returns of the common feed. The first interval supplies a
+reference. The next order tries the measured delay on competing heads
+only. An entry keeps its priority while queued. Omit the interval that
+crosses a policy change so a mix of old and new subscribers does not
+train either estimate. For a positive observation d, initialize its
+estimate to d, then use e + trunc((d - e) / 2). Durations are positive,
+so the signed subtraction and the updated mean fit in a long. Prefer
+measured tails while their estimate is below the ordinary one. A zero
+estimate means unobserved. Before the first reference both are zero.
+All updates use events that already happen. No extra sleep is inserted.
+
+The estimates can be noisy during partial returns and outages, or when
+unrelated orders reach the same machine. Disabling timing
+or restoring the job discards them. Scores cannot change eligibility,
+inventory, receipts, retry deadlines or the saved plan. The old executor
+remains selectable.
+
+Focused checks include JitMaterialFrontierTest, JitDeliveryOrderTest,
+JitResourceScheduleTest, JitDispatchLedgerTest, JitStateChainTest,
+JitWakeLatencyTest, PrefixEnvelopeTest and GraphCoreTest.
