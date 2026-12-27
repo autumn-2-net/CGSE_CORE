@@ -3538,7 +3538,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private final class Bootstrap implements AutoCloseable {
 
         private final GraphPlan<K> original;
-        private final long searchStarted = frontierWork();
+        private final PlanningBudget.Meter active = new PlanningBudget.Meter();
         private final Iterator<Map.Entry<K, BigInteger>> deficits;
         private final List<PlanStep> prefix = new ArrayList<>();
         private final Map<String, GraphRecipe<K>> recipes;
@@ -3557,12 +3557,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
 
         private boolean step(PlanningScheduler.Slice slice) {
+            try (var turn = active.enter(budget)) {
+                return advance(slice);
+            }
+        }
+
+        private boolean advance(PlanningScheduler.Slice slice) {
             budget.check();
             // A provisional ordering can ask for a large amount of a returned
             // intermediate as if it were an external seed. Do not spend the
             // whole request manufacturing that speculative prefix before the
             // allocator can construct and verify a different execution order.
-            if (frontierWork() - searchStarted > 32_768L + 128L * graph.recipes().size()) {
+            if (active.search() > 32_768L + 128L * graph.recipes().size()) {
                 result = original;
                 return true;
             }
