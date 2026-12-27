@@ -337,6 +337,8 @@ public final class CapturedCatalog<K> {
                     preserve, forceCraft, result(), maximumWork, maximumBytes);
         }
 
+        PlanningBudget ownerBudget() { return budget; }
+
         @Override
         public boolean advance(PlanningScheduler.Slice slice) {
             if (result != null) return true;

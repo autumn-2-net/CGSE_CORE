@@ -18,7 +18,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     private SeedOptimization<K> search;
     private final PlanVerification<K> verified;
     private GraphPlan<K> best, checkedBest;
-    private final List<GraphPlan<K>> frontier = new ArrayList<>();
+    private RefillFrontier<K> staging;
     private boolean flexible, complete;
     private DemandExpansion<K> rescheduling;
     private AllocationSearch.Candidate<K> assembling;
@@ -48,7 +48,6 @@ final class SeedPortfolio<K> implements AutoCloseable {
             this.excluded = excluded;
             this.force = force;
             this.budget = budget;
-            frontier.add(plan);
             if (compiler.mode() == GraphMode.ACYCLIC) { complete = true; return; }
             search = searchFor(plan);
         }
@@ -100,12 +99,15 @@ final class SeedPortfolio<K> implements AutoCloseable {
             return false;
         }
         if (replay != null) {
-            if (!replay.step(proposal)) return false;
+            if (!staging.step() || !replay.step(proposal)) return false;
             if (replay.accepted()) {
-                retain(proposal);
-                best = checkedBest = proposal;
-                search.close(); search = searchFor(best);
+                best = checkedBest = staging.result();
+                var previous = search;
+                search = null;
+                previous.close();
+                search = searchFor(best);
             }
+            staging = null;
             replay.reset(); replay = null; proposal = null;
             return false;
         }
@@ -116,6 +118,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
                 // Reuse a matching arithmetic fold but still check the bill,
                 // recipe bindings, physical prefixes and any production claim.
                 proposal = p;
+                staging = RefillFrontier.seed(best, p, budget);
                 replay = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
                 replay.fromAssembly(assembling);
             }
@@ -123,10 +126,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             return false;
         }
         if (!search.step()) return false;
-        GraphPlan<K> found = takeSearchResult();
-        for (var option : search.options()) retain(option);
-        retain(found);
-        best = found;
+        best = takeSearchResult();
         search.close();
         search = null;
         // Never turn a runnable order into a refill request. Fixed-material
@@ -137,7 +137,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             return false;
         }
         complete = true;
-        budget.note("seed_material_tradeoffs", "verified_options=" + frontier.size() + "; base_material_search=" + flexible);
+        budget.note("seed_material_tradeoffs", "verified_options=" + (1 + best.alternatives().size()) + "; base_material_search=" + flexible);
         return true;
     }
 
@@ -196,13 +196,6 @@ final class SeedPortfolio<K> implements AutoCloseable {
         budget.release(rescheduleCharge); rescheduleCharge = 0;
     }
 
-    private void retain(GraphPlan<K> plan) {
-        if (frontier.stream().anyMatch(old -> dominates(old, plan))) return;
-        frontier.removeIf(old -> dominates(plan, old));
-        // A bounded Pareto archive is an incumbent cache, never an optimality proof.
-        if (frontier.size() < 32) frontier.add(plan);
-    }
-
     static <K> boolean dominates(GraphPlan<K> left, GraphPlan<K> right) {
         if (right.feasible() && !left.feasible()) return false;
         for (var e : left.seeds().entrySet()) if (e.getValue() > right.seeds().getOrDefault(e.getKey(), 0L)) return false;
@@ -225,14 +218,12 @@ final class SeedPortfolio<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() {
-        GraphPlan<K> retained = search == null ? best : search.result();
-        List<GraphPlan<K>> options = new ArrayList<>(frontier);
-        options.removeIf(option -> option == retained || dominates(option, retained) && dominates(retained, option));
-        return retained.withAlternatives(options);
+        return search == null ? best : search.result();
     }
 
     @Override
     public void close() {
+        staging = null;
         if (rescheduling != null) { rescheduling.close(); rescheduling = null; }
         if (replay != null) { replay.reset(); replay = null; proposal = null; }
         if (assembling != null) { assembling.close(); assembling = null; }

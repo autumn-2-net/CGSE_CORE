@@ -274,7 +274,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (balance != null || balanced != null) return improveBill();
         if (boundarySearch != null && !boundarySearchDone) {
             if (!boundarySearch.step()) return false;
-            result = boundarySearch.result(); boundarySearchDone = true;
+            result = boundarySearch.publication(); boundarySearchDone = true;
             return explainBoundary();
         }
         if (diagnostics != null) {
@@ -343,6 +343,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             }
             if (verification.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                 candidate.markNetProductionVerified();
+            candidate.retainNetPrefix(verification);
             result = candidate; phase = Phase.DONE;
             budget.note("missing_expansion", "backward_requirements; prefixes=" + prefix.size() + "; missing_keys=" + result.missingExact().size());
             if (!allowMixed && mixtureOpportunity && !result.feasible() && budget.remainingWork() >= 512) {
@@ -1158,7 +1159,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         // later alternative still owns the diagnostic continuation.
         if (diagnostics != null) return diagnostics.result();
         if (pruning != null) return pruning.result();
-        if (boundarySearch != null && !boundarySearchDone) return boundarySearch.result();
+        if (boundarySearch != null && !boundarySearchDone) return boundarySearch.publication();
         if (sourceSearch != null && !sourceSearchDone) return sourceSearch.result();
         if (reallocation != null && !reallocationDone) return reallocation.result();
         if (jointSearch != null && !jointSearchDone) return jointSearch.result();
@@ -1168,6 +1169,10 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
      * terminal batch. Only its owner knows whether all physical checks ran. */
     boolean retainsTerminal(GraphPlan<K> plan) {
         return terminalOriginal && PlanRetention.sameWitness(original, plan) && PlanRetention.preview(plan);
+    }
+
+    boolean checkedOptions(GraphPlan<K> plan) {
+        return boundarySearch != null && boundarySearch.checkedOptions(plan);
     }
 
     boolean productionVerifiedResult(GraphPlan<K> plan) {

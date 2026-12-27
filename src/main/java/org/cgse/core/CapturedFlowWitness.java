@@ -28,7 +28,6 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     private CountSchedule<K> schedule;
     private AllocationSearch.Candidate<K> assembly;
     private PlanVerification<K> verification;
-    private ForceCraftProof<K> production;
     private PlanningBudget.CandidateObservation observation;
     private GraphPlan<K> result;
     private long memory;
@@ -124,24 +123,26 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         }
         if (verification != null) {
             if (!verification.step()) return false;
-            if (force) {
-                if (production == null) production = new ForceCraftProof<>(assembly.plan, verification, seeds, budget);
-                if (!production.step()) return false;
-                if (!production.proved()) { rejectOrder(); return done; }
-            }
-            result = assembly.plan; done = true;
-            finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
-            budget.note("candidate_flow", (fundedPreview ? "verified_when_supplied" : "verified_execution") +
-                    "; recipes=" + recipes.size() + "; work=" + cost.search());
+            acceptWitness();
         } else if (assembly != null) {
             if (!assembly.step()) return false;
             if (assembly.plan == null) rejectOrder();
-            else verification = new PlanVerification<>(assembly.plan, budget, assembly);
+            else {
+                verification = assembly.pendingReplay();
+                if (verification == null) acceptWitness();
+            }
         } else if (schedule.step()) {
             if (schedule.witness() == null) orderRejected = done = true;
             else assemble(schedule.witness());
         }
         return done;
+    }
+
+    private void acceptWitness() {
+        result = assembly.plan; done = true;
+        finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
+        budget.note("candidate_flow", (fundedPreview ? "verified_when_supplied" : "verified_execution") +
+                "; recipes=" + recipes.size() + "; work=" + cost.search());
     }
 
     private void assemble(PlanStep order) {
@@ -156,7 +157,6 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
 
     private void rejectOrder() {
         finishObservation(PlanningBudget.CandidateOutcome.REJECTED);
-        if (production != null) production.close(); production = null;
         if (verification != null) verification.close(); verification = null;
         assembly.close(); assembly = null;
         orderRejected = done = schedule == null || !schedule.retryAfterRejectedWitness();
@@ -177,7 +177,6 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
 
     @Override public void close() {
         finishObservation(PlanningBudget.CandidateOutcome.ABANDONED);
-        if (production != null) production.close(); production = null;
         if (verification != null) verification.close(); verification = null;
         if (assembly != null) assembly.close(); assembly = null;
         if (schedule != null) schedule.close(); schedule = null;

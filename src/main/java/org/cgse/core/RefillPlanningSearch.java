@@ -13,10 +13,15 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private boolean retainTrades;
     private MissingMaterialExpansion<K> canonical;
     private RefillDeficitNormalization<K> canonicalDeficits;
+    private final List<GraphPlan<K>> checkedOptions = new ArrayList<>();
+    private RefillWitnessCheck<K> importPrior;
+    private int priorAt = -1;
+    private int priorStart;
+    private GraphPlan<K> prior, shown, approved;
+    private boolean rejectedPrior;
     private RefillPreviewSelection<K> canonicalSelection;
     private RefillRescheduling<K> rescheduling;
-    private RefillFrontier<K> canonicalFrontier;
-    private Iterator<GraphPlan<K>> canonicalOptions;
+    private RefillPublication<K> replacement;
 
     RefillPlanningSearch<K> retainTrades(boolean enabled) { retainTrades = enabled; return this; }
     private final GraphCompiler<K> compiler;
@@ -59,8 +64,6 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private long prefixStarted, prefixAllowance;
     private boolean prefixProposal;
     private RefillTerminalSearch<K> terminalSearch;
-    private RefillFrontier<K> terminalFrontier;
-    private Iterator<GraphPlan<K>> terminalOptions;
     private boolean terminalTried;
     private Map<K, Long> requestedSeeds;
 
@@ -90,11 +93,15 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         if (done) return true;
         try {
             budget.checkpoint();
-            if (terminalFrontier != null) {
-                if (!terminalFrontier.step()) return false;
-                result = terminalFrontier.result();
-                if (terminalOptions.hasNext()) terminalFrontier.offer(terminalOptions.next().withAlternatives(List.of()));
-                else { terminalFrontier = null; terminalOptions = null; return finish(); }
+            if (replacement != null) {
+                if (!terminalTried && budget.nodes() - started >= allowance) return finish();
+                if (!replacement.step()) return false;
+                result = replacement.result();
+                closeReplacement();
+                if (terminalTried) return finish();
+                rescheduling = new RefillRescheduling<>(result, stock, external, force, ignoreTargetStock,
+                        compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded, budget)
+                        .graphMode(compiler.mode());
                 return false;
             }
             if (terminalSearch != null) {
@@ -103,31 +110,14 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (next == null) { terminalSearch.close(); terminalSearch = null; return finish(); }
                 // The restored and fully charged terminal plan is the new
                 // primary even if there is no grant left to rank the old bill.
-                var prior = result;
-                result = next;
                 memory += terminalSearch.takeResultCharge();
+                if (next.feasible()) result = next;
+                else merge(result, next, next);
                 terminalSearch.close(); terminalSearch = null;
-                if (result.feasible()) return finish();
-                var options = new ArrayList<GraphPlan<K>>();
-                options.add(prior); options.addAll(prior.alternatives());
-                terminalFrontier = new RefillFrontier<>(next, budget);
-                terminalOptions = options.iterator();
-                terminalFrontier.offer(terminalOptions.next().withAlternatives(List.of()));
+                if (next.feasible()) return finish();
                 return false;
             }
             if (budget.nodes() - started >= allowance) return finish();
-            if (canonicalFrontier != null) {
-                if (!canonicalFrontier.step()) return false;
-                result = canonicalFrontier.result();
-                if (canonicalOptions.hasNext()) {
-                    canonicalFrontier.offer(canonicalOptions.next().withAlternatives(List.of()));
-                } else {
-                    canonicalFrontier = null; canonicalOptions = null;
-                    rescheduling = new RefillRescheduling<>(result, stock, external, force, ignoreTargetStock,
-                            compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded, budget).graphMode(compiler.mode());
-                }
-                return false;
-            }
             if (rescheduling != null) {
                 if (!rescheduling.step()) return false;
                 result = rescheduling.result();
@@ -136,51 +126,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 // The original terminal-boundary solver must still get its turn.
                 return false;
             }
-            if (canonical != null) {
-                if (canonicalSelection == null) {
-                    if (canonicalDeficits == null) {
-                        if (!canonical.step()) return false;
-                        canonicalDeficits = new RefillDeficitNormalization<>(canonical.result(), stock, external,
-                                ignoreTargetStock, budget).recheckOptions(new RefillWitnessCheck<>(
-                                        compiler, trialStock, external, requestedSeeds, excluded, force, budget));
-                    }
-                    boolean archived = canonicalDeficits.step();
-                    var next = canonicalDeficits.result();
-                    // The original-domain expander has already replayed the primary.
-                    // Only its fully repriced, production-checked word can bypass
-                    // an unfinished archive. Raw options still need their own check.
-                    boolean funded = next != null && next.feasible() &&
-                            (!force || next.netProductionVerified());
-                    if (!archived && !funded) return false;
-                    memory += canonicalDeficits.takeResultCharge();
-                    canonicalDeficits.close(); canonicalDeficits = null;
-                    proposal = next.feasible() ? next : GraphPlan.ownedRefill(next, next.steps(), next.recipes(),
-                            next.initialExact(), next.missingExact(), original.result(), budget.nodes())
-                            .withMissingSourcesFrom(next).withAlternatives(next.alternatives());
-                    if (funded) {
-                        result = proposal;
-                        memory += canonical.takeResultCharge();
-                        return finish();
-                    }
-                    canonicalSelection = new RefillPreviewSelection<>(result, proposal, budget,
-                            budget.nextEnabled() ? produced : null, stock);
-                }
-                if (!canonicalSelection.step()) return false;
-                boolean accept = canonicalSelection.result() == proposal;
-                if (accept) {
-                    memory += canonical.takeResultCharge();
-                    var prior = result;
-                    result = proposal.withAlternatives(List.of());
-                    reserve(128L + 32L * (1L + prior.alternatives().size() + proposal.alternatives().size()));
-                    var options = new ArrayList<GraphPlan<K>>();
-                    options.add(prior); options.addAll(prior.alternatives()); options.addAll(proposal.alternatives());
-                    canonicalFrontier = new RefillFrontier<>(result, budget);
-                    canonicalOptions = options.iterator();
-                    canonicalFrontier.offer(canonicalOptions.next().withAlternatives(List.of()));
-                }
-                canonical.close(); canonical = null; canonicalSelection = null; proposal = null;
-                return false;
-            }
+            if (canonical != null) return rebuild();
             if (prefixSearch != null) {
                 if (budget.nodes() - trialStarted >= trialAllowance) { endTrial(); return false; }
                 if (budget.nodes() - prefixStarted >= prefixAllowance) {
@@ -463,10 +409,107 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         return true;
     }
 
+    private boolean rebuild() {
+        if (canonicalSelection == null && importPrior == null) {
+            if (canonicalDeficits == null) {
+                if (!canonical.step()) return false;
+                canonicalDeficits = new RefillDeficitNormalization<>(canonical.result(), stock, external,
+                        ignoreTargetStock, budget).recheckOptions(new RefillWitnessCheck<>(
+                                compiler, trialStock, external, requestedSeeds, excluded, force, budget));
+            }
+            boolean archived;
+            try {
+                archived = canonicalDeficits.step();
+            } finally {
+                // A reservation for the next member or the finished
+                // list can fail after a new verified prefix exists.
+                publishCanonicalPrefix();
+            }
+            if (result.feasible()) return finish();
+            if (!archived) return false;
+            canonicalDeficits.close(); canonicalDeficits = null;
+            if (proposal == null) return finish();
+            priorStart = checkedOptions.size();
+            importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
+        }
+        if (importPrior != null) {
+            // Promotion can demote the primary into the alternative
+            // list. It needs the very same receipt as an incoming option.
+            var subject = priorAt < 0 ? prior : prior.alternatives().get(priorAt);
+            if (!importPrior.reprice(subject)) return false;
+            if (importPrior.accepted() && original.target().equals(subject.target()) &&
+                    original.amount() == subject.amount() && original.preserveSeeds() == subject.preserveSeeds()) {
+                checkedOptions.add(subject);
+                // The original archive can still contain unexamined
+                // rows. Only transfer the one word just approved.
+                if (approved != null)
+                    approved = RefillPublication.interrupted(approved, subject.alternatives().isEmpty() ?
+                            subject : subject.withAlternatives(List.of()), budget);
+            } else rejectedPrior = true;
+            importPrior.reset();
+            var admitted = checkedOptions.subList(priorStart, checkedOptions.size());
+            if (rejectedPrior) result = admitted.isEmpty() ? proposal :
+                    RefillPublication.interrupted(proposal, admitted.get(0)
+                            .withAlternatives(admitted.subList(1, admitted.size())), budget);
+            if (++priorAt < prior.alternatives().size()) return false;
+            importPrior = null;
+            if (admitted.isEmpty()) return finish();
+            if (rejectedPrior) prior = admitted.get(0).withAlternatives(admitted.subList(1, admitted.size()));
+            canonicalSelection = new RefillPreviewSelection<>(prior, proposal, budget,
+                    budget.nextEnabled() ? produced : null, stock);
+        }
+        if (!canonicalSelection.step()) return false;
+        // Preference orders the leaders only. A losing leader can
+        // carry cheaper, independent trades under another supply.
+        merge(prior, proposal, canonicalSelection.result());
+        shown = prior = null;
+        canonical.close(); canonical = null; canonicalSelection = null; proposal = null;
+        return false;
+    }
+
+    private void publishCanonicalPrefix() {
+        var next = canonicalDeficits.result();
+        if (next == null || next == shown) return;
+        if (prior == null) {
+            prior = result;
+            memory += canonical.takeResultCharge();
+        }
+        memory += canonicalDeficits.takeResultCharge();
+        shown = next;
+        proposal = next.feasible() ? next : GraphPlan.ownedRefill(next, next.steps(), next.recipes(),
+                next.initialExact(), next.missingExact(), original.result(), budget.nodes())
+                .withMissingSourcesFrom(next).withAlternatives(next.alternatives());
+        checkedOptions.clear();
+        if (!force || proposal.netProductionVerified()) {
+            checkedOptions.add(proposal);
+            approved = proposal;
+        }
+        checkedOptions.addAll(next.alternatives());
+        // Keep previously published options on their own primary until
+        // each has its own receipt. Do not use that provisional union to
+        // approve a new binding, a price change or a manufacturing proof.
+        if (next.feasible() && approved == proposal) result = proposal;
+        else if (!next.feasible() && approved == proposal)
+            result = RefillPublication.interrupted(prior, proposal, budget);
+    }
+
+    private void merge(GraphPlan<K> previous, GraphPlan<K> offer, GraphPlan<K> winner) {
+        replacement = RefillPublication.merge(previous, offer, winner, budget);
+        result = replacement.result();
+        approved = null;
+        reserve(128L + 32L * (1L + previous.alternatives().size() + offer.alternatives().size()));
+    }
+
+    private void closeReplacement() {
+        if (importPrior != null) { importPrior.reset(); importPrior = null; }
+        if (replacement != null) { replacement.close(); replacement = null; }
+    }
+
     private void beginComparison() {
         comparing = new RefillPublication<>(result, proposal, budget);
         comparing.recheck(new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget));
         if (preferCandidate) comparing.preferProposal();
+        comparing.restorePrior();
     }
 
     private void refreshBoundaries() {
@@ -526,7 +569,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         if (rescheduling != null) { result = rescheduling.result(); rescheduling.close(); rescheduling = null; }
         if (canonical != null) { canonical.close(); canonical = null; }
         if (canonicalDeficits != null) { canonicalDeficits.close(); canonicalDeficits = null; }
-        canonicalSelection = null; canonicalFrontier = null; canonicalOptions = null;
+        canonicalSelection = null; closeReplacement();
         budget.failureDetail(failure);
         if (!terminalTried && phase >= 2 && compiler.catalog().size() > 512 && !terminal.isEmpty() &&
                 result.missingExact().keySet().stream().anyMatch(key -> !external.contains(key) && !terminal.contains(key)) &&
@@ -541,6 +584,22 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         done = true;
         return true;
     }
+    // The caller can be interrupted without a further verification slice.
+    // Export the admitted subset when an earlier view is still being priced.
+    GraphPlan<K> publication() {
+        var current = result();
+        if (approved == null || current.feasible()) return current;
+        // The primary supplied by this expansion is already in its own
+        // request domain. It can carry a verified prefix before re-import.
+        if (PlanRetention.sameWitness(original, current) &&
+                (!force || current.netProductionVerified()) && checkedOptions(current)) return current;
+        return approved;
+    }
+
+    boolean checkedOptions(GraphPlan<K> plan) {
+        return PlanRetention.coversOptions(checkedOptions, plan);
+    }
+
     GraphPlan<K> result() { return rescheduling == null ? result : rescheduling.result(); }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     public void close() {
@@ -555,8 +614,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         if (canonicalDeficits != null) { canonicalDeficits.close(); canonicalDeficits = null; }
         if (rescheduling != null) { rescheduling.close(); rescheduling = null; }
         if (terminalSearch != null) { terminalSearch.close(); terminalSearch = null; }
-        terminalFrontier = null; terminalOptions = null;
-        canonicalFrontier = null; canonicalOptions = null;
+        closeReplacement();
         budget.release(memory); memory = 0;
     }
 }

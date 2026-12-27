@@ -337,7 +337,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (!partialSearch) {
             selected = candidate;
             selectedIncomplete = incomplete;
-            if (selected.feasible() || unavailableTarget || !craftLess || selected.missing().isEmpty()) return true;
+            if (selected.feasible() || unavailableTarget || !craftLess || selected.missingExact().isEmpty()) return true;
             partialSearch = true;
             low = 1;
             high = amount - 1;
@@ -349,7 +349,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
                 selected = candidate;
                 selectedIncomplete = incomplete;
                 low = middle + 1;
-            } else if (candidate.missing().isEmpty() || candidate.conditionalPreview()) {
+            } else if (candidate.missingExact().isEmpty() || candidate.conditionalPreview()) {
                 account.note("craft_less", "undecided_probe=" + middle + "; retained_amount=" + selected.amount());
                 markReduced(account);
                 return true;

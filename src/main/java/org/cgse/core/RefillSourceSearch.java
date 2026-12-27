@@ -27,6 +27,7 @@ final class RefillSourceSearch<K> implements AutoCloseable {
     private final Set<K> seen = new HashSet<>();
     private final List<Choice<K>> choices = new ArrayList<>(), local = new ArrayList<>();
     private final Map<K, String> preferred = new LinkedHashMap<>();
+    private Map<K, String> anchors;
     private final int[] groupStart = new int[MAX_CHOICES], groupEnd = new int[MAX_CHOICES], groupAt = new int[MAX_CHOICES];
     private int groups;
     private boolean combinationsStarted;
@@ -201,6 +202,17 @@ final class RefillSourceSearch<K> implements AutoCloseable {
             }
             case SOURCES -> {
                 if (!sources.hasNext()) {
+                    // A multi-hop goal may have only one incumbent source
+                    // for an intermediate. Its unbound competitors are still
+                    // considered by default and can displace that source when
+                    // the goal recipe changes. Retain the incumbent hint
+                    // without creating another independent decision axis.
+                    if (reallocate && multihop && local.size() == 1 &&
+                            (anchors == null || anchors.size() < MAX_CHOICES) && budget.tryReserve(96)) {
+                        memory += 96;
+                        if (anchors == null) anchors = new LinkedHashMap<>();
+                        anchors.put(key, local.get(0).source().id());
+                    }
                     boundChoicesSeen |= multihop && boundSources >= 2;
                     jointChoicesSeen |= jointSources >= 2;
                     if ((joint ? local.size() >= 2 : !reallocate || multihop && local.size() >= 2)) for (var option : local) {
@@ -448,6 +460,12 @@ final class RefillSourceSearch<K> implements AutoCloseable {
             if (group < 0) return false;
         }
         preferred.clear();
+        if (anchors != null) for (int i = 0; i < groups; i++) {
+            var inputs = choices.get(groupAt[i]).source().inputs();
+            anchors.forEach((material, source) -> {
+                if (inputs.containsKey(material)) preferred.put(material, source);
+            });
+        }
         for (int group = 0; group < groups; group++) {
             var selected = choices.get(groupAt[group]); preferred.put(selected.key(), selected.source().id());
         }

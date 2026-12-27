@@ -384,8 +384,8 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     boolean step() {
+        if (result != null) { budget.checkCancellation(); return true; }
         budget.check();
-        if (result != null) return true;
         if (priced != null) {
             if (!priced.step()) return false;
             result = priced.result();
@@ -402,7 +402,8 @@ final class ExactLinearProgram implements AutoCloseable {
             point = sparse.point();
             certificate = sparse.certificate();
             optimumDual = sparse.optimumDual();
-            if (keepBasis && result == Result.OPTIMAL) savedBasis = sparse.snapshot();
+            if (keepBasis && result == Result.OPTIMAL)
+                PlanRetention.optional(budget, "lp_basis", () -> savedBasis = sparse.snapshot());
             hot = sparse.hot();
             sparse.close();
             sparse = null;
@@ -685,6 +686,16 @@ final class ExactLinearProgram implements AutoCloseable {
 
     Result result() {
         return result;
+    }
+
+    // An exact primal point already satisfies the submitted rows. Read
+    // its integer coordinates before yielding or starting optional scoring.
+    // The caller still owns lifting, scheduling and physical validation.
+    static BigInteger[] integralPoint(ExactRational[] point) {
+        for (var value : point) if (!value.integral()) return null;
+        BigInteger[] integral = new BigInteger[point.length];
+        for (int i = 0; i < integral.length; i++) integral[i] = point[i].numerator();
+        return integral;
     }
 
     ExactRational[] point() {

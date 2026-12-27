@@ -9,8 +9,9 @@ import java.util.*;
 /**
  * Bounded inference branching: probe both sides of fractional candidates and
  * prefer balanced propagation gains, as in SCIP's inference/strong branching.
- * A score changes the branching order only. Both complementary children remain
- * present even when a probe times out or reports a contradiction.
+ * Scores only order children. Only exact contradictions on the same
+ * coordinate's complementary integer halves can close the branch. An
+ * integral point still needs scheduling and a physical replay.
  */
 final class CountBranchProbe implements AutoCloseable {
 
@@ -35,6 +36,9 @@ final class CountBranchProbe implements AutoCloseable {
     private double pendingGain;
     private long strongStart;
     private int lpProbes;
+    private int rejectedDown = -1;
+    private boolean infeasible;
+    private BigInteger[] counts;
 
     CountBranchProbe objective(BigInteger[] value) {
         objective = value.clone();
@@ -63,7 +67,7 @@ final class CountBranchProbe implements AutoCloseable {
         this.budget = budget;
         chosen = fallback;
         allowance = Math.min(32768, budget.remainingWork() / 32);
-        if (lower.length > 128 || rows.size() > 512 || allowance < 4096) {
+        if (lower.length > 128 || rows.size() > 512 || allowance < 4096 || !CountBounds.supports(lower)) {
             complete = true;
             return;
         }
@@ -103,10 +107,15 @@ final class CountBranchProbe implements AutoCloseable {
                 boolean done = strong.step();
                 if (!done && work - strongStart < 4096) return false;
                 double gain = pendingGain;
-                if (done && strong.result() == ExactLinearProgram.Result.INFEASIBLE) gain += 4L * lower.length;
-                else if (done && strong.result() == ExactLinearProgram.Result.OPTIMAL) {
-                    ExactRational value = ExactRational.ZERO;
+                lpProbes++;
+                if (done && strong.result() == ExactLinearProgram.Result.INFEASIBLE) {
+                    if (rejectSide(id)) return finish();
+                    gain += 4L * lower.length;
+                } else if (done && strong.result() == ExactLinearProgram.Result.OPTIMAL) {
                     var candidate = strong.point();
+                    counts = ExactLinearProgram.integralPoint(candidate);
+                    if (counts != null) return finish();
+                    ExactRational value = ExactRational.ZERO;
                     for (int i = 0; i < candidate.length; i++) {
                         budget.check();
                         value = value.add(candidate[i].multiply(ExactRational.of(objective[i])));
@@ -120,7 +129,6 @@ final class CountBranchProbe implements AutoCloseable {
                 }
                 strong.close();
                 strong = null;
-                lpProbes++;
                 acceptGain(id, gain);
                 return false;
             }
@@ -137,7 +145,11 @@ final class CountBranchProbe implements AutoCloseable {
             if (!initialized) {
                 if (propagating == null) propagating = new CountBounds(lower.length, rows, budget, rows.size());
                 if (!propagating.step()) return false;
-                if (!propagating.blocked()) seed = propagating.snapshot();
+                if (propagating.blocked()) {
+                    infeasible = true;
+                    return finish();
+                }
+                seed = propagating.snapshot();
                 propagating.close();
                 propagating = null;
                 initialized = true;
@@ -150,6 +162,8 @@ final class CountBranchProbe implements AutoCloseable {
                 propagating = new CountBounds(lower.length, input, budget, rows.size(), seed);
             }
             if (work - probeStart < 4096 && !propagating.step()) return false;
+            boolean blocked = propagating.blocked();
+            if (blocked && rejectSide(id)) return finish();
             double gain = 0;
             BigInteger[] low = propagating.lowerBounds(), high = propagating.upperBounds();
             for (int i = 0; i < lower.length; i++) {
@@ -158,8 +172,7 @@ final class CountBranchProbe implements AutoCloseable {
                 if (high[i] != null && (upper[i] == null || high[i].compareTo(upper[i]) < 0)) gain++;
                 if (!lower[i].equals(upper[i]) && low[i].equals(high[i])) gain += 2;
             }
-            if (propagating.blocked()) gain += 4L * lower.length;
-            boolean blocked = propagating.blocked();
+            if (blocked) gain += 4L * lower.length;
             propagating.close();
             propagating = null;
             if (!blocked && objective != null && lower.length <= 48 && work + 4096 < allowance) {
@@ -176,6 +189,17 @@ final class CountBranchProbe implements AutoCloseable {
             work += budget.threadWork() - before;
         }
     }
+
+    private boolean rejectSide(int id) {
+        // Each fractional coordinate is visited at most once. A skipped,
+        // timed-out or history-only probe never calls this method.
+        if (side == 0) rejectedDown = id;
+        else if (rejectedDown == id) infeasible = true;
+        return infeasible;
+    }
+
+    boolean infeasible() { return infeasible; }
+    BigInteger[] counts() { return counts == null ? null : counts.clone(); }
 
     private void acceptGain(int id, double gain) {
         if (!Double.isFinite(gain)) gain = pendingGain;
@@ -200,7 +224,8 @@ final class CountBranchProbe implements AutoCloseable {
 
     private boolean finish() {
         complete = true;
-        budget.note("count_branch_probe", "candidates=" + cursor + "; selected=" + chosen + "; reused=" + reused + "; lp_probes=" + lpProbes + "; work=" + work + "; both_children_retained");
+        budget.note("count_branch_probe", "candidates=" + cursor + "; selected=" + chosen + "; reused=" + reused + "; lp_probes=" + lpProbes + "; work=" + work +
+                (infeasible ? "; infeasible" : counts != null ? "; integral_candidate" : "; both_children_retained"));
         return true;
     }
 

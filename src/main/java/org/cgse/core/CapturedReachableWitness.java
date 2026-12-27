@@ -63,7 +63,6 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     private BigInteger unlocked;
     private AllocationSearch.Candidate<K> assembly;
     private PlanVerification<K> verification;
-    private ForceCraftProof<K> production;
     private PlanningBudget.CandidateObservation observation;
     private GraphPlan<K> result;
 
@@ -98,11 +97,13 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             if (assembly == null && verification == null && budget.nodes() - workStarted >= allowance)
                 return stop("local_work_limit");
             if (!indexed) index();
-            else if (verification != null) verify();
-            else if (assembly != null) {
+            else if (verification != null) {
+                if (verification.step()) acceptWitness();
+            } else if (assembly != null) {
                 if (assembly.step()) {
                     if (assembly.plan == null) return stop("assembly_declined");
-                    verification = new PlanVerification<>(assembly.plan, budget, assembly);
+                    verification = assembly.pendingReplay();
+                    if (verification == null) acceptWitness();
                 }
             } else if (exchange != null) {
                 if (exchange.step()) {
@@ -949,13 +950,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         }
     }
 
-    private void verify() {
-        if (!verification.step()) return;
-        if (force) {
-            if (production == null) production = new ForceCraftProof<>(assembly.plan, verification, seeds, budget);
-            if (!production.step()) return;
-            if (!production.proved()) { stop("production_not_proved"); return; }
-        }
+    private void acceptWitness() {
         result = assembly.plan; done = true;
         finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
         budget.note("candidate_reachable", "verified_execution; variants=" + variants.size() + "; batches=" + steps.size() +
@@ -969,7 +964,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
 
     private boolean stop(String reason) {
         done = true;
-        finishObservation(reason.equals("assembly_declined") || reason.equals("production_not_proved") ?
+        finishObservation(reason.equals("assembly_declined") ?
                 PlanningBudget.CandidateOutcome.REJECTED : PlanningBudget.CandidateOutcome.INCONCLUSIVE);
         budget.note("candidate_reachable", reason + "; variants=" + variants.size() + "; work=" + (budget.nodes() - workStarted));
         return true;
@@ -1025,7 +1020,6 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         finishObservation(PlanningBudget.CandidateOutcome.ABANDONED);
         if (exchange != null) exchange.close(); exchange = null;
         if (repair != null) repair.close(); repair = null;
-        if (production != null) production.close(); production = null;
         if (verification != null) verification.close(); verification = null;
         if (assembly != null) assembly.close(); assembly = null;
         domains.values().forEach(CapturedRecipeDomain::close); domains.clear();

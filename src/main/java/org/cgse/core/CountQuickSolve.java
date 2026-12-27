@@ -312,8 +312,8 @@ final class CountQuickSolve implements AutoCloseable {
                 phase = 7;
                 return false;
             }
-            if (Arrays.stream(point).allMatch(ExactRational::integral))
-                return finish(Arrays.stream(point).map(ExactRational::numerator).toArray(BigInteger[]::new), false);
+            var integral = ExactLinearProgram.integralPoint(point);
+            if (integral != null) return finish(integral, false);
             phase++;
         }
         if (phase == 7) {

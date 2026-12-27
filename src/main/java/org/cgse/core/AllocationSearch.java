@@ -683,6 +683,17 @@ final class AllocationSearch<K> {
             return this;
         }
 
+        // The forced, gross-output case has already completed both the
+        // physical replay and production proof on this very plan. A normal
+        // assembly (including one with sufficient net output) still needs
+        // its first physical replay. Never transfer this receipt to a copy,
+        // another stock view or a funded preview.
+        PlanVerification<K> pendingReplay() {
+            if (preview || plan == null || plan != proposed)
+                throw new IllegalStateException("Replay requires this assembly's funded plan");
+            return stage == 6 ? null : new PlanVerification<>(plan, budget, this);
+        }
+
         long witnessBytes() {
             if (plan == null) throw new IllegalStateException("No completed witness");
             return 1024L + 192L * collected.size() + (plan.knownPatternTimes() == null ? 160L : 416L) * plan.recipes().size() +

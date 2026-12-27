@@ -30,6 +30,29 @@ final class PlanRetention {
                 approved.initialExact() == candidate.initialExact() && approved.missingExact() == candidate.missingExact());
     }
 
+    static boolean sameArchive(GraphPlan<?> approved, GraphPlan<?> candidate) {
+        return sameWitness(approved, candidate) && approved.alternatives() == candidate.alternatives();
+    }
+
+    // Options are already admitted by this owner, in this recipe and
+    // inventory domain. Reordering or annotating them does not require
+    // paying again. Never inherit a primary's approval for a new option.
+    static <K> boolean coversOptions(java.util.List<GraphPlan<K>> checked, GraphPlan<K> plan) {
+        if (checked == plan.alternatives()) return true;
+        if (plan.alternatives().size() > checked.size() ||
+                checked.size() > 2 * (1 + RefillFrontier.MAX_OPTIONS)) return false;
+        for (var option : plan.alternatives()) {
+            if (!option.alternatives().isEmpty()) return false;
+            boolean found = false;
+            for (var paid : checked) if (paid.result() == option.result() && sameWitness(paid, option)) {
+                found = true;
+                break;
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
     static boolean usable(GraphPlan<?> plan) {
         return plan != null && (plan.feasible() || preview(plan));
     }
@@ -68,6 +91,11 @@ final class PlanRetention {
     static <K> GraphPlan<K> interruptedRefill(GraphPlan<K> saved, GraphPlan<K> current, PlanningBudget budget) {
         if (!preview(current)) return saved;
         if (saved == current || saved.feasible()) return saved;
+        // A rechecked copy can carry only a prefix of the previous
+        // publication. Keep the complete archive until the merge commits.
+        if (sameWitness(saved, current) && saved.result() == current.result() &&
+                saved.alternatives().size() < current.alternatives().size() &&
+                !strongerSeedEvidence(saved, current)) return current;
         if (saved.missingExact().size() == 1 && current.missingExact().size() == 1) {
             var entry = saved.missingExact().entrySet().iterator().next();
             var other = current.missingExact().entrySet().iterator().next();
@@ -101,7 +129,7 @@ final class PlanRetention {
     }
 
     static boolean conclusive(GraphPlan<?> plan) {
-        return usable(plan) || plan.result() == GraphPlan.Result.INFEASIBLE;
+        return usable(plan) || plan != null && plan.result() == GraphPlan.Result.INFEASIBLE;
     }
 
     /** Never use for deadlines. Only a report timestamp is optional. */

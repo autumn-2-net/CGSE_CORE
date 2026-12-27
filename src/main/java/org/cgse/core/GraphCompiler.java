@@ -623,12 +623,12 @@ public final class GraphCompiler<K> {
         choices = Map.copyOf(choices);
         excluded = Set.copyOf(excluded);
         budget.checkpoint();
-        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded, Set.of());
+        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded, Set.of(), budget);
         if (cached != null) return cached;
         GraphCompilation<K> work = begin(target, choices, excluded, budget);
         try {
             while (!work.step()) { /* Same continuation, without an executor for synchronous callers. */ }
-            publishOwned(target, Set.of(), choices, excluded, Set.of(), work.result());
+            publishOwned(target, Set.of(), choices, excluded, Set.of(), work.result(), budget);
             return work.result();
         } finally {
             work.close();
@@ -663,8 +663,13 @@ public final class GraphCompiler<K> {
 
     // Internal lookups borrow immutable request inputs only for this probe.
     Compiled<K> cachedOwned(K target, Set<K> additional, Map<K, Integer> choices,
-                            Set<String> excluded, Set<K> supplied) {
-        return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded, supplied), true);
+                            Set<String> excluded, Set<K> supplied, PlanningBudget budget) {
+        try {
+            return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded, supplied), true);
+        } catch (RuntimeException failure) {
+            PlanRetention.secondaryFailure(budget, "compiled_cache_read", failure);
+            return null;
+        }
     }
 
     private synchronized Compiled<K> compiled(CacheKey<K> key, boolean requireOwned) {
@@ -691,8 +696,12 @@ public final class GraphCompiler<K> {
     // GraphCompilation transfers private, frozen containers. Keep their
     // encounter order and identity without copying the graph twice.
     void publishOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded,
-                      Set<K> supplied, Compiled<K> result) {
-        retain(snapshotKey(target, additional, choices, excluded, supplied), result, true);
+                      Set<K> supplied, Compiled<K> result, PlanningBudget budget) {
+        try {
+            retain(snapshotKey(target, additional, choices, excluded, supplied), result, true);
+        } catch (RuntimeException failure) {
+            PlanRetention.secondaryFailure(budget, "compiled_cache_write", failure);
+        }
     }
 
     private CacheKey<K> snapshotKey(K target, Set<K> additional, Map<K, Integer> choices,

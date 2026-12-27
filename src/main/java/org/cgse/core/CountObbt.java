@@ -26,7 +26,7 @@ final class CountObbt implements AutoCloseable {
         this.upper = upper;
         this.budget = budget;
         allowance = Math.min(65536, budget.remainingWork() / 32);
-        if (lower.length > 64 || rows.size() > 256 || allowance < 4096) {
+        if (lower.length > 64 || rows.size() > 256 || allowance < 4096 || !CountBounds.supports(lower)) {
             complete = true;
             return;
         }
@@ -73,10 +73,8 @@ final class CountObbt implements AutoCloseable {
                 var point = linear.point();
                 // An integral LP point takes precedence over optional cuts.
                 // The caller restores and physically checks this vector.
-                if (Arrays.stream(point).allMatch(ExactRational::integral)) {
-                    counts = Arrays.stream(point).map(ExactRational::numerator).toArray(BigInteger[]::new);
-                    return finish();
-                }
+                counts = ExactLinearProgram.integralPoint(point);
+                if (counts != null) return finish();
                 BigInteger endpoint = side == 0 ? point[id].ceil() : point[id].floor();
                 if (side == 0 ? endpoint.compareTo(lower[id]) > 0 : upper[id] == null || endpoint.compareTo(upper[id]) < 0) {
                     if (remaining() <= certificateWork) return finish();

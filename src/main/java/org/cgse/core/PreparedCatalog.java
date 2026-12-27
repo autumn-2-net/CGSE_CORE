@@ -40,6 +40,8 @@ public final class PreparedCatalog<K> {
             this.budget = budget;
         }
 
+        PlanningBudget ownerBudget() { return budget; }
+
         @Override
         public boolean advance(PlanningScheduler.Slice slice) {
             var ready = compiled;

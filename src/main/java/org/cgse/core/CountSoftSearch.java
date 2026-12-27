@@ -104,7 +104,13 @@ final class CountSoftSearch implements AutoCloseable {
             if (!coreAttempted) {
                 if (cores == null) cores = new CountCoreSoft(hard, Arrays.copyOf(low, originalVariables), Arrays.copyOf(high, originalVariables),
                         soft, budget, Math.min(65536, allowance / 3));
-                if (!cores.step(firstWitness)) return false;
+                try {
+                    if (!cores.step(firstWitness)) return false;
+                } catch (PlanningBudget.Exhausted limit) {
+                    var witness = cores.counts();
+                    if (witness != null) unscored(witness);
+                    throw limit;
+                }
                 lower = lower.max(cores.lowerBound());
                 best = cores.counts();
                 if (best != null) {
@@ -128,8 +134,16 @@ final class CountSoftSearch implements AutoCloseable {
                 }
                 if (!fixing.step()) return false;
                 boolean closed = fixing.infeasible();
-                encoded.addAll(fixing.cuts());
-                if (fixing.objectiveLower() != null) lower = lower.max(fixing.objectiveLower());
+                var optimum = fixing.optimum();
+                if (optimum != null) {
+                    // Every selector is integral and positively priced.
+                    // At an optimum only violated preferences contribute.
+                    best = Arrays.copyOf(optimum, originalVariables);
+                    lower = upper = fixing.objectiveLower();
+                } else {
+                    if (fixing.objectiveLower() != null) lower = lower.max(fixing.objectiveLower());
+                    if (!closed && lower.compareTo(upper) < 0) encoded.addAll(fixing.cuts());
+                }
                 fixing.close();
                 fixing = null;
                 fixed = true;
@@ -152,7 +166,14 @@ final class CountSoftSearch implements AutoCloseable {
                 // DomainSearch has checked every encoded row, including
                 // the original hard rows. Dropping selectors preserves them.
                 if (firstWitness) return unscored(next);
-                upper = cost(next);
+                try {
+                    upper = cost(next);
+                } catch (PlanningBudget.Exhausted limit) {
+                    // Preserve the hard solution without claiming an exact
+                    // score or an optimality proof for this vector.
+                    unscored(next);
+                    throw limit;
+                }
                 best = next;
                 return upper.equals(lower) && finish(true);
             }

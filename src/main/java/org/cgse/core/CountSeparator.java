@@ -81,9 +81,14 @@ final class CountSeparator implements CountContinuation.WithProof {
                 if (!done) return false;
                 if (interfaceSearch.paused()) return paused = true;
                 counts = interfaceSearch.counts();
+                boolean closed = interfaceSearch.infeasible();
+                // The block proofs use projected coordinates. They do not
+                // constitute a portable separator proof in the parent rows.
+                if (closed) recordingLost = true;
                 interfaceSearch.close();
                 interfaceSearch = null;
-                return finish(false, counts == null ? "interface_declined" : "interface_witness");
+                return finish(closed, closed ? "interface_infeasible" :
+                        counts == null ? "interface_declined" : "interface_witness");
             }
             if (!prepared) {
                 prepare();

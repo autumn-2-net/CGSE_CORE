@@ -116,7 +116,6 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private CapturedStateReturnClosure<K> wear;
     private boolean inspectWear;
     private PlanVerification<K> verification;
-    private ForceCraftProof<K> production;
     private PlanningBudget.CandidateObservation observation;
     private GraphPlan<K> result;
     private int entry, activation;
@@ -196,15 +195,17 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             else if (supportRepair != null) restoreManufacturingProposal();
             else if (activationReplay != null) restoreActivationReplay();
             else if (searchingOrder) reschedule();
-            else if (verification != null) verify();
-            else if (assembly != null) {
+            else if (verification != null) {
+                if (verification.step()) acceptWitness();
+            } else if (assembly != null) {
                 if (assembly.step()) {
                     if (assembly.plan == null) {
                         if (continueOrder()) return false;
                         if (expandStateBoundary(Reason.UNFUNDED_EXACT_RESTORATION)) return false;
                         return stop(Reason.UNFUNDED_EXACT_RESTORATION);
                     }
-                    verification = new PlanVerification<>(assembly.plan, budget, assembly);
+                    verification = assembly.pendingReplay();
+                    if (verification == null) acceptWitness();
                 }
             } else if (proposed != null) restore();
             else if (planning.step()) {
@@ -1755,7 +1756,6 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
     private void resetRestoration() {
         cursor = null;
         clearSelection();
-        if (production != null) production.close(); production = null;
         if (verification != null) verification.close(); verification = null;
         if (assembly != null) assembly.close(); assembly = null;
         clearCycle(); cycleVariant = null; cycleDisabled = false;
@@ -1856,16 +1856,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         return true;
     }
 
-    private void verify() {
-        if (!verification.step()) return;
-        if (force) {
-            if (production == null) production = new ForceCraftProof<>(assembly.plan, verification, seeds, budget);
-            if (!production.step()) return;
-            if (!production.proved()) {
-                if (!continueOrder()) stop(Reason.FORCE_CRAFT_NOT_PROVED);
-                return;
-            }
-        }
+    private void acceptWitness() {
         result = assembly.plan; done = true;
         outcome = new Outcome(Status.VERIFIED, Reason.NONE);
         finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
@@ -1918,7 +1909,6 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (planning != null) planning.close(); planning = null;
         if (proposalRepair != null) proposalRepair.close(); proposalRepair = null;
         if (expansion != null) expansion.close(); expansion = null;
-        if (production != null) production.close(); production = null;
         if (verification != null) verification.close(); verification = null;
         if (assembly != null) assembly.close(); assembly = null;
         cursor = null; restorationWord = null; proposed = null;

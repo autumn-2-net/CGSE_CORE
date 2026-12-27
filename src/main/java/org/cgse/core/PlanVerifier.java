@@ -28,7 +28,7 @@ public final class PlanVerifier {
     }
 
     public static <K> void verify(GraphPlan<K> plan) {
-        if (!plan.feasible() || !plan.missing().isEmpty()) throw new IllegalArgumentException("Unverified plan");
+        if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new IllegalArgumentException("Unverified plan");
         if (fundedBatches(plan)) return;
         SequenceSummary.funding(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds(), (key, amount) -> {
             if (plan.initialExact().getOrDefault(key, BigInteger.ZERO).compareTo(amount) < 0) throw new IllegalArgumentException("Unfunded prefix: " + key);

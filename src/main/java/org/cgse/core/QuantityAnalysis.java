@@ -106,7 +106,8 @@ final class QuantityAnalysis<K> {
                 }
                 return false;
             }
-            for (K key : keys) if (!producers.containsKey(key) && !external.contains(key)) publish(key, PlanningInventory.exactAmount(stock, key));
+            for (K key : keys) if (!producers.containsKey(key) && !external.contains(key) &&
+                    publish(key, PlanningInventory.exactAmount(stock, key))) return finish(true);
             phase = 1;
             return false;
         }
@@ -126,12 +127,12 @@ final class QuantityAnalysis<K> {
                     budget.check();
                     K key = output.getKey();
                     produced.merge(key, runs.multiply(BigInteger.valueOf(output.getValue())), BigInteger::add);
-                    if (producers.merge(key, -1, Integer::sum) == 0 && !external.contains(key))
-                        publish(key, produced.get(key).add(PlanningInventory.exactAmount(stock, key)));
+                    if (producers.merge(key, -1, Integer::sum) == 0 && !external.contains(key) &&
+                            publish(key, produced.get(key).add(PlanningInventory.exactAmount(stock, key))))
+                        return finish(true);
                 }
                 return false;
             }
-            for (K key : keys) if (upper.containsKey(key) && upper.get(key).compareTo(goal(key)) < 0) return finish(true);
             // Sparse conservation chains often expose a deficit much sooner
             // than simplex. Keep that proven fast path ahead of the general LP.
             conservation = new ConservationAnalysis<>(compiler, target, amount, stock, external, goals, excluded, budget);
@@ -300,9 +301,14 @@ final class QuantityAnalysis<K> {
         return key.equals(target) ? value.add(BigInteger.valueOf(amount)) : value;
     }
 
-    private void publish(K key, BigInteger value) {
+    // A material has a finite upper bound only once all its sources
+    // have contributed. From that point onward no unrelated cost or
+    // propagation step can change a contradiction on this material.
+    private boolean publish(K key, BigInteger value) {
+        if (value.compareTo(goal(key)) < 0) return true;
         upper.put(key, value);
         for (int consumer : consumers.getOrDefault(key, List.of())) if (--waiting[consumer] == 0) ready.add(consumer);
+        return false;
     }
 
     private void reserve(long bytes) {

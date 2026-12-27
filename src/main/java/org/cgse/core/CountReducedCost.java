@@ -16,6 +16,7 @@ final class CountReducedCost implements AutoCloseable {
     private final long allowance;
     private ExactLinearProgram linear;
     private BigInteger objectiveLower;
+    private BigInteger[] optimum;
     private long work, memory;
     private boolean complete, infeasible;
 
@@ -59,6 +60,16 @@ final class CountReducedCost implements AutoCloseable {
                 return finish();
             }
             if (linear.result() != ExactLinearProgram.Result.OPTIMAL) return finish();
+            // The relaxation includes every bound. An integral optimum
+            // settles the integer problem, even if no further cut fits.
+            optimum = ExactLinearProgram.integralPoint(linear.point());
+            if (optimum != null) {
+                objectiveLower = BigInteger.ZERO;
+                for (int j = 0; j < cost.length; j++)
+                    objectiveLower = CountBounds.addProduct(objectiveLower, cost[j], optimum[j]);
+                infeasible = objectiveLower.compareTo(cutoff) > 0;
+                return finish();
+            }
             var dual = linear.optimumDual();
             if (dual == null) return finish();
             BigInteger scale = BigInteger.ONE;
@@ -83,6 +94,10 @@ final class CountReducedCost implements AutoCloseable {
             }
             if (Arrays.stream(reduced).anyMatch(v -> v.signum() < 0)) return finish();
             objectiveLower = floor(bound, scale).negate();
+            if (objectiveLower.compareTo(cutoff) > 0) {
+                infeasible = true;
+                return finish();
+            }
             // Sum y*A + c is nonnegative. Under c*x <= cutoff it gives
             // reduced*x <= y*b + cutoff; eliminate other coordinates at
             // their declared lower bounds. Never export this to feasibility
@@ -118,7 +133,6 @@ final class CountReducedCost implements AutoCloseable {
                     budget.exportProof(sink -> sink.add(proof));
                 }
             }
-            infeasible |= objectiveLower.compareTo(cutoff) > 0;
             return finish();
         } catch (ExactRational.PrecisionLimit limit) {
             return finish();
@@ -146,6 +160,12 @@ final class CountReducedCost implements AutoCloseable {
         return objectiveLower;
     }
 
+    // Includes all selectors. The optimum is for the uncut objective.
+    BigInteger[] optimum() {
+        return optimum == null ? null : optimum.clone();
+    }
+
+    /** Infeasibility under this cutoff only. */
     boolean infeasible() {
         return infeasible;
     }

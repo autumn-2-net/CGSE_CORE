@@ -37,6 +37,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         return policy.parallelism() == 1 ? work : work.deferRefillView();
     }
 
+    PlanningBudget ownerBudget() { return budget; }
+
     @Override
     public boolean advance(PlanningScheduler.Slice slice) {
         if (result != null && display == null) return true;

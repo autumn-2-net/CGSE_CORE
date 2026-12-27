@@ -23,10 +23,9 @@ final class RefillRescheduling<K> implements AutoCloseable {
     private Map<K, BigInteger> held, goals;
     private DemandExpansion<K> searching;
     private AllocationSearch.Candidate<K> assembling;
-    private RefillFrontier.Comparison<K> comparing;
+    private RefillFrontier<K> comparing;
     private PlanVerification<K> replay;
-    private RefillFrontier<K> frontier;
-    private Iterator<GraphPlan<K>> options;
+    private GraphPlan<K> staged;
     private GraphPlan<K> proposal;
     private boolean done;
     private int attempts;
@@ -62,31 +61,25 @@ final class RefillRescheduling<K> implements AutoCloseable {
         try {
             budget.checkpoint();
             if (work >= allowance) return finish();
-            if (frontier != null) {
-                if (!frontier.step()) return false;
-                result = frontier.result();
-                if (options.hasNext()) { frontier.offer(options.next().withAlternatives(List.of())); return false; }
-                return finish();
-            }
             if (replay != null) {
                 if (!replay.step()) return false;
+                result = proposal.feasible() ? proposal : staged;
                 replay.close(); replay = null;
                 assembling.close(); assembling = null;
-                if (proposal.feasible()) {
-                    result = proposal;
-                    return finish();
-                }
-                result = GraphPlan.ownedRefill(proposal, proposal.steps(), proposal.recipes(), proposal.initialExact(),
-                        proposal.missingExact(), original.result(), budget.nodes());
-                frontier = new RefillFrontier<>(result, budget);
-                options = original.alternatives().iterator();
-                frontier.offer(original.withAlternatives(List.of()));
+                if (proposal.feasible()) return finish();
                 budget.note("refill_reschedule", "verified_finite_bill; reduced_seed_rounding");
+                done = true;
                 return false;
             }
             if (comparing != null) {
                 if (!comparing.step()) return false;
-                boolean better = comparing.improvesMissing();
+                boolean better = comparing.primary() == proposal;
+                if (better) {
+                    var ranked = comparing.result();
+                    staged = GraphPlan.ownedRefill(proposal, proposal.steps(), proposal.recipes(),
+                            proposal.initialExact(), proposal.missingExact(), original.result(), budget.nodes())
+                            .withAlternatives(ranked.alternatives());
+                }
                 comparing = null;
                 if (better) {
                     // Candidate funded its own prefix under a modified inventory.
@@ -105,7 +98,7 @@ final class RefillRescheduling<K> implements AutoCloseable {
                 proposal = assembling.plan;
                 if (proposal != null && proposal.seeds().equals(original.seeds())) {
                     if (proposal.feasible()) replay = new PlanVerification<>(proposal, budget, assembling);
-                    else comparing = new RefillFrontier.Comparison<>(proposal, original, budget);
+                    else comparing = RefillFrontier.reduction(original, proposal, budget);
                 } else {
                     proposal = null;
                     assembling.close(); assembling = null;
@@ -174,7 +167,8 @@ final class RefillRescheduling<K> implements AutoCloseable {
         if (searching != null) { searching.close(); searching = null; }
         if (replay != null) { replay.close(); replay = null; }
         if (assembling != null) { assembling.close(); assembling = null; }
-        held = goals = null; comparing = null; proposal = null; frontier = null; options = null;
+        staged = null;
+        held = goals = null; comparing = null; proposal = null;
         budget.release(memory); memory = 0;
     }
 }

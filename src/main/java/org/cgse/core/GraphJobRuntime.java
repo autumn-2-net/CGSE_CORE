@@ -120,6 +120,8 @@ public final class GraphJobRuntime<K> {
     private Pending<K> pendingWork = new Pending<>();
     private K firstChange;
     private Set<K> changedKeys;
+    // Retry only the failed notification on drain, never a physical transfer.
+    private Set<K> deferredChanges;
     private Map<K, Long> uncertainInputs = Map.of();
     // Absolute overrides of expected during a provider handoff. Zero is a
     // tombstone; unrelated outstanding batches stay in the base map.
@@ -666,6 +668,16 @@ public final class GraphJobRuntime<K> {
                 retry(tick + 5);
                 continue;
             }
+            // Observers must still see the pre-dispatch ledger. A save,
+            // cancellation or replacement can run while collecting dirty keys.
+            escrow.forEach(markSpent);
+            for (int i = 0; i < ports.outputs().size(); i++) markChanged(ports.outputs().get(i).key());
+            // Host adapters may subscribe every alternative during push, before
+            // publish observes this owner. Include even unused third/fourth keys
+            // so a rejection or entirely synchronous return removes them too.
+            for (int i = 0; i < returns.size(); i++)
+                for (K key : returns.get(i).allowed()) markChanged(key);
+            if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
             for (int i = 0; i < ports.outputs().size(); i++) {
                 K key = ports.outputs().get(i).key();
                 long credit = outputs.get(key);
@@ -680,19 +692,12 @@ public final class GraphJobRuntime<K> {
                     if (left == 0) expected.remove(key);
                     else expected.put(key, left);
                     deferredExternal.merge(key, BigInteger.valueOf(postponed), BigInteger::add);
-                    markChanged(key);
                     changed();
                     outstanding = left;
                 }
                 preparedOutputs.put(key, CheckedAmounts.add(outstanding, credit));
             }
             owned.takeDispatch(escrow);
-            escrow.forEach(markSpent);
-            for (int i = 0; i < ports.outputs().size(); i++) markChanged(ports.outputs().get(i).key());
-            // Host adapters may subscribe every alternative during push, before
-            // publish observes this owner. Include even unused third/fourth keys
-            // so a rejection or entirely synchronous return removes them too.
-            for (int i = 0; i < returns.size(); i++) changes().addAll(returns.get(i).allowed());
             preparedInputs = escrow;
             // Install an ambiguous owner before calling the provider: synchronous
             // receipts and synchronous saves must already have a real owner.
@@ -700,7 +705,13 @@ public final class GraphJobRuntime<K> {
             preparingOwner = owner;
             // Variable state returns trigger replanning; do not train an ordinary
             // cycle timer on a prediction whose actual material can differ.
-            if (returns.isEmpty()) adaptive.begin(preparingOwner, recipe.id(), batch, outputs, batch < requestedCapacity);
+            if (returns.isEmpty()) {
+                try {
+                    adaptive.begin(preparingOwner, recipe.id(), batch, outputs, batch < requestedCapacity);
+                } catch (RuntimeException sample) {
+                    PlanRetention.checkSignal(sample);
+                }
+            }
             preparingReturned = false;
             Outcome outcome;
             try {
@@ -736,9 +747,6 @@ public final class GraphJobRuntime<K> {
                 outputs.forEach(consumeOutput);
                 preparedOutputs.apply(expected);
                 owned.restore(synchronousReturns);
-                if (selection != null && returns.isEmpty()) selection.confirmed(recipe, expected, batch);
-                if (selection != null && selection.waitingForSpace())
-                    selection.freeSpace(escrow.keySet(), this::allOutputsFit, heldAmount);
                 dispatches++;
                 pushed++;
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : "";
@@ -759,21 +767,36 @@ public final class GraphJobRuntime<K> {
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : outcome.name();
                 retry(tick + 5);
             }
-            // Older flights may complete during an unrelated push, including
-            // a rejected one. Close their timing interval after committing
-            // (or restoring) the ledger, without promoting speculative retries.
-            if (selection != null && !synchronousExpectedReturns.isEmpty()) {
-                for (var key : synchronousExpectedReturns.keySet())
-                    if (!expected.containsKey(key)) selection.timing.drained(key);
-            }
+            // The provider has returned. Publish the entire ledger before
+            // any observer can save it. Buffered receipts now belong only to
+            // owned, and accepted inputs are no longer in escrow.
             preparedOutputs.clear();
             preparedInputs = null;
             synchronousReturns.clear();
-            synchronousExpectedReturns.clear();
             preparingOwner = 0;
             preparingReturned = false;
             changed();
-            if (cancelRequested) cancel();
+            try {
+                if (cancelRequested) {
+                    cancel();
+                    break;
+                }
+                if (selection != null) {
+                    if (outcome == Outcome.ACCEPTED && selection.waitingForSpace())
+                        selection.freeSpace(escrow.keySet(), this::allOutputsFit, heldAmount);
+                    try {
+                        if (outcome == Outcome.ACCEPTED && returns.isEmpty())
+                            selection.confirmed(recipe, expected, batch);
+                        // Older flights can finish even during a rejected push.
+                        for (var key : synchronousExpectedReturns.keySet())
+                            if (!expected.containsKey(key)) selection.timing.drained(key);
+                    } catch (RuntimeException sample) {
+                        PlanRetention.checkSignal(sample);
+                    }
+                }
+            } finally {
+                synchronousExpectedReturns.clear();
+            }
         }
         if (state == State.RUNNING && !replanning && !needsStateReplan) replenishExternal();
         return pushed;
@@ -935,8 +958,8 @@ public final class GraphJobRuntime<K> {
             BigInteger remaining = entry.getValue().subtract(BigInteger.valueOf(count));
             if (remaining.signum() == 0) iterator.remove();
             else entry.setValue(remaining);
-            markChanged(key);
             changed();
+            markChanged(key);
         }
     }
 
@@ -1032,8 +1055,8 @@ public final class GraphJobRuntime<K> {
         state = State.SETTLING;
         if (jit != null) jit.invalidateTemplate();
         reason = "PLACEHOLDER_COMPLETION";
-        markChanged(plan.target());
         changed();
+        markChanged(plan.target());
         return true;
     }
 
@@ -1050,8 +1073,6 @@ public final class GraphJobRuntime<K> {
             long delivered = transfer(adapter, plan.target(), remainingDelivery, true);
             if (delivered < 0) return;
             markChanged(plan.target());
-            remainingDelivery -= delivered;
-            if (delivered > 0) changed();
             if (cancelRequested) {
                 cancel();
                 return;
@@ -1064,14 +1085,17 @@ public final class GraphJobRuntime<K> {
         }
         int attempts = Math.min(budget, refundQueue.size());
         for (int i = 0; i < attempts; i++) {
-            K key = refundQueue.removeFirst();
+            K key = refundQueue.getFirst();
             long amount = owned.get(key);
-            if (amount == 0) continue;
+            if (amount == 0) {
+                refundQueue.removeFirst();
+                continue;
+            }
             long refunded = transfer(adapter, key, amount, false);
             if (refunded < 0) return;
-            if (owned.get(key) > 0) refundQueue.addLast(key);
+            refundQueue.removeFirst();
+            if (refunded < amount) refundQueue.addLast(key);
             markChanged(key);
-            if (refunded > 0) changed();
             if (cancelRequested) {
                 cancel();
                 return;
@@ -1099,10 +1123,8 @@ public final class GraphJobRuntime<K> {
             if (key.equals(plan.target()) && remainingDelivery > 0) {
                 long sent = transfer(adapter, key, Math.min(available, remainingDelivery), true);
                 if (sent < 0) return;
-                remainingDelivery -= sent;
                 available -= sent;
                 transfers++;
-                if (sent > 0) changed();
                 if (cancelRequested) {
                     cancel();
                     return;
@@ -1114,7 +1136,6 @@ public final class GraphJobRuntime<K> {
                 long sent = transfer(adapter, key, available, false);
                 if (sent < 0) return;
                 transfers++;
-                if (sent > 0) changed();
                 if (cancelRequested) {
                     cancel();
                     return;
@@ -1135,7 +1156,15 @@ public final class GraphJobRuntime<K> {
         settlementEscrow = Map.of(key, offered);
         try {
             long accepted = validTransfer(delivery ? adapter.deliver(key, offered) : adapter.refund(key, offered), offered);
-            owned.add(key, offered - accepted);
+            // A successful external debit is irrevocable. Commit it before
+            // key notifications, deferred cancellation or a reentrant save.
+            if (delivery) remainingDelivery -= accepted;
+            if (accepted > 0) changed();
+            long residual = offered - accepted;
+            if (residual > 0) {
+                if (accepted > 0) settlementEscrow = Map.of(key, residual);
+                owned.add(key, residual);
+            }
             return accepted;
         } catch (RuntimeException e) {
             // The requester/storage might already have accepted material before
@@ -1531,23 +1560,32 @@ public final class GraphJobRuntime<K> {
     // An ordinary receipt dirties one key between host drains. Materialize
     // the ordered set only on a second distinct key or a bulk inventory change.
     private void markChanged(K key) {
-        if (changedKeys != null) changedKeys.add(key);
-        else if (firstChange == null) firstChange = key;
-        else if (!firstChange.equals(key)) changes().add(key);
+        try {
+            if (changedKeys != null) changedKeys.add(key);
+            else if (firstChange == null) firstChange = key;
+            else if (!firstChange.equals(key)) changes().add(key);
+        } catch (RuntimeException notification) {
+            if (deferredChanges == null) deferredChanges = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            deferredChanges.add(key);
+            PlanRetention.checkSignal(notification);
+        }
     }
 
     private Set<K> changes() {
         if (changedKeys == null) {
-            changedKeys = new LinkedHashSet<>();
-            if (firstChange != null) {
-                changedKeys.add(firstChange);
-                firstChange = null;
-            }
+            var keys = new LinkedHashSet<K>();
+            if (firstChange != null) keys.add(firstChange);
+            firstChange = null;
+            changedKeys = keys;
         }
         return changedKeys;
     }
 
     public Set<K> drainChangedKeys() {
+        if (deferredChanges != null) {
+            changes().addAll(deferredChanges);
+            deferredChanges = null;
+        }
         if (firstChange != null) {
             K key = firstChange;
             firstChange = null;

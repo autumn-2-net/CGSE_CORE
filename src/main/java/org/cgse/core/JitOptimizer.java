@@ -186,7 +186,7 @@ final class JitOptimizer<K> {
 
     // Exactly one worker owns a partial analysis. Publishing the next task
     // transfers ownership to that worker. Only done publishes to the owner.
-    private static final class Slice<K> {
+    private static final class Slice<K> implements JitSubmission.Worker {
         final Work<K> work;
         final long submitted = System.nanoTime();
         final java.util.function.Predicate<Runnable> continuation;
@@ -198,39 +198,25 @@ final class JitOptimizer<K> {
             this.continuation = continuation;
         }
 
-        Runnable next() {
-            var started = new AtomicBoolean();
-            long queuedAt = System.nanoTime();
-            // The pending entry owns the slice. A discarded executor queue
-            // must not keep the recipe graph or a host callback alive.
-            var owner = new WeakReference<>(this);
-            return () -> {
-                if (!started.compareAndSet(false, true)) return;
-                var slice = owner.get();
-                if (slice != null) slice.run(queuedAt);
-            };
-        }
-
-        private void run(long queuedAt) {
+        @Override
+        public void runSlice(long queuedAt) {
             long start = System.nanoTime();
             queuedNanos += start - queuedAt;
             pieces++;
             try {
                 work.step(start + SLICE_NANOS);
                 computeNanos += System.nanoTime() - start;
-                if (!work.complete && !work.cancelled && continuation != null) {
-                    try {
-                        if (continuation.test(next())) return;
-                    } catch (RuntimeException unavailable) {
-                        PlanRetention.checkSignal(unavailable);
-                        // The executor stopped or filled up. Keep the cursor.
-                    }
-                }
             } catch (Error | java.util.concurrent.CancellationException error) {
-                work.failed = work.complete = true;
-                done = true;
+                abort();
                 throw error;
             }
+            if (!work.complete && !work.cancelled && continuation != null &&
+                    new JitSubmission(this).forward(continuation, this::abort)) return;
+            done = true;
+        }
+
+        private void abort() {
+            work.failed = work.complete = true;
             done = true;
         }
     }
@@ -394,24 +380,26 @@ final class JitOptimizer<K> {
             var slice = new Slice<>(slot.work, continuation);
             // Submission can run inline or reenter the owner. Publish
             // first and only roll back the exact slice that was rejected.
+            var attempt = new JitSubmission(slice);
             pending.put(slot, slice);
             if (submitted++ == 0) firstSubmit = slice.submitted;
             try {
-                executor.execute(slice.next());
+                executor.execute(attempt);
                 return true;
-            } catch (RejectedExecutionException full) {
-                submitted--;
-                rejected++;
-                if (pending.remove(slot, slice)) {
-                    retryAfter = tick + 4;
-                    resume.addLast(slot);
-                }
-                return false;
             } catch (RuntimeException | Error unavailable) {
+                if (attempt.started(unavailable)) return true;
                 submitted--;
-                failed++;
-                if (pending.remove(slot, slice)) release(slot);
-                PlanRetention.checkSignal(unavailable);
+                if (unavailable instanceof RejectedExecutionException) {
+                    rejected++;
+                    if (pending.remove(slot, slice)) {
+                        retryAfter = tick + 4;
+                        resume.addLast(slot);
+                    }
+                } else {
+                    failed++;
+                    if (pending.remove(slot, slice)) release(slot);
+                    PlanRetention.checkSignal(unavailable);
+                }
                 return false;
             }
         }

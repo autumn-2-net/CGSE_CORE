@@ -6,7 +6,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Construct a candidate through tightly constrained proper subsets; never proves failure. */
+/** A row subset relaxes the model only until we guess the first variable fixing. */
 final class CountConditioning implements AutoCloseable {
 
     private final List<ExactLinearProgram.Constraint> original;
@@ -15,7 +15,7 @@ final class CountConditioning implements AutoCloseable {
     private CountQuickSolve solving;
     private int[] selected;
     private BigInteger[] counts;
-    private boolean complete;
+    private boolean complete, guessed, infeasible;
     private long memory;
     private int stages;
 
@@ -32,8 +32,17 @@ final class CountConditioning implements AutoCloseable {
         memory = bytes;
         // Mandatory counts at their lower boundary are merely a candidate.
         // The caller keeps the original domains and all alternative counts.
-        for (int i = 0; i < lower.length; i++) if (this.lower[i].signum() > 0) this.upper[i] = this.lower[i];
-        if (partial != null) for (int i = 0; i < partial.length; i++) if (partial[i] != null) this.lower[i] = this.upper[i] = partial[i];
+        for (int i = 0; i < lower.length; i++) {
+            var value = partial != null && i < partial.length ? partial[i] : null;
+            if (value == null && lower[i].signum() > 0) value = lower[i];
+            if (value == null) continue;
+            if (value.compareTo(lower[i]) < 0 || upper[i] != null && value.compareTo(upper[i]) > 0) {
+                complete = true;
+                return;
+            }
+            guessed |= !lower[i].equals(upper[i]);
+            this.lower[i] = this.upper[i] = value;
+        }
     }
 
     boolean step() {
@@ -42,6 +51,9 @@ final class CountConditioning implements AutoCloseable {
         if (solving != null) {
             if (!solving.step()) return false;
             var values = solving.counts();
+            // QuickSolve excludes any contradiction that uses its own
+            // saturation guesses. Account for ours independently.
+            infeasible = !guessed && solving.infeasible();
             solving.close();
             solving = null;
             if (values == null) {
@@ -49,6 +61,7 @@ final class CountConditioning implements AutoCloseable {
                 return true;
             }
             for (int i = 0; i < selected.length; i++) lower[selected[i]] = upper[selected[i]] = values[i];
+            guessed = true;
             stages++;
         }
         var live = new LinkedHashSet<Integer>();
@@ -70,6 +83,7 @@ final class CountConditioning implements AutoCloseable {
             }
             if (maximum != null && maximum.compareTo(bound) <= 0) continue;
             if (terms.isEmpty()) {
+                infeasible = !guessed;
                 complete = true;
                 return true;
             }
@@ -138,6 +152,8 @@ final class CountConditioning implements AutoCloseable {
         solving = new CountQuickSolve(local, low, high, budget, true);
         return false;
     }
+
+    boolean infeasible() { return infeasible; }
 
     BigInteger[] counts() {
         return counts;

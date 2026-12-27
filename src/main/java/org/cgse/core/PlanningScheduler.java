@@ -80,23 +80,38 @@ public final class PlanningScheduler implements AutoCloseable {
                 }, new ThreadPoolExecutor.AbortPolicy());
     }
 
+    // Claim built-in state before even a refusal path can close it. A
+    // prepared catalog can use a separate compilation account. Do not call
+    // custom Work callbacks from the caller or while holding the registry.
+    private static PlanningBudget boundAccount(Work<?> work) {
+        if (work instanceof GraphPlanningWork<?> job) return job.ownerBudget();
+        if (work instanceof GraphCompilation<?> job) return job.ownerBudget();
+        if (work instanceof CatalystPlanningWork<?> job) return job.ownerBudget();
+        if (work instanceof CapturedCatalog<?>.Work job) return job.ownerBudget();
+        if (work instanceof PreparedCatalog<?>.Build job) return job.ownerBudget();
+        if (work instanceof RequestPlanningWork<?> request) return request.activeBudget();
+        return null;
+    }
+
     public <T> CompletableFuture<T> submit(Work<T> work, PlanningBudget budget) {
         Job<T> job = new Job<>(work, budget);
+        var bound = boundAccount(work);
         synchronized (owners) {
             for (var active : owners) {
-                if (active.work == work || active.budget.sameRequest(budget)) {
+                if (active.work == work || active.owns(budget) || bound != null && active.owns(bound)) {
                     // No transfer of either argument. Even closing a distinct
                     // Work could access the active account (or vice versa).
                     return CompletableFuture.failedFuture(new IllegalStateException("Planning request already owned"));
                 }
             }
+            if (bound != null && !budget.sameRequest(bound)) job.borrowed.add(bound);
             owners.add(job);
         }
         // A dependent can submit from a cancellation callback before our
         // completion callback runs. Reclaim only terminal owners, and only
         // under pressure. Draining and memory ownership are independent.
         if (admitted.get() >= maxRequests) {
-            for (var active : jobs) if (active.future.isDone()) active.withdraw();
+            for (var active : jobs) if (active.bound && active.future.isDone()) active.withdraw();
         }
         if (admitted.incrementAndGet() > maxRequests) {
             admitted.decrementAndGet();
@@ -106,10 +121,12 @@ public final class PlanningScheduler implements AutoCloseable {
             if (work instanceof RequestPlanningWork<?> request) request.reject(refusal);
             return CompletableFuture.failedFuture(cleanup(job, refusal));
         }
+        for (var account : job.borrowed) account.bindCancellation(budget::cancel);
         jobs.add(job);
         // A concurrent close may complete the future before this handler
         // is installed. Bind first, so retirement always detaches it last.
         budget.bindCancellation(job::withdraw);
+        job.bound = true;
         job.future.whenComplete((result, error) -> {
             // dispose releases admission before publishing. An ordinary
             // negative answer or resource limit is not a cancellation.
@@ -151,6 +168,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 else primary.addSuppressed(closing);
             }
         } finally {
+            for (var borrowed : owner.borrowed) borrowed.unbindCancellation();
             owner.budget.unbindCancellation();
             try { owner.budget.closeMemory(); }
             finally { synchronized (owners) { owners.remove(owner); } }
@@ -236,6 +254,14 @@ public final class PlanningScheduler implements AutoCloseable {
             return next(compilation, true);
         }
 
+        // A ticket may finish before its cancellation listener runs. An
+        // independent stage may also outlive cancellation of the admission
+        // account. Check both before taking more work on any partition.
+        private void checkOwner() {
+            if (owner.future.isDone() || owner.budget != account && owner.budget.requestCancelled())
+                throw new java.util.concurrent.CancellationException();
+        }
+
         private boolean next(boolean compilation, boolean charge) {
             // An advance can perform many charged arithmetic operations. Count
             // their deterministic effort as well as continuation calls, so one
@@ -243,7 +269,7 @@ public final class PlanningScheduler implements AutoCloseable {
             if (steps != 0 && (steps >= stepsPerSlice || account.threadWork() - workStarted >= stepsPerSlice ||
                     System.nanoTime() - deadline >= 0))
                 return false;
-            if (owner.future.isDone()) throw new java.util.concurrent.CancellationException();
+            checkOwner();
             if (!charge) account.checkpoint();
             else if (compilation) account.compilationCheck();
             else account.check();
@@ -322,7 +348,7 @@ public final class PlanningScheduler implements AutoCloseable {
                             try {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context)) {
-                                    if (owner.future.isDone()) throw new java.util.concurrent.CancellationException();
+                                    checkOwner();
                                     account.checkpoint();
                                     value = partition.get();
                                 }
@@ -363,6 +389,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 int id;
                 while ((id = next.getAndIncrement()) < tasks.size()) {
                     try {
+                        checkOwner();
                         account.checkpoint();
                         outputs.set(id, tasks.get(id).get());
                     } catch (Throwable stopped) {
@@ -397,15 +424,38 @@ public final class PlanningScheduler implements AutoCloseable {
 
         private final Work<T> work;
         private final PlanningBudget budget;
+        // Bound once per independent request. FULL and ACYCLIC share a
+        // request identity. Separate accounts remain caller-owned, but no
+        // other job may retire them while this job or a child is using them.
+        private final List<PlanningBudget> borrowed = new ArrayList<>();
         private final CompletableFuture<T> future = new CompletableFuture<>();
         private final AtomicBoolean queued = new AtomicBoolean();
         private CompletableFuture<Void> draining;
+        // Until the cancellation listener is installed a concurrent close
+        // may complete the ticket, but cannot yet withdraw the registration.
+        private volatile boolean bound;
         private boolean retiring;
         private final AtomicBoolean admissionReleased = new AtomicBoolean();
 
         private Job(Work<T> work, PlanningBudget budget) {
             this.work = work;
             this.budget = budget;
+        }
+
+        private boolean owns(PlanningBudget account) {
+            if (budget.sameRequest(account)) return true;
+            for (var stage : borrowed) if (stage.sameRequest(account)) return true;
+            return false;
+        }
+
+        private void claimStage(PlanningBudget account) {
+            if (owns(account)) return;
+            synchronized (owners) {
+                for (var job : owners) if (job != this && job.owns(account))
+                    throw new IllegalStateException("Planning stage already owned");
+                borrowed.add(account);
+            }
+            account.bindCancellation(budget::cancel);
         }
 
         public Job<?> owner() { return this; }
@@ -468,6 +518,8 @@ public final class PlanningScheduler implements AutoCloseable {
                 if (budget.requestCancelled()) throw new java.util.concurrent.CancellationException();
                 var account = work.activeBudget();
                 if (account == null) account = budget;
+                else claimStage(account);
+                if (future.isDone() || budget.explicitlyCancelled()) throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase())) {
                     terminal = work.advance(new Slice(this, account));
                     if (!terminal) waiting = work.waitingFor();

@@ -20,6 +20,7 @@ public final class GraphPlan<K> {
     private final Result result;
     private final SeedOptimality seedOptimality;
     private boolean netProductionVerified;
+    private volatile boolean netPrefixVerified;
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
     private Map<K, MissingSource> missingSources = Map.of();
     private java.util.List<java.util.List<GraphRecipe<K>>> refillCycles = java.util.List.of();
@@ -183,6 +184,7 @@ public final class GraphPlan<K> {
         searchNodes = work; planningNanos = nanos;
         seedOptimality = proof; alternatives = original.alternatives;
         netProductionVerified = original.netProductionVerified;
+        netPrefixVerified = original.netPrefixVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
         shape = original.shape;
         executionDependencies = original.executionDependencies;
@@ -356,8 +358,9 @@ public final class GraphPlan<K> {
         this.planningNanos = nanos;
         // Only a pure result/deficit annotation keeps the physical proof.
         // A changed word, bindings or funded prefix must be checked anew.
-        this.netProductionVerified = original.netProductionVerified && steps == original.steps &&
-                recipes == original.recipes && initial == original.initial;
+        boolean sameProgram = steps == original.steps && recipes == original.recipes && initial == original.initial;
+        this.netProductionVerified = sameProgram && original.netProductionVerified;
+        this.netPrefixVerified = sameProgram && original.netPrefixVerified;
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
             if (recipes == original.recipes) {
@@ -370,6 +373,15 @@ public final class GraphPlan<K> {
 
     /** Owner-only certificate after funded physical/startup verification and
      * summary.delta(target) >= amount. It certifies this main word, not options. */
+    // Unlike a net delta from assembly this also covers every inventory
+    // prefix, delivery and retained seed. It says nothing about whether
+    // the current request can supply the initial stock or use these bindings.
+    void retainNetPrefix(PlanVerification<K> replay) {
+        if (replay.provesNetPrefix(this)) netPrefixVerified = true;
+    }
+
+    boolean netPrefixVerified() { return netPrefixVerified; }
+
     void markNetProductionVerified() { netProductionVerified = true; }
     boolean netProductionVerified() { return netProductionVerified; }
 

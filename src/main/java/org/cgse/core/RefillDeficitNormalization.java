@@ -13,7 +13,7 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
     private final boolean ignoreTargetStock;
     private final PlanningBudget budget;
     private final List<GraphPlan<K>> alternatives = new ArrayList<>();
-    private GraphPlan<K> current, main, result, checking;
+    private GraphPlan<K> current, main, result, checking, prefix;
     private RefillWitnessCheck<K> replay;
     private Iterator<Map.Entry<K, BigInteger>> entries;
     private Map.Entry<K, BigInteger> pending;
@@ -36,10 +36,11 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
     boolean step() {
         if (result != null) return true;
         if (checking != null) {
-            if (!replay.step(checking)) return false;
+            if (!replay.reprice(checking)) return false;
             if (replay.accepted()) {
                 if (replay.netProduction(checking)) checking.markNetProductionVerified();
-                result = checking;
+                if (checking.feasible() && !main.feasible()) result = checking;
+                else alternatives.add(checking);
             }
             replay.reset();
             checking = null;
@@ -78,11 +79,12 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
                 current.initialExact(), missing, status, budget.nodes())
                 .withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources).withRefillCycles(current.refillCycles());
         if (option < 0) main = normalized;
-        else if (replay != null && normalized.feasible() && !main.feasible()) {
-            // A raw alternative can become fully funded only after importing a
-            // physical target loan. That is not proof of manufacturing or scope.
+        else if (replay != null) {
+            // The incoming archive does not confer the owner's bindings or
+            // obligations on any of its members, even when both bills are paid.
             if (!original.target().equals(normalized.target()) || original.amount() != normalized.amount()
                     || original.preserveSeeds() != normalized.preserveSeeds()) return advanceOption();
+            reserve(32);
             checking = normalized;
             return false;
         } else { reserve(32); alternatives.add(normalized); }
@@ -108,7 +110,14 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
 
     // main is assigned only after the entire primary ledger was scanned.
     // An interrupted archive must never expose its partly imported entries.
-    GraphPlan<K> result() { return result == null ? main : result; }
+    GraphPlan<K> result() {
+        if (result != null || alternatives.isEmpty()) return result == null ? main : result;
+        // Each accepted entry has already paid its reference. Snapshot
+        // only on demand, including after a refused final copy.
+        if (prefix == null || prefix.alternatives().size() != alternatives.size())
+            prefix = main.withAlternatives(alternatives);
+        return prefix;
+    }
     long takeResultCharge() { long bytes = memory; memory = 0; return bytes; }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     public void close() {

@@ -7,10 +7,11 @@ import java.math.BigInteger;
 import java.util.*;
 
 /**
- * Candidate-only LP cores. Free the fractional coordinates and a small number
+ * Boolean LP cores. Free the fractional coordinates and a small number
  * of cheap integral coordinates, then retain weighted Boolean conflict learning
  * inside that core. Unlike a bounded-flip neighborhood, all combinations of its
- * released coordinates are available. A closed core proves nothing globally.
+ * released coordinates are available. A negative answer covers the
+ * parent only if every non-fixed coordinate has actually been released.
  */
 final class CountLpCoreSearch implements AutoCloseable {
     private static final int MAX_CORE = 32, MAX_RELEASED = 16;
@@ -28,7 +29,7 @@ final class CountLpCoreSearch implements AutoCloseable {
     private List<ExactLinearProgram.Constraint> projected;
     private CountCdcl search;
     private BigInteger[] counts;
-    private boolean complete;
+    private boolean complete, infeasible;
 
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
@@ -142,6 +143,12 @@ final class CountLpCoreSearch implements AutoCloseable {
                 search.resume(Math.min(65536, Math.max(1, allowance - spent())));
                 return false;
             }
+            // maximumReleased can be a policy cap. Only the actual
+            // number of non-fixed coordinates proves complete coverage.
+            if (released == integral.length && search.infeasible()) {
+                infeasible = true;
+                return finish("model_infeasible");
+            }
             // Every expansion has different fixing assumptions. Discard the
             // old core's clauses, even when it was exhaustively closed.
             clearCore();
@@ -202,6 +209,7 @@ final class CountLpCoreSearch implements AutoCloseable {
     }
 
     boolean complete() { return complete; }
+    boolean infeasible() { return infeasible; }
     BigInteger[] counts() { return counts == null ? null : counts.clone(); }
 
     private void clearCore() {

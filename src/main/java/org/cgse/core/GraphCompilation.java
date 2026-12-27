@@ -94,6 +94,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         for (K key : additional) enqueue(key);
     }
 
+    PlanningBudget ownerBudget() { return budget; }
+
     @Override
     public boolean advance(PlanningScheduler.Slice slice) {
         while (slice.nextUncharged()) {

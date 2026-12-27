@@ -28,6 +28,13 @@ final class RefillDirectCover<K> implements AutoCloseable {
     private BigInteger price, output, quantum = BigInteger.ZERO, others = BigInteger.ZERO;
     private MissingMaterialExpansion<K> trial;
     private GraphPlan<K> result;
+    private Map<K, Long> mandatory = Map.of();
+    private int covered;
+
+    RefillDirectCover<K> require(Map<K, Long> mandatory) {
+        this.mandatory = mandatory;
+        return this;
+    }
     private long memory;
 
     RefillDirectCover(GraphCompiler<K> compiler, GraphPlan<K> retained, Map<K, Long> stock,
@@ -112,6 +119,8 @@ final class RefillDirectCover<K> implements AutoCloseable {
                     }
                 } else if (seeds.hasNext()) {
                     var seed = seeds.next();
+                    var floor = mandatory.get(seed.getKey());
+                    if (floor != null && seed.getValue() >= floor) covered++;
                     var quantity = BigInteger.valueOf(seed.getValue());
                     goals.put(seed.getKey(), quantity);
                     var gap = quantity.subtract(PlanningInventory.exactAmount(stock, seed.getKey()));
@@ -121,9 +130,10 @@ final class RefillDirectCover<K> implements AutoCloseable {
                         gaps.put(seed.getKey(), gap);
                     }
                 } else {
+                    if (covered != mandatory.size()) return true;
                     goals.merge(target, BigInteger.valueOf(retained.amount()), BigInteger::add);
                     gaps.put(target, demand);
-                    var boundary = GraphPlan.ownedRefill(retained, new PlanStep.Sequence(List.of()), retained.recipes(),
+                    var boundary = GraphPlan.ownedRefill(retained, new PlanStep.Sequence(List.of()), Map.of(),
                             goals, gaps, retained.result(), budget.nodes());
                     trial = MissingMaterialExpansion.sourceAlternative(compiler, boundary, stock, external, excluded,
                             force, false, budget, null, credit, Map.of()).refillInput(purchase);

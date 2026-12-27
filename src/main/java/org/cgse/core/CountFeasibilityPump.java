@@ -54,7 +54,10 @@ final class CountFeasibilityPump implements AutoCloseable {
                 projection.close();
                 projection = null;
                 rounds++;
-                return false;
+                // Projection includes every original constraint and both
+                // endpoints. Drop only the auxiliary distance variables.
+                counts = ExactLinearProgram.integralPoint(point);
+                return counts != null && finish("verified_projection");
             }
             BigInteger[] target = new BigInteger[lower.length];
             for (int i = 0; i < target.length; i++) {

@@ -55,7 +55,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     private long memory;
     private final boolean flexibleMaterials;
     private final Set<K> purchased = new LinkedHashSet<>();
-    private final List<GraphPlan<K>> options = new ArrayList<>();
+    private RefillFrontier<K> staging;
 
     SeedOptimization(GraphCompiler<K> compiler, GraphPlan<K> plan, Map<K, Long> stock, Map<K, Long> mandatory,
                      Set<K> external, Set<String> excluded, boolean force, PlanningBudget budget) {
@@ -281,15 +281,14 @@ final class SeedOptimization<K> implements AutoCloseable {
             }
             case 4 -> {
                 if (verifying != null) {
+                    if (staging != null && !staging.step()) return false;
                     if (!verifying.step()) return false;
+                    if (staging != null) candidate = staging.result();
+                    staging = null;
                     if (verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                         candidate.markNetProductionVerified();
                     best = checkedBest = candidate;
                     verifying.close();
-                    if (options.stream().noneMatch(old -> SeedPortfolio.dominates(old, candidate))) {
-                        options.removeIf(old -> SeedPortfolio.dominates(candidate, old));
-                        if (options.size() < 32) options.add(candidate);
-                    }
                     verifying = null;
                     if (quantityKeys != null) {
                         if (!best.seeds().containsKey(quantityKeys.get(quantityIndex))) {
@@ -328,7 +327,10 @@ final class SeedOptimization<K> implements AutoCloseable {
                         low = high = null;
                     }
                     phase = quantityKeys == null ? 2 : 5;
-                } else verifying = new PlanVerification<>(candidate.fundedForVerification(), budget);
+                } else {
+                    staging = RefillFrontier.seed(best, candidate, budget);
+                    verifying = new PlanVerification<>(candidate.fundedForVerification(), budget);
+                }
             }
             case 5 -> {
                 if (quantityIndex == quantityKeys.size()) return finish("searched");
@@ -530,10 +532,6 @@ final class SeedOptimization<K> implements AutoCloseable {
         return !complete && cardinalityProven ? certified(false) : best;
     }
 
-    List<GraphPlan<K>> options() {
-        return List.copyOf(options);
-    }
-
     private Set<K> searchExternal() {
         if (purchased.isEmpty()) return external;
         Set<K> result = new LinkedHashSet<>(external);
@@ -555,6 +553,7 @@ final class SeedOptimization<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        staging = null;
         if (supportPricing != null) supportPricing.close();
         supportPricing = null;
         if (learnedSelection != null) learnedSelection.close();

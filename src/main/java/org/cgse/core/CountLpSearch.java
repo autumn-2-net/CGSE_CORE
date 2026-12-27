@@ -13,9 +13,10 @@ final class CountLpSearch implements AutoCloseable {
     private final CountCanonicalModel canonical;
     private final CountLcg search;
     private final CountReduction.Coordinates coordinates;
-    private final int[] representatives;
+    private final int[] column;
+    private BigInteger[] counts;
     private long memory, work, until, sliceStarted;
-    private boolean complete;
+    private boolean complete, coreInfeasible;
     private final long progressLimit;
     private long lastCuts;
     private int idleProgressTurns;
@@ -36,7 +37,20 @@ final class CountLpSearch implements AutoCloseable {
         this.canonical = canonical;
         this.search = search;
         this.coordinates = coordinates;
-        this.representatives = representatives;
+        // Compile the two permutations once. The cost of lifting one
+        // Boolean point belongs to the scout, not to the result reader.
+        int[] order = canonical.order();
+        int[] inverse = new int[order.length];
+        for (int j = 0; j < order.length; j++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            inverse[order[j]] = j;
+        }
+        column = new int[coordinates.roots().size()];
+        for (int i = 0; i < column.length; i++) {
+            budget.check();
+            int root = coordinates.roots().get(i);
+            column[i] = root < 0 ? -1 : inverse[Arrays.binarySearch(representatives, root)];
+        }
         this.memory = memory;
         long remaining = budget.remainingWork();
         // This is the first visit, not ownership of the root search budget.
@@ -129,10 +143,10 @@ final class CountLpSearch implements AutoCloseable {
             if (proximity != null && (!pricedProximityTried || work >= pricedAfter)) {
                 proximityVisit = true;
                 if (!proximity.step()) return false;
-                var candidate = proximity.counts();
+                accept(proximity.counts());
                 proximity.close();
                 proximity = null;
-                if (search.offerCandidate(candidate)) return complete = true;
+                if (counts != null) return complete = true;
                 // Only the owner of the original request-wide scout may extend
                 // it. Preserve the shallow opportunity before trying the LP
                 // aggregate's cheaper, deeper changes; never regrant on resume.
@@ -151,10 +165,11 @@ final class CountLpSearch implements AutoCloseable {
             if (core != null && work >= coreAfter) {
                 proximityVisit = true;
                 if (!core.step()) return false;
-                var candidate = core.counts();
+                accept(core.counts());
+                coreInfeasible = core.infeasible();
                 core.close();
                 core = null;
-                if (search.offerCandidate(candidate)) return complete = true;
+                if (coreInfeasible || counts != null) return complete = true;
                 return false;
             }
             if (!proximityTried && search.relaxationPoint() != null) {
@@ -177,6 +192,7 @@ final class CountLpSearch implements AutoCloseable {
             if (search.paused()) search.resume(Math.min(262144, until - work));
             if (!search.step()) return false;
             complete = !search.paused();
+            if (complete) accept(search.counts());
             return complete || work + budget.threadWork() - before >= until;
         } finally {
             long spent = budget.threadWork() - before;
@@ -245,19 +261,25 @@ final class CountLpSearch implements AutoCloseable {
     }
 
     boolean infeasible() {
-        return search.infeasible();
+        return coreInfeasible || search.infeasible();
+    }
+
+    // All three private searches check this exact canonical domain.
+    // The LCG arm exports consequences but imports no restrictions.
+    // Its siblings need not pay for a second LCG pass over the rows.
+    // A count assignment still requires physical scheduling and replay.
+    private void accept(BigInteger[] point) {
+        if (point == null) return;
+        var result = coordinates.offsets().toArray(BigInteger[]::new);
+        for (int i = 0; i < column.length; i++) {
+            int j = column[i];
+            if (j >= 0 && point[j].signum() != 0) result[i] = result[i].add(coordinates.factors().get(i));
+        }
+        counts = result;
     }
 
     BigInteger[] counts() {
-        var values = canonical.restore(search.counts());
-        if (values == null) return null;
-        var result = coordinates.offsets().toArray(BigInteger[]::new);
-        for (int i = 0; i < result.length; i++) {
-            budget.check();
-            int root = coordinates.roots().get(i);
-            if (root >= 0) result[i] = result[i].add(values[Arrays.binarySearch(representatives, root)].multiply(coordinates.factors().get(i)));
-        }
-        return result;
+        return counts == null ? null : counts.clone();
     }
 
     @Override

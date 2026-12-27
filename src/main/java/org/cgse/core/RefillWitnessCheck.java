@@ -20,11 +20,14 @@ final class RefillWitnessCheck<K> {
     private GraphRecipe<K> recipe;
     private PlanVerification<K> replay;
     private ForceCraftProof<K> proof;
+    private SeedStartupGuard<K> startup;
     private GraphPlan<K> assembled;
     private SequenceSummary<K> fold;
     private long foldBytes;
     private int deficits;
-    private boolean accepted;
+    private GraphPlan<K> subject, reference;
+    private boolean differentOpening;
+    private boolean terminal, repriced, done, retired, accepted;
 
     RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
                        Map<K, Long> mandatory, Set<String> excluded, boolean force, PlanningBudget budget) {
@@ -56,11 +59,51 @@ final class RefillWitnessCheck<K> {
     }
 
     boolean step(GraphPlan<K> plan, boolean terminalOnly) {
+        return step(plan, terminalOnly, false);
+    }
+
+    // Piggyback on the complete, charged stock check. A difference can
+    // occur arbitrarily late after a shared prefix of material entries.
+    void compareOpening(GraphPlan<K> paid) {
+        if (subject != null) throw new IllegalStateException("Replay already started");
+        reference = paid;
+    }
+
+    boolean differentOpening(GraphPlan<K> paid) {
+        return accepted() && reference == paid && paid != null &&
+                (differentOpening || subject.initialExact().size() != paid.initialExact().size());
+    }
+
+    boolean reprice(GraphPlan<K> plan) {
+        return step(plan, false, true);
+    }
+
+    private boolean step(GraphPlan<K> plan, boolean terminalOnly, boolean reprice) {
+        if (subject == null) {
+            subject = Objects.requireNonNull(plan);
+            terminal = terminalOnly;
+            repriced = reprice;
+        } else if (subject != plan || terminalOnly != terminal || repriced != reprice || retired) {
+            throw new IllegalStateException("Reset witness check before changing its subject or scope");
+        }
+        if (done) { budget.checkCancellation(); return true; }
+        try {
+            return done = advance(plan, terminalOnly);
+        } catch (RuntimeException | Error failure) {
+            // Inputs and bindings are checked through consuming iterators.
+            // An exception cannot be treated as acceptance of the last entry.
+            retired = true;
+            throw failure;
+        }
+    }
+
+    private boolean advance(GraphPlan<K> plan, boolean terminalOnly) {
+        if (startup != null) return checkStartup();
         if (seeds == null) {
             seeds = mandatory.entrySet().iterator();
             initial = plan.initialExact().entrySet().iterator();
             recipes = plan.recipes().entrySet().iterator();
-            if (plan.feasible() != plan.missingExact().isEmpty()) return true;
+            if (plan.feasible() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
         }
         for (int i = 0; i < 32 && replay == null; i++) {
             budget.check();
@@ -70,6 +113,8 @@ final class RefillWitnessCheck<K> {
             } else if (initial.hasNext()) {
                 var entry = initial.next();
                 K key = entry.getKey();
+                if (reference != null && !differentOpening)
+                    differentOpening = !entry.getValue().equals(reference.initialExact().get(key));
                 var gap = external.contains(key) ? BigInteger.ZERO :
                         entry.getValue().subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
                 if (!gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) return true;
@@ -89,6 +134,12 @@ final class RefillWitnessCheck<K> {
                 if (excluded.contains(entry.getKey()) || !recipe.id().equals(entry.getKey())) return true;
                 sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
             } else {
+                // A prior paid word survives repricing, never a change to
+                // the inventory check, obligations or physical recipe bindings.
+                if (repriced && !needsStartup(plan) && plan.netPrefixVerified() && assembled == null) {
+                    accepted = true;
+                    return true;
+                }
                 var funded = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), Map.of(),
                         GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, plan.searchNodes());
                 if (assembled != plan) replay = new PlanVerification<>(funded, budget);
@@ -104,30 +155,50 @@ final class RefillWitnessCheck<K> {
                 if (!replay.step()) return false;
                 if (!force ||
                         replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0) {
-                    accepted = true;
-                    return true;
+                plan.retainNetPrefix(replay);
+                    return confirm(plan);
                 }
                 proof = new ForceCraftProof<>(plan, replay, mandatory, budget);
             }
             if (!proof.step()) return false;
-            accepted = proof.proved();
-            return true;
+            return !proof.proved() || confirm(plan);
         } catch (IllegalArgumentException invalid) {
             return true;
         }
     }
 
-    boolean accepted() { return accepted; }
+    // A replay certificate only concerns the fixed word. A different stock
+    // or excluded producer may leave a previously renewable seed stranded.
+    private boolean needsStartup(GraphPlan<K> plan) {
+        return repriced && plan.preserveSeeds() && compiler.mode() == GraphMode.FULL;
+    }
+
+    private boolean confirm(GraphPlan<K> plan) {
+        if (needsStartup(plan)) {
+            startup = new SeedStartupGuard<>(compiler.verificationCatalog(), excluded, replay.summary(),
+                    stock, plan.seeds(), external, plan.target(), plan.amount(), budget);
+            return false;
+        }
+        accepted = true;
+        return true;
+    }
+
+    private boolean checkStartup() {
+        if (!startup.step()) return false;
+        accepted = startup.lost().isEmpty();
+        return true;
+    }
+
+    boolean accepted() { return done && accepted; }
 
     boolean netProduction(GraphPlan<K> plan) {
-        return accepted && replay != null && replay.checkedFold(plan) != null &&
-                replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0;
+        return plan == subject && accepted() && plan.netPrefixVerified();
     }
 
     /** Transfer the arithmetic and its existing charge together. A different
      * binding of the same step ids never qualifies for reuse. */
     PlanVerification.Fold<K> takeFold() {
-        if (!accepted || fold == null || foldBytes == 0 || replay.checkedFold(assembled) != fold) return null;
+        if (!accepted() || fold == null || foldBytes == 0 || replay.checkedFold(assembled) != fold) return null;
         var retained = new PlanVerification.Fold<>(assembled.steps(), assembled.recipes(), fold, foldBytes);
         foldBytes = 0;
         return retained;
@@ -140,10 +211,11 @@ final class RefillWitnessCheck<K> {
         // Scan, rank and group the sources before building a new word.
         long preparation = 3L * sources + 2L * retained.seeds().size() + retained.recipes().size();
         if (sources < 3 || preparation > budget.remainingWork() / 8) return null;
-        return new RefillDirectCover<>(compiler, retained, stock, external, excluded, force, budget);
+        return new RefillDirectCover<>(compiler, retained, stock, external, excluded, force, budget).require(mandatory);
     }
 
     void reset() {
+        if (startup != null) { startup.close(); startup = null; }
         if (proof != null) proof.close();
         if (replay != null) replay.close();
         budget.release(foldBytes);
@@ -158,6 +230,8 @@ final class RefillWitnessCheck<K> {
         sources = null;
         recipe = null;
         deficits = 0;
-        accepted = false;
+        reference = subject = null;
+        differentOpening = false;
+        done = retired = accepted = false;
     }
 }

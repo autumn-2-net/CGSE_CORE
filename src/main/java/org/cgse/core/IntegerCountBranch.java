@@ -123,6 +123,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountBranchProbe branchProbe;
     CountBranchHistory branchHistory;
     ExactRational[] branchProbePoint;
+    private int probeSplit = -1;
     ExactLinearProgram linear;
     ExactLinearProgram.Basis inheritedBasis, sharedBasis;
     boolean inheritedBasisOriginal, sharedBasisOriginal;
@@ -141,6 +142,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     BigInteger[] counts, lower, upper;
     GraphPlan<K> plan;
     PlanPreference<K> preference, lowerCost;
+    BigInteger witnessExecutions;
     State state = State.OPEN;
     PlanningBudget.Exhausted limit;
     boolean initialized, partitioned, rescue, retried, choicePruned, needsRepair;
@@ -319,6 +321,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         state = State.DEAD;
     }
 
+    // Even a child can establish an assumption-free proof for this
+    // RecipeCountModel. This never by itself exports a portable count cut:
+    // e.g. an unreachable execution can still balance all material rows.
+    private void closeModel() {
+        closeContradiction();
+        proofContradiction = true;
+    }
+
     private void learnContradiction() {
         closeContradiction();
         learnedChoices.add(new CountConflict(current));
@@ -335,30 +345,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
         }
         if (verifying != null) {
-            if (!verifying.step()) return;
-            // Widths were checked while assembling these exact initial amounts.
-            // Retain the dispatch limit without a post-verification budget gate.
-            if (assembling.initialBeyondLong) {
-                if (retryScheduleOrder()) return;
-                candidateFeedback(CountViewSearch.CandidateOutcome.REJECTED);
-                unresolved();
-                return;
-            }
-            preference = PlanPreference.of(plan, assembling.summary,
-                    Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add));
-            // Verification, representability and preference are complete. Work
-            // below this point only prepares other vectors or shares feedback.
-            state = State.FOUND;
-            if (lowerCost != null && lowerCost.cannotImprove(preference)) {
-                partitioned = true;
-                budget.note("count_cost_bound", "witness_attains_componentwise_lower_bound; no_improvement_branches");
-            } else partitionCounts();
-            if (witnessSchedule != null) {
-                scheduleContinuations.remember(counts, witnessSchedule.witness());
-                witnessSchedule.close();
-                witnessSchedule = null;
-            }
-            candidateFeedback(CountViewSearch.CandidateOutcome.VERIFIED);
+            if (verifying.step()) acceptWitness();
             return;
         }
         if (assembling != null) {
@@ -370,7 +357,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 unresolved();
                 return;
             }
-            verifying = new PlanVerification<>(plan, budget, assembling);
+            verifying = assembling.pendingReplay();
+            if (verifying == null) acceptWitness();
             return;
         }
         if (program != null) {
@@ -457,7 +445,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     // The original recipe arcs have no exit from a checked set
                     // containing the initial stock and excluding every goal.
                     // This closes execution, not the algebraic balance model.
-                    closeContradiction();
+                    closeModel();
                 } else {
                     learnedMaterials.add(cut);
                     // All remaining solutions use an outside source.
@@ -715,11 +703,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (branchProbe != null) {
             if (!branchProbe.step()) return;
+            boolean impossible = branchProbe.infeasible();
             int chosen = reduction.representatives()[branchProbe.chosen()];
+            counts = reduction.expand(branchProbe.counts());
             branchProbe.close();
             branchProbe = null;
-            splitPoint(branchProbePoint, chosen);
-            branchProbePoint = null;
+            if (impossible) learnContradiction();
+            else if (counts != null) {
+                // Keep the exhaustive split available until physical replay.
+                probeSplit = chosen;
+                beginScheduling();
+            } else {
+                splitPoint(branchProbePoint, chosen);
+                branchProbePoint = null;
+            }
             return;
         }
         if (jumping != null) {
@@ -859,9 +856,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (conditioning != null) {
             if (!conditioning.step()) return;
             counts = reduction.expand(conditioning.counts());
+            boolean impossible = conditioning.infeasible();
             conditioning.close();
             conditioning = null;
-            if (counts != null) {
+            if (impossible) learnContradiction();
+            else if (counts != null) {
                 if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -1329,8 +1328,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
      */
     private void acceptConflict() {
         var conflict = propagating.conflictingAssumptions();
+        // A missing explanation is not an empty explanation.
+        if (conflict != null && conflict.isEmpty()) closeModel();
+        else closeContradiction();
         usedChoices.addAll(propagating.usedConflicts());
-        closeContradiction();
         if (proofTask && current.isEmpty()) learnedChoices.add(new CountConflict(List.of()));
         else if (conflict != null) {
             List<ExactLinearProgram.Constraint> used = new ArrayList<>();
@@ -1581,7 +1582,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean speculativeCandidate() {
-        return ratioCoordinates != null || failureCandidate || jumpCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || structuralCandidate || viewCandidateStage != 0;
+        return probeSplit >= 0 || ratioCoordinates != null || failureCandidate || jumpCandidate || neighborhoodCandidate || domainCandidate || separatorCandidate || structuralCandidate || viewCandidateStage != 0;
     }
 
     private void learnUnexecutableCounts() {
@@ -1619,6 +1620,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void rejectSpeculativeCandidate(boolean retainSchedule) {
+        if (probeSplit >= 0) {
+            clearCandidate(retainSchedule);
+            counts = null;
+            splitPoint(branchProbePoint, probeSplit);
+            branchProbePoint = null;
+            probeSplit = -1;
+            return;
+        }
         if (ratioCoordinates != null) {
             // Physical rejection, a verification failure, or a local pause
             // leaves the ordinary presolve and every other view available.
@@ -1719,9 +1728,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     private void candidateFeedback(CountViewSearch.CandidateOutcome outcome) {
         if (candidateOrigin == null) return;
-        viewSearch.feedback(candidateOrigin, outcome, Math.max(0, measuredWork() - candidateStarted),
-                feedbackIncumbent == null || preference != null && preference.preferredTo(feedbackIncumbent));
+        var origin = candidateOrigin;
         if (outcome != CountViewSearch.CandidateOutcome.SCHEDULE_WITNESS) candidateOrigin = null;
+        boolean improved = feedbackIncumbent == null;
+        if (outcome == CountViewSearch.CandidateOutcome.VERIFIED && !improved && preference != null) {
+            try {
+                improved = preference.preferredTo(feedbackIncumbent);
+            } catch (RuntimeException failure) {
+                PlanRetention.secondaryFailure(budget, "count_feedback_score", failure);
+            }
+        }
+        viewSearch.feedback(origin, outcome, Math.max(0, measuredWork() - candidateStarted), improved);
     }
 
     private boolean mediumBooleanLp() {
@@ -1794,6 +1811,41 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return true;
         }
         return false;
+    }
+
+    private void acceptWitness() {
+        // Widths were checked while assembling these exact initial amounts.
+        // Retain the dispatch limit without a post-verification budget gate.
+        if (assembling.initialBeyondLong) {
+            if (retryScheduleOrder()) return;
+            candidateFeedback(CountViewSearch.CandidateOutcome.REJECTED);
+            unresolved();
+            return;
+        }
+        // Execution and representability are established. Neither pricing
+        // nor optional improvement work is part of the feasibility receipt.
+        state = State.FOUND;
+        try {
+            priceWitness();
+        } catch (RuntimeException failure) {
+            PlanRetention.secondaryFailure(budget, "count_improvement", failure);
+            limit = PlanRetention.exhaustion(failure);
+        }
+    }
+
+    private void priceWitness() {
+        witnessExecutions = Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add);
+        preference = PlanPreference.of(plan, assembling.summary, witnessExecutions);
+        if (lowerCost != null && lowerCost.cannotImprove(preference)) {
+            partitioned = true;
+            budget.note("count_cost_bound", "witness_attains_componentwise_lower_bound; no_improvement_branches");
+        } else partitionCounts();
+        if (witnessSchedule != null) {
+            scheduleContinuations.remember(counts, witnessSchedule.witness());
+            witnessSchedule.close();
+            witnessSchedule = null;
+        }
+        candidateFeedback(CountViewSearch.CandidateOutcome.VERIFIED);
     }
 
     private void beginAssembly(PlanStep witness) {
