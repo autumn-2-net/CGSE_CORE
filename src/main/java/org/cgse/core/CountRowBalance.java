@@ -29,7 +29,7 @@ final class CountRowBalance implements AutoCloseable {
     private final boolean[] seen, queued;
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private int cursor, used, count;
-    private enum Stage { INDEX, PEEL, LCM, LIFT, SCALE, END }
+    private enum Stage { INDEX, PEEL, TRIM, LCM, LIFT, SCALE, END }
     private Stage stage = Stage.INDEX;
     private final long[] sum;
     private final BigInteger[] price;
@@ -95,11 +95,7 @@ final class CountRowBalance implements AutoCloseable {
                     if (!add(cursor)) return decline();
                     if (++cursor == m) {
                         cursor = 0;
-                        budget.wordOperations(0,n);
-                        boolean balanced = true;
-                        for (int j = 0; j < n; j++)
-                            if (sum[j] != 0 && !liftable(j)) { balanced = false; break; }
-                        if (balanced) stage = normalize ? Stage.LCM : Stage.LIFT;
+                        if (balanced()) stage = normalize ? Stage.LCM : Stage.LIFT;
                         else {
                             budget.wordOperations(0,n);
                             for (int j = 0; j < n; j++) enqueue(j);
@@ -110,7 +106,16 @@ final class CountRowBalance implements AutoCloseable {
                 case PEEL -> {
                     if (!pending.isEmpty()) peel(pending.removeFirst());
                     else if (count == 0) return retry();
+                    else if (!balanced()) stage = Stage.TRIM;
                     else stage = normalize ? Stage.LCM : Stage.LIFT;
+                }
+                case TRIM -> {
+                    trim(cursor);
+                    if (++cursor == m) {
+                        cursor = 0;
+                        if (count == 0) return retry();
+                        stage = normalize ? Stage.LCM : Stage.LIFT;
+                    }
                 }
                 case LCM -> {
                     budget.wordOperations(0,1);
@@ -286,6 +291,33 @@ final class CountRowBalance implements AutoCloseable {
         }
     }
 
+    private boolean balanced() {
+        budget.wordOperations(0,n);
+        for (int j = 0; j < n; j++)
+            if (sum[j] != 0 && !liftable(j)) return false;
+        return true;
+    }
+
+    // No more forced equalities. Try a zero price for one unlinked
+    // row at a time if this decreases the residual without changing
+    // its sign in any required column. Only the trial prices change.
+    // Lifting and verification still use all the original rows.
+    private void trim(int i) {
+        budget.wordOperations(0,1);
+        if (group[i] != i || link[i] >= 0) return;
+        long d = divisor[i];
+        boolean useful = false;
+        for (var e : rows.get(i).terms().entrySet()) {
+            budget.wordOperations(d == 1 ? 1 : 2,1);
+            int j = e.getKey();
+            if (liftable(j)) continue;
+            long x = e.getValue().longValue() / d;
+            if (x > 0 ? x > sum[j] : x < 0 && x < sum[j]) return;
+            if (x != 0) useful = true;
+        }
+        if (useful) move(i,-1);
+    }
+
     private long gcd(long a,long b) {
         int cost=1;
         while (b != 0) {
@@ -311,7 +343,7 @@ final class CountRowBalance implements AutoCloseable {
                 rhs = rhs.subtract(BigInteger.valueOf(rows.get(i).upper().longValue()/d));
                 for (var e : terms.entrySet()) {
                     sum[e.getKey()] -= e.getValue().longValue()/d;
-                    enqueue(e.getKey());
+                    if (stage == Stage.PEEL) enqueue(e.getKey());
                 }
             }
         }

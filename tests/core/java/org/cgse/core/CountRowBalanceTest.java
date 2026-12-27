@@ -66,7 +66,39 @@ public final class CountRowBalanceTest {
         }
     }
 
+    // All columns have both signs and admit each row separately.
+    // The unused fourth capacity prevents the unit prices from balancing.
+    private static void surplus() throws Exception {
+        var minus = ONE.negate();
+        var extra = new Constraint(Map.of(0,ONE,1,ONE,2,ONE),TEN);
+        for (int slack = -1; slack <= 1; slack++) {
+            var rows = new ArrayList<>(List.of(
+                    new Constraint(Map.of(0,TWO,1,minus,2,minus),valueOf(slack)),
+                    new Constraint(Map.of(0,minus,1,TWO,2,minus),ZERO),
+                    new Constraint(Map.of(0,minus,1,minus,2,TWO),ZERO),
+                    extra));
+            for (int i = 0; i < rows.size(); i++) {
+                Collections.rotate(rows,1);
+                var y = prices(rows,false);
+                check(Arrays.equals(y,prices(rows,true)));
+                if (slack > 0) {
+                    check(y == null);
+                    continue;
+                }
+                check(y != null && y[i].signum() == 0);
+                var weights = Arrays.stream(y).map(ExactRational::of).toArray(ExactRational[]::new);
+                var proof = CountProof.certificate("balanced_surplus",3,rows,List.of(),weights,true);
+                check(CountProof.verify(proof,10000) == (slack < 0
+                        ? CountProof.Verdict.VERIFIED : CountProof.Verdict.INVALID));
+                weights[i] = ExactRational.of(ONE);
+                var corrupt = CountProof.certificate("balanced_surplus",3,rows,List.of(),weights,true);
+                check(CountProof.verify(corrupt,10000) == CountProof.Verdict.INVALID);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        surplus();
         var negative = ring(2,3,5,-1);
         var y = prices(negative,false);
         check(y!=null && y[0].signum()>0 && y[3].signum()==0);
