@@ -126,19 +126,16 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                 prepare();
                 return complete;
             }
-            if (frontier.isEmpty()) {
-                infeasible = true;
-                return finish("proven_infeasible");
-            }
             if (layer == order.length) {
                 for (Node node : frontier) {
                     if (node.residual.stream().anyMatch(v -> v.signum() < 0)) continue;
-                    counts = lower.clone();
+                    var witness = lower.clone();
                     for (int at = layer - 1; at >= 0; at--) {
-                        counts[order[at]] = counts[order[at]].add(BigInteger.valueOf(node.value));
+                        witness[order[at]] = witness[order[at]].add(BigInteger.valueOf(node.value));
                         node = node.parent;
                     }
-                    verify();
+                    verify(witness);
+                    counts = witness;
                     return finish("verified_witness");
                 }
                 infeasible = true;
@@ -191,6 +188,11 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                 parent = value = 0;
                 layer++;
                 if (budget.proofJournal() != null) proofLayers.add(frontier.stream().map(Node::residual).toList());
+                // Closing the last edge and recording its proof are one transition.
+                if (frontier.isEmpty()) {
+                    infeasible = true;
+                    return finish("proven_infeasible");
+                }
             }
             return false;
         } catch (Stop stopped) {
@@ -207,7 +209,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         return true;
     }
 
-    private void verify() {
+    private void verify(BigInteger[] counts) {
         for (var row : rows) {
             BigInteger sum = BigInteger.ZERO;
             for (var term : row.terms().entrySet()) {

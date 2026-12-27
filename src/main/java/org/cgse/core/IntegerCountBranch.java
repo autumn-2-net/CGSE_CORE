@@ -293,10 +293,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 }
             } while (state == State.OPEN && budget.threadWork() - before < quantum);
         } catch (ExactRational.PrecisionLimit precision) {
-            state = State.UNRESOLVED;
+            if (state == State.OPEN) state = State.UNRESOLVED;
         } catch (PlanningBudget.Exhausted exhausted) {
             limit = exhausted;
-            state = State.UNRESOLVED;
+            if (state == State.OPEN) state = State.UNRESOLVED;
         } finally {
             long spent = budget.threadWork() - before;
             work += spent;
@@ -342,6 +342,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             preference = PlanPreference.of(plan, assembling.summary,
                     Arrays.stream(counts).reduce(BigInteger.ZERO, BigInteger::add));
+            // Verification, representability and preference are complete. Work
+            // below this point only prepares other vectors or shares feedback.
+            state = State.FOUND;
             if (lowerCost != null && lowerCost.cannotImprove(preference)) {
                 partitioned = true;
                 budget.note("count_cost_bound", "witness_attains_componentwise_lower_bound; no_improvement_branches");
@@ -352,7 +355,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 witnessSchedule = null;
             }
             candidateFeedback(CountViewSearch.CandidateOutcome.VERIFIED);
-            state = State.FOUND;
             return;
         }
         if (assembling != null) {
@@ -463,7 +465,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (lpActive) {
             if (!lpSearch.step()) return;
             long completedLpWork = lpSearch.sliceWork();
-            if (!lpSearch.infeasible()) lpSearch.publishCuts(modelViews, reduction);
+            // A completed candidate must be lifted before optional sharing.
+            if (lpSearch.retained()) lpSearch.publishCuts(modelViews, reduction);
             // Leave the initial sample bounded so cheap candidate strategies
             // can run. Later, productive cuts earn a bounded continuation
             // before branch fan-out disperses the remaining budget.
@@ -776,7 +779,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!groups.step()) return;
             counts = reduction.expand(groups.counts());
             boolean impossible = groups.infeasible();
-            if (!impossible) importReducedConflicts(groups.learnedConflicts());
+            if (counts == null && !impossible) importReducedConflicts(groups.learnedConflicts());
             groups.close();
             groups = null;
             if (counts != null) {
@@ -791,7 +794,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!components.step()) return;
             counts = reduction.expand(components.counts());
             boolean impossible = components.infeasible();
-            if (!impossible) importReducedConflicts(components.learnedConflicts());
+            if (counts == null && !impossible) importReducedConflicts(components.learnedConflicts());
             BigInteger[] partial = components.partial();
             components.close();
             components = null;
@@ -885,7 +888,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!binary.step()) return;
             counts = reduction.expand(binary.counts());
             boolean impossible = binary.infeasible();
-            if (!impossible) importReducedConflicts(binary.learnedConflicts());
+            if (counts == null && !impossible) importReducedConflicts(binary.learnedConflicts());
             if (viewSearch == null || !viewSearch.retain(reduction, binary)) binary.close();
             binary = null;
             if (counts != null) {
@@ -918,7 +921,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 state = State.UNRESOLVED;
                 return;
             }
-            if (!impossible) importReducedConflicts(auxiliaryLcg.learnedConflicts());
+            if (counts == null && !impossible) importReducedConflicts(auxiliaryLcg.learnedConflicts());
             auxiliaryLcg.close();
             auxiliaryLcg = null;
             auxiliaryLive = false;
@@ -938,7 +941,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             counts = reduction.expand(cdcl.counts());
             boolean impossible = cdcl.infeasible();
-            if (!impossible) importReducedConflicts(cdcl.learnedConflicts());
+            if (counts == null && !impossible) importReducedConflicts(cdcl.learnedConflicts());
             if (viewSearch == null || !viewSearch.retain(reduction, cdcl)) cdcl.close();
             cdcl = null;
             if (counts != null) {
@@ -2133,13 +2136,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // A closed domain already publishes its entire guard. Every lifted
     // child conflict would repeat that guard with extra assumptions.
     private void importReducedConflicts(List<CountConflict> values) {
+        if (values.isEmpty()) return;
+        // Auxiliary branches publish only unconditional conflicts.
+        if (auxiliaryMode != 0) {
+            if (current.isEmpty()) for (var conflict : values) if (conflict.assumptions().isEmpty())
+                learnedChoices.add(conflict);
+            return;
+        }
         CountMapping mapping = CountMapping.representatives(reduction.representatives());
         for (var conflict : values) {
             List<ExactLinearProgram.Constraint> guarded = new ArrayList<>(current);
             guarded.addAll(mapping.conflict(conflict, budget).assumptions());
             learnedChoices.add(new CountConflict(guarded));
         }
-        if (!values.isEmpty()) budget.note("count_view_conflicts", "imported=" + values.size() + "; branch_guards=" + current.size());
+        budget.note("count_view_conflicts", "imported=" + values.size() + "; branch_guards=" + current.size());
     }
 
     List<CountConflict> knownChoices() {

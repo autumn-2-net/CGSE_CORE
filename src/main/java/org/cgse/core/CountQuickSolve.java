@@ -96,7 +96,7 @@ final class CountQuickSolve implements AutoCloseable {
         variables = lower.length;
         this.rows = new ArrayList<>(rows);
         long bytes = 1024 + 384L * variables + 16L * rows.size();
-        if (!budget.tryReserve(bytes)) {
+        if (!CountBounds.supports(lower) || !budget.tryReserve(bytes)) {
             complete = true;
             return;
         }
@@ -200,7 +200,7 @@ final class CountQuickSolve implements AutoCloseable {
                 if (!components.step()) return false;
                 var value = components.counts();
                 boolean impossible = components.infeasible();
-                if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(components.learnedConflicts(), budget), budget);
+                if (value == null && !trial && !impossible) collect(components.learnedConflicts());
                 components.close();
                 components = null;
                 if (value != null || impossible) return finish(value, impossible);
@@ -286,7 +286,7 @@ final class CountQuickSolve implements AutoCloseable {
                 if (!binary.step()) return false;
                 var value = binary.counts();
                 boolean impossible = binary.infeasible();
-                if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(binary.learnedConflicts(), budget), budget);
+                if (value == null && !trial && !impossible) collect(binary.learnedConflicts());
                 binary.close();
                 binary = null;
                 if (value != null || impossible) return finish(value, impossible);
@@ -321,7 +321,7 @@ final class CountQuickSolve implements AutoCloseable {
             if (!domainSearch.step()) return false;
             var value = domainSearch.counts();
             boolean impossible = domainSearch.infeasible();
-            if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(domainSearch.learnedConflicts(), budget), budget);
+            if (value == null && !trial && !impossible) collect(domainSearch.learnedConflicts());
             domainSearch.close();
             domainSearch = null;
             if (value != null || impossible) return finish(value, impossible);
@@ -354,6 +354,12 @@ final class CountQuickSolve implements AutoCloseable {
         if (value != null) return finish(value, false);
         if (++attempts >= 4) phase = 7;
         return false;
+    }
+
+    private void collect(List<CountConflict> conflicts) {
+        if (conflicts.isEmpty()) return;
+        var map = CountMapping.representatives(reduction.representatives());
+        memory += CountMapping.retain(learned, map.conflicts(conflicts, budget), budget);
     }
 
     private boolean finish(BigInteger[] value, boolean impossible) {

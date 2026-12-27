@@ -98,7 +98,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     public boolean advance(PlanningScheduler.Slice slice) {
         while (slice.nextUncharged()) {
             if (step(slice)) return true;
-            if (waitingFor() != null) return false;
+            if (parallelEdges != null) return false;
         }
         return false;
     }
@@ -135,7 +135,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
 
     @Override
     public CompletableFuture<?> waitingFor() {
-        return parallelEdges;
+        var join = parallelEdges;
+        return join == null ? null : join.thenApply(ignored -> null);
     }
 
     @Override

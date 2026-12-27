@@ -514,6 +514,20 @@ final class CountLcg implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
+        // A root conflict closes the model during propagation. Publishing it
+        // needs neither another service turn nor conflict-analysis workspace.
+        if (!rootConflict() && advance()) return true;
+        if (!rootConflict()) return false;
+        conflicts++;
+        infeasible = true;
+        return finish("proven_infeasible");
+    }
+
+    private boolean rootConflict() {
+        return conflict != null && (level == 0 || conflict.isEmpty());
+    }
+
+    private boolean advance() {
         // Yield only between atomic propagation/analysis operations. Throwing
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
@@ -1675,7 +1689,6 @@ final class CountLcg implements AutoCloseable {
             frontier.addAll(reason);
         }
         if (highest == 0) {
-            remember(List.of());
             infeasible = true;
             finish("proven_infeasible");
             return;
@@ -2078,10 +2091,8 @@ final class CountLcg implements AutoCloseable {
                 scope.add(new Literal(i, true, rootLow[i]).row());
                 if (rootHigh[i] != null) scope.add(new Literal(i, false, rootHigh[i]).row());
             }
-            certificate = differenceProof != null ? differenceProof : CountProof.certificate("lcg:" + detail, low.length, scope, proofSteps, null, infeasible);
-            if (differenceProof == null && !derivedRows.isEmpty()) certificate = new CountProof.Certificate(
-                    certificate.scope(), certificate.variables(), certificate.axioms(), certificate.forbidden(),
-                    certificate.farkas(), certificate.closed(), derivedRows);
+            certificate = differenceProof != null ? differenceProof :
+                    CountProof.certificate("lcg:" + detail, low.length, scope, proofSteps, null, infeasible, derivedRows);
             if (budget.proofJournal() != null) budget.proofJournal().add(certificate);
         }
         complete = true;

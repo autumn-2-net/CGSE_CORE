@@ -79,8 +79,12 @@ final class GraphSolve<K> implements AutoCloseable {
         this.started = started;
         this.catalystPolicy = catalystPolicy;
         targetProduced = !forceCraft;
-        demand.put(target, BigInteger.valueOf(amount));
-        requiredSeeds.forEach((key, count) -> demand.merge(key, BigInteger.valueOf(count), BigInteger::add));
+        if (requiresProduction(target)) demand.put(target, BigInteger.valueOf(amount));
+        requiredSeeds.forEach((key, count) -> {
+            // Emission can maintain reserves even at a forced root.
+            // PlanAssembly still bills every physical opening requirement.
+            if (!external.contains(key)) demand.merge(key, BigInteger.valueOf(count), BigInteger::add);
+        });
         seeds.putAll(requiredSeeds);
     }
 
@@ -103,6 +107,29 @@ final class GraphSolve<K> implements AutoCloseable {
     }
 
     Map<K, Long> startupLoans() { return startupLoans; }
+
+    /** Retry the same binding against the gross-output lower bound only
+     * after the net-output attempt. A singleton needs real opening stock:
+     * a hypothetical purchase cannot contribute to forced production. */
+    static <K> boolean canUseOpening(GraphCompiler.Compiled<K> graph, K target, Map<K, Long> stock,
+                                     Map<K, Long> seeds, boolean preserve) {
+        for (var region : graph.regions()) {
+            if (!region.cyclic()) continue;
+            if (region.recipes().size() > 1) {
+                if (!preserve && region.recipes().stream().anyMatch(r -> r.executionOutputs().containsKey(target)))
+                    return true;
+            } else {
+                var recipe = region.recipes().get(0);
+                long need = recipe.inputs().getOrDefault(target, 0L);
+                if (need == 0 || recipe.outputs().getOrDefault(target, 0L) <= need) continue;
+                var have = PlanningInventory.exactAmount(stock, target);
+                long reserve = Math.max(seeds.getOrDefault(target, 0L), preserve ? need : 0L);
+                if (have.compareTo(BigInteger.valueOf(need)) >= 0 &&
+                        have.compareTo(BigInteger.valueOf(reserve)) > 0) return true;
+            }
+        }
+        return false;
+    }
 
     GraphSolve<K> allowTargetSeedConsumption(boolean allow) {
         if (regionIndex != 0) throw new IllegalStateException("Graph solve already started");
@@ -145,6 +172,7 @@ final class GraphSolve<K> implements AutoCloseable {
         if (applying != null) {
             if (applying.hasNext()) {
                 K key = applying.next();
+                if (!requiresProduction(key)) return false;
                 BigInteger runs = selected.runs();
                 BigInteger change = selected.summary().delta(key);
                 BigInteger required = selected.summary().required(key).add(change.negate().max(BigInteger.ZERO).multiply(runs.subtract(BigInteger.ONE)));
@@ -246,7 +274,14 @@ final class GraphSolve<K> implements AutoCloseable {
         }
     }
 
+    // An external key can still appear as a co-product in this branch.
+    // Keep the physical ports for assembly, not an upstream production goal.
+    private boolean requiresProduction(K key) {
+        return external.isEmpty() || !external.contains(key) || forceCraft && key.equals(target);
+    }
+
     private void ordinaryValue(K key, BigInteger quantity) {
+        if (!requiresProduction(key)) return;
         if (ordinaryPhase == 1) {
             demand.merge(key, scaled(quantity), BigInteger::add);
             return;

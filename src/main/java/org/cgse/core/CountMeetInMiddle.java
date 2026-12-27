@@ -89,7 +89,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     private BigInteger[][][] coefficients;
     private long[][][] compactCoefficients;
     private long[] compactGoalLow, compactGoalHigh, compactQuery;
-    private BigInteger[] goalLow, goalHigh, sum, counts;
+    private BigInteger[] goalLow, goalHigh, sum, decoded, counts;
     private Enumeration enumeratingLeft, enumeratingRight;
     private ScalarTable scalar;
     private CountResidueJoin residueJoin;
@@ -498,7 +498,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
                         } else matched = null;
                     }
                     if (matched != null) {
-                        counts = lower.clone();
+                        decoded = lower.clone();
                         decode(matched, 0, split);
                         decode(enumeratingRight.code, split, domains.size());
                         rowIndex = 0;
@@ -510,20 +510,26 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
                     }
                 }
                 case 3 -> {
-                    if (rowIndex == original.size()) return finish(false, "witness");
-                    var row = original.get(rowIndex++);
-                    BigInteger total = BigInteger.ZERO;
-                    for (var term : row.terms().entrySet()) {
-                        charge();
-                        total = total.add(term.getValue().multiply(counts[term.getKey()]));
+                    if (rowIndex < original.size()) {
+                        var row = original.get(rowIndex);
+                        BigInteger total = BigInteger.ZERO;
+                        for (var term : row.terms().entrySet()) {
+                            charge();
+                            total = total.add(term.getValue().multiply(decoded[term.getKey()]));
+                        }
+                        if (total.compareTo(row.upper()) > 0) throw new IllegalStateException("Finite-domain witness violates original row");
+                        rowIndex++;
                     }
-                    if (total.compareTo(row.upper()) > 0) throw new IllegalStateException("Finite-domain witness violates original row");
+                    if (rowIndex == original.size()) {
+                        counts = decoded;
+                        return finish(false, "witness");
+                    }
                 }
                 default -> throw new IllegalStateException("Invalid count matching phase");
             }
             return false;
         } catch (LocalLimit limit) {
-            counts = null;
+            decoded = null;
             return finish(false, costProbe ? "estimated_cost_probe_limit" : "work_limit");
         }
     }
@@ -669,7 +675,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             included.add(opposite);
         }
         if (dimensions.isEmpty()) {
-            counts = lower.clone();
+            decoded = lower.clone();
             decode(0, 0, domains.size());
             rowIndex = 0;
             phase = 3;
@@ -721,7 +727,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     }
 
     private void decodeBinary(long candidate) {
-        counts = lower.clone();
+        decoded = lower.clone();
         decode((int) (candidate & ((1L << split) - 1)), 0, split);
         decode((int) (candidate >>> split), split, domains.size());
         rowIndex = 0;
@@ -924,7 +930,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
                     int entry = Math.abs(slot) - 1;
                     if (keys[entry] == key) {
                         int left = slot < 0 ? entry ^ mask : entry;
-                        counts = lower.clone();
+                        decoded = lower.clone();
                         decode(left ^ flip, 0, split);
                         decode(code, split, domains.size());
                         rowIndex = 0;
@@ -1288,7 +1294,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     private void decode(int code, int start, int end) {
         for (int i = start; i < end; i++) {
             Domain domain = domains.get(i);
-            domain.assign(counts, code % domain.size);
+            domain.assign(decoded, code % domain.size);
             code /= domain.size;
         }
     }
@@ -1410,6 +1416,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         closest = null;
         if (subsetLattice != null) subsetLattice.close();
         subsetLattice = null;
+        decoded = null;
         residueValues = null;
         rows.clear();
         budget.release(memory);

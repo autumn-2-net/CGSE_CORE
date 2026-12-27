@@ -97,7 +97,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private boolean currentIncomplete, selectedIncomplete;
     private GraphPlan<K> reuseCandidate;
     private boolean reuseAttempted;
-    private boolean completed;
+    private volatile boolean completed;
     private boolean partialSearch, tryEstimate, tryNeighbor;
     private boolean fallbackAttempted, fallbackMode;
     private PlanningScheduler.Work<GraphPlan<K>> fallbackWork;
@@ -108,7 +108,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     private PlanningBudget.Limit firstLimit, secondLimit;
     private GraphPlan.Result secondResult;
     private GraphPlan.Result fallbackTrigger;
-    private RuntimeException fallbackFailure;
+    // An active ACYCLIC attempt can still supply a witness. Otherwise the
+    // original failure outlives the child, including after close().
+    private RuntimeException primaryFailure;
     private boolean advancing;
     private long low, high, middle, estimatedAmount;
 
@@ -145,7 +147,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         this.budget = budget;
         this.cancelled = cancelled;
         this.fallbackReporter = fallbackReporter;
-        boolean produced = catalog != null ? catalog.hasPotentialProducer(target) : !compiler.producers(target).isEmpty();
+        boolean produced = catalog != null ? catalog.hasPotentialProducer(target) : compiler.hasRegisteredProducer(target);
         directEmission = this.emitable.contains(target) && !produced;
         unavailableTarget = checkpoint == null && !this.emitable.contains(target) && !produced;
         // Reattaching a catalog can change whether the target is emitted
@@ -253,6 +255,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         };
     }
 
+    void reject(PlanningBudget.Exhausted refusal) {
+        if (!completed && primaryFailure == null) primaryFailure = refusal;
+    }
+
     private void recordFirst(GraphPlan.Result outcome) {
         if (firstReport != null) return;
         boolean proof = firstMode == GraphMode.FULL && (originalInventoryProof ||
@@ -284,6 +290,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     public boolean advance(PlanningScheduler.Slice slice) {
         if (completed) return true;
         if (fallbackWork != null) return advanceFallback(slice);
+        if (primaryFailure != null) {
+            checkRequestCancellation();
+            throw primaryFailure;
+        }
         advancing = true;
         try {
             return advancePrimary(slice);
@@ -430,8 +440,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (!selected.feasible() || selected.amount() == amount) return;
         // We have not proved this quantity maximal. The seed certificate for
         // the returned quantity is independent of the quantity bound.
-        selected = selected.reported(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, account.nodes(), selected.planningNanos())
-                .withSeedOptimality(selected.seedOptimality()).withAlternatives(selected.alternatives());
+        selected = selected.reportedInDomain(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, account.nodes(), selected.planningNanos());
     }
 
     private boolean interruptedProbe(RuntimeException failure, PlanningBudget account) {
@@ -470,7 +479,10 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
             // alternatives are separate reasons, not interchangeable budgets.
             GraphPlan.Result reason = failureReason();
             recordFirst(reason);
-            if (!fallback(reason)) throw limitOrUnknown(reason);
+            if (!fallback(reason)) {
+                primaryFailure = limitOrUnknown(reason);
+                throw primaryFailure;
+            }
             if (fallbackWork != null) return false;
         }
         if (selected.feasible() && selectedIncomplete) {
@@ -509,7 +521,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
             current = null;
         }
         fallbackTrigger = reason;
-        if (fallbackFailure == null) fallbackFailure = limitOrUnknown(reason);
+        if (primaryFailure == null) primaryFailure = limitOrUnknown(reason);
         checkRequestCancellation();
         fallbackBudget = budget.independentSolve(() -> cancelled.getAsBoolean() || budget.requestCancelled());
         fallbackWork = acyclicCalculation(amount, fallbackBudget);
@@ -638,7 +650,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         closeFallback();
         // A failed subset proves nothing about the original domain. Preserve
         // the full attempt's resource/unknown classification and diagnostic.
-        throw fallbackFailure;
+        throw primaryFailure;
     }
 
     private void closeFallback() {
@@ -677,7 +689,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         try {
             if (retiring != null) closeAttempt(retiring);
         } finally {
-            if (firstReport == null) recordFirst(null);
+            if (firstReport == null) recordFirst(PlanningFailure.result(primaryFailure));
             closeFallback();
         }
     }
@@ -695,7 +707,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     @Override
     public GraphPlan<K> result() {
-        return selected;
+        // selected also holds unpublished probes, including negative results
+        // of restricted models. Only finish() can expose a scoped answer.
+        return completed ? selected : null;
     }
 
     @Override
@@ -706,7 +720,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
             fallbackLimited(limit);
             return selected;
         }
-        if (fallbackAttempted && fallbackFailure != null) throw fallbackFailure;
+        if (primaryFailure != null) throw primaryFailure;
         firstLimit = limit.limit();
         selected = scopedPreview(selected, selectedIncomplete);
         if (current != null) {
@@ -741,7 +755,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         }
         if (selected == null || !selected.feasible() && !verifiedRefill(selected, selectedIncomplete) &&
                 (!partialSearch || selected.missingExact().isEmpty())) {
-            fallbackFailure = limit;
+            primaryFailure = limit;
             var reason = GraphPlan.Result.valueOf(limit.limit().name());
             recordFirst(reason);
             if (!fallback(reason)) throw limit;
@@ -780,6 +794,8 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (plan == null || !incomplete || plan.missingExact().isEmpty() ||
                 !plan.conditionalPreview() && plan.result() != GraphPlan.Result.MISSING_INPUT &&
                         plan.result() != GraphPlan.Result.MISSING_SEED) return plan;
+        if (budget.failureDetail().startsWith("PROVEN_INFEASIBLE:"))
+            budget.failureDetail("RESTRICTED_PROOF_NOT_TRANSFERRED: bounded input alternatives");
         return plan.restrictedChoice().withAlternatives(plan.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
     }
 }

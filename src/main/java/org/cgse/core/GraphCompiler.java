@@ -309,6 +309,12 @@ public final class GraphCompiler<K> {
         return verificationCatalog instanceof GraphRecipeCatalog<?> indexed && indexed.hasProducer(key);
     }
 
+    // Restricting a domain may remove every producer of the target. It
+    // cannot turn a manufacturing request into an order for direct supply.
+    boolean hasRegisteredProducer(K key) {
+        return !producers(key).isEmpty() || mode == GraphMode.ACYCLIC && hasVerificationProducer(key);
+    }
+
     public GraphDomainCompilation<K> beginDomain(K target, Set<K> additional,
                                                 GraphMode mode, PlanningBudget budget) {
         return new GraphDomainCompilation<>(this, target, additional, mode, budget);
@@ -617,12 +623,12 @@ public final class GraphCompiler<K> {
         choices = Map.copyOf(choices);
         excluded = Set.copyOf(excluded);
         budget.checkpoint();
-        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded);
+        Compiled<K> cached = cachedOwned(target, Set.of(), choices, excluded, Set.of());
         if (cached != null) return cached;
         GraphCompilation<K> work = begin(target, choices, excluded, budget);
         try {
             while (!work.step()) { /* Same continuation, without an executor for synchronous callers. */ }
-            publishOwned(target, Set.of(), choices, excluded, work.result());
+            publishOwned(target, Set.of(), choices, excluded, Set.of(), work.result());
             return work.result();
         } finally {
             work.close();
@@ -652,12 +658,13 @@ public final class GraphCompiler<K> {
     }
 
     public Compiled<K> cached(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
-        return compiled(snapshotKey(target, additional, choices, excluded), false);
+        return compiled(snapshotKey(target, additional, choices, excluded, Set.of()), false);
     }
 
     // Internal lookups borrow immutable request inputs only for this probe.
-    Compiled<K> cachedOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
-        return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded), true);
+    Compiled<K> cachedOwned(K target, Set<K> additional, Map<K, Integer> choices,
+                            Set<String> excluded, Set<K> supplied) {
+        return compiled(new CacheKey<>(target, List.copyOf(additional), choices, excluded, supplied), true);
     }
 
     private synchronized Compiled<K> compiled(CacheKey<K> key, boolean requireOwned) {
@@ -675,7 +682,7 @@ public final class GraphCompiler<K> {
      * recipe in a solve. Compile on the first internal lookup instead.
      */
     public void publish(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
-        var key = snapshotKey(target, additional, choices, excluded);
+        var key = snapshotKey(target, additional, choices, excluded, Set.of());
         var snapshot = new Compiled<>(Collections.unmodifiableMap(new LinkedHashMap<>(result.recipes())),
                 Collections.unmodifiableMap(new LinkedHashMap<>(result.selected())), List.copyOf(result.regions()));
         retain(key, snapshot, false);
@@ -683,18 +690,20 @@ public final class GraphCompiler<K> {
 
     // GraphCompilation transfers private, frozen containers. Keep their
     // encounter order and identity without copying the graph twice.
-    void publishOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded, Compiled<K> result) {
-        retain(snapshotKey(target, additional, choices, excluded), result, true);
+    void publishOwned(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded,
+                      Set<K> supplied, Compiled<K> result) {
+        retain(snapshotKey(target, additional, choices, excluded, supplied), result, true);
     }
 
-    private CacheKey<K> snapshotKey(K target, Set<K> additional, Map<K, Integer> choices, Set<String> excluded) {
-        return new CacheKey<>(target, List.copyOf(additional), Map.copyOf(choices), Set.copyOf(excluded));
+    private CacheKey<K> snapshotKey(K target, Set<K> additional, Map<K, Integer> choices,
+                                    Set<String> excluded, Set<K> supplied) {
+        return new CacheKey<>(target, List.copyOf(additional), Map.copyOf(choices), Set.copyOf(excluded), Set.copyOf(supplied));
     }
 
     private synchronized void retain(CacheKey<K> key, Compiled<K> graph, boolean owned) {
         // The key can dwarf a small selected graph. Account for frozen
         // preferences and exclusions on both replacement and LRU eviction.
-        long keySize = 1L + key.additional().size() + key.choices().size() + key.excluded().size();
+        long keySize = 1L + key.additional().size() + key.choices().size() + key.excluded().size() + key.supplied().size();
         var entry = new CachedGraph<>(graph, owned, keySize);
         var previous = cache.put(key, entry);
         compiledWeight += entry.weight() - (previous == null ? 0 : previous.weight());
@@ -726,7 +735,8 @@ public final class GraphCompiler<K> {
         }
     }
 
-    private record CacheKey<K>(K target, List<K> additional, Map<K, Integer> choices, Set<String> excluded) {}
+    private record CacheKey<K>(K target, List<K> additional, Map<K, Integer> choices,
+                               Set<String> excluded, Set<K> supplied) {}
 
     private record CountKey<K>(K target, List<K> seeds, Set<String> excluded, Set<K> external) {}
 }

@@ -455,15 +455,180 @@ public final class CapturedProof {
                 guard.work(); require(witness.initial().getOrDefault(e.getKey(), BigInteger.ZERO)
                         .add(total.delta.getOrDefault(e.getKey(), BigInteger.ZERO)).compareTo(e.getValue()) >= 0);
             }
-            if (proof.request().forceCraft() && !proof.request().external().contains(proof.request().target())) {
+            if (proof.request().forceCraft()) {
                 BigInteger net = total.delta.getOrDefault(proof.request().target(), BigInteger.ZERO);
                 BigInteger amount = BigInteger.valueOf(proof.request().amount());
                 require(net.signum() > 0 && total.produced.getOrDefault(proof.request().target(), BigInteger.ZERO).compareTo(amount) >= 0);
                 // The stronger no-redundant-turnover certificate used by the
                 // planner for seed-consuming orders is a separate proof obligation.
                 // Do not silently approve such a case just from gross production.
-                if (net.compareTo(amount) < 0) throw new Limit();
+                if (net.compareTo(amount) < 0) {
+                    if (!proof.request().external().contains(proof.request().target())) throw new Limit();
+                    checkEmittedGain(witness.recipes().values(), net, amount);
+                }
             }
+            if (proof.request().preserve()) checkStartup(total);
+        }
+
+        // An emitter may fund the first batch (2 A -> 3 A). Gross output
+        // alone could include gratuitous turnover. If every selected recipe
+        // gains at most net/amount per output, no subword with fewer than
+        // amount outputs can preserve the delivered net gain.
+        void checkEmittedGain(Collection<GraphRecipe<Integer>> recipes, BigInteger net, BigInteger amount) {
+            int key = proof.request().target();
+            for (var recipe : recipes) {
+                guard.work();
+                // A shorter word may batch configuration charges. Bound its
+                // gain from above by ignoring per-push debits altogether.
+                long debit = recipe.inputs().getOrDefault(key, 0L) - recipe.configurationInputs().getOrDefault(key, 0L);
+                long gross = recipe.executionOutputs().getOrDefault(key, 0L);
+                if (gross <= debit) continue;
+                guard.keep(384L + net.bitLength() / 8L);
+                var gain = BigInteger.valueOf(gross - debit);
+                var output = BigInteger.valueOf(gross);
+                if (gain.multiply(amount).compareTo(net.multiply(output)) > 0) throw new Limit();
+            }
+        }
+
+        // Independent sufficient startup proofs for the finite snapshot. A
+        // delivered item can spend the last seed even when the word itself
+        // consumes none. Keep coverage valid if stronger cycle reasoning would
+        // be needed, without certifying that execution as preserving startup.
+        void checkStartup(Summary total) {
+            int target = proof.request().target();
+            var spent = new HashSet<Integer>();
+            for (var e : total.delta.entrySet()) {
+                guard.work();
+                int key = e.getKey();
+                if (key != target && e.getValue().signum() < 0 && finite(key, Set.of())) {
+                    guard.keep(64);
+                    spent.add(key);
+                }
+            }
+            if (finite(target, Set.of()) && total.delta.getOrDefault(target, BigInteger.ZERO)
+                    .compareTo(BigInteger.valueOf(proof.request().amount())) < 0) spent.add(target);
+            if (spent.isEmpty()) return;
+
+            // Each added key has a repeatable concrete word which leaves
+            // every previously finite resource at least as well funded. A
+            // later word can run those suppliers before its first input.
+            var renewable = new HashSet<Integer>();
+            while (true) {
+                var actions = new ArrayList<Summary>();
+                var sources = new HashMap<Integer, Summary>();
+                int before = renewable.size();
+                for (Pattern pattern : patterns.values()) {
+                    guard.work();
+                    var action = startupAction(pattern, renewable);
+                    if (action == null) continue;
+                    if (replayStartup(action, total, renewable, spent)) return;
+                    actions.add(action);
+                    for (var e : action.delta.entrySet()) {
+                        guard.work();
+                        if (e.getValue().signum() > 0) sources.putIfAbsent(e.getKey(), action);
+                    }
+                }
+                if (before != renewable.size()) continue;
+
+                // A joined input may consume the same seed needed by its
+                // producer. Compose actual words, then check ALL prefixes
+                // together, never just the largest debit of one recipe.
+                for (var action : actions) {
+                    guard.work();
+                    Summary prefix = null;
+                    for (var e : action.need.entrySet()) {
+                        guard.work();
+                        int key = e.getKey();
+                        if (!finite(key, renewable)) continue;
+                        var deficit = e.getValue().subtract(remaining(total, key)).max(action.delta.get(key).negate());
+                        if (deficit.signum() <= 0) continue;
+                        var source = sources.get(key);
+                        if (source == null || source == action) continue;
+                        var runs = CheckedAmounts.ceilDiv(deficit, source.delta.get(key));
+                        if (runs.bitLength() > 63) continue;
+                        if (prefix == null) prefix = new Summary();
+                        prefix.then(source.repeat(runs.longValueExact()));
+                    }
+                    if (prefix != null) {
+                        prefix.then(action);
+                        if (replayStartup(prefix, total, renewable, spent)) return;
+                    }
+                }
+                if (before == renewable.size()) throw new Limit();
+            }
+        }
+
+        boolean finite(int key, Set<Integer> renewable) {
+            return producers.containsKey(key) && !proof.request().external().contains(key) && !renewable.contains(key);
+        }
+
+        BigInteger remaining(Summary total, int key) {
+            var n = PlanningInventory.exactAmount(proof.request().stock(), key)
+                    .add(total.delta.getOrDefault(key, BigInteger.ZERO));
+            if (key == proof.request().target()) n = n.subtract(BigInteger.valueOf(proof.request().amount()));
+            guard.integer(n);
+            return n;
+        }
+
+        boolean replayStartup(Summary word, Summary total, Set<Integer> renewable, Set<Integer> spent) {
+            for (var e : word.need.entrySet()) {
+                guard.work();
+                int key = e.getKey();
+                if (finite(key, renewable) && (word.delta.get(key).signum() < 0 ||
+                        e.getValue().compareTo(remaining(total, key)) > 0)) return false;
+            }
+            for (var e : word.delta.entrySet()) {
+                guard.work();
+                if (e.getValue().signum() > 0 && renewable.add(e.getKey())) {
+                    guard.keep(64);
+                    spent.remove(e.getKey());
+                }
+            }
+            return spent.isEmpty();
+        }
+
+        // One uniform binding per slot is valid in all input modes. Omitted
+        // bindings can help, so failure to find a word remains inconclusive.
+        Summary startupAction(Pattern pattern, Set<Integer> renewable) {
+            guard.keep(512);
+            var inputs = new HashMap<Integer, Long>();
+            var outputs = new HashMap<Integer, Long>();
+            try {
+                for (var input : pattern.inputs()) {
+                    guard.work();
+                    CapturedRecipe.Candidate<Integer> selected = null;
+                    for (var candidate : input.candidates()) {
+                        guard.work();
+                        if (!finite(candidate.stack().what(), renewable)) { selected = candidate; break; }
+                        if (selected == null) selected = candidate;
+                    }
+                    if (selected == null) return null;
+                    guard.keep(384);
+                    int key = selected.stack().what();
+                    long n = Math.multiplyExact(selected.stack().amount(), input.multiplier());
+                    inputs.merge(key, n, Math::addExact);
+                    if (selected.reusable()) outputs.merge(key, n, Math::addExact);
+                    if (selected.remaining() != null)
+                        outputs.merge(selected.remaining(), input.multiplier(), Math::addExact);
+                }
+                for (var output : pattern.outputs()) {
+                    guard.work(); guard.keep(96);
+                    outputs.merge(output.what(), output.amount(), Math::addExact);
+                }
+            } catch (ArithmeticException notRepresentable) {
+                return null;
+            }
+            var action = new Summary();
+            for (var e : inputs.entrySet()) {
+                guard.work();
+                var amount = BigInteger.valueOf(e.getValue());
+                action.add(e.getKey(), amount, amount.negate(), BigInteger.ZERO);
+            }
+            for (var e : outputs.entrySet()) {
+                guard.work();
+                action.output(e.getKey(), BigInteger.valueOf(e.getValue()));
+            }
+            return action;
         }
 
         private final class Summary {

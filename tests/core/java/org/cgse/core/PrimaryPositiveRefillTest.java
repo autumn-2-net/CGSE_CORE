@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -68,6 +69,13 @@ public final class PrimaryPositiveRefillTest {
             var positive = (GraphPlan<?>) get(work, "positiveRefillVerified"); check(positive != null, "ordinary positive witness missing");
             @SuppressWarnings("unchecked") var plan = (GraphPlan<String>) positive; physical(plan);
             check(plan.seeds().equals(Map.of("reserve", 1L)), "explicit final reserve changed");
+            check(work.originalProofComplete() == (mode == GraphMode.FULL), "Unexpected proof scope");
+            check(work.result().result() == (mode == GraphMode.FULL ?
+                    GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL), "Proof and bill mismatch");
+            physical(work.result());
+            // Inject an unknown exit with no inventory proof as well. A proof
+            // from the completed full run must not leak into this fixture.
+            set(work, "quantityBlocked", null);
             set(work, "verified", null); set(work, "productionVerified", null);
             for (var reason : List.of(GraphPlan.Result.UNKNOWN, GraphPlan.Result.INCOMPLETE_MODEL, GraphPlan.Result.GRAPH_LIMIT)) {
                 var empty = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
@@ -265,7 +273,7 @@ public final class PrimaryPositiveRefillTest {
         check(b.reservedBytes() == 0, "stock-policy bootstrap leaked workspace");
     }
 
-    private static void comparisonTimeout() throws Exception {
+    private static void comparisonTimeout(GraphMode mode) throws Exception {
         var timedOut = new java.util.concurrent.atomic.AtomicBoolean();
         var b = new PlanningBudget(1, 131072, 16L << 20, () -> false, () -> {
             boolean comparing = Arrays.stream(Thread.currentThread().getStackTrace())
@@ -275,17 +283,21 @@ public final class PrimaryPositiveRefillTest {
             return timedOut.get() ? 2_000_000L : 0L;
         });
         var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe("make", Map.of("raw", 1L), Map.of("T", 1L)))),
-                "T", 1, Map.of(), false, true, b).catalysts(CatalystPolicy.MINIMAL);
+                "T", 1, Map.of(), Set.of(), Map.of(), false, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
         try {
             while (!work.step()) {}
             check(timedOut.get(), "completed-refill comparison timeout was not exercised");
             var retained = work.result();
-            check(retained.conditionalPreview() && retained.missing().equals(Map.of("raw", 1L)),
+            check(work.originalProofComplete() == (mode == GraphMode.FULL), "Timeout changed the proof domain");
+            check(retained.conditionalPreview() == (mode == GraphMode.ACYCLIC) &&
+                            retained.result() == (mode == GraphMode.FULL ? GraphPlan.Result.MISSING_INPUT :
+                                    GraphPlan.Result.INCOMPLETE_MODEL) &&
+                            retained.missing().equals(Map.of("raw", 1L)),
                     "interrupted comparison lost its first complete incumbent");
             physical(retained);
         } finally { work.close(); }
         check(b.reservedBytes() == 0, "comparison timeout leaked workspace");
     }
 
-    public static void main(String[] args) throws Exception { originalSix(); ordinaryAndNaturalExit(GraphMode.FULL); ordinaryAndNaturalExit(GraphMode.ACYCLIC); noTargetSupplyShortcut(); migrationAndUnfinishedCutoff(); optionalMemoryDecline(); limitedFeasiblePriority(GraphMode.FULL); limitedFeasiblePriority(GraphMode.ACYCLIC); normalizationCutoff(GraphMode.FULL); normalizedFeasibleWins(); goalImportPublication(); defaultStockPolicy(); comparisonTimeout(); System.out.println("PrimaryPositiveRefillTest passed"); }
+    public static void main(String[] args) throws Exception { originalSix(); ordinaryAndNaturalExit(GraphMode.FULL); ordinaryAndNaturalExit(GraphMode.ACYCLIC); noTargetSupplyShortcut(); migrationAndUnfinishedCutoff(); optionalMemoryDecline(); limitedFeasiblePriority(GraphMode.FULL); limitedFeasiblePriority(GraphMode.ACYCLIC); normalizationCutoff(GraphMode.FULL); normalizedFeasibleWins(); goalImportPublication(); defaultStockPolicy(); comparisonTimeout(GraphMode.FULL); comparisonTimeout(GraphMode.ACYCLIC); System.out.println("PrimaryPositiveRefillTest passed"); }
 }

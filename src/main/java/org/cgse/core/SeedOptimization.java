@@ -11,7 +11,7 @@ final class SeedOptimization<K> implements AutoCloseable {
 
     private final GraphCompiler<K> compiler;
     private final GraphPlan<K> original;
-    private GraphPlan<K> best, candidate;
+    private GraphPlan<K> best, candidate, checkedBest;
     private final Map<K, Long> stock, mandatory;
     private final Set<K> external;
     private final Set<String> excluded;
@@ -284,7 +284,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     if (!verifying.step()) return false;
                     if (verifying.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                         candidate.markNetProductionVerified();
-                    best = candidate;
+                    best = checkedBest = candidate;
                     verifying.close();
                     if (options.stream().noneMatch(old -> SeedPortfolio.dominates(old, candidate))) {
                         options.removeIf(old -> SeedPortfolio.dominates(candidate, old));
@@ -520,6 +520,10 @@ final class SeedOptimization<K> implements AutoCloseable {
         budget.note("seed_support", "checked_cuts=" + supportCuts.size() + "; startup_prunes=" + supportPrunes + "; pricing_work=" + supportPricingWork + "; enumerating=" + enumerateSupports);
         close();
         return true;
+    }
+
+    boolean productionVerifiedResult(GraphPlan<K> plan) {
+        return PlanRetention.sameWitness(checkedBest, plan);
     }
 
     GraphPlan<K> result() {

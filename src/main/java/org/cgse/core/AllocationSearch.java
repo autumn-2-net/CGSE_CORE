@@ -447,6 +447,8 @@ final class AllocationSearch<K> {
 
     void discard() { finish(); }
 
+    GraphPlan<K> verifiedResult() { return result; }
+
     GraphPlan<K> result() {
         if (phase != 3) throw new IllegalStateException("Allocation search incomplete");
         return result;
@@ -576,6 +578,18 @@ final class AllocationSearch<K> {
         Iterator<K> keys;
         K checkingKey;
         private boolean checkStartup;
+        private boolean intermediateDeficit;
+
+        /** A positive answer refers to the exact word and original billing
+         * inputs checked by this assembly. A loan or a changed stock view
+         * still needs normalization and replay by its owner. */
+        boolean terminalDeficits() { return !intermediateDeficit; }
+
+        boolean checkedBill(GraphPlan<K> bill, GraphCompiler<K> source, Map<K, Long> opening, Set<K> emitted) {
+            return plan == bill && PlanRetention.preview(plan) && stock == opening &&
+                    external == emitted && startupRecipes == (source.mode() == GraphMode.FULL ?
+                    source.verificationCatalog() : source.catalog());
+        }
         int stage;
         GraphPlan<K> plan;
         GraphPlan<K> proposed;
@@ -751,7 +765,7 @@ final class AllocationSearch<K> {
                 // Admit positive-gain candidates to the same final production
                 // proof as regional plans; gross turnover alone is insufficient.
                 if (force && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0 &&
-                        (preview || external.contains(target) || summary.delta(target).signum() <= 0))
+                        (preview || summary.delta(target).signum() <= 0))
                     return true;
                 if (preserve && mode == GraphMode.FULL)
                     checkStartup |= used.size() != relevant.size() || startupRoot(target);
@@ -813,6 +827,8 @@ final class AllocationSearch<K> {
                     BigInteger required = summary.required(key).max(goal.subtract(summary.delta(key)));
                     if (!external.contains(key) && required.compareTo(PlanningInventory.exactAmount(stock, key)) > 0) {
                         if (!preview || purchases != null && !purchases.contains(key)) return true;
+                        if (!(startupRecipes instanceof GraphRecipeCatalog<?> catalog) ||
+                                !catalog.producerIndexAvailable() || catalog.hasProducer(key)) intermediateDeficit = true;
                         missing.put(key, required.subtract(PlanningInventory.exactAmount(stock, key)));
                     }
                     if (required.signum() > 0) {
@@ -825,7 +841,7 @@ final class AllocationSearch<K> {
                             budget.nodes(), System.nanoTime() - started);
                     if (scheduleFold != null && scheduleFold.counts() != null) proposed.retainCounts(scheduleFold.counts());
                 else if (computation != null) proposed.retainBatches(computation, used);
-                    if (force && !external.contains(target) && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0) {
+                    if (force && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0) {
                         verifying = new PlanVerification<>(proposed, budget, this);
                         stage = 5;
                         return false;

@@ -18,7 +18,14 @@ public final class RequestProbeReceiptTest {
         Clock(String test) { this.test=test; }
         public long getAsLong() {
             if (!fired && req!=null && !test.equals("control")) {
-                var selected=req.result();
+                // The public getter intentionally hides provisional results.
+                // Inject at the actual handoff, before the next quantity probe.
+                GraphPlan<?> selected;
+                try {
+                    var field = RequestPlanningWork.class.getDeclaredField("selected");
+                    field.setAccessible(true);
+                    selected = (GraphPlan<?>) field.get(req);
+                } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
                 if (selected!=null && selected.feasible()==test.contains("paid") && StackWalker.getInstance().walk(
                         frames -> frames.anyMatch(f -> f.getClassName().equals(RequestPlanningWork.class.getName()) &&
                                 (f.getMethodName().equals("advancePrimary") || f.getMethodName().equals("advanceFallback"))))) {
@@ -124,6 +131,8 @@ public final class RequestProbeReceiptTest {
         }
     }
     public static void main(String[] args) throws Exception {
+        if (args.length == 0) args = ("proof proofNext proofBounded proofBoundedNext control bill paid dagbill dagpaid paidWrapped " +
+                "dagpaidWrapped paidLimit dagpaidLimit paidCancel dagpaidCancel paidFatal dagpaidFatal").split(" ");
         for (String id : args) {
             if (id.startsWith("proof")) certificate(id.endsWith("Next"),id.contains("Bounded"));
             else scenario(id);

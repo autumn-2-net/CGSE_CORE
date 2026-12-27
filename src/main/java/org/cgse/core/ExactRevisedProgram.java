@@ -124,13 +124,7 @@ final class ExactRevisedProgram implements AutoCloseable {
                 if (phase == 0) {
                     boolean artificial = false;
                     for (int r = 0; r < m; r++) if (basic[r] >= n + m && values[r].signum() > 0) artificial = true;
-                    if (artificial) {
-                        certificate = dual.clone();
-                        var proof = CountProof.certificate("sparse_revised_phase_one", n, rows, List.of(), certificate, true);
-                        if (CountProof.verify(proof, 2_000_000) != CountProof.Verdict.VERIFIED) return finish(ExactLinearProgram.Result.UNKNOWN);
-                        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
-                        return finish(ExactLinearProgram.Result.INFEASIBLE);
-                    }
+                    if (artificial) return certify("sparse_revised_phase_one", dual);
                     phase = 1;
                     dual = null;
                     return false;
@@ -256,13 +250,7 @@ final class ExactRevisedProgram implements AutoCloseable {
                 ratio = next;
             }
         }
-        if (chosen < 0) {
-            var proof = CountProof.certificate("sparse_dual_reoptimization", n, rows, List.of(), inverseRow, true);
-            if (CountProof.verify(proof, 2000000) != CountProof.Verdict.VERIFIED) return finish(ExactLinearProgram.Result.UNKNOWN);
-            certificate = inverseRow;
-            if (budget.proofJournal() != null) budget.proofJournal().add(proof);
-            return finish(ExactLinearProgram.Result.INFEASIBLE);
-        }
+        if (chosen < 0) return certify("sparse_dual_reoptimization", inverseRow);
         ExactRational[] direction = column(chosen);
         solve(direction);
         pivot(leaving, chosen, direction, values[leaving].divide(direction[leaving]));
@@ -427,9 +415,27 @@ final class ExactRevisedProgram implements AutoCloseable {
         return primal.equals(bound);
     }
 
+    private boolean certify(String scope, ExactRational[] weights) {
+        long limit = Math.min(allowance - work, budget.remainingWork());
+        if (limit <= 0) return finish(ExactLinearProgram.Result.UNKNOWN);
+        var proof = CountProof.certificate(scope, n, rows, List.of(), weights, true);
+        var verdict = CountProof.verify(proof, limit, units -> {
+            budget.charge(units);
+            work += units;
+        });
+        if (verdict != CountProof.Verdict.VERIFIED) return finish(ExactLinearProgram.Result.UNKNOWN);
+        certificate = weights.clone();
+        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        return finish(ExactLinearProgram.Result.INFEASIBLE);
+    }
+
     private void charge() {
+        if (work >= allowance) {
+            budget.checkpoint();
+            throw new Stop();
+        }
         budget.check();
-        if (++work > allowance) throw new Stop();
+        work++;
     }
 
     private boolean finish(ExactLinearProgram.Result outcome) {

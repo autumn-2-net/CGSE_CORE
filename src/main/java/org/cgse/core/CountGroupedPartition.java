@@ -34,7 +34,7 @@ final class CountGroupedPartition implements CountContinuation {
     private final List<Group> groups = new ArrayList<>();
     private final List<Bin> bins = new ArrayList<>();
     private final List<Chunk> chunks = new ArrayList<>();
-    private BigInteger[] weights, counts;
+    private BigInteger[] weights, candidate, counts;
     private BigInteger[] left;
     private int[] parent, used, itemOrder;
     private CountDiophantine scalar;
@@ -255,16 +255,20 @@ final class CountGroupedPartition implements CountContinuation {
         try {
             charge();
             if (verifying) {
-                if (verifyRow == rows.size()) return finish("verified_candidate");
-                var row = rows.get(verifyRow++);
+                var row = rows.get(verifyRow);
                 var sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
                     charge();
-                    integer(term.getValue(), counts[term.getKey()], sum);
-                    sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
+                    integer(term.getValue(), candidate[term.getKey()], sum);
+                    sum = sum.add(term.getValue().multiply(candidate[term.getKey()]));
                 }
-                if (sum.compareTo(row.upper()) > 0) retry();
-                return complete;
+                if (sum.compareTo(row.upper()) > 0) {
+                    retry();
+                    return complete;
+                }
+                if (++verifyRow < rows.size()) return false;
+                counts = candidate;
+                return finish("verified_candidate");
             }
             if (scalar != null) { stepScalar(); return complete; }
             if (reachable == null) { beginBin(); return complete; }
@@ -306,7 +310,7 @@ final class CountGroupedPartition implements CountContinuation {
         if (bin == bins.size() - 1) {
             for (int g = 0; g < groups.size(); g++) {
                 charge();
-                counts[target.variables[g]] = lower[target.variables[g]].add(left[g]);
+                candidate[target.variables[g]] = lower[target.variables[g]].add(left[g]);
             }
             verifying = true; verifyRow = 0;
             return;
@@ -378,7 +382,7 @@ final class CountGroupedPartition implements CountContinuation {
             int remaining = left[g].intValueExact();
             int value = complement ? remaining - used[g] : used[g];
             if (value < 0 || value > remaining) throw new IllegalStateException("Reused partition stock");
-            counts[target.variables[g]] = lower[target.variables[g]].add(BigInteger.valueOf(value));
+            candidate[target.variables[g]] = lower[target.variables[g]].add(BigInteger.valueOf(value));
             left[g] = left[g].subtract(BigInteger.valueOf(value));
         }
         clearTable(); bin++;
@@ -422,7 +426,7 @@ final class CountGroupedPartition implements CountContinuation {
                 int g = scalarOrder[i];
                 if (values[i].signum() < 0 || values[i].compareTo(left[g]) > 0)
                     throw new IllegalStateException("Reused scalar allocation stock");
-                counts[target.variables[g]] = lower[target.variables[g]].add(values[i]);
+                candidate[target.variables[g]] = lower[target.variables[g]].add(values[i]);
                 left[g] = left[g].subtract(values[i]);
             }
             signatures++;
@@ -436,13 +440,13 @@ final class CountGroupedPartition implements CountContinuation {
         restart();
     }
     private void restart() {
-        counts = lower.clone();
+        candidate = lower.clone();
         for (int i = 0; i < left.length; i++) { charge(); left[i] = groups.get(i).capacity; }
         bin = 0; verifying = false;
     }
     private boolean finish(String reason) {
         complete = true; paused = false;
-        if (!reason.equals("verified_candidate")) counts = null;
+        candidate = null;
         budget.note("count_grouped_partition", reason + "; groups=" + groups.size() + "; bins=" + bins.size() +
                 "; attempts=" + Math.min(4, attempt + 1) + "; scalar=" + wide + "; work=" + work);
         clearTable();

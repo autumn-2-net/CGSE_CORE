@@ -80,6 +80,7 @@ final class QuantityAnalysis<K> {
     }
 
     boolean step() {
+        if (phase == 4) return true;
         budget.check();
         if (phase == -1) {
             for (var certificate : compiler.quantityCertificates(excluded)) if (deficit(certificate.weights())) return finish(true);
@@ -238,10 +239,7 @@ final class QuantityAnalysis<K> {
             if (!linear.step()) return false;
             if (linear.result() == ExactLinearProgram.Result.INFEASIBLE) {
                 var weights = model.certificate(linear.certificate());
-                if (deficit(weights) && valid(weights)) {
-                    compiler.rememberQuantityCertificate(excluded, weights);
-                    return finish(true);
-                }
+                if (deficit(weights) && valid(weights)) return certified(weights);
                 return finish(false);
             }
             if (linear.result() != ExactLinearProgram.Result.OPTIMAL) return finish(false);
@@ -256,12 +254,17 @@ final class QuantityAnalysis<K> {
         if (phase == 9) {
             if (!potential.step()) return false;
             var weights = potential.certificate();
-            if (!weights.isEmpty() && deficit(weights)) {
-                compiler.rememberQuantityCertificate(excluded, weights);
-                return finish(true);
-            }
-            return finish(false);
+            // QuantityPotential receives the exact current goals and stock.
+            // It checked the strict deficit and every allowed recipe. Only
+            // cache hits on a later request require a fresh deficit check.
+            return weights.isEmpty() ? finish(false) : certified(weights);
         }
+        return true;
+    }
+
+    private boolean certified(Map<K, BigInteger> weights) {
+        finish(true);
+        PlanRetention.optional(budget, "quantity_cache", () -> compiler.rememberQuantityCertificate(excluded, weights));
         return true;
     }
 

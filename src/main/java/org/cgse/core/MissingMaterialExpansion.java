@@ -35,6 +35,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private GraphPlan<K> candidate, result;
     private SeedStartupGuard<K> startupGuard;
     private boolean startupChecked, checkOriginal;
+    private final boolean terminalOriginal;
     private Iterator<K> startupKeys;
     private boolean startupNeeded;
     private MissingMaterialExpansion<K> startupRepair;
@@ -131,7 +132,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         this.targetProduction = targetProduction;
         requestedSeeds = original.seeds();
         order = completedOrder; borrowedOrder = completedOrder != null;
-        if (!allowMixed && !hasProducibleMissing(compiler, original)) {
+        terminalOriginal = !allowMixed && !(targetProduction.signum() > 0 && external.contains(original.target())) &&
+                !hasProducibleMissing(compiler, original);
+        if (terminalOriginal) {
             // Terminal-only bills already satisfy expansion's boundary contract.
             // Their word still needs a startup check in PRESERVE mode: a raw
             // bill alone does not prove that the final cycle token survives.
@@ -200,7 +203,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
      * ordinary refinement only preserves the credit of its verified suffix. */
     static <K> MissingMaterialExpansion<K> fromGoals(GraphCompiler<K> compiler, GraphPlan<K> boundary, Map<K, Long> stock,
                                                      Set<K> external, boolean force, PlanningBudget budget) {
-        BigInteger production = force && !external.contains(boundary.target()) ? BigInteger.valueOf(boundary.amount()) : BigInteger.ZERO;
+        BigInteger production = force ? BigInteger.valueOf(boundary.amount()) : BigInteger.ZERO;
         var work = new MissingMaterialExpansion<>(compiler, boundary, stock, external, Set.of(), force, force, budget, false, null, production);
         work.goalConstruction = true;
         return work;
@@ -228,7 +231,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             }
             var boundary = new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), initial, seeds, missing,
                     missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, budget.nodes(), 0);
-            BigInteger production = force && !external.contains(target) ? BigInteger.valueOf(amount) : BigInteger.ZERO;
+            BigInteger production = force ? BigInteger.valueOf(amount) : BigInteger.ZERO;
             var result = new MissingMaterialExpansion<>(compiler, boundary, stock, external, excluded, force, force, budget, false, null, production);
             result.goalConstruction = true;
             result.memory += charge; charge = 0;
@@ -261,7 +264,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         work.jointChoice = choice;
         return work;
     }
-    private static <K> boolean hasProducibleMissing(GraphCompiler<K> compiler, GraphPlan<K> plan) {
+    static <K> boolean hasProducibleMissing(GraphCompiler<K> compiler, GraphPlan<K> plan) {
         // Only a cheap index lookup here. Source inspection belongs to the
         // budgeted continuation, including rejected/excluded alternatives.
         for (K key : plan.missingExact().keySet()) if (!compiler.producers(key).isEmpty()) return true;
@@ -571,6 +574,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                     bindings = null;
                     if (order == null) {
                         order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), external, excluded, budget);
+                    if (targetProduction.signum() > 0 && external.contains(original.target()))
+                        order.manufacture(original.target());
                         phase = Phase.RANK;
                     } else queueRequirements();
                 }
@@ -764,7 +769,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 // public constructors still defensively copy caller collections.
                 candidate = GraphPlan.ownedRefill(original, FrozenPlanSteps.owned(steps), recipes, required, deficits,
                         deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                                terminalSeedReplacement ? GraphPlan.Result.MISSING_INPUT : original.result(), budget.nodes());
+                                terminalSeedReplacement ? GraphPlan.Result.MISSING_INPUT :
+                        original.feasible() ? GraphPlan.Result.INCOMPLETE_MODEL : original.result(), budget.nodes());
                 var funded = GraphPlan.ownedRefill(candidate, candidate.steps(), candidate.recipes(), candidate.initialExact(), Map.of(),
                         GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes());
                 // Count/output totals are unused here. Skip them only after
@@ -1148,6 +1154,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() {
+        // Labeling may already have completed the primary cycle while a
+        // later alternative still owns the diagnostic continuation.
+        if (diagnostics != null) return diagnostics.result();
         if (pruning != null) return pruning.result();
         if (boundarySearch != null && !boundarySearchDone) return boundarySearch.result();
         if (sourceSearch != null && !sourceSearchDone) return sourceSearch.result();
@@ -1155,6 +1164,12 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (jointSearch != null && !jointSearchDone) return jointSearch.result();
         return cycleSearch == null ? result : cycleSearch.result();
     }
+    /** Re-ranking other producers does not invalidate a previously verified
+     * terminal batch. Only its owner knows whether all physical checks ran. */
+    boolean retainsTerminal(GraphPlan<K> plan) {
+        return terminalOriginal && PlanRetention.sameWitness(original, plan) && PlanRetention.preview(plan);
+    }
+
     boolean productionVerifiedResult(GraphPlan<K> plan) {
         return plan != null && plan.netProductionVerified();
     }

@@ -716,13 +716,16 @@ final class CountNetwork implements CountContinuation.WithProof {
                 weights.add(ExactRational.of(coefficients[id].negate()));
             }
         }
+        // A retained flow yields between complete augmentations. "until"
+        // is a yield point, not a fresh hard cap on this atomic replay.
+        long limit = Math.min(1_000_000L, Math.min(allowance - work, budget.remainingWork()));
+        if (limit <= 0) return;
         var proof = CountProof.certificate(priced ? "network_resource" : "network_min_cut", lower.length,
                 axioms, List.of(), weights.toArray(ExactRational[]::new), true);
-        var verdict = resource == null ? CountProof.verify(proof, 1_000_000) :
-                CountProof.verify(proof, Math.min(1_000_000, budget.remainingWork()), units -> {
-                    budget.charge(units);
-                    work += units;
-                });
+        var verdict = CountProof.verify(proof, limit, units -> {
+            budget.charge(units);
+            work += units;
+        });
         if (verdict != CountProof.Verdict.VERIFIED) return;
         infeasible = true;
         if (budget.proofJournal() != null) budget.proofJournal().add(proof);
@@ -797,15 +800,23 @@ final class CountNetwork implements CountContinuation.WithProof {
     }
 
     void publishBounds(CountModelViews models, CountModelViews.View view) {
-        if (certifiedLow != null && original == view.rows()) {
-            models.publishBounds(view, certifiedLow, certifiedHigh);
-            certifiedLow = certifiedHigh = null;
+        if (certifiedLow == null || view == null || original != view.rows() || !models.sharesBounds(view)) return;
+        // The same rows on a narrower branch only prove branch-local bounds.
+        if (!matches(view.rows(), view.lower(), view.upper())) {
+            var known = models.domains(view);
+            if (!matches(view.rows(), known.lower(), known.upper())) return;
         }
+        models.publishBounds(view, certifiedLow, certifiedHigh);
+        certifiedLow = certifiedHigh = null;
     }
 
     private void charge() {
+        if (work >= allowance) {
+            budget.checkpoint();
+            throw new Stop();
+        }
         budget.check();
-        if (++work > allowance) throw new Stop();
+        work++;
     }
 
     private boolean finish(String reason) {

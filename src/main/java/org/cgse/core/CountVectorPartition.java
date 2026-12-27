@@ -231,14 +231,18 @@ final class CountVectorPartition implements CountContinuation {
                 return complete;
             }
             if (verifying) {
-                if (verified == rows.size()) { counts = candidate.clone(); return finish("verified_candidate"); }
-                var row = rows.get(verified++); var total = BigInteger.ZERO;
+                var row = rows.get(verified); var total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
                     budget.check(); integer(total, term.getValue(), candidate[term.getKey()]);
                     total = total.add(term.getValue().multiply(candidate[term.getKey()]));
                 }
-                if (total.compareTo(row.upper()) > 0) retry();
-                return complete;
+                if (total.compareTo(row.upper()) > 0) {
+                    retry();
+                    return complete;
+                }
+                if (++verified < rows.size()) return false;
+                counts = candidate;
+                return finish("verified_candidate");
             }
             if (bin == bins.size() - 1) {
                 var target = currentBin();

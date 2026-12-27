@@ -51,12 +51,7 @@ final class CountGroups implements AutoCloseable {
             solving = null;
             return complete = true;
         }
-        var columns = new ArrayList<List<Integer>>();
-        for (int i = 0; i <= Arrays.stream(mapping).max().orElse(-1); i++) columns.add(new ArrayList<>());
-        for (int i = 0; i < mapping.length; i++) columns.get(mapping[i]).add(i);
-        BigInteger[] shifts = new BigInteger[lower.length];
-        Arrays.fill(shifts, BigInteger.ZERO);
-        memory += CountMapping.retain(learned, CountMapping.sums(columns, shifts).conflicts(solving.learnedConflicts(), budget), budget);
+        if (result == null) collect(solving.learnedConflicts());
         solving.close();
         solving = null;
         complete = true;
@@ -91,6 +86,16 @@ final class CountGroups implements AutoCloseable {
         counts = lifted;
         budget.note("count_groups", "lifted_witness; families=" + families.size());
         return true;
+    }
+
+    private void collect(List<CountConflict> conflicts) {
+        if (conflicts.isEmpty()) return;
+        var columns = new ArrayList<List<Integer>>();
+        for (int i = 0; i <= Arrays.stream(mapping).max().orElse(-1); i++) columns.add(new ArrayList<>());
+        for (int i = 0; i < mapping.length; i++) columns.get(mapping[i]).add(i);
+        BigInteger[] shifts = new BigInteger[lower.length];
+        Arrays.fill(shifts, BigInteger.ZERO);
+        memory += CountMapping.retain(learned, CountMapping.sums(columns, shifts).conflicts(conflicts, budget), budget);
     }
 
     private boolean prepare() {

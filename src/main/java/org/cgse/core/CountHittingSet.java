@@ -103,6 +103,7 @@ final class CountHittingSet implements AutoCloseable {
                 components.add(new Component(List.copyOf(group), union, cost(union)));
             }
             ready = true;
+            if (components.isEmpty()) optimal = complete = true;
         } catch (Stop stopped) {
             complete = true;
         } catch (RuntimeException | Error failure) {
@@ -115,10 +116,6 @@ final class CountHittingSet implements AutoCloseable {
         if (complete) return true;
         try {
             charge();
-            if (current == components.size()) {
-                optimal = true;
-                return finish("optimal");
-            }
             Component part = components.get(current);
             if (!part.seeded) {
                 long greedy = 0;
@@ -127,11 +124,6 @@ final class CountHittingSet implements AutoCloseable {
                 part.seeded = true;
             }
             Node node = part.open.peek();
-            if (node == null) {
-                part.lower = part.cost;
-                current++;
-                return false;
-            }
             long chosen = node.chosen, excluded = node.excluded;
             BigInteger cost = node.cost;
             boolean dead = false;
@@ -175,6 +167,13 @@ final class CountHittingSet implements AutoCloseable {
             }
             part.lower = part.cost;
             for (Node pending : part.open) part.lower = part.lower.min(pending.bound);
+            // The lower bound is the minimum over the remaining tree,
+            // capped by the verified incumbent. Equality closes this
+            // component, including when the tree has just become empty.
+            if (part.lower.equals(part.cost) && ++current == components.size()) {
+                optimal = true;
+                return finish("optimal");
+            }
             return false;
         } catch (Stop stopped) {
             // Completed nodes already contributed a safe lower bound.

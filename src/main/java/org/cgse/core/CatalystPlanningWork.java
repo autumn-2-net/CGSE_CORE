@@ -21,7 +21,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
     private RefillBoundaryDiagnostics.Pending<K> previewView;
     private RefillBoundaryDiagnostics<K> display;
     private int extra, low, high, attempts = 1;
-    private boolean first = true, baseline, minimum, inventoryProof;
+    private boolean first = true, baseline, minimum;
+    private GraphPlan<K> inventoryProof;
 
     public CatalystPlanningWork(CatalystPolicy policy, PlanningBudget budget, Function<CatalystPolicy, GraphPlanningWork<K>> factory) {
         this.policy = policy;
@@ -38,19 +39,35 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
 
     @Override
     public boolean advance(PlanningScheduler.Slice slice) {
-        if (display != null) return stepDisplay();
-        return result != null || (pending != null || current.advance(slice)) && consume();
+        if (result != null && display == null) return true;
+        try {
+            if (display != null) return stepDisplay();
+            return (pending != null || (slice == null ? current.step() : current.advance(slice))) && consume();
+        } catch (RuntimeException failure) {
+            // A failed refinement cannot revoke a completed policy. Preserve
+            // cancellation, fatal errors and mandatory first-trial failures.
+            if (result == null && best == null && preview == null && inventoryProof == null) throw failure;
+            budget.checkCancellation();
+            var limit = PlanRetention.exhaustion(failure);
+            if (limit != null) {
+                limited(limit);
+                return true;
+            }
+            PlanRetention.secondaryFailure(budget, "catalyst_refinement", failure);
+            if (result == null) publishInterrupted(pending);
+            closeDisplay();
+            return true;
+        }
     }
 
     public boolean step() {
-        if (display != null) return stepDisplay();
-        return result != null || (pending != null || current.step()) && consume();
+        return advance(null);
     }
 
     private boolean consume() {
         if (pending == null) {
             pending = current.result();
-            inventoryProof |= current.originalProofComplete();
+            retainProof(pending);
             budget.note("catalysts", "attempt=" + attempts + "; extra=" + extra + "; minimum=" + minimum + "; result=" + pending.result());
             if (PlanRetention.preview(pending)) {
                 if (preview == null) preview = pending;
@@ -70,8 +87,14 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             previewSelection = null;
         }
         if (publication != null) {
-            if (!publication.step()) return false;
-            preview = publication.result();
+            boolean complete = publication.step();
+            var merged = publication.result();
+            // The frontier starts from a flattened root and re-adds old
+            // choices. Do not shrink the prior archive on an interrupted
+            // comparison, but keep a new winner or an expanded prefix.
+            if (complete || !PlanRetention.sameWitness(preview, merged) ||
+                    merged.alternatives().size() > preview.alternatives().size()) preview = merged;
+            if (!complete) return false;
             publication.close();
             publication = null;
         }
@@ -94,7 +117,11 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         // A hard stop during an optional bill cannot undo a completed
         // inventory proof. Do not start a new trial on the exhausted account.
         if (candidate.result() == GraphPlan.Result.INFEASIBLE && current.requestStop() != null &&
-                current.originalProofComplete()) return finish(withPreview(candidate));
+                current.originalProofComplete()) {
+            if (best == null) return finish(withPreview(candidate));
+            publish(best, true);
+            return true;
+        }
         if (minimum) return finish(withPreview(candidate));
         if (first) {
             first = false;
@@ -130,10 +157,23 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
     }
 
     PlanningBudget.Limit requestStop() { return current.requestStop(); }
-    boolean originalProofComplete() { return inventoryProof && result != null && !result.feasible(); }
+    // A shortage proof and a paid shopping list are independent. A restricted
+    // trial may contribute a witness but cannot close the original model.
+    private void retainProof(GraphPlan<K> answer) {
+        if (current.originalProofComplete() && (answer.result() == GraphPlan.Result.INFEASIBLE ||
+                PlanRetention.preview(answer))) inventoryProof = answer;
+    }
+
+    boolean originalProofComplete() { return inventoryProof != null && result != null && !result.feasible(); }
+
+    private GraphPlan<K> previewOrProof() {
+        return preview == null ? inventoryProof : preview;
+    }
 
     private GraphPlan<K> withPreview(GraphPlan<K> plan) {
-        if (plan.feasible() || preview == null) return plan;
+        if (plan.feasible()) return plan;
+        if (preview == null)
+            return inventoryProof != null && !PlanRetention.preview(plan) ? inventoryProof : plan;
         if (plan != preview) budget.note("catalysts", "retained_refill; missing_keys=" + preview.missingExact().size());
         return preview;
     }
@@ -176,28 +216,39 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         // Only the chosen trial owns these seed bounds. The separate policy
         // search may still be open even when its physical plan is certified.
         var reason = interruptedAcceleration ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : plan.result();
-        result = plan.reported(reason, budget.nodes(), System.nanoTime() - started)
-                .withSeedOptimality(plan.seedOptimality()).withAlternatives(plan.alternatives());
+        result = plan.reportedInDomain(reason, budget.nodes(), System.nanoTime() - started);
     }
 
     @Override
     public GraphPlan<K> limited(PlanningBudget.Exhausted limit) {
-        if (display != null) result = display.result();
+        if (result != null && display == null) return result;
+        if (display != null) {
+            budget.checkCancellation();
+            result = display.result();
+        }
         closeDisplay();
         if (result != null) return result;
         if (budget.requestCancelled()) throw new CancellationException("Graph planning cancelled");
         // The previous affordable policy remains available until the current
         // higher policy independently certifies its own execution word.
         var candidate = pending == null ? current.limited(limit) : pending;
-        inventoryProof |= current.originalProofComplete();
+        retainProof(candidate);
         if (budget.requestCancelled()) throw new CancellationException("Graph planning cancelled");
-        if (best == null) publish(withPreview(candidate), false);
-        else {
-            boolean stronger = extra > low && candidate.feasible() && candidate.amount() == best.amount()
-                    && candidate.target().equals(best.target()) && candidate.preserveSeeds() == best.preserveSeeds();
-            publish(stronger ? candidate : best, true);
-        }
+        publishInterrupted(candidate);
         return result;
+    }
+
+    private void publishInterrupted(GraphPlan<K> trial) {
+        if (best != null) {
+            boolean stronger = extra > low && trial != null && trial.feasible() && trial.amount() == best.amount()
+                    && trial.target().equals(best.target()) && trial.preserveSeeds() == best.preserveSeeds();
+            publish(stronger ? trial : best, true);
+        } else if (trial == null) publish(previewOrProof(), false);
+        else if (preview != null && PlanRetention.preview(trial)) {
+            // Trial already passed its own physical checks. Selection of a
+            // display winner may still be between slices.
+            publish(PlanRetention.interruptedRefill(preview, trial), false);
+        } else publish(withPreview(trial), false);
     }
 
     @Override

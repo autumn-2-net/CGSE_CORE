@@ -89,9 +89,14 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         if (sources != null) {
-            if (!sources.step()) return false;
-            result = sources.result();
-            done = true;
+            try {
+                if (!sources.step()) return false;
+            } catch (PlanningBudget.Exhausted stop) {
+                throw stop; // The owner handles deadline and startup status.
+            } catch (RuntimeException fault) {
+                PlanRetention.secondaryFailure(budget, "candidate_source_transfer", fault);
+            }
+            finishTransfer();
             return true;
         }
         budget.checkpoint();
@@ -339,6 +344,14 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() { return result; }
+
+    // Only terminal callers take ownership of the private label/path
+    // collections. Incomplete cycles have not been committed to them.
+    GraphPlan<K> finishTransfer() {
+        if (sources != null && !done) result = sources.result();
+        done = true;
+        return result;
+    }
     CompletableFuture<?> waitingFor() {
         return restoring != null ? restoring.waitingFor() : work == null ? null : work.waitingFor();
     }

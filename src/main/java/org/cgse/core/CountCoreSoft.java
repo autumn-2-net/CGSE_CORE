@@ -46,7 +46,9 @@ final class CountCoreSoft implements AutoCloseable {
         Arrays.fill(relaxed, BigInteger.ZERO);
     }
 
-    boolean step() {
+    boolean step() { return step(false); }
+
+    boolean step(boolean firstWitness) {
         if (complete) return true;
         long before = budget.threadWork();
         try {
@@ -87,8 +89,10 @@ final class CountCoreSoft implements AutoCloseable {
             var witness = probe.counts();
             if (witness != null) {
                 counts = witness;
-                cost = BigInteger.ZERO;
-                for (var preference : soft) if (!satisfies(preference.condition(), witness)) cost = cost.add(preference.weight());
+                if (firstWitness) return complete = true;
+                var score = BigInteger.ZERO;
+                for (var preference : soft) if (!satisfies(preference.condition(), witness)) score = score.add(preference.weight());
+                cost = score;
                 if (cost.compareTo(lower) < 0) throw new IllegalStateException("Soft witness contradicts checked core lower bound");
                 optimal = cost.equals(lower);
                 return finish();

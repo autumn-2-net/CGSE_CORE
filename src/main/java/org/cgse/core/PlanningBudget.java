@@ -72,7 +72,7 @@ public final class PlanningBudget {
     private boolean acyclicUnitFlow;
     private java.util.function.BiPredicate<Object, Object> compatibleUnits =
             (left, right) -> left instanceof String && right instanceof String;
-    private volatile boolean attemptStopped;
+    private volatile boolean attemptStopped, retiring;
     private volatile Limit lastObservedLimit;
     private volatile LimitEvent lastLimit;
     private final long maxNodes;
@@ -540,7 +540,7 @@ public final class PlanningBudget {
     PlanningBudget independentSolve(BooleanSupplier requestCancelled) {
         var next = new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
                 maxCachePreparationTicks / WORK_SCALE, maxBytes,
-                () -> requestCancelled.getAsBoolean() || cancelled.getAsBoolean(), clock, nextEnabled).shareMemory(this);
+                () -> retiring || requestCancelled.getAsBoolean() || cancelled.getAsBoolean(), clock, nextEnabled).shareMemory(this);
         if (!nextEnabled && metricsEnabled()) next.enableMetrics();
         return next;
     }
@@ -629,6 +629,10 @@ public final class PlanningBudget {
 
     /** Stop only sibling work of the outgoing mode. Public cancellation remains observable while switching. */
     void stopAttempt() { attemptStopped = true; }
+
+    // A terminal planning failure can still have outstanding partitions on
+    // either account. Stop both without relabeling the caller's request.
+    void stopWorkers() { retiring = true; stopAttempt(); }
 
     boolean requestCancelled() {
         return Thread.currentThread().isInterrupted() || cancelRequested.get() || cancelled.getAsBoolean();

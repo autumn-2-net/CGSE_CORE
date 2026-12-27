@@ -101,6 +101,9 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
         } catch (PlanningBudget.Exhausted limit) {
             budget.failureDetail(retainedFailure);
             return finish(false);
+        } catch (RuntimeException fault) {
+            PlanRetention.secondaryFailure(budget, "refill_diagnostics", fault);
+            return finish(false);
         }
     }
 

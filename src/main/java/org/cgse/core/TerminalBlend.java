@@ -19,7 +19,7 @@ import static org.cgse.core.PlanningBudget.Operation.SCAN;
  * paying every debit can succeed; no quantity cut follows from a miss.
  */
 final class TerminalBlend<K> implements BatchResidual.Lots {
-    private record Offer<K>(GraphRecipe<K> recipe, long units, double price, int order) {}
+    private record Offer<K>(GraphRecipe<K> recipe, long units, double price, int order, boolean funded) {}
     private record Block<K>(Offer<K> offer, long runs) {}
 
     private static final class Pocket {
@@ -74,6 +74,9 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
     private int prepared, fixed;
     private double scale;
     private boolean sorted, matched, tight, packing = true;
+    private boolean preview, conditional;
+    void allowBill() { preview = true; }
+    boolean conditional() { return conditional; }
 
     TerminalBlend(K target, long amount, Map<K, Long> stock, List<GraphRecipe<K>> sources,
                   Map<K, BigInteger> shortfall, ToIntFunction<K> incidence, LongPredicate space, PlanningBudget budget) {
@@ -128,7 +131,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
         incidences += r.inputs().size();
         packing &= one;
         if (paid && unfunded > 0) unfunded -= units;
-        orders.add(new Offer<>(r, units, cost / units, cursor - 1));
+        orders.add(new Offer<>(r, units, cost / units, cursor - 1, paid));
     }
 
     @Override public boolean reserve(long bytes) { return space.test(bytes); }
@@ -199,7 +202,14 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
             if (fit > (remaining - 1) / unit) return matched = true;
             remaining -= fit * unit;
         }
-        if (!tight) return false;
+        if (!tight) {
+            // Each producer can fire at most once on this opening. Save the
+            // individually affordable lots displaced by shared inputs. They
+            // can complete a bill, never certify a stock lower bound.
+            if (preview && packing && unfunded <= 0 && offer.funded() && fit == 0)
+                spare.add(new Block<>(offer, 1));
+            return false;
+        }
         // Around the paid point, expose one large output's worth of each
         // variable. Binary splitting covers every integer in that interval.
         // Offset-normalized exchanges must preserve unit cardinalities.
@@ -271,7 +281,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
             count = Math.min(count, (p.left - p.used) / e.getValue());
         }
         if (count > 0) {
-            commit(new Offer<>(r, unit, 0, j), count);
+            commit(new Offer<>(r, unit, 0, j, true), count);
             remaining -= count * unit;
         }
         return false;
@@ -309,10 +319,23 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
             if (!orders.isEmpty()) return choose(orders.remove());
             sorted = true;
             int n = paid.size() + spare.size();
+            if (!tight && n > 0) {
+                conditional = true;
+                cursor = 0;
+                return false;
+            }
             if (n == 0 || !tight) return true;
             adjustment = new BatchResidual(remaining, this, n,
                     minimum, maximum, quantum, differences, entries, budget);
             adjustment.fundedPrefix(paid.size());
+            return false;
+        }
+        if (conditional) {
+            if (cursor == spare.size()) return true;
+            var offer = spare.get(cursor++).offer();
+            counts[offer.order()] = 1;
+            if (offer.units() >= remaining) return matched = true;
+            remaining -= offer.units();
             return false;
         }
         if (!adjustment.step()) return false;

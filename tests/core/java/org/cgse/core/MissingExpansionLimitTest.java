@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.util.*;
@@ -46,7 +47,10 @@ public final class MissingExpansionLimitTest {
         throw new AssertionError("Expansion fixture did not terminate");
     }
     public static void main(String[] args) throws Exception {
-        rootProofs(); noRootProof(); ordinaryChainCutoff(); completedPublication(); capturedScope(); ordinaryOwner(); cancelled();
+        rootProofs(); activationBoundary(false); activationBoundary(true); ordinaryChainCutoff(); completedPublication(); capturedScope();
+        ordinaryOwner(CatalystPolicy.STOCK);
+        ordinaryOwner(CatalystPolicy.MINIMAL);
+        cancelled();
         System.out.println("MissingExpansionLimitTest: assertions=" + checks);
     }
     private static void rootProofs() throws Exception {
@@ -82,21 +86,26 @@ public final class MissingExpansionLimitTest {
             check(b.reservedBytes() == 0, "Completed refill handoff leaked");
         }
     }
-    private static void noRootProof() throws Exception {
-        // Funded raw stock makes net balances feasible. Refused optional proof
-        // workspace leaves the startup question unproved, even though a funded
-        // suffix and its missing seed are available to the preview stage.
+    private static void activationBoundary(boolean complete) throws Exception {
+        // Net balances can be funded, but neither recipe can fire first.
+        // Refusal of an optional count proof must not erase a separately
+        // completed activation proof, or create one before the closure settles.
         for (long workLimit : new long[] {8192, 4_000_000}) for (long bytes : new long[] {32L << 10, 256L << 10}) for (var limit : LIMITS) {
             var limits = new Limits(bytes, workLimit); var b = limits.budget;
             var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes()), "G", 1, Map.of("raw", 1001L), false, false, b);
             try {
-                reach(work);
-                check(!Boolean.TRUE.equals(read(work, "quantityBlocked")), "Fixture unexpectedly completed a root proof");
+                if (complete) reach(work);
+                else while (read(work, "missingAnalysis") == null)
+                    check(!work.step(), "Closure not started");
+                check(!Boolean.TRUE.equals(read(work, "quantityBlocked")), "Expected a paused count proof");
+                check(Boolean.TRUE.equals(read(work, "stockBlocked")) == complete &&
+                        work.originalProofComplete() == complete, "Wrong closure checkpoint");
                 limits.arm(limit);
                 while (!work.step()) {}
                 var plan = work.result();
                 if (read(work, "positiveRefillVerified") != null) {
-                    check(plan == read(work, "positiveRefillVerified") && plan.conditionalPreview(),
+                    check(PlanRetention.sameWitness((GraphPlan<?>) read(work, "positiveRefillVerified"), plan) &&
+                            plan.conditionalPreview() != complete,
                             "Unexpanded suffix replaced the independently completed conditional witness");
                     check(plan.patternTimes().equals(Map.of("grow", 1L, "finish", 1L)) && plan.missing().equals(Map.of("A", 1000L)),
                             "Retained incomplete-boundary suffix instead of the complete positive program");
@@ -104,10 +113,12 @@ public final class MissingExpansionLimitTest {
                     check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("G").equals(java.math.BigInteger.ONE),
                             "Conditional witness lost its manufacturing proof");
                 } else {
-                    check(plan.result() == GraphPlan.Result.valueOf(limit.name()), "Funded suffix or startup failure became root proof");
+                    check(plan.result() == (complete ? GraphPlan.Result.INFEASIBLE : GraphPlan.Result.valueOf(limit.name())),
+                            "Lost closure proof or promoted unfinished probe");
                     check(plan.missingExact().isEmpty(), "Unfinished preview escaped without a completed boundary");
                 }
-                check(!b.failureDetail().startsWith("PROVEN_INFEASIBLE:"), "Unfinished preview became root proof");
+                check(b.failureDetail().startsWith("PROVEN_INFEASIBLE:") == complete, "Wrong activation evidence");
+                check(work.originalProofComplete() == complete, "Wrong proof scope");
             } finally { limits.close(); work.close(); }
             check(b.reservedBytes() == 0, "Unproved refill handoff leaked");
         }
@@ -173,11 +184,11 @@ public final class MissingExpansionLimitTest {
             check(b.reservedBytes() == 0, "Captured limit handoff leaked");
         }
     }
-    private static void ordinaryOwner() throws Exception {
+    private static void ordinaryOwner(CatalystPolicy policy) throws Exception {
         for (boolean bounded : List.of(false, true)) for (var limit : LIMITS) {
             var limits = new Limits(); var b = limits.budget;
             var request = new RequestPlanningWork<>(new GraphCompiler<>(recipes()), "G", 1, Map.of(), Set.of(), null,
-                    false, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, false, bounded, b, limits.cancel::get,
+                    false, false, "REPORT_MISSING_ITEMS", policy, false, bounded, b, limits.cancel::get,
                     report -> { throw new AssertionError("Unexpected fallback"); });
             var armed = new AtomicBoolean();
             try (var scheduler = new PlanningScheduler(1, 1, 1, 1_000_000_000)) {
@@ -200,8 +211,23 @@ public final class MissingExpansionLimitTest {
                     public GraphPlan<String> limited(PlanningBudget.Exhausted exhausted) { return request.limited(exhausted); }
                     public void close() { limits.close(); request.close(); }
                 };
-                try { scheduler.submit(observing, b).get(15, java.util.concurrent.TimeUnit.SECONDS); throw new AssertionError("Empty negative result not surfaced"); }
-                catch (java.util.concurrent.ExecutionException failure) {
+                try {
+                    var plan = scheduler.submit(observing, b).get(15, java.util.concurrent.TimeUnit.SECONDS);
+                    if (policy == CatalystPolicy.STOCK) throw new AssertionError("Empty negative result not surfaced");
+                    check(armed.get(), "Skipped preview boundary");
+                    // MINIMAL already completed a different, independently checked
+                    // physical word before entering the interrupted expansion.
+                    var report = request.attempts().primary();
+                    check(plan.result() == (bounded ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.MISSING_INPUT) &&
+                            plan.conditionalPreview() == bounded && !plan.feasible(), "Incorrect receipt scope");
+                    check(report.fullInfeasibilityProven() != bounded && report.stoppedBy() == limit &&
+                            request.attempts().fallback() == null, "Lost proof, limit or primary result");
+                    check(plan.missing().equals(Map.of("A", 1000L, "raw", 1L)) && plan.initial().equals(plan.missing()) &&
+                            plan.patternTimes().equals(Map.of("grow", 1L, "finish", 1L)), "Wrong physical receipt");
+                    check(b.failureDetail().startsWith("PROVEN_INFEASIBLE:") != bounded, "Incorrect coverage report");
+                    PlanVerifier.verify(plan.fundedForVerification());
+                } catch (java.util.concurrent.ExecutionException failure) {
+                    if (policy != CatalystPolicy.STOCK) throw new AssertionError("Lost verified refill", failure);
                     check(armed.get(), "Scheduled request never entered expansion");
                     check(PlanningFailure.result(failure) == (bounded ? GraphPlan.Result.valueOf(limit.name()) : GraphPlan.Result.INFEASIBLE),
                             "Scheduler lost original proof/coverage: " + failure);

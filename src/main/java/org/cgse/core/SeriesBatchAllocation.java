@@ -76,8 +76,25 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private AllocationSearch.Candidate<K> assembly;
     private GraphPlan<K> result;
     private long memory;
-    private boolean done, intermediate, severalInputs;
+    private boolean done, intermediate, severalInputs, minimum;
     private TerminalBlend<K> blend;
+    private boolean preview;
+
+    void allowBill() { preview = true; }
+
+    long takeWitnessBytes() {
+        // The direct path already holds a reservation per node, input,
+        // producer and emitted batch. Transfer the actual plan share only.
+        long bytes = assembly.witnessBytes();
+        if (bytes > memory) throw new IllegalStateException("Unfunded direct bill");
+        memory -= bytes;
+        return bytes;
+    }
+
+    boolean directBill() {
+        return blend != null && !minimum && assembly != null && assembly.terminalDeficits() &&
+                assembly.checkedBill(result, compiler, stock, external);
+    }
 
     SeriesBatchAllocation(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                           Map<K, Long> seeds, Set<K> external, boolean force, boolean preserve,
@@ -211,6 +228,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             case VERIFY -> {
                 if (!assembly.step()) return false;
                 result = assembly.plan;
+                minimum = exactShortfall();
                 budget.note("series_batches", "groups=" + groups + "; original_batches=" + batches.size());
                 done = true;
             }
@@ -338,6 +356,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             blend = new TerminalBlend<>(target, amount, stock, current.sources, shortfall,
                     k -> nodes.get(k).consumers, this::reserve, budget);
             at = 0;
+            if (preview) blend.allowBill();
             phase = Phase.BLEND;
         } else {
             options = new ArrayList<>(current.sources.size());
@@ -436,8 +455,10 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     boolean packing() { return blend != null && blend.packing(); }
     boolean hasReturns() { return !pools.isEmpty(); }
 
-    boolean minimumShortfall() {
-        return result != null && !shortfall.isEmpty() && seeds.isEmpty() && external.isEmpty() &&
+    AllocationSearch.Candidate<K> assembly() { return assembly; }
+    boolean minimumShortfall() { return minimum; }
+    private boolean exactShortfall() {
+        return result != null && (blend == null || !blend.conditional()) && !shortfall.isEmpty() && seeds.isEmpty() && external.isEmpty() &&
                 (!force || PlanningInventory.exactAmount(stock, target).signum() == 0) &&
                 shortfall.equals(result.missingExact());
     }

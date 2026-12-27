@@ -119,7 +119,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
                 }
                 case 4 -> {
                     if (!verification.step()) return false;
-                    if (forceCraft && !external.contains(target)) {
+                    if (forceCraft) {
                         production = new ForceCraftProof<>(proposed, verification, requiredSeeds, budget);
                         phase = 5;
                     } else return checkStartup();

@@ -185,18 +185,21 @@ final class CountPartition implements AutoCloseable {
                 if (selected >= 0) recover();
             }
             case 4 -> {
+                if (rowIndex < rows.size()) {
+                    var row = rows.get(rowIndex);
+                    BigInteger value = BigInteger.ZERO;
+                    for (var term : row.terms().entrySet()) {
+                        charge();
+                        value = value.add(term.getValue().multiply(counts[term.getKey()]));
+                    }
+                    if (value.compareTo(row.upper()) > 0) return finish(null);
+                    rowIndex++;
+                }
                 if (rowIndex == rows.size()) {
                     budget.note("count_partition", "witness; choices=" + weights.length + "; pairs=" + pairs +
                             "; trial_counts=" + pinned + "; normalized_range=" + cap + "; work=" + work);
                     return finish(counts);
                 }
-                var row = rows.get(rowIndex++);
-                BigInteger value = BigInteger.ZERO;
-                for (var term : row.terms().entrySet()) {
-                    charge();
-                    value = value.add(term.getValue().multiply(counts[term.getKey()]));
-                }
-                if (value.compareTo(row.upper()) > 0) return finish(null);
             }
             case 5 -> {
                 if (rowIndex < reduced.size()) {

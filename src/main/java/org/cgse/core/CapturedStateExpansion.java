@@ -50,9 +50,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     private long reachableStarted, reachableAllowance;
     private boolean reachableExtended;
     private CapturedCatalog<K>.Work planning;
-    private PlanVerification<K> verification;
-    private ForceCraftProof<K> production;
-    private GraphPlan<K> proposed, result;
+    private GraphPlan<K> result;
     private int entry, state, use, freeze, ports, added;
     private long memory;
     private boolean requestedTarget, prepared, seeded, boundary, closed, done;
@@ -85,13 +83,12 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION,
-                verification != null ? PlanningCostTrace.Stage.VERIFY : planning != null || reachable != null ? PlanningCostTrace.Stage.SEARCH : PlanningCostTrace.Stage.PREPARE)) {
+                planning != null || reachable != null ? PlanningCostTrace.Stage.SEARCH : PlanningCostTrace.Stage.PREPARE)) {
             budget.checkpoint();
             if (!active()) return decline("work_limit");
             if (!prepared) prepare();
             else if (!seeded) seed();
             else if (state < states.size()) expand();
-            else if (verification != null) verify();
             else if (reachable != null) {
                 // Try a short physically funded prefix before asking the count
                 // portfolio to schedule this newly discovered finite graph.
@@ -105,17 +102,24 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
                     }
                 }
                 if (budget.nodes() - reachableStarted >= reachableAllowance || reachable.step()) {
-                    proposed = reachable.result(); reachable.close(); reachable = null;
-                    if (proposed != null) verification = new PlanVerification<>(proposed, budget);
+                    var proposed = reachable.result(); reachable.close(); reachable = null;
+                    // This exact immutable state word has passed both
+                    // PlanVerification and, when requested, ForceCraftProof
+                    // against this same stock and seed contract. The parent
+                    // still checks startup against the original catalog.
+                    if (proposed != null) acceptVerified(proposed);
                     else planning = new CapturedCatalog<>(expanded, false).begin(target, amount, stock, external, seeds, preserve, force, budget);
                 }
             }
             else if (planning != null) {
-                if (planning.step()) {
-                    proposed = planning.result().plan();
+                if (planning.stepForWitness()) {
+                    // Same physical domain, inventory, target and force
+                    // contract. Only the positive word transfers. The outer
+                    // catalog still owns its independent startup check.
+                    var proposed = planning.result().plan();
+                    if (proposed.feasible()) acceptVerified(proposed);
+                    else decline("finite_result");
                     planning.close(); planning = null;
-                    if (!proposed.feasible()) return decline("finite_result");
-                    verification = new PlanVerification<>(proposed, budget);
                 }
             } else freeze();
             return done;
@@ -280,13 +284,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         reachable = new CapturedReachableWitness<>(expanded, producers, target, amount, stock, external, seeds, preserve, force, budget);
     }
 
-    private void verify() {
-        if (!verification.step()) return;
-        if (force) {
-            if (production == null) production = new ForceCraftProof<>(proposed, verification, seeds, budget);
-            if (!production.step()) return;
-            if (!production.proved()) { decline("force_craft_not_proved"); return; }
-        }
+    private void acceptVerified(GraphPlan<K> proposed) {
         result = proposed; done = true;
         budget.note("candidate_state_boundary", "verified; states=" + states.size() + "; added=" + added +
                 "; work=" + (budget.nodes() - started));
@@ -305,9 +303,7 @@ final class CapturedStateExpansion<K> implements AutoCloseable {
         if (closed) return; closed = true;
         if (planning != null) planning.close(); planning = null;
         if (reachable != null) reachable.close(); reachable = null;
-        if (verification != null) verification.close(); verification = null;
-        if (production != null) production.close(); production = null;
-        drafts.clear(); uses.clear(); rules.clear(); states.clear(); seen.clear(); materialNeeds.clear(); expanded.clear(); producers.clear(); proposed = null;
+        drafts.clear(); uses.clear(); rules.clear(); states.clear(); seen.clear(); materialNeeds.clear(); expanded.clear(); producers.clear();
         budget.release(memory); memory = 0; done = true;
     }
 }

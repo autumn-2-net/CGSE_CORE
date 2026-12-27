@@ -139,7 +139,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             if (retaining && lazy.paused()) return paused = true;
             counts = lazy.counts();
             infeasible = lazy.infeasible();
-            if (!infeasible) memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
+            if (counts == null && !infeasible) memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
             lazy.close();
             lazy = null;
             complete = true;
@@ -150,24 +150,27 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         var binary = search.counts();
         infeasible = search.infeasible() && !trial;
         if (binary != null) {
-            counts = lower.clone();
+            var decoded = lower.clone();
             for (int i = 0; i < lower.length; i++) for (int k = 0; k < width[i]; k++) {
                 budget.check();
                 if (k > 0 && binary[start[i] + k].compareTo(binary[start[i] + k - 1]) > 0) throw new IllegalStateException("Nonmonotone order encoding");
-                counts[i] = counts[i].add(binary[start[i] + k]);
+                decoded[i] = decoded[i].add(binary[start[i] + k]);
             }
-            for (int i = 0; i < counts.length; i++) if (counts[i].compareTo(lower[i]) < 0 || upper[i] != null && counts[i].compareTo(upper[i]) > 0)
+            for (int i = 0; i < decoded.length; i++) if (decoded[i].compareTo(lower[i]) < 0 || upper[i] != null && decoded[i].compareTo(upper[i]) > 0)
                 throw new IllegalStateException("Integer encoding violates original domain");
             for (var row : original) {
                 BigInteger sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
                     budget.check();
-                    sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
+                    sum = sum.add(term.getValue().multiply(decoded[term.getKey()]));
                 }
                 if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Integer encoding violates original row");
             }
+            counts = decoded;
         }
-        if (!trial && !infeasible) for (var conflict : search.learnedConflicts()) {
+        // Learned clauses are for continuing an unresolved search. Once
+        // a checked point is available, yield it before optional mapping.
+        if (counts == null && !trial && !infeasible) for (var conflict : search.learnedConflicts()) {
             // Long threshold clauses are valuable inside the encoded search,
             // but can flood the small cross-strategy pool with nearly identical
             // interval combinations. Export short implications in that case.

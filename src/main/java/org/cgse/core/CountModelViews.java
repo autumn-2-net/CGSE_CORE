@@ -257,7 +257,8 @@ final class CountModelViews implements AutoCloseable {
 
     /** Register the existing canonical LP engine for sharing, without starting another search arm. */
     View registerLp(CountReduction reduction, CountCanonicalModel canonical) {
-        if (!reduction.matchesScope(original.rows, original.lower, original.upper)) return null;
+        if (!reduction.matchesScope(original.rows, original.lower, original.upper) ||
+                !canonical.projectedFrom(reduction)) return null;
         long bytes = 512L + 384L * original.lower.length + 64L * canonical.lower().length;
         if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
         memory += bytes;
@@ -339,10 +340,11 @@ final class CountModelViews implements AutoCloseable {
             if (tightenLow) sharedLower[i] = l;
             if (tightenHigh) sharedUpper[i] = h;
             if (sharedLower[i].equals(sharedUpper[i])) fixedColumns++;
-            changed++;
+            // A cutoff on the next coordinate must not hide published facts
+            // from resumed consumers following this version.
+            if (changed++ == 0) factVersion++;
         }
         if (changed > 0) {
-            factVersion++;
             budget.note("count_view_facts", "origin=" + view.name + "; root_bounds=" + changed + "; version=" + factVersion + "; scope=owned_count_model");
         }
     }

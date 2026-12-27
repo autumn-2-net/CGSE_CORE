@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.lang.reflect.Field;
@@ -12,9 +13,10 @@ public final class VerifiedProposalHandoffTest {
 
     public static void main(String[] args) throws Exception {
         for (boolean preserve : List.of(false, true)) {
-            handoff("integer", preserve, false);
-            for (String producer : List.of("integer", "allocation", "allocation_scout", "demand", "cyclic"))
+            for (String producer : List.of("integer", "allocation", "allocation_scout", "demand", "cyclic")) {
+                handoff(producer, preserve, false);
                 handoff(producer, preserve, true);
+            }
         }
         ordinaryProposalsStayUnverified();
         missingCountsStayMissing();

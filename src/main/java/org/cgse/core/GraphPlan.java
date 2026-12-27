@@ -173,10 +173,14 @@ public final class GraphPlan<K> {
     }
 
     private GraphPlan(GraphPlan<K> original, SeedOptimality proof) {
+        this(original, proof, original.result, original.searchNodes, original.planningNanos);
+    }
+
+    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, Result status, long work, long nanos) {
         target = original.target; amount = original.amount; preserveSeeds = original.preserveSeeds;
         steps = original.steps; recipes = original.recipes; initial = original.initial;
-        seeds = original.seeds; missing = original.missing; result = original.result;
-        searchNodes = original.searchNodes; planningNanos = original.planningNanos;
+        seeds = original.seeds; missing = original.missing; result = status;
+        searchNodes = work; planningNanos = nanos;
         seedOptimality = proof; alternatives = original.alternatives;
         netProductionVerified = original.netProductionVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
@@ -331,6 +335,12 @@ public final class GraphPlan<K> {
         return new GraphPlan<>(this, steps, recipes, initial, missing, result, work, nanos).withMissingSourcesFrom(this);
     }
 
+    /** Only the status and counters change. A narrower domain must use
+     *  reported/restrictedChoice and establish its own proof and alternative scope. */
+    GraphPlan<K> reportedInDomain(Result status, long work, long nanos) {
+        return new GraphPlan<>(this, seedOptimality, status, work, nanos);
+    }
+
     private GraphPlan(GraphPlan<K> original, PlanStep steps, Map<String, GraphRecipe<K>> recipes,
                       Map<K, BigInteger> initial, Map<K, BigInteger> missing, Result result, long searchNodes, long nanos) {
         this.target = original.target;
@@ -340,7 +350,7 @@ public final class GraphPlan<K> {
         this.recipes = recipes == original.recipes ? recipes : Collections.unmodifiableMap(recipes);
         this.initial = initial == original.initial ? initial : Collections.unmodifiableMap(initial);
         this.seeds = original.seeds;
-        this.missing = Collections.unmodifiableMap(missing);
+        this.missing = missing == original.missing ? missing : Collections.unmodifiableMap(missing);
         this.result = result;
         this.seedOptimality = null;
         this.searchNodes = searchNodes;

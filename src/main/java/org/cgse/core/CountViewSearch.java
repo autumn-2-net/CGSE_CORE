@@ -684,11 +684,15 @@ final class CountViewSearch implements AutoCloseable {
             completedSlice = true;
             BigInteger[] candidate = active.counts();
             infeasible = active.infeasible() && active.view.semantics().transfersProof();
-            if (!active.infeasible() && active.solver != null && active.solver.rootVersion() > active.publishedRoots && models.sharesBounds(active.view)) {
-                models.publishBounds(active.view, active.solver.rootLower(), active.solver.rootUpper());
-                active.publishedRoots = active.solver.rootVersion();
+            // Restore the point under its original rows before spending
+            // any budget on sharing search hints with other views.
+            if (candidate == null && !infeasible) {
+                if (!active.infeasible() && active.solver != null && active.solver.rootVersion() > active.publishedRoots && models.sharesBounds(active.view)) {
+                    models.publishBounds(active.view, active.solver.rootLower(), active.solver.rootUpper());
+                    active.publishedRoots = active.solver.rootVersion();
+                }
+                active.publish(models);
             }
-            if (!infeasible) active.publish(models);
             if (candidate != null) {
                 long restoreStarted = budget.threadWork();
                 counts = models.restoreAndCheck(active.view, candidate);

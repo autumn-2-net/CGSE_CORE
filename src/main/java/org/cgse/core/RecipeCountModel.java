@@ -63,8 +63,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             if (cached != null && cached.keys.size() <= maxKeys && cached.recipes.size() <= maxRecipes) {
                 budget.check();
                 long bytes = cached.sparseBytes();
-                if (force && !external.contains(target)) bytes += productionBytes(cached.recipes.size(),
-                        stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L));
+                if (force) bytes += productionBytes(cached.recipes.size(),
+                        stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L), external.contains(target));
                 if (!budget.tryReserve(bytes)) {
                     budget.note("count_model", "skipped; sparse_bytes=" + bytes + "; insufficient memory");
                     return null;
@@ -72,7 +72,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 workspace += bytes;
                 var model = new RecipeCountModel<>(cached, stock, external, budget, goals(target, amount, seeds));
                 model.attach(compiler, excluded);
-                if (force && !external.contains(target)) model.requireProduction(target, amount);
+                if (force) model.requireProduction(target, amount);
                 model.memory = workspace;
                 workspace = 0;
                 budget.note("count_catalog", "reused; recipes=" + cached.recipes.size() + "; materials=" + cached.keys.size());
@@ -84,8 +84,8 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             var keys = closure.keys();
             long entries = closure.incidences();
             long sparseBytes = 128L * entries + 128L * (keys.size() + recipes.size());
-            if (force && !external.contains(target)) sparseBytes += productionBytes(recipes.size(),
-                    stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L));
+            if (force) sparseBytes += productionBytes(recipes.size(),
+                    stock.getOrDefault(target, 0L), amount, seeds.getOrDefault(target, 0L), external.contains(target));
             if (!budget.tryReserve(sparseBytes)) {
                 budget.note("count_model", "skipped; sparse_bytes=" + sparseBytes + "; insufficient memory");
                 return null;
@@ -94,7 +94,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             var model = new RecipeCountModel<>(recipes, keys, stock, external, budget, goals(target, amount, seeds),
                     compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null);
             model.attach(compiler, excluded);
-            if (force && !external.contains(target)) model.requireProduction(target, amount);
+            if (force) model.requireProduction(target, amount);
             if (compiler.reuseCountCatalogs() &&
                     GraphCompiler.cacheableCountCatalog(entries + keys.size() + recipes.size(), seeds.size(), excluded.size(), external.size()))
                 compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external, new CountCatalog<>(model, entries, budget));
@@ -182,17 +182,19 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
      * witness still passes the independent scheduling and candidate checks.
      */
     void requireProduction(K target, long amount) {
-        boolean positiveGain = PlanningInventory.exactAmount(stock, target).compareTo(goal(target)) >= 0;
+        // An emitter can fund startup but supplies no manufacturing
+        // credit. Its material balance row alone cannot require any gain.
+        boolean positiveGain = external.contains(target) || PlanningInventory.exactAmount(stock, target).compareTo(goal(target)) >= 0;
         // Unit flows decompose into paths and cycles. Omit cycles, paths that
         // export existing target stock into optional products, and matching
         // surplus target paths: the same target gain then needs only that many
         // fresh outputs. All read arcs are fixed funded tools and no second
         // flow goal may require an exported target token. This is not true for
         // general startup/growth recipes; check the complete model's sources.
-        boolean unitProduction = amount > 1 && stock.getOrDefault(target, 0L) > 0 &&
+        boolean requireNet = amount > 1 && stock.getOrDefault(target, 0L) > 0 &&
                 CountUnitFlow.requiresNetProduction(this, target);
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-        Map<Integer, BigInteger> gain = positiveGain || unitProduction ? new LinkedHashMap<>() : null;
+        Map<Integer, BigInteger> gain = positiveGain || requireNet ? new LinkedHashMap<>() : null;
         for (int i = 0; i < recipes.size(); i++) {
             budget.check();
             long output = recipes.get(i).executionOutputs().getOrDefault(target, 0L);
@@ -212,12 +214,12 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
         // positive gain. Otherwise reject unproductive turnover here instead
         // of enumerating counts that candidate verification always rejects.
         if (gain != null) constraints.add(new ExactLinearProgram.Constraint(gain,
-                unitProduction ? BigInteger.valueOf(amount).negate() : BigInteger.ONE.negate()));
+                requireNet ? BigInteger.valueOf(amount).negate() : BigInteger.ONE.negate()));
     }
 
-    private static long productionBytes(int recipes, long stock, long amount, long seed) {
+    private static long productionBytes(int recipes, long stock, long amount, long seed, boolean emitted) {
         boolean positiveGain = stock >= amount && stock - amount >= seed;
-        return (128L + 96L * recipes) * (positiveGain || amount > 1 && stock > 0 ? 2 : 1);
+        return (128L + 96L * recipes) * (emitted || positiveGain || amount > 1 && stock > 0 ? 2 : 1);
     }
 
     private RecipeCountModel(List<GraphRecipe<K>> recipes, List<K> keys, Map<K, Long> stock,

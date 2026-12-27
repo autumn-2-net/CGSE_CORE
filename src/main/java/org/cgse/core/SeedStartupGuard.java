@@ -49,6 +49,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private int scanIndex, scanBlocked;
     private SeedConversionCertificate<K> conversion;
     private ClosedGain<K> finite;
+    private TransferFloor joined;
     private Iterator<Map.Entry<K, ExactRational>> equivalents;
     private ExactRational credit;
     private K current, scanRoot;
@@ -89,6 +90,16 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         budget.check();
         if (finite != null) {
             inspectConversions();
+            return false;
+        }
+        if (joined != null) {
+            try {
+                if (!joined.step()) return false;
+            } catch (ExactRational.PrecisionLimit inconclusive) {
+                // No partial lower bound survives an incomplete scan.
+            }
+            joined.close();
+            joined = null;
             return false;
         }
         if (phase == 1 && unresolvedRoots.isEmpty()) { phase = 4; return true; }
@@ -176,6 +187,9 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                     // A finite intermediate stock may enable a conversion
                     // once without being sufficient for a whole startup lot.
                     var sources = producers.get(key);
+                    if (transfers.contains(key) && !returned.containsKey(key) &&
+                            (sources.size() > 1 || sources.get(0).inputs().size() > 1))
+                        joined = new TransferFloor(key, sources);
                     if (sources.size() == 1 && sources.get(0).outputs().size() == 1 &&
                             (sources.get(0).inputs().size() == 1 || transfers.contains(key)))
                         finite = new ClosedGain<>(key, external, k -> returned.containsKey(k) ? null : producers.get(k), budget);
@@ -232,8 +246,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                     var input = walkedInputs.next();
                     if (input.getKey().equals(current)) {
                         minimum = minimum == 0 ? input.getValue() : Math.min(minimum, input.getValue());
-                        // This is a sufficient finite startup. Further walk
-                        // entries can only reduce the required threshold.
+                        // The one-slot lower bound cannot prove a lost
+                        // startup here. Joint debits were checked separately.
                         if (finalStock(current).compareTo(BigInteger.valueOf(minimum)) >= 0) {
                             pending.clear(); walkedInputs = null; walkedRecipes = null; current = null; phase = 2;
                             return false;
@@ -263,6 +277,127 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             }
         } else return true;
         return false;
+    }
+
+    /**
+     * Priced startup tokens. A form produced only by direct conversions
+     * from the root is worth the cheapest exact input/output ratio. These
+     * conversions never increase total value. Before the first value gain
+     * some producer of the root must be enabled, including ALL its inputs
+     * at once. Other inputs are priced at zero. E.g. A -> B, A+B -> 3A
+     * requires two tokens across A and B even though each slot needs one.
+     * This is a reserve for this word, never a refutation of the order.
+     */
+    private final class TransferFloor implements AutoCloseable {
+        private final K root;
+        private final Iterator<GraphRecipe<K>> gains;
+        private record Quote(ExactRational unit, long minDebit, long maxYield) {}
+        private final Map<K, Quote> prices = new HashMap<>();
+        private Iterator<Map.Entry<K, Long>> inputs;
+        private Iterator<GraphRecipe<K>> conversions;
+        private Map.Entry<K, Long> input;
+        private ExactRational price, cost, output, threshold;
+        private BigInteger launch, first;
+        private long minDebit, maxYield;
+        private ExactRational other = ExactRational.ZERO;
+        private long bytes;
+
+        TransferFloor(K root, List<GraphRecipe<K>> sources) {
+            this.root = root;
+            gains = sources.iterator();
+            budget.reserve(4096);
+            bytes = 4096;
+        }
+
+        boolean step() {
+            if (conversions != null) {
+                if (conversions.hasNext()) {
+                    var source = conversions.next();
+                    Long debit = source.inputs().get(root);
+                    if (debit == null || source.inputs().size() != 1 || source.outputs().size() != 1 ||
+                            !source.configurationInputs().isEmpty()) return priced(null);
+                    long units = source.outputs().get(input.getKey());
+                    minDebit = Math.min(minDebit, debit);
+                    maxYield = Math.max(maxYield, units);
+                    var rate = new ExactRational(BigInteger.valueOf(debit), BigInteger.valueOf(units));
+                    if (price == null || rate.compareTo(price) < 0) price = rate;
+                    return false;
+                }
+                return priced(new Quote(price, minDebit, maxYield));
+            }
+            if (inputs != null) {
+                if (inputs.hasNext()) {
+                    input = inputs.next();
+                    K key = input.getKey();
+                    if (key.equals(root)) {
+                        var debit = BigInteger.valueOf(input.getValue());
+                        cost = cost.add(ExactRational.of(debit));
+                        launch = launch.add(debit);
+                    } else if (prices.containsKey(key)) addCost(prices.get(key));
+                    else if (!external.contains(key) && !returned.containsKey(key) && producers.containsKey(key)) {
+                        conversions = producers.get(key).iterator();
+                        price = null;
+                        minDebit = Long.MAX_VALUE;
+                        maxYield = 0;
+                    }
+                    return false;
+                }
+                first = first == null ? launch : first.min(launch);
+                if (cost.compareTo(output) < 0 && (threshold == null || cost.compareTo(threshold) < 0)) {
+                    if (cost.signum() == 0) return true;
+                    threshold = cost;
+                }
+                inputs = null;
+                return false;
+            }
+            if (gains.hasNext()) {
+                var source = gains.next();
+                if (!source.configurationInputs().isEmpty()) return true;
+                output = ExactRational.of(BigInteger.valueOf(source.outputs().get(root)));
+                inputs = source.inputs().entrySet().iterator();
+                cost = ExactRational.ZERO;
+                launch = BigInteger.ZERO;
+                return false;
+            }
+            if (threshold != null && !prices.isEmpty()) {
+                // Both are necessary: the first increase of total value,
+                // and the first net receipt of the root itself. Before that
+                // receipt only direct conversions can supply deficient forms.
+                BigInteger needed = threshold.subtract(other).ceil().max(first);
+                if (needed.compareTo(finalStock(root)) > 0) {
+                    reserve(96);
+                    lost.merge(root, needed.longValueExact(), Math::max);
+                }
+            }
+            return true;
+        }
+
+        private boolean priced(Quote quote) {
+            budget.reserve(288);
+            bytes += 288;
+            prices.put(input.getKey(), quote);
+            if (quote != null) {
+                other = other.add(quote.unit.multiply(ExactRational.of(finalStock(input.getKey()))));
+                addCost(quote);
+            }
+            conversions = null;
+            return false;
+        }
+
+        private void addCost(Quote quote) {
+            if (quote == null) return;
+            BigInteger full = BigInteger.valueOf(input.getValue());
+            cost = cost.add(quote.unit.multiply(ExactRational.of(full)));
+            var missing = full.subtract(finalStock(input.getKey()));
+            if (missing.signum() <= 0) return;
+            // Every combination of conversions must cost at least these
+            // two relaxations. No fractional conversion may supply a lot.
+            var runs = CheckedAmounts.ceilDiv(missing, BigInteger.valueOf(quote.maxYield));
+            var price = quote.unit.multiply(ExactRational.of(missing)).ceil();
+            launch = launch.add(price.max(runs.multiply(BigInteger.valueOf(quote.minDebit))));
+        }
+
+        public void close() { budget.release(bytes); bytes = 0; }
     }
 
     private void inspectConversions() {
@@ -349,6 +484,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     Map<K, Long> lost() { return lost; }
     @Override public void close() {
+        if (joined != null) { joined.close(); joined = null; }
         if (finite != null) { finite.close(); finite = null; }
         if (conversion != null) { conversion.close(); conversion = null; }
         budget.release(memory); memory = 0;

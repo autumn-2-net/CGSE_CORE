@@ -6,23 +6,38 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.function.LongSupplier;
+import java.util.concurrent.*;
 import static org.cgse.core.CapturedRecipe.*;
 
 /** A secondary option's source diagnostics must not erase the checked primary. */
 public final class CapturedOptionDeadlineTest {
+    static class Probe extends IllegalStateException {}
+    static class Fatal extends Error {}
     static class Clock implements LongSupplier {
         final int cut;
         final StackWalker walker = StackWalker.getInstance();
         PlanningBudget budget;
         int deepest;
         boolean fired;
-        Clock(int cut) { this.cut = cut; }
+        final String mode;
+        Clock(String mode) {
+            this.mode = mode;
+            cut = mode.equals("control") ? Integer.MAX_VALUE : mode.startsWith("unpaid") ? 1 : 2;
+        }
         public long getAsLong() {
             if (!fired && budget != null && budget.searchWork() > 0 && budget.diagnostics().contains("missing_preview@")) {
                 int depth = walker.walk(frames -> (int)frames.filter(f -> f.getMethodName().equals("checkedPreview") &&
                         f.getClassName().contains("CapturedCatalog$")).count());
                 deepest = Math.max(deepest, depth);
                 fired = depth >= cut;
+                if (fired) switch (mode) {
+                    case "cut", "guard", "unpaid" -> { return 1_000_001L; }
+                    case "wrapped" -> throw new CompletionException(new Probe());
+                    case "wrappedLimit" -> throw new CompletionException(new PlanningBudget.Exhausted());
+                    case "cancel" -> throw new CompletionException(new CancellationException("option"));
+                    case "fatal" -> throw new CompletionException(new Fatal());
+                    default -> throw new Probe();
+                }
             }
             return fired ? 1_000_001L : 1L;
         }
@@ -41,8 +56,8 @@ public final class CapturedOptionDeadlineTest {
     }
 
     static void run(String id) {
-        boolean preserve = id.equals("guard");
-        var clock = new Clock(id.equals("control") ? Integer.MAX_VALUE : id.equals("unpaid") ? 1 : 2);
+        boolean preserve = id.startsWith("guard");
+        var clock = new Clock(id);
         var b = new PlanningBudget(1, 24_000, 4_000_000, 8192, 64L << 20, () -> false, clock, true);
         clock.budget = b;
         var candidates = new ArrayList<Candidate<String>>();
@@ -64,13 +79,18 @@ public final class CapturedOptionDeadlineTest {
             } catch (PlanningBudget.Exhausted stop) {
                 if (!clock.fired || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
                 plan = work.limited(stop).plan();
+            } catch (RuntimeException | Fatal error) {
+                Throwable cause = error;
+                while (cause instanceof CompletionException && cause.getCause() != null) cause = cause.getCause();
+                if (clock.fired && (preserve || id.startsWith("unpaid")) && cause instanceof Probe) return;
+                if (clock.fired && id.equals("cancel") && cause instanceof CancellationException) return;
+                if (clock.fired && id.equals("fatal") && cause instanceof Fatal) return;
+                throw error;
             }
-            System.out.println(id + " depth=" + clock.deepest + " fired=" + clock.fired +
-                    " result=" + plan.result() + " missing=" + plan.missingExact() + " options=" + plan.alternatives().size() +
-                    " work=" + b.searchWork() + "/" + b.compilationWork() + " notes=" + b.diagnostics());
             if (clock.deepest < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
+            if (id.equals("cancel") || id.equals("fatal")) throw new AssertionError("Hard signal suppressed");
             if (plan.feasible()) throw new AssertionError("insufficient B+C");
-            if (preserve || id.equals("unpaid")) {
+            if (preserve || id.startsWith("unpaid")) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("escaped before validation");
                 return;
             }
@@ -79,12 +99,15 @@ public final class CapturedOptionDeadlineTest {
             if (plan.alternatives().size() != (id.equals("control") ? 1 : 0))
                 throw new AssertionError("unexpected option frontier");
             PlanVerifier.verify(plan.fundedForVerification());
+            if (work.originalProofComplete()) throw new AssertionError("Support proof escaped");
+            if (work.limited(new PlanningBudget.Exhausted()).plan() != plan || !work.step() || work.result().plan() != plan)
+                throw new AssertionError("Changed receipt after result");
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("unreleased support bytes");
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) args = new String[]{"control","cut","guard","unpaid"};
+        if (args.length == 0) args = "control fault wrapped wrappedLimit guard unpaid cancel fatal cut guardFault unpaidFault".split(" ");
         for (String id : args) run(id);
     }
 }

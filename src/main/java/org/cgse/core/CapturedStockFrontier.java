@@ -279,9 +279,11 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             if (lanes.credit != 0) {
                 result.early = funding.early;
                 result.checkStock = funding.early || funding.checkStock;
-                result.completeProjection = result.checkStock && (fixed != null || size == entries.size()) && seeds.isEmpty()
-                        && (!force || PlanningInventory.exactAmount(stock, target).signum() == 0);
-            }
+        }
+            // A fixed catalog also covers stock when all raw lanes are
+            // full. In that case there is no higher price tier to enter.
+            result.completeProjection = (fixed != null && funding != null || result.checkStock && size == entries.size()) &&
+                    seeds.isEmpty() && (!force || PlanningInventory.exactAmount(stock, target).signum() == 0);
             accepted = true;
             return result;
         } finally {
@@ -367,19 +369,20 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         }
         deferred = Long.MAX_VALUE;
         state = queue.poll();
-        if (state == null && paidGoal == null) {
-            finish("exhausted");
-            return;
-        }
         if (state == null || state.price > 0) {
             // A covered zero-price tier represents every stock execution
             // up to exchange of private inputs. Include deferred bindings
             // before allowing a refill to skip the ordinary stock recheck.
-            if (completeProjection && program.size() == size) {
+            if (completeProjection && program.size() == size &&
+                    (fixed != null || state != null || paidGoal != null)) {
                 // This includes an empty tier proved by the opening bound.
                 stockExhausted = true;
                 completeProjection = false;
                 budget.note("flow_frontier", "stock_covered_before_credit; states=" + explored());
+            }
+            if (state == null && paidGoal == null) {
+                finish("exhausted");
+                return;
             }
             if (early && !stockExhausted) {
                 finish("partial_stock");

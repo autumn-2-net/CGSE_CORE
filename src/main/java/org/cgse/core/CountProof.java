@@ -466,6 +466,10 @@ public final class CountProof {
     }
 
     public static Verdict verify(Rounding proof, long maximumWork) {
+        return verify(proof, maximumWork, unused -> {});
+    }
+
+    static Verdict verify(Rounding proof, long maximumWork, java.util.function.LongConsumer charged) {
         if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0 ||
                 proof.axioms.size() != proof.multipliers.size() || proof.lower.size() != proof.variables ||
                 proof.divisor == null || proof.divisor.signum() <= 0 || proof.kind == null || !valid(proof.consequence, proof.variables))
@@ -509,6 +513,8 @@ public final class CountProof {
             return new Row(rounded, bound).equals(proof.consequence) ? Verdict.VERIFIED : Verdict.INVALID;
         } catch (CheckLimit limit) {
             return Verdict.INCOMPLETE;
+        } finally {
+            charged.accept(maximumWork - work[0]);
         }
     }
 
@@ -1024,9 +1030,15 @@ public final class CountProof {
 
     static Certificate certificate(String scope, int variables, List<ExactLinearProgram.Constraint> rows,
                                    List<CountConflict> conflicts, ExactRational[] weights, boolean closed) {
+        return certificate(scope, variables, rows, conflicts, weights, closed, List.of());
+    }
+
+    static Certificate certificate(String scope, int variables, List<ExactLinearProgram.Constraint> rows,
+                                   List<CountConflict> conflicts, ExactRational[] weights, boolean closed,
+                                   List<Combination> derived) {
         return new Certificate(scope, variables, rows.stream().map(CountProof::row).toList(),
                 conflicts.stream().map(c -> c.assumptions().stream().map(CountProof::row).toList()).toList(),
-                weights == null ? List.of() : Arrays.stream(weights).map(w -> new Fraction(w.numerator(), w.denominator())).toList(), closed);
+                weights == null ? List.of() : Arrays.stream(weights).map(w -> new Fraction(w.numerator(), w.denominator())).toList(), closed, derived);
     }
 
     static Row row(ExactLinearProgram.Constraint row) {
@@ -1187,7 +1199,8 @@ public final class CountProof {
     }
 
     private static void tick(long[] work) {
-        if (--work[0] < 0) throw new CheckLimit();
+        if (work[0] == 0) throw new CheckLimit();
+        work[0]--;
     }
 
     private static void integer(DataOutputStream out, BigInteger value) throws IOException {

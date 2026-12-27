@@ -216,6 +216,20 @@ final class CountCdcl implements AutoCloseable {
 
     boolean step() {
         if (complete || paused) return true;
+        // A root conflict closes the model during propagation. Publishing it
+        // needs neither another service turn nor conflict-analysis workspace.
+        if (!rootConflict() && advance()) return true;
+        if (!rootConflict()) return false;
+        conflicts++;
+        infeasible = true;
+        return finish("proven_infeasible");
+    }
+
+    private boolean rootConflict() {
+        return conflict != null && (level == 0 || conflict.length == 0);
+    }
+
+    private boolean advance() {
         // Local handoffs happen only between complete propagation/analysis
         // operations. Stopping inside a watched-list update would lose work
         // and make the retained continuation unsound.
@@ -264,16 +278,17 @@ final class CountCdcl implements AutoCloseable {
                 assign(2 * best + (phase[best] >= 0 ? phase[best] : polarity[best] >= 0 ? 1 : 0), null);
                 return false;
             }
-            counts = lower.clone();
-            for (int i = 0; i < counts.length; i++) if (values[i] == 1) counts[i] = counts[i].add(BigInteger.ONE);
+            var candidate = lower.clone();
+            for (int i = 0; i < candidate.length; i++) if (values[i] == 1) candidate[i] = candidate[i].add(BigInteger.ONE);
             for (var row : original) {
                 BigInteger value = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
                     charge();
-                    value = value.add(term.getValue().multiply(counts[term.getKey()]));
+                    value = value.add(term.getValue().multiply(candidate[term.getKey()]));
                 }
                 if (value.compareTo(row.upper()) > 0) throw new IllegalStateException("CDCL witness violates original row");
             }
+            counts = candidate;
             return finish("verified_witness");
         } catch (Stop stop) {
             counts = null;
@@ -524,15 +539,14 @@ final class CountCdcl implements AutoCloseable {
 
     private void analyze() {
         conflicts++;
-        int derived = resolveWeightedConflict();
         int highest = 0;
         for (int literal : conflict) highest = Math.max(highest, levels[literal / 2]);
         if (highest == 0) {
-            remember(new int[0]);
             infeasible = true;
             finish("proven_infeasible");
             return;
         }
+        int derived = resolveWeightedConflict();
         if (highest < level) backtrack(highest);
         BitSet seen = new BitSet();
         List<Integer> learnedClause = new ArrayList<>();
@@ -928,16 +942,10 @@ final class CountCdcl implements AutoCloseable {
 
     private boolean finish(String detail) {
         if (!complete && proofScope != null) {
-            if (!weightedSteps.isEmpty()) {
-                var axioms = new ArrayList<>(original.stream().map(CountProof::row).toList());
-                for (int i = 0; i < values.length; i++) {
-                    axioms.add(CountProof.row(bound(i, lower[i], true)));
-                    axioms.add(CountProof.row(bound(i, upper[i], false)));
-                }
-                budget.proofJournal().add(new CountProof.Derivation("cdcl:weighted_resolution", values.length, axioms, weightedSteps));
-                proofScope.addAll(weightedRows);
-            }
-            budget.proofJournal().add(CountProof.certificate("cdcl:" + detail, values.length, proofScope, proofSteps, null, infeasible));
+            // Strengthened rows are derived from this exact domain. Recording
+            // them as additional axioms would only certify a restricted model.
+            budget.proofJournal().add(CountProof.certificate("cdcl:" + detail,
+                    values.length, proofScope, proofSteps, null, infeasible, weightedSteps));
         }
         complete = true;
         budget.note("count_cdcl", detail + "; variables=" + values.length + "; decisions=" + decisions + "; conflicts=" + conflicts +

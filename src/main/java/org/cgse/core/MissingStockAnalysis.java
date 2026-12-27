@@ -63,8 +63,8 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.operation(PlanningBudget.Operation.SCAN, 1);
         if (complete) return true;
+        budget.operation(PlanningBudget.Operation.SCAN, 1);
         if (closed) throw new IllegalStateException("Missing stock analysis is closed");
         if (waiting == null) {
             reserve(16L + 4L * recipes.size());
@@ -138,9 +138,11 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
             return false;
         }
         blocked = force ? !produced.contains(target) && !external.contains(target) : !available(target, 1);
-        for (K key : required) {
+        // The closure is a relaxation. A single unreachable requirement
+        // settles the negative, irrespective of the remaining seeds.
+        if (!blocked) for (K key : required) {
             budget.operation(PlanningBudget.Operation.SCAN, 1);
-            if (!available(key, 1)) blocked = true;
+            if (!available(key, 1)) { blocked = true; break; }
         }
         complete = true;
         return true;

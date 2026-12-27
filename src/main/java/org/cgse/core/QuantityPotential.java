@@ -257,11 +257,16 @@ final class QuantityPotential<K> implements AutoCloseable {
         for (var entry : weights.entrySet()) {
             check();
             if (entry.getValue().signum() < 0 || model.external.contains(entry.getKey())) return false;
-            available = available.add(product(entry.getValue(), model.stock.getOrDefault(entry.getKey(), 0L)));
-            budget.charge((entry.getValue().bitLength() + 63L) / 64);
-            required = required.add(entry.getValue().multiply(model.goal(entry.getKey())));
+            available = available.add(product(entry.getValue(), PlanningInventory.exactAmount(model.stock, entry.getKey())));
+            required = required.add(product(entry.getValue(), model.goal(entry.getKey())));
         }
         return available.compareTo(required) < 0;
+    }
+
+    private BigInteger product(BigInteger weight, BigInteger amount) {
+        long words = Math.max(1L, (amount.bitLength() + 63L) / 64);
+        budget.charge(words * ((weight.bitLength() + 63L) / 64));
+        return weight.multiply(amount);
     }
 
     private BigInteger product(BigInteger weight, long amount) {

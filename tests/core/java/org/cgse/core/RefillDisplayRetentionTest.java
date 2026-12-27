@@ -104,6 +104,7 @@ public final class RefillDisplayRetentionTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 0) args = ("control primary option fresh whole cut wholeNext cutNext").split(" ");
         for (String mode : args)
             if (mode.startsWith("cut") || mode.startsWith("whole")) cycles(mode); else labels(mode);
     }

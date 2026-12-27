@@ -49,8 +49,10 @@ public final class ConfiguredProofScopeTest {
         try {
             while (!work.step()) {}
             var plan = work.result();
-            System.out.println(name + " " + plan.result() + " proof=" + work.originalProofComplete() + " missing=" + plan.missing()
-                    + " " + b.failureDetail());
+            if (preview && !plan.conditionalPreview() && !plan.feasible())
+                throw new AssertionError("Expected a conditional bill or a funded witness");
+            if (!preview && !plan.missingExact().isEmpty())
+                throw new AssertionError("Unrequested refill " + plan.missingExact());
             if (plain) {
                 if (!work.originalProofComplete() || plan.result() != GraphPlan.Result.INFEASIBLE)
                     throw new AssertionError("Lost ordinary terminal lower bound");

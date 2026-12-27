@@ -51,6 +51,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     }
 
     boolean step() {
+        if (phase == 6) return true;
         long before = budget.threadWork();
         // A failed optional donor must leave the original elimination's local
         // allowance intact. Its actual inference work still charges the order.
@@ -230,9 +231,11 @@ final class ConservationAnalysis<K> implements AutoCloseable {
                 }
             }
             if (certificate(vector)) {
-                Map<K, BigInteger> weights = new LinkedHashMap<>();
-                for (int i = 0; i < keys.size(); i++) if (vector[i].signum() > 0) weights.put(keys.get(i), vector[i]);
-                compiler.rememberQuantityCertificate(excluded, weights);
+                PlanRetention.optional(budget, "conservation_cache", () -> {
+                    Map<K, BigInteger> weights = new LinkedHashMap<>();
+                    for (int i = 0; i < keys.size(); i++) if (vector[i].signum() > 0) weights.put(keys.get(i), vector[i]);
+                    compiler.rememberQuantityCertificate(excluded, weights);
+                });
                 return finish(true);
             }
             return false;

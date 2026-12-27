@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -82,7 +83,7 @@ public final class FallbackCompactRefillTest {
     private static long historicalFinishingWorkLowerBound(GraphRecipe<?> recipe) {
         long ports = (long) recipe.inputs().size() + recipe.outputs().size();
         if (!recipe.hasInputReturns()) return 4 + 2 * ports;
-        // Returned-input batches cannot use the fused port loop. Each port and
+        // A standalone returned-input batch uses the scalar fold. Each port and
         // each scale/merge key takes a separate fold step: Expansion+fold charge
         // twice, and Expansion+verifier+fold three times. max bounds the union.
         // A singleton word now forwards the batch fold directly: its material
@@ -91,10 +92,31 @@ public final class FallbackCompactRefillTest {
         return 4 + 5 * (ports + keys);
     }
 
+    private static void checkScalar(GraphRecipe<String> r, BigInteger runs) {
+        // Keep the historical admission oracle on the unfused path.
+        var word = new PlanStep.Batch(r.id(), runs.min(BigInteger.valueOf(Long.MAX_VALUE)).longValueExact());
+        var recipes = Map.of(r.id(), r);
+        var b = budget(1_000_000, 32L << 20);
+        try (var fold = new SummaryComputation<>(word, recipes, b)) {
+            while (true) { b.check(); if (fold.step()) break; }
+            var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
+            var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            try (var verification = new PlanVerification<>(plan, b)) { while (true) { b.check(); if (verification.step()) break; } }
+        }
+        check(b.nodes() >= historicalFinishingWorkLowerBound(r), "Undercharged scalar word");
+        check(b.reservedBytes() == 0, "Scalar workspace leaked");
+    }
+
     private static void finishingBound() {
+        int fusedReturns = 0;
         var random = new Random(202610192L);
         for (int trial = 0; trial < 180; trial++) {
             var recipes = new LinkedHashMap<String, GraphRecipe<String>>(); var steps = new ArrayList<PlanStep>(); long lower = 0;
+            long scalar = 0;
+            var counts = new LinkedHashMap<String, BigInteger>();
+            var delta = new HashMap<String, BigInteger>();
+            var need = new HashMap<String, BigInteger>();
+            var peak = new HashMap<String, BigInteger>();
             for (int i = 0; i < 1 + random.nextInt(12); i++) {
                 var in = new LinkedHashMap<String, Long>(); var out = new LinkedHashMap<String, Long>();
                 for (int j = 0; j < 1 + random.nextInt(32); j++) {
@@ -103,7 +125,24 @@ public final class FallbackCompactRefillTest {
                 }
                 var recipe = r("r" + i, in, out); recipes.put(recipe.id(), recipe);
                 var runs = trial % 7 == 0 ? BigInteger.valueOf(Long.MAX_VALUE).pow(2).add(ONE) : BigInteger.valueOf(1 + random.nextInt(10));
-                steps.add(PlanStep.batch(recipe.id(), runs)); lower += historicalFinishingWorkLowerBound(recipe);
+                steps.add(PlanStep.batch(recipe.id(), runs)); counts.put(recipe.id(), runs);
+                checkScalar(recipe, runs);
+                scalar += historicalFinishingWorkLowerBound(recipe);
+                // Spans handle both returned and ordinary keys. Each pass visits every
+                // physical port. Counting visits each batch and verification enumerates
+                // and charges its physical outputs, even for inputs returned unchanged.
+                lower += 4 + 2L * (in.size() + out.size() + recipe.executionOutputs().size());
+                var keys = new HashSet<>(in.keySet()); keys.addAll(out.keySet());
+                for (String k : keys) {
+                    var debit = BigInteger.valueOf(in.getOrDefault(k, 0L));
+                    var net = BigInteger.valueOf(out.getOrDefault(k, 0L)).subtract(debit);
+                    var before = delta.getOrDefault(k, ZERO);
+                    var lastStart = before.add(net.multiply(runs.subtract(ONE)));
+                    need.merge(k, debit.subtract(before.min(lastStart)).max(ZERO), BigInteger::max);
+                    var end = lastStart.add(net);
+                    peak.merge(k, end.max(ZERO), BigInteger::max);
+                    delta.put(k, end);
+                }
             }
             var word = new PlanStep.Sequence(steps); var b = budget(1_000_000, 32L << 20);
             try (var fold = new SummaryComputation<>(word, recipes, b)) {
@@ -111,11 +150,23 @@ public final class FallbackCompactRefillTest {
                 while (true) { b.check(); if (fold.step()) break; }
                 var initial = new LinkedHashMap<>(fold.result().required()); initial.put("G", ONE);
                 var plan = new GraphPlan<>("G", 1, false, word, recipes, initial, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-                try (var verification = new PlanVerification<>(plan, b)) { while (true) { b.check(); if (verification.step()) break; } }
+                try (var verification = new PlanVerification<>(plan, b)) {
+                    while (true) { b.check(); if (verification.step()) break; }
+                    check(counts.equals(verification.patternCounts()), "Wrong exact span counts");
+                    for (var summary : List.of(fold.result(), verification.summary())) {
+                        for (String k : delta.keySet()) {
+                            check(need.get(k).equals(summary.required(k)), "Wrong prefix requirement");
+                            check(delta.get(k).equals(summary.delta(k)), "Wrong flow");
+                            check(peak.get(k).equals(summary.peak(k)), "Wrong peak inventory");
+                        }
+                    }
+                }
             }
+            if (b.nodes() < scalar) fusedReturns++;
             check(b.nodes() >= lower, "Finishing bound overestimated actual mandatory work: " + lower + "/" + b.nodes());
             check(b.reservedBytes() == 0, "Bound oracle workspace leaked");
         }
+        check(fusedReturns > 0, "Return spans lost the shared port loop");
     }
 
     private static void forceAndSeeds() {
@@ -151,13 +202,13 @@ public final class FallbackCompactRefillTest {
         var compiler = new GraphCompiler<>(diamond(12, true, false));
         for (long work : new long[] {1, 128, 1024, 8192, 16384, 32768, 65536, 131072, 262144, 524288}) {
             var b = budget(work, 16L << 20);
-            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of("tool", 1L), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of("tool", 1L)); }
+            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of("tool", 1L), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of("tool", 1L), GraphPlan.Result.SEARCH_LIMIT, b); }
             catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected quota failure"); }
             check(b.reservedBytes() == 0, "Cutoff workspace leaked");
         }
         for (long memory : new long[] {128, 1024, 8192, 65536, 262144}) {
             var b = budget(131072, memory);
-            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of()); }
+            try { var p = GraphFallback.plan(compiler, "k0", 1, Map.of(), Set.of(), Map.of(), false, true, b); verifyPublished(p, Map.of(), GraphPlan.Result.MEMORY_LIMIT, b); }
             catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT || expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong memory exit"); }
             check(b.reservedBytes() == 0, "Memory cutoff leaked");
         }
@@ -170,12 +221,18 @@ public final class FallbackCompactRefillTest {
         }
     }
 
-    private static void verifyPublished(GraphPlan<String> p, Map<String, Long> stock) {
+    private static void verifyPublished(GraphPlan<String> p, Map<String, Long> stock, GraphPlan.Result cutoff, PlanningBudget b) {
         if (p.feasible() || !p.missingExact().isEmpty()) {
             verify(p, stock, Set.of(), true);
         } else {
-            check(p.result() == GraphPlan.Result.INCOMPLETE_MODEL && p.patternTimesExact().isEmpty(),
-                    "Restricted interruption fabricated a proof or partial execution word");
+            // Resource exhaustion retains its actual cause. Only restricted mathematical
+            // conclusions are projected to INCOMPLETE_MODEL by the shared primary.
+            check(b.lastObservedLimit() != null && b.lastObservedLimit().name().equals(cutoff.name()),
+                    "No matching resource limit on the owner");
+            check(p.result() == cutoff && p.patternTimesExact().isEmpty() && p.initialExact().isEmpty()
+                            && p.recipes().isEmpty() && p.alternatives().isEmpty()
+                            && !b.failureDetail().startsWith("PROVEN_INFEASIBLE:"),
+                    "Restricted interruption lost the limit or published an incomplete word: " + p.result());
         }
     }
 

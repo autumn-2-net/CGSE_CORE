@@ -40,8 +40,10 @@ public final class RequestCoverageTest {
         for (long cap = 32; cap <= 512; cap += 16) {
             b = budget(cap);
             var request = request(recipes, Map.of("funded", 1L), false, true, b, report -> {});
+            checkUnpublished(request);
             try {
                 var plan = run(request, b);
+                check(plan == request.result(), "Completed plan not stable");
                 check(plan.conditionalPreview() && !plan.feasible(), "Restricted proof became an executable plan");
                 funded(plan);
                 preview = true;
@@ -50,6 +52,9 @@ public final class RequestCoverageTest {
                 check(reason == GraphPlan.Result.INCOMPLETE_MODEL || reason == GraphPlan.Result.SEARCH_LIMIT,
                         "Natural restricted proof escaped as " + PlanningFailure.result(failure));
                 limited |= reason == GraphPlan.Result.SEARCH_LIMIT;
+                checkUnpublished(request);
+                check(!request.attempts().primary().fullInfeasibilityProven(),
+                        "An unsuccessful restricted attempt proved the full model infeasible");
                 proof |= b.failureDetail().contains("captured_result=INFEASIBLE");
             }
             check(b.reservedBytes() == 0, "Natural handoff leaked ownership");
@@ -65,6 +70,11 @@ public final class RequestCoverageTest {
             check(plan.patternTimes().equals(Map.of("omitted", 1L)), "Wrong witness");
             PlanVerifier.verify(plan);
         }
+    }
+
+    private static void checkUnpublished(RequestPlanningWork<?> request) {
+        check(request.result() == null, "Uncommitted candidate escaped through result()");
+        check(request.reuseCandidate() == null, "Uncommitted candidate escaped through plan reuse");
     }
 
     private static void positiveWitnesses() throws Exception {

@@ -207,13 +207,11 @@ final class CountBinPackingSearch implements AutoCloseable {
         if (retaining && work >= allowance) return paused = true;
         try {
             charge();
-            if (open.isEmpty()) return finish(true, "exhausted");
             Node node = open.peek();
             nodes++;
             if (node.profit >= goal) return witness(node);
             if (node.depth == items.length) {
-                open.pop();
-                return false;
+                return prune();
             }
             int[] sorted = node.room.clone();
             for (int ignored : sorted) charge();
@@ -228,8 +226,7 @@ final class CountBinPackingSearch implements AutoCloseable {
             Long previous = reached.get(state);
             if (previous != null && previous >= node.profit) {
                 dominated++;
-                open.pop();
-                return false;
+                return prune();
             }
             long maximum = node.profit;
             for (int i = node.depth; i < items.length; i++) {
@@ -244,8 +241,7 @@ final class CountBinPackingSearch implements AutoCloseable {
                 }
             }
             if (maximum < goal) {
-                open.pop();
-                return false;
+                return prune();
             }
             if (previous == null) {
                 long bytes = 256L + 32L * sorted.length;
@@ -270,6 +266,11 @@ final class CountBinPackingSearch implements AutoCloseable {
         } catch (Stop stopped) {
             return finish(false, "local_limit");
         }
+    }
+
+    private boolean prune() {
+        open.pop();
+        return open.isEmpty() && finish(true, "exhausted");
     }
 
     private boolean witness(Node node) {

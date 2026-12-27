@@ -17,7 +17,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private SeedOptimization<K> search;
     private final PlanVerification<K> verified;
-    private GraphPlan<K> best;
+    private GraphPlan<K> best, checkedBest;
     private final List<GraphPlan<K>> frontier = new ArrayList<>();
     private boolean flexible, complete;
     private DemandExpansion<K> rescheduling;
@@ -103,7 +103,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             if (!replay.step(proposal)) return false;
             if (replay.accepted()) {
                 retain(proposal);
-                best = proposal;
+                best = checkedBest = proposal;
                 search.close(); search = searchFor(best);
             }
             replay.reset(); replay = null; proposal = null;
@@ -123,7 +123,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             return false;
         }
         if (!search.step()) return false;
-        GraphPlan<K> found = search.result();
+        GraphPlan<K> found = takeSearchResult();
         for (var option : search.options()) retain(option);
         retain(found);
         best = found;
@@ -213,6 +213,17 @@ final class SeedPortfolio<K> implements AutoCloseable {
         return true;
     }
 
+    private GraphPlan<K> takeSearchResult() {
+        var plan = search.result();
+        if (search.productionVerifiedResult(plan)) checkedBest = plan;
+        return plan;
+    }
+
+    boolean productionVerifiedResult(GraphPlan<K> plan) {
+        return PlanRetention.sameWitness(checkedBest, plan) ||
+                search != null && search.productionVerifiedResult(plan);
+    }
+
     GraphPlan<K> result() {
         GraphPlan<K> retained = search == null ? best : search.result();
         List<GraphPlan<K>> options = new ArrayList<>(frontier);
@@ -227,7 +238,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (assembling != null) { assembling.close(); assembling = null; }
         releaseReschedule();
         if (search != null) {
-            best = search.result();
+            best = takeSearchResult();
             search.close();
             search = null;
         }

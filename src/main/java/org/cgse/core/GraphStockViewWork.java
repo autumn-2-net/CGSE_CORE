@@ -147,9 +147,8 @@ final class GraphStockViewWork<K> implements AutoCloseable {
             // A final-validator rejection belongs to this witness. Keep the
             // compiled graph for a different execution policy before changing
             // its sources; identical counts do not imply identical execution.
-            if (compiler.mode() == GraphMode.FULL && !triedTargetSeedConsumption && !preserve && force && !external.contains(target) &&
-                    graph.regions().stream().anyMatch(region -> region.cyclic() && region.recipes().size() > 1 &&
-                            region.recipes().stream().anyMatch(recipe -> recipe.executionOutputs().containsKey(target)))) {
+            if (compiler.mode() == GraphMode.FULL && !triedTargetSeedConsumption && force && !external.contains(target) &&
+                    GraphSolve.canUseOpening(graph, target, stock, seeds, preserve)) {
                 triedTargetSeedConsumption = true;
                 solving = new GraphSolve<>(graph, target, amount, stock, external, seeds, preserve, force,
                         budget, started, policy, stock, compiler.mode()).program(compiler.demandProgram(graph, budget))

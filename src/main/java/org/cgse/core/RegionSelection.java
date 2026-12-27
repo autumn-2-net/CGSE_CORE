@@ -234,7 +234,11 @@ public final class RegionSelection<K> implements AutoCloseable {
                             workingCopies = (int) Math.min(workingCopies, PlanningInventory.exactAmount(catalystStock, key)
                                     .divide(summary.required(key)).add(BigInteger.valueOf(catalystPolicy.maxExtraCopies()))
                                     .min(BigInteger.valueOf(Integer.MAX_VALUE)).longValue());
-                        workingCopies = Math.max(1, workingCopies);
+                        // A productive singleton may spend unreserved copies
+                        // during a retry. Its net attempt already priced all
+                        // parallel working copies against actual stock.
+                        workingCopies = consumeTargetSeed && forceTarget && produced.contains(target) &&
+                                recipes.size() == 1 ? 1 : Math.max(1, workingCopies);
                         if (recipes.size() > 1 && workingCopies > 1) {
                             body = parallelBody(workingCopies);
                             computation = SummaryComputation.borrowed(body, byId, budget);
@@ -251,7 +255,10 @@ public final class RegionSelection<K> implements AutoCloseable {
             case 4 -> {
                 if (keys.hasNext()) {
                     K key = keys.next();
-                    BigInteger gap = demand.getOrDefault(key, BigInteger.ZERO).subtract(PlanningInventory.exactAmount(stock, key));
+                    // Supply covers working inventory and any retained seed.
+                    // Forced output is a separate manufacturing obligation.
+                    BigInteger gap = external.contains(key) ? BigInteger.ZERO :
+                            demand.getOrDefault(key, BigInteger.ZERO).subtract(PlanningInventory.exactAmount(stock, key));
                     needsWork |= gap.signum() > 0;
                     BigInteger gain = unitSummary.delta(key);
                     if (gain.signum() > 0) count = count.max(CheckedAmounts.ceilDiv(gap, gain));
@@ -269,12 +276,11 @@ public final class RegionSelection<K> implements AutoCloseable {
                         // initial target seed. The final rewritten witness must
                         // separately pass ForceCraftProof; gross turnover alone
                         // never certifies an executable forced order.
-                        // Preserved catalysts and single-recipe self-growth
-                        // retain their existing net-production contract: extra
-                        // stored copies must not replace the configured seed
-                        // loan with consumption of the target inventory.
+                        // Explicit and automatic seed reserves remain net
+                        // constraints even on an opening-stock retry.
                         else count = count.max(CheckedAmounts.ceilDiv(BigInteger.valueOf(amount),
-                                consumeTargetSeed && !preserve && recipes.size() > 1 ? unitProduced : unitSummary.delta(target)));
+                                external.contains(target) || consumeTargetSeed && (!preserve || recipes.size() == 1)
+                                        ? unitProduced : unitSummary.delta(target)));
                     }
                     if (!possible) {
                         nextTrial();
@@ -315,7 +321,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                         }
                         long seed = requiredSeed.longValueExact();
                         reserve.put(key, seed);
-                        if (summary.delta(key).signum() > 0) {
+                        if (!external.contains(key) && summary.delta(key).signum() > 0) {
                             BigInteger gap = demand.getOrDefault(key, BigInteger.ZERO).add(BigInteger.valueOf(extraSeed(key, seed)))
                                     .subtract(PlanningInventory.exactAmount(stock, key));
                             count = count.max(CheckedAmounts.ceilDiv(gap, unitSummary.delta(key)));

@@ -42,6 +42,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     private final PlanningBudget budget;
     private final List<Bucket> buckets = new ArrayList<>();
     private final List<CountConflict> proofSteps = new ArrayList<>();
+    private boolean recordingLost;
     private int[] domains, assignment;
     private BigInteger[] counts;
     private long memory, work, states, completedTuples;
@@ -89,30 +90,26 @@ final class CountSeparator implements CountContinuation.WithProof {
                 return complete;
             }
             if (cursor == buckets.size()) {
-                counts = lower.clone();
+                var candidate = lower.clone();
                 for (int i = buckets.size() - 1; i >= 0; i--) {
                     var bucket = buckets.get(i);
                     int value = bucket.support[key(bucket)];
                     if (value < 0) throw new IllegalStateException("Lost separator reconstruction");
                     assignment[bucket.variable] = value;
-                    counts[bucket.variable] = lower[bucket.variable].add(BigInteger.valueOf(value));
+                    candidate[bucket.variable] = lower[bucket.variable].add(BigInteger.valueOf(value));
                 }
                 for (var row : original) {
                     BigInteger sum = BigInteger.ZERO;
                     for (var term : row.terms().entrySet()) {
                         charge();
-                        sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
+                        sum = sum.add(term.getValue().multiply(candidate[term.getKey()]));
                     }
                     if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Invalid separator witness");
                 }
+                counts = candidate;
                 return finish(false, "verified_witness");
             }
             var bucket = buckets.get(cursor);
-            if (bucket.cursor == bucket.support.length) {
-                if (bucket.separator.length == 0 && bucket.support[0] < 0) return finish(true, "exhaustive_infeasible");
-                cursor++;
-                return false;
-            }
             int code = bucket.cursor;
             for (int id : bucket.separator) {
                 assignment[id] = code % domains[id];
@@ -143,9 +140,13 @@ final class CountSeparator implements CountContinuation.WithProof {
                 }
                 record(bucket, true);
             }
-            if (bucket.support[bucket.cursor] < 0) record(bucket, false);
+            if (bucket.support[bucket.cursor] < 0 && bucket.separator.length > 0) record(bucket, false);
             bucket.cursor++;
             completedTuples++;
+            if (bucket.cursor == bucket.support.length) {
+                if (bucket.separator.length == 0 && bucket.support[0] < 0) return finish(true, "exhaustive_infeasible");
+                cursor++;
+            }
             return false;
         } catch (Stop stopped) {
             counts = null;
@@ -314,13 +315,23 @@ final class CountSeparator implements CountContinuation.WithProof {
     }
 
     private void record(Bucket bucket, boolean includeVariable) {
-        if (budget.proofJournal() == null) return;
+        var journal = budget.proofJournal();
+        if (journal == null || recordingLost) return;
+        long bytes = 128L + 384L * (bucket.separator.length + (includeVariable ? 1L : 0L));
+        try {
+            if (!budget.tryReserve(bytes)) recordingLost = true;
+        } catch (RuntimeException failure) {
+            PlanRetention.secondaryFailure(budget, "separator_journal", failure);
+            recordingLost = true;
+        }
+        if (recordingLost) {
+            journal.markIncomplete();
+            return;
+        }
+        memory += bytes;
         List<ExactLinearProgram.Constraint> fixed = new ArrayList<>();
         for (int id : bucket.separator) fix(fixed, id);
         if (includeVariable) fix(fixed, bucket.variable);
-        long bytes = 128L + 192L * fixed.size();
-        if (!budget.tryReserve(bytes)) throw new Stop();
-        memory += bytes;
         proofSteps.add(new CountConflict(fixed));
     }
 
@@ -333,7 +344,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     private boolean finish(boolean impossible, String reason) {
         complete = true;
         infeasible = impossible;
-        if (budget.proofJournal() != null) {
+        if (budget.proofJournal() != null && !recordingLost) {
             var scope = new ArrayList<>(original);
             for (int i = 0; i < lower.length; i++) {
                 scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));

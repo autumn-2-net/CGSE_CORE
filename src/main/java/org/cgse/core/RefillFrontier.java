@@ -98,6 +98,14 @@ final class RefillFrontier<K> {
                 } else if (!reverse) { reverse = true; entries = b.entrySet().iterator(); }
                 else {
                     if (++dimension == 3 || leftBetter && rightBetter) { done = true; return true; }
+                    if (dimension == 2 && !leftBetter && !rightBetter) {
+                        // Equal missing and initial stock. Comparing inferred
+                        // seeds with an unannotated preview would reward it
+                        // for omitting exactly the information just proved.
+                        leftBetter = PlanRetention.strongerSeedEvidence(left, right);
+                        rightBetter = PlanRetention.strongerSeedEvidence(right, left);
+                        if (leftBetter || rightBetter) return done = true;
+                    }
                     a = dimension == 1 ? left.initialExact() : left.seeds();
                     b = dimension == 1 ? right.initialExact() : right.seeds();
                     reverse = false; entries = a.entrySet().iterator();

@@ -89,7 +89,12 @@ final class CountSoftSearch implements AutoCloseable {
         }
     }
 
-    boolean step() {
+    boolean step() { return step(false); }
+
+    /** The caller accepts a checked hard solution without a soft score. */
+    boolean stepForWitness() { return step(true); }
+
+    private boolean step(boolean firstWitness) {
         if (complete) return true;
         long before = budget.threadWork();
         try {
@@ -99,10 +104,11 @@ final class CountSoftSearch implements AutoCloseable {
             if (!coreAttempted) {
                 if (cores == null) cores = new CountCoreSoft(hard, Arrays.copyOf(low, originalVariables), Arrays.copyOf(high, originalVariables),
                         soft, budget, Math.min(65536, allowance / 3));
-                if (!cores.step()) return false;
+                if (!cores.step(firstWitness)) return false;
                 lower = lower.max(cores.lowerBound());
-                if (cores.counts() != null) {
-                    best = cores.counts();
+                best = cores.counts();
+                if (best != null) {
+                    if (firstWitness) return unscored(best);
                     upper = cores.cost();
                 }
                 boolean solved = cores.optimal();
@@ -143,6 +149,9 @@ final class CountSoftSearch implements AutoCloseable {
             search = null;
             if (candidate != null) {
                 var next = Arrays.copyOf(candidate, originalVariables);
+                // DomainSearch has checked every encoded row, including
+                // the original hard rows. Dropping selectors preserves them.
+                if (firstWitness) return unscored(next);
                 upper = cost(next);
                 best = next;
                 return upper.equals(lower) && finish(true);
@@ -157,6 +166,12 @@ final class CountSoftSearch implements AutoCloseable {
         } finally {
             work += budget.threadWork() - before;
         }
+    }
+
+    private boolean unscored(BigInteger[] witness) {
+        best = witness;
+        upper = null;
+        return complete = true;
     }
 
     private BigInteger cost(BigInteger[] candidate) {

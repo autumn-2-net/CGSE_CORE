@@ -360,7 +360,10 @@ final class CountNeighborhood implements AutoCloseable {
             incumbentSearch.close();
             incumbentSearch = null;
         } else {
-            if (!softSearch.step()) return false;
+            // The hard old-1 row already guarantees strict improvement.
+            // Distance from the old vector is a preference, not a proof
+            // obligation for the first usable move.
+            if (!softSearch.stepForWitness()) return false;
             counts = softSearch.counts();
             softSearch.close();
             softSearch = null;

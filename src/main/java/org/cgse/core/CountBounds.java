@@ -94,6 +94,13 @@ final class CountBounds implements AutoCloseable {
         }
     }
 
+    // The propagation kernel starts counts at zero. Never import this
+    // implicit non-negativity constraint into a signed coordinate system.
+    static boolean supports(BigInteger[] lower) {
+        for (var bound : lower) if (bound == null || bound.signum() < 0) return false;
+        return true;
+    }
+
     CountBounds(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
         this(variables, rows, budget, -1);
     }

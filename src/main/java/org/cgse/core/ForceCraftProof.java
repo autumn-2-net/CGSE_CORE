@@ -48,6 +48,26 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 return;
             }
             var counts = verified.patternCounts();
+            // A linear lower bound on indispensable physical output. If each
+            // recipe gains at most net/amount per output, a submultiset with
+            // fewer outputs cannot preserve this plan's gain. Configuration
+            // charges are relaxed upward in change(), so the bound also holds
+            // for every partition of the same counts into machine pushes.
+            boolean sufficient = counts.size() <= allowance;
+            for (var id : counts.keySet()) {
+                if (!sufficient) break;
+                budget.check();
+                work++;
+                var recipe = plan.recipes().get(id);
+                long gain = RecipeCountModel.change(recipe, plan.target());
+                long output = recipe.executionOutputs().getOrDefault(plan.target(), 0L);
+                sufficient = gain <= 0 || BigInteger.valueOf(gain).multiply(amount)
+                        .compareTo(net.multiply(BigInteger.valueOf(output))) <= 0;
+            }
+            if (sufficient) {
+                complete = proved = true;
+                return;
+            }
             long terms = counts.keySet().stream().map(plan.recipes()::get).mapToLong(r -> r.inputs().size() + r.outputs().size()).sum();
             if (counts.size() > 96 || terms > 2048 || allowance < 2048 ||
                     counts.keySet().stream().map(plan.recipes()::get).anyMatch(GraphRecipe::batchSensitiveInputs)) {

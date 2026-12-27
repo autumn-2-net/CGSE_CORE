@@ -13,10 +13,28 @@ final class CountCanonicalModel implements AutoCloseable {
     private static final long MAX_WORK = 262144;
 
     private final PlanningBudget budget;
-    private List<ExactLinearProgram.Constraint> rows;
+    private List<ExactLinearProgram.Constraint> rows, premises;
     private BigInteger[] lower, upper;
     private int[] order;
     private long memory;
+
+    // The LP may drop redundant rows but cannot introduce an assumption
+    // when its conclusions are exported back to the original model.
+    boolean projectedFrom(CountReduction reduction) {
+        if (order == null || reduction.variables() != order.length) return false;
+        BigInteger[] low = reduction.lower(), high = reduction.upper();
+        for (int i = 0; i < order.length; i++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (!lower[i].equals(low[order[i]]) || !Objects.equals(upper[i], high[order[i]])) return false;
+        }
+        int index = 0;
+        for (var row : reduction.rows()) {
+            if (index == premises.size()) break;
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (premises.get(index) == row) index++;
+        }
+        return index == premises.size();
+    }
 
     CountMapping substitution() {
         int[] inverse = new int[order.length];
@@ -27,8 +45,10 @@ final class CountCanonicalModel implements AutoCloseable {
         return CountMapping.representatives(inverse);
     }
 
-    private CountCanonicalModel(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+    private CountCanonicalModel(List<ExactLinearProgram.Constraint> source,
+                                List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                                 BigInteger[] upper, int[] order, PlanningBudget budget, long memory) {
+        this.premises = List.copyOf(source);
         this.rows = rows;
         this.lower = lower;
         this.upper = upper;
@@ -92,7 +112,7 @@ final class CountCanonicalModel implements AutoCloseable {
             }
 
             // Reserve both construction maps and immutable constraint copies.
-            long retained = 256L + 64L * n + 128L * source.size() + 128L * entries;
+            long retained = 288L + 64L * n + 136L * source.size() + 128L * entries;
             work.reserve(2 * retained);
             List<ExactLinearProgram.Constraint> mapped = new ArrayList<>(source.size());
             for (var row : source) {
@@ -115,7 +135,7 @@ final class CountCanonicalModel implements AutoCloseable {
                 work.integer(a.upper(), b.upper());
                 return a.upper().compareTo(b.upper());
             });
-            var result = new CountCanonicalModel(List.copyOf(mapped), lo, hi, order, budget, retained);
+            var result = new CountCanonicalModel(source, List.copyOf(mapped), lo, hi, order, budget, retained);
             work.transfer(retained);
             return result;
         } catch (Declined ignored) {
@@ -244,7 +264,7 @@ final class CountCanonicalModel implements AutoCloseable {
 
     @Override
     public void close() {
-        rows = List.of();
+        premises = rows = List.of();
         lower = upper = null;
         order = null;
         budget.release(memory);

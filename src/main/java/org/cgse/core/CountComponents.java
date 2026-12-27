@@ -152,7 +152,7 @@ final class CountComponents implements AutoCloseable {
             if (!binary.step()) return false;
             var found = binary.counts();
             boolean impossible = binary.infeasible();
-            if (!impossible) importConflicts(binary.learnedConflicts());
+            if (found == null && !impossible) importConflicts(binary.learnedConflicts());
             binary.close();
             binary = null;
             if (found != null || impossible) accept(found, impossible);
@@ -166,7 +166,7 @@ final class CountComponents implements AutoCloseable {
             if (!polishing.step()) return false;
             var found = polishing.counts();
             boolean impossible = polishing.infeasible();
-            if (!impossible) importConflicts(polishing.learnedConflicts());
+            if (found == null && !impossible) importConflicts(polishing.learnedConflicts());
             polishing.close();
             polishing = null;
             accept(found, impossible);

@@ -150,7 +150,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                     // Only its fully repriced, production-checked word can bypass
                     // an unfinished archive. Raw options still need their own check.
                     boolean funded = next != null && next.feasible() &&
-                            (!force || external.contains(next.target()) || next.netProductionVerified());
+                            (!force || next.netProductionVerified());
                     if (!archived && !funded) return false;
                     memory += canonicalDeficits.takeResultCharge();
                     canonicalDeficits.close(); canonicalDeficits = null;

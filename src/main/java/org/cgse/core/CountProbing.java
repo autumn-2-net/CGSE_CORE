@@ -35,7 +35,7 @@ final class CountProbing implements AutoCloseable {
         this.upper = upper.clone();
         base = new ArrayList<>(rows);
         allowance = Math.min(131_072, budget.remainingWork() / 16);
-        if (lower.length > 128 || rows.size() > 512 || allowance < 8192) {
+        if (lower.length > 128 || rows.size() > 512 || allowance < 8192 || !CountBounds.supports(lower)) {
             complete = true;
             return;
         }

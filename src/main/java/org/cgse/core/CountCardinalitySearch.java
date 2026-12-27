@@ -191,14 +191,20 @@ final class CountCardinalitySearch implements AutoCloseable {
         if (retaining && work >= allowance) return paused = true;
         try {
             charge();
-            return coloring ? cliqueStep() : cardinalityStep();
+            if (coloring ? cliqueStep() : cardinalityStep()) return true;
+            // A completed prune owns the empty-tree proof. Do not
+            // require a further grant merely to observe it. A rejected
+            // coloring witness may have switched back to literal search.
+            if (!coloring) return open.isEmpty() && finish(true, "exhausted");
+            while (!cliques.isEmpty() && cliques.peek().order != null && cliques.peek().cursor < 0)
+                cliques.pop();
+            return cliques.isEmpty() && finish(true, "coloring_exhausted");
         } catch (Stop stopped) {
             return finish(false, "local_limit");
         }
     }
 
     private boolean cardinalityStep() {
-        if (open.isEmpty()) return finish(true, "exhausted");
         Node node = open.peek();
         long one = node.one, zero = node.zero;
         nodes++;
@@ -378,7 +384,6 @@ final class CountCardinalitySearch implements AutoCloseable {
     }
 
     private boolean cliqueStep() {
-        if (cliques.isEmpty()) return finish(true, "coloring_exhausted");
         CliqueNode node = cliques.peek();
         if (node.order == null) {
             nodes++;
