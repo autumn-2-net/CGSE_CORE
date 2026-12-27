@@ -20,7 +20,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     static final class Group<K> {
         final Map<K, BigInteger> prices;
         final List<CapturedStackMatching.Row<K>> members = new ArrayList<>();
-        BigInteger need = ZERO;
+        BigInteger need = ZERO, minimum;
         int offset;
         int payable, soleIndex;
         K soleKey;
@@ -42,6 +42,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private CountLcg solver;
     private long trialBytes;
     private ScaledFlow flow;
+    private Reprice repricing;
     private int edges;
     private boolean modelReserved;
     private boolean commonUnit = true;
@@ -63,15 +64,24 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
 
     private boolean advance(CapturedEdgeCounts<K> previous) {
         if (best == null && !prepare(previous)) return true;
-        if (flow != null) {
+        if (repricing != null) {
+            if (!repricing.step()) return false;
+            repricing.close();
+            repricing = null;
+        } else if (flow != null) {
             if (!flow.matching.step()) return false;
             if (flow.matching.declined() == null) {
                 if (flow.grain != null && !flow.projected) flow.fund();
                 if (!settled()) flow.restore();
                 if (!settled() && flow.grain != null && !flow.projected) flow.normalized(false);
             }
+            boolean retry = flow.projected && !settled();
             flow.close();
             flow = null;
+            if (retry) {
+                reprice();
+                if (repricing != null) return false;
+            }
         } else if (solver != null) {
             if (!solver.step()) return false;
             var result = solver.counts();
@@ -208,7 +218,10 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             forced |= group.payable == 1;
             flexible |= group.payable > 1;
             blocked |= group.payable == 0;
-            if (commonUnit) lower = lower.add(Collections.min(group.prices.values()).multiply(group.need));
+            if (commonUnit) {
+                group.minimum = Collections.min(group.prices.values());
+                lower = lower.add(group.minimum.multiply(group.need));
+            }
         }
         if (commonUnit) lower = lower.subtract(stockTotal).max(ZERO);
         if (previous != null) {
@@ -266,8 +279,10 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 long general = generalTicket(edges);
                 long slice = Math.max(remaining / 4, remaining - general);
                 if (!flow.prepare(slice)) {
+                    boolean price = flow.unscaled && !flow.projected && !settled();
                     flow.close();
                     flow = null;
+                    if (price) reprice();
                 }
             }
         }
@@ -541,6 +556,272 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         } finally { budget.release(bytes); }
     }
 
+    private void reprice() {
+        // Keep the unrestricted model's ticket. The remaining envelope
+        // should fund the price scan and a first whole-stack trial on at
+        // least one arc per row. Neither is required to prove infeasibility.
+        long room = Math.min(remaining(), CountLcg.searchAllowance(budget));
+        long grant = room - generalTicket(edges);
+        if (grant < 4L * edges + 4L * available.size() + generalTicket(groups.size())) return;
+        long bytes = 1536L + 128L * edges + 1536L * groups.size() + 1792L * available.size();
+        if (budget.tryReserve(bytes)) repricing = new Reprice(bytes, remaining() - grant);
+    }
+
+    // Tight arcs of the current labels can be tested by ordinary flow. Raise
+    // a deficient row cut to the next cross-cut tie and repeat. The labels
+    // are proposals, the objective bound always includes ALL physical arcs.
+    private final class Reprice implements AutoCloseable {
+        private final class Price {
+            BigInteger a, b, capacity, coupon, remainder;
+            boolean reached, advanced;
+        }
+        private final long bytes, keep;
+        private final Map<K, Price> prices = new LinkedHashMap<>();
+        private final List<List<K>> tight = new ArrayList<>();
+        private final List<Map<K, BigInteger>> assigned = new ArrayList<>();
+        private BigInteger[] weight = new BigInteger[groups.size()];
+        private CapturedStackMatching<K> match;
+        private boolean integral;
+        private BigInteger gap;
+        private Map<K, BigInteger> funded;
+
+        Reprice(long bytes, long keep) {
+            this.bytes = bytes;
+            this.keep = keep;
+        }
+
+        long grant() { return remaining() - keep; }
+
+        boolean step() {
+            if (grant() <= 0) return true;
+            if (match == null) return !label();
+            if (!match.step(grant())) return false;
+            if (match.declined() != null) return true;
+            if (integral) {
+                lift(true);
+                return true;
+            }
+            if (match.deficit() != null && raise(match.deficit())) return false;
+            if (match.deficit() == null && lift(false)) return true;
+            match.close();
+            match = null;
+            return !route(true);
+        }
+
+        private boolean label() {
+            prices.clear();
+            tight.clear();
+            for (int i = 0; i < weight.length; i++) {
+                var row = groups.get(i);
+                // Different physical units share no magnitude ordering.
+                if (weight[i] == null) weight[i] = commonUnit ? row.minimum : ONE;
+                for (var e : row.prices.entrySet()) {
+                    if (grant() <= 0) return false;
+                    var price = prices.computeIfAbsent(e.getKey(), k -> new Price());
+                    var c = e.getValue();
+                    budget.check();
+                    if (price.a != null) cross(weight[i], price, c);
+                    if (price.a == null || weight[i].multiply(price.b).compareTo(price.a.multiply(c)) > 0) {
+                        price.a = weight[i];
+                        price.b = c;
+                    }
+                }
+            }
+            gap = ZERO;
+            for (int i = 0; i < groups.size(); i++) {
+                var row = groups.get(i);
+                gap = gap.add(row.need.multiply(weight[i]));
+                var choices = new ArrayList<K>();
+                tight.add(choices);
+                for (var e : row.prices.entrySet()) {
+                    if (grant() <= 0) return false;
+                    var price = prices.get(e.getKey());
+                    cross(weight[i], price, e.getValue());
+                    if (weight[i].multiply(price.b).equals(price.a.multiply(e.getValue())))
+                        choices.add(e.getKey());
+                }
+                if (choices.isEmpty()) return raise(List.of(i));
+            }
+            for (var e : prices.entrySet()) {
+                if (grant() <= 0) return false;
+                var rate = e.getValue();
+                var stock = available.get(e.getKey());
+                budget.operation(PlanningBudget.Operation.RATIONAL, stock.bitLength() + rate.a.bitLength());
+                var qr = stock.multiply(rate.a).divideAndRemainder(rate.b);
+                rate.capacity = qr[0];
+                rate.remainder = qr[1];
+                gap = gap.subtract(qr[0]);
+            }
+            if (gap.signum() > 0 && !margins()) return false;
+            return route(false);
+        }
+
+        // Only deficient labels need the current and maximum marginal
+        // effect of buying an item. A funded relabel needs neither.
+        private boolean margins() {
+            var first = ZERO;
+            var ceiling = ONE;
+            for (var rate : prices.values()) {
+                if (grant() <= 0) return false;
+                int bits = rate.a.bitLength() + rate.b.bitLength();
+                budget.operation(PlanningBudget.Operation.INTEGER, bits);
+                var t = rate.remainder.add(rate.a);
+                if (rate.a.compareTo(rate.b) <= 0) {
+                    rate.coupon = t.compareTo(rate.b) >= 0 ? ONE : ZERO;
+                } else {
+                    budget.operation(PlanningBudget.Operation.RATIONAL, bits);
+                    rate.coupon = t.divide(rate.b);
+                    if (commonUnit && rate.a.compareTo(rate.b.multiply(ceiling)) > 0) {
+                        budget.operation(PlanningBudget.Operation.RATIONAL, bits);
+                        ceiling = rate.a.add(rate.b).subtract(ONE).divide(rate.b);
+                    }
+                }
+                first = first.max(rate.coupon);
+            }
+            if (!commonUnit) return true;
+            var extra = gap.subtract(first).max(ZERO);
+            budget.operation(PlanningBudget.Operation.RATIONAL, extra.bitLength() + ceiling.bitLength());
+            lower = lower.max(ONE.add(extra.add(ceiling).subtract(ONE).divide(ceiling)));
+            if (upper.compareTo(lower) < 0) throw new IllegalStateException("invalid dual bound");
+            return !settled();
+        }
+
+        private void cross(BigInteger w, Price price, BigInteger cost) {
+            budget.operation(PlanningBudget.Operation.INTEGER, w.bitLength() + price.b.bitLength());
+            budget.operation(PlanningBudget.Operation.INTEGER, price.a.bitLength() + cost.bitLength());
+        }
+
+        private boolean route(boolean integral) {
+            this.integral = integral;
+            if (grant() <= 0) return false;
+            var all = ZERO;
+            var cuts = ZERO;
+            if (integral && gap.signum() > 0) for (var rate : prices.values()) {
+                if (grant() <= 0) return false;
+                budget.check();
+                all = all.add(rate.coupon);
+                if (rate.remainder.signum() > 0) cuts = cuts.add(rate.coupon);
+            }
+            var balance = new LinkedHashMap<K, BigInteger>();
+            if (!commonUnit && integral && gap.signum() > 0) funded = balance;
+            for (var e : prices.entrySet()) {
+                if (grant() <= 0) return false;
+                budget.check();
+                var q = e.getValue();
+                q.advanced = integral && gap.signum() > 0 &&
+                        (gap.equals(all) || q.remainder.signum() > 0 && gap.equals(cuts));
+                balance.put(e.getKey(), q.advanced ? q.capacity.add(q.coupon) : q.capacity);
+            }
+            if (grant() <= 0) return false;
+            assigned.clear();
+            match = new CapturedStackMatching<>(balance, budget, null, grant());
+            for (int i = 0; i < groups.size(); i++) {
+                if (grant() <= 0) return false;
+                budget.check();
+                assigned.add(new LinkedHashMap<>());
+                var demand = groups.get(i).need;
+                if (!match.add(tight.get(i), integral ? weight[i] : ONE,
+                        integral ? demand : demand.multiply(weight[i]), assigned.get(i))) return false;
+            }
+            if (!integral) match.requireStock(x -> x);
+            return true;
+        }
+
+        private boolean raise(List<Integer> cut) {
+            BigInteger a = null, b = null;
+            var marked = new boolean[weight.length];
+            for (int i : cut) {
+                if (grant() <= 0) return false;
+                budget.check();
+                marked[i] = true;
+                for (K key : tight.get(i)) {
+                    if (grant() <= 0) return false;
+                    budget.check();
+                    prices.get(key).reached = true;
+                }
+            }
+            for (int i : cut) for (var e : groups.get(i).prices.entrySet()) {
+                if (grant() <= 0) return false;
+                var price = prices.get(e.getKey());
+                budget.check();
+                if (price.reached) continue;
+                cross(weight[i], price, e.getValue());
+                var x = price.a.multiply(e.getValue());
+                var y = price.b.multiply(weight[i]);
+                if (a != null) {
+                    budget.operation(PlanningBudget.Operation.INTEGER, x.bitLength() + b.bitLength());
+                    budget.operation(PlanningBudget.Operation.INTEGER, y.bitLength() + a.bitLength());
+                }
+                if (a == null || x.multiply(b).compareTo(y.multiply(a)) < 0) { a = x; b = y; }
+            }
+            if (a == null || a.compareTo(b) <= 0) return false;
+            var gcd = ZERO;
+            var updated = new BigInteger[weight.length];
+            for (int i = 0; i < weight.length; i++) {
+                var scale = marked[i] ? a : b;
+                int bits = weight[i].bitLength() + scale.bitLength();
+                if (grant() <= 0 || bits > ExactRational.MAX_BITS) return false;
+                budget.operation(PlanningBudget.Operation.RATIONAL, bits);
+                updated[i] = weight[i].multiply(scale);
+                gcd = gcd.gcd(updated[i]);
+            }
+            for (int i = 0; i < weight.length; i++) {
+                if (grant() <= 0) return false;
+                budget.operation(PlanningBudget.Operation.INTEGER, updated[i].bitLength());
+                updated[i] = updated[i].divide(gcd);
+            }
+            weight = updated;
+            if (match != null) { match.close(); match = null; }
+            return true;
+        }
+
+        private boolean lift(boolean integral) {
+            var point = new BigInteger[edges];
+            for (int i = 0; i < groups.size(); i++) {
+                var row = groups.get(i);
+                int target = row.offset;
+                for (var key : row.prices.keySet()) {
+                    budget.check();
+                    var val = assigned.get(i).getOrDefault(key, ZERO);
+                    if (!integral && val.signum() > 0) {
+                        budget.operation(PlanningBudget.Operation.RATIONAL, val.bitLength());
+                        var split = val.divideAndRemainder(weight[i]);
+                        if (split[1].signum() != 0) return false;
+                        val = split[0];
+                    }
+                    point[target++] = val;
+                }
+            }
+            boolean minimal = funded != null && minimalInvoice();
+            if (minimal) lower = ONE;
+            consider(point, minimal);
+            return settled();
+        }
+
+        // The matching debits exact label units on each tight edge.
+        // Across dissimilar raw units accept a paid replacement only if
+        // every key costs one item and omitting any one of those purchases
+        // violates the all-edge bound. The local objective stays binary.
+        private boolean minimalInvoice() {
+            BigInteger bought = ZERO, least = null;
+            for (var e : funded.entrySet()) {
+                budget.check();
+                var q = prices.get(e.getKey());
+                var debit = (q.advanced ? q.coupon : ZERO).subtract(e.getValue());
+                if (debit.signum() <= 0) continue;
+                if (debit.compareTo(q.coupon) > 0) return false;
+                bought = bought.add(q.coupon);
+                least = least == null ? q.coupon : least.min(q.coupon);
+            }
+            return least != null && bought.subtract(least).compareTo(gap) < 0;
+        }
+
+        @Override public void close() {
+            if (match != null) { match.close(); match = null; }
+            budget.release(bytes);
+        }
+    }
+
     // Factor each price as row weight * key scale. In scaled units the
     // inventory capacities and the row totals form a sparse bipartite flow.
     // Unit weights give an exact correspondence. For larger weights the
@@ -553,7 +834,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         final BigInteger[] weights = new BigInteger[groups.size()];
         long bytes;
         CapturedStackMatching<K> matching;
-        private boolean projected;
+        private boolean projected, unscaled;
 
         ScaledFlow(long bytes) { this.bytes = bytes; }
 
@@ -634,6 +915,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // This bound uses every edge. The restricted matching below is a proposal
         // only: never infer a bound from its price, its failure or a partial row.
         private boolean project(long work, boolean ratioWorkspace) {
+            unscaled = true;
             // Allow for price and support scans, then lift to the original debits.
             if (Math.min(work, remaining()) < 4L * edges + available.size()) return false;
             long start = budget.threadTicks();
@@ -1287,6 +1569,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (repricing != null) { repricing.close(); repricing = null; }
         if (flow != null) { flow.close(); flow = null; }
         if (solver != null) solver.close();
         budget.release(memory + trialBytes);

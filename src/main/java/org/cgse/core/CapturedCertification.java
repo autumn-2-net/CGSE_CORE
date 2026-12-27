@@ -57,7 +57,8 @@ final class CapturedCertification<K> implements AutoCloseable {
     private final List<Margin<K>> margins = new ArrayList<>();
     private BigInteger gap;
     private CapturedBounds<K>.Units units;
-    private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks;
+    private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks, quoted;
+    private CapturedWordPrice<K> quote;
     private final Set<K> materials = new HashSet<>();
     private long memory, pendingPriceBytes;
     private int at;
@@ -512,6 +513,27 @@ final class CapturedCertification<K> implements AutoCloseable {
                         releasePendingPrice();
                     }
                 }
+                if (!quoted && word != null && !bill.isEmpty() && units.alternatives() &&
+                        !claims.contains(ORIGINAL_INFEASIBLE)) {
+                    quoted = true;
+                    long extra = 512L + 512L * materials.size();
+                    if (reserve(extra)) {
+                        pendingPriceBytes = extra;
+                        quote = new CapturedWordPrice<>(rules, word.recipes().values(), units, budget);
+                    }
+                }
+                if (quote != null) {
+                    if (!quote.step()) break;
+                    price = quote.result();
+                    quote.close();
+                    quote = null;
+                    if (price.present() && !checked.contains(price)) {
+                        direct = true;
+                        phase = Phase.CHECK;
+                        break;
+                    }
+                    releasePendingPrice();
+                }
                 // Before any physical receipt run only the incidence passes.
                 // An LP must not take over the stock frontier's opportunity.
                 if (early) return true;
@@ -599,6 +621,7 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (quote != null) quote.close();
         if (separation != null) separation.close();
         separation = null;
         budget.release(memory);

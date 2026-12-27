@@ -428,7 +428,17 @@ final class CapturedBounds<K> {
             return distinct;
         }
 
+        Set<K> rawKeys() { return Collections.unmodifiableSet(raw.keySet()); }
+
+        Price<K> fromRoots(Map<K, BigInteger> proposals) {
+            return propagate(false, true, proposals);
+        }
+
         private Price<K> propagate(boolean residual, boolean byStack) {
+            return propagate(residual, byStack, new LinkedHashMap<>());
+        }
+
+        private Price<K> propagate(boolean residual, boolean byStack, Map<K, BigInteger> prices) {
             var index = links();
             if (order.external.contains(order.target)) return Price.empty();
             // A first-use cut can break an otherwise cyclic price chain.
@@ -436,12 +446,11 @@ final class CapturedBounds<K> {
             var starts = activation().deficits();
             int end = starts.isEmpty() ? index.settled : index.order.size();
             var startup = new LinkedHashMap<K, BigInteger>();
-            var prices = new LinkedHashMap<K, BigInteger>();
             // Price all roots of the relaxation together. A purchased raw
             // material can feed an intermediate, competing with a different
             // root that never occurs in the paid word or even the same slot.
             if (byStack) {
-                if (!priceStacks(prices)) return Price.empty();
+                if (prices.isEmpty() && !priceStacks(prices)) return Price.empty();
             } else for (K key : raw.keySet()) {
                 tick.run();
                 if (!residual || !compulsory.contains(key)) prices.put(key, ONE);
