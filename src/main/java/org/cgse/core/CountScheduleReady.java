@@ -262,6 +262,9 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 }
                 available = limit;
             }
+            // A whole action could spend several lots. Keep ordinary
+            // sharing throughout that pass even if partial actions follow.
+            if (complete) divisor = BigInteger.ONE;
             return id;
         }
         return -1;
@@ -307,6 +310,26 @@ final class CountScheduleReady<K> implements AutoCloseable {
             if (q.turn(original[recipe], left).compareTo(lot.turn) > 0) return BigInteger.ZERO;
         }
         return q.limit(runs, original[recipe], left);
+    }
+
+    // Only the balanced, partial scan shares a freshly made output by
+    // integral rounds. A prepaid key can shift credit across rounds.
+    BigInteger roundLimit(BigInteger maximum, BigInteger share, BigInteger left,
+                          BigInteger stock, BigInteger outstanding, BigInteger delta) {
+        if (!preferComplete || period != null || divisor.equals(BigInteger.ONE)) return maximum.min(share);
+        budget.operations(PlanningBudget.Operation.INTEGER, outstanding.bitLength(), 2);
+        if (outstanding.equals(delta.negate().multiply(left))) return maximum.min(share); // no local peer
+        var lot = maximum.min(left.divide(divisor));
+        if (lot.compareTo(share) <= 0) return lot;
+
+        // All consumers of this key start with d lots and draw at most
+        // one this pass. If S is one round's net debit, C still due includes
+        // d-1 intact rounds and S >= ceil(C/d). Only waive the second
+        // proportional cut on a strict surplus. Gross input checks still apply.
+        budget.operations(PlanningBudget.Operation.INTEGER, outstanding.bitLength(), 4);
+        var later = divisor.subtract(BigInteger.ONE);
+        var least = outstanding.add(later).divide(divisor);
+        return stock.compareTo(outstanding.subtract(least.multiply(later))) > 0 ? lot : share;
     }
 
     void changed(K key) {
