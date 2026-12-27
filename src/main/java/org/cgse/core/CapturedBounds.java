@@ -217,6 +217,9 @@ final class CapturedBounds<K> {
      */
     final class Units {
         private final Map<K, BigInteger> raw = new LinkedHashMap<>();
+        private boolean alternatives;
+
+        boolean alternatives() { return alternatives; }
 
         Units() {
             Set<K> produced = new HashSet<>(order.external);
@@ -231,6 +234,7 @@ final class CapturedBounds<K> {
                 long scale = 0;
                 for (var slot : rule.inputs()) {
                     tick.run();
+                    alternatives |= slot.candidates().size() > 1;
                     long factor = rule.mixed(slot) ? 1 : slot.multiplier();
                     // Repeating a debit does not change its gcd. An indivisible
                     // slot with a different lot size still contributes its own unit.
@@ -385,7 +389,46 @@ final class CapturedBounds<K> {
         // must pass admits() before the proposal can justify a conclusion.
         Price<K> propagate() { return propagate(false); }
 
-        Price<K> propagate(boolean residual) {
+        Price<K> propagate(boolean residual) { return propagate(residual, false); }
+
+        // Quote one unit of value per cheapest whole debit. Non-multiples
+        // can cost more; the minimum is NOT a divisibility assumption. Keep
+        // the original gcds for unusable inventory and marginal price tests.
+        Price<K> cheapestStacks() { return propagate(false, true); }
+
+        private boolean priceStacks(Map<K, BigInteger> prices) {
+            for (var rule : rules) {
+                tick.run();
+                for (var row : rule.inputs()) {
+                    tick.run();
+                    var scale = rule.mixed(row) ? ONE : BigInteger.valueOf(row.multiplier());
+                    for (var c : row.candidates()) {
+                        tick.run();
+                        var key = c.stack().what();
+                        if (raw.containsKey(key)) prices.merge(key,
+                                scale.multiply(BigInteger.valueOf(c.stack().amount())), BigInteger::min);
+                    }
+                }
+            }
+            BigInteger scale = ONE;
+            for (var size : prices.values()) {
+                tick.run();
+                integer.accept(scale);
+                scale = scale.divide(scale.gcd(size)).multiply(size);
+                if (scale.bitLength() > ExactRational.MAX_BITS) return false;
+            }
+            boolean distinct = false;
+            for (var e : prices.entrySet()) {
+                tick.run();
+                integer.accept(scale);
+                var rate = scale.divide(e.getValue());
+                distinct |= !rate.equals(ONE);
+                e.setValue(rate);
+            }
+            return distinct;
+        }
+
+        private Price<K> propagate(boolean residual, boolean byStack) {
             var index = links();
             if (order.external.contains(order.target)) return Price.empty();
             // A first-use cut can break an otherwise cyclic price chain.
@@ -397,7 +440,9 @@ final class CapturedBounds<K> {
             // Price all roots of the relaxation together. A purchased raw
             // material can feed an intermediate, competing with a different
             // root that never occurs in the paid word or even the same slot.
-            for (K key : raw.keySet()) {
+            if (byStack) {
+                if (!priceStacks(prices)) return Price.empty();
+            } else for (K key : raw.keySet()) {
                 tick.run();
                 if (!residual || !compulsory.contains(key)) prices.put(key, ONE);
             }
@@ -414,6 +459,7 @@ final class CapturedBounds<K> {
                         tick.run();
                         var cost = c.configuration() ? ZERO : prices.getOrDefault(c.stack().what(), ZERO)
                                 .multiply(BigInteger.valueOf(c.stack().amount()));
+                        if (byStack) integer.accept(cost);
                         minimum = minimum == null ? cost : minimum.min(cost);
                         if (minimum.signum() == 0) break;
                     }

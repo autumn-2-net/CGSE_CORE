@@ -57,9 +57,9 @@ final class CapturedCertification<K> implements AutoCloseable {
     private final List<Margin<K>> margins = new ArrayList<>();
     private BigInteger gap;
     private CapturedBounds<K>.Units units;
-    private boolean direct, triedDirect, triedSupport, residual, propagated;
+    private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks;
     private final Set<K> materials = new HashSet<>();
-    private long memory;
+    private long memory, pendingPriceBytes;
     private int at;
 
     CapturedCertification(List<CapturedCatalog.Entry<K>> entries, CapturedBounds.Order<K> order,
@@ -485,13 +485,31 @@ final class CapturedCertification<K> implements AutoCloseable {
                         break;
                     }
                 }
-                if (!propagated && sourceSize > 1) {
+                if (!propagated && (sourceSize > 1 || !bill.isEmpty() && units.alternatives() &&
+                        !claims.contains(ORIGINAL_INFEASIBLE))) {
                     propagated = true;
                     price = units.propagate();
                     if (price.present() && !checked.contains(price)) {
                         direct = true;
                         phase = Phase.CHECK;
                         break;
+                    }
+                }
+                // A direct price can miss whole rows not touching this bill.
+                // Try all raw roots before challenging the invoice by counts.
+                if (!pricedStacks && !bill.isEmpty() && units.alternatives() &&
+                        !claims.contains(ORIGINAL_INFEASIBLE)) {
+                    pricedStacks = true;
+                    long extra = 512L + 512L * materials.size();
+                    if (reserve(extra)) {
+                        pendingPriceBytes = extra;
+                        price = units.cheapestStacks();
+                        if (price.present()) {
+                            direct = true;
+                            phase = Phase.CHECK;
+                            break;
+                        }
+                        releasePendingPrice();
                     }
                 }
                 // Before any physical receipt run only the incidence passes.
@@ -524,6 +542,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                 // This cut already separates the original stock. Publish it
                 // before even inspecting a possibly very large invoice.
                 if (!checked.contains(price)) checked.add(price);
+                pendingPriceBytes = 0; // The accepted valuation stays with this proof.
                 claims.add(ORIGINAL_INFEASIBLE);
                 phase = bill.isEmpty() ? Phase.DONE : Phase.INVOICE;
             }
@@ -549,8 +568,16 @@ final class CapturedCertification<K> implements AutoCloseable {
         }
     }
 
+    private void releasePendingPrice() {
+        if (pendingPriceBytes == 0) return;
+        budget.release(pendingPriceBytes);
+        memory -= pendingPriceBytes;
+        pendingPriceBytes = 0;
+    }
+
     private boolean declinePrice() {
         if (!direct) return true;
+        releasePendingPrice();
         direct = false;
         at = 0;
         price = CapturedBounds.Price.empty();

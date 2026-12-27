@@ -55,6 +55,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
 
     private long remaining() { return allowance - service.work(); }
 
+    private long generalTicket(int count) { return 1024L + 8L * count + 4L * available.size(); }
+
     boolean step(CapturedEdgeCounts<K> previous) {
         try (var turn = service.enter(budget)) { return advance(previous); }
     }
@@ -64,9 +66,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (flow != null) {
             if (!flow.matching.step()) return false;
             if (flow.matching.declined() == null) {
-                if (flow.grain != null) flow.fund();
+                if (flow.grain != null && !flow.projected) flow.fund();
                 if (!settled()) flow.restore();
-                if (!settled() && flow.grain != null) flow.normalized(false);
+                if (!settled() && flow.grain != null && !flow.projected) flow.normalized(false);
             }
             flow.close();
             flow = null;
@@ -92,7 +94,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (commonUnit && lower.signum() > 0 && !settled()) improve();
         if (upper.equals(lower)) return restore(true);
         long remaining = remaining();
-        if (remaining < 1024L + 8L * edges + 4L * available.size()) return restore(false);
+        if (remaining < generalTicket(edges)) return restore(false);
         // Test the cheapest possible bill first (usually zero), then
         // bisect. An interrupted search keeps the constructive incumbent.
         limit = limit == null ? lower : lower.add(upper).shiftRight(1);
@@ -261,7 +263,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 // Keep room for building the integer model if augmentations
                 // stall or leave split stacks. Preserve the old unpriced slice.
                 flow = new ScaledFlow(scratch);
-                long general = 1024L + 8L * edges + 4L * available.size();
+                long general = generalTicket(edges);
                 long slice = Math.max(remaining / 4, remaining - general);
                 if (!flow.prepare(slice)) {
                     flow.close();
@@ -551,6 +553,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         final BigInteger[] weights = new BigInteger[groups.size()];
         long bytes;
         CapturedStackMatching<K> matching;
+        private boolean projected;
 
         ScaledFlow(long bytes) { this.bytes = bytes; }
 
@@ -574,16 +577,16 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             else if (!integerScale(quantum)) {
                 // With identical supports, proportional rows have identical
                 // primitive price vectors. Only sparse supports need ratios.
-                if (edges == (long) groups.size() * available.size()) return false;
+                if (edges == (long) groups.size() * available.size()) return project(work, false);
                 long extra = 512L + 192L * edges + 1536L * groups.size() + 512L * available.size();
-                if (!budget.tryReserve(extra)) return false;
+                if (!budget.tryReserve(extra)) return project(work, false);
                 bytes += extra;
                 long at = budget.threadTicks();
                 try {
                     quantum.clear();
-                    if (!ratioScale(at, work, quantum)) return false;
+                    if (!ratioScale(at, work, quantum)) return project(work - budget.workSince(at), true);
                 } catch (ExactRational.PrecisionLimit exhausted) {
-                    return false;
+                    return project(work - budget.workSince(at), true);
                 }
                 work -= budget.workSince(at);
                 if (work <= 0) return false;
@@ -620,6 +623,103 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 var need = group.need.multiply(weights[j]);
                 assigned.add(new LinkedHashMap<>());
                 if (!matching.add(group.prices.keySet(), ONE, need, assigned.get(j))) return false;
+            }
+            return true;
+        }
+
+        // Non-proportional prices can have a proportional set of cheap edges.
+        // For any positive q[k], let w[i] = min_k floor(price[i,k]/q[k]).
+        // A firing uses at least w[i] units, and k supplies at most floor(S[k]/q[k]).
+        // Each extra raw item increases the sum of these capacities by at most one.
+        // This bound uses every edge. The restricted matching below is a proposal
+        // only: never infer a bound from its price, its failure or a partial row.
+        private boolean project(long work, boolean ratioWorkspace) {
+            // Allow for price and support scans, then lift to the original debits.
+            if (Math.min(work, remaining()) < 4L * edges + available.size()) return false;
+            long start = budget.threadTicks();
+            if (!ratioWorkspace) {
+                long space = 512L + 256L * available.size() + 48L * edges + 192L * groups.size();
+                if (!budget.tryReserve(space)) return false;
+                bytes += space;
+            }
+            quantum.clear();
+            if (grain == null) indexPrices(null);
+
+            // Try the unit price when tight. Otherwise value each key by its
+            // cheapest stack. No divisibility by that stack is assumed.
+            var gap = ZERO;
+            int discounts = 0;
+            for (var e : grain.entrySet()) {
+                budget.check();
+                if (rawGap.signum() >= 0) e.setValue(ONE);
+                var qr = available.get(e.getKey()).divideAndRemainder(e.getValue());
+                if (qr[1].signum() > 0) discounts++;
+                capacity.put(e.getKey(), qr[0]);
+                quantum.put(e.getKey(), qr[0]);
+                gap = gap.subtract(qr[0]);
+            }
+            boolean unit = true, mixed = false;
+            int selected = 0;
+            var choices = new ArrayList<List<K>>(groups.size());
+            for (int i = 0; i < groups.size(); i++) {
+                var group = groups.get(i);
+                var active = new ArrayList<K>();
+                for (var e : group.prices.entrySet()) {
+                    budget.check();
+                    var key = e.getKey();
+                    var size = grain.get(key);
+                    if (!ONE.equals(size) && !ONE.equals(weights[i])) {
+                        var cost = e.getValue().divide(size);
+                        if (cost.compareTo(weights[i]) < 0) {
+                            active.clear();
+                            weights[i] = cost;
+                        }
+                    }
+                    if (e.getValue().equals(size.multiply(weights[i]))) active.add(key);
+                }
+                if (active.isEmpty()) return false;
+                unit &= ONE.equals(weights[i]);
+                mixed |= !weights[0].equals(weights[i]);
+                var debit = weights[i].multiply(group.need);
+                gap = gap.add(debit);
+                for (var key : active) {
+                    budget.check();
+                    quantum.put(key, quantum.get(key).subtract(debit));
+                }
+                selected += active.size();
+                choices.add(active);
+            }
+            if (!commonUnit && gap.signum() > 0) return false;
+            // Skip a face whose incident demand cannot absorb enough of the
+            // free capacity. For weighted rows try the discounted last stacks
+            // together when they fill exactly the projected shortage.
+            var spare = gap.negate().max(ZERO);
+            boolean fundRemainders = !unit && discounts > 0 && gap.equals(BigInteger.valueOf(discounts));
+            for (var e : quantum.entrySet()) {
+                budget.check();
+                spare = spare.subtract(e.getValue().max(ZERO));
+                if (spare.signum() < 0) return false;
+                var key = e.getKey();
+                if (fundRemainders && available.get(key).remainder(grain.get(key)).signum() > 0)
+                    capacity.put(key, capacity.get(key).add(ONE));
+            }
+            quantum.clear();
+            if (commonUnit) lower = lower.max(gap);
+            long grant = Math.min(remaining() - 2L * edges - available.size(), work - budget.workSince(start));
+            // Reserve the unrestricted trial before starting another mixed
+            // search. Estimate its first ticket on the active graph before
+            // partitioning. Uniform rows use only the augmenting matcher.
+            if (settled() || grant <= 0 || mixed && grant / 2 < generalTicket(selected)) return false;
+            projected = true;
+            matching = new CapturedStackMatching<>(capacity, budget, null, grant);
+            if (unit) matching.prices = this::price;
+            for (int i = 0; i < groups.size(); i++) {
+                budget.check();
+                assigned.add(new LinkedHashMap<>());
+                // All surviving edges of a row now use the same integer size.
+                // Such rows pass integerScale and can never project recursively.
+                if (!matching.add(choices.get(i), weights[i], groups.get(i).need, assigned.get(i))) return false;
+                weights[i] = ONE; // The assignment already counts whole firings.
             }
             return true;
         }
@@ -803,18 +903,38 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             return true;
         }
 
+        // Exact ratios and an active projection share the same edge index.
+        // Save the cheapest debits while collecting owners, so a mismatch
+        // never needs a fresh pass over the entire original graph.
+        private BigInteger rawGap;
+        private void indexPrices(Map<K, List<Integer>> owners) {
+            grain = new LinkedHashMap<>();
+            rawGap = ZERO;
+            for (int j = 0; j < groups.size(); j++) {
+                var group = groups.get(j);
+                BigInteger min = null;
+                for (var e : group.prices.entrySet()) {
+                    budget.check();
+                    var key = e.getKey();
+                    var cost = e.getValue();
+                    if (owners != null) owners.computeIfAbsent(key, k -> new ArrayList<>()).add(j);
+                    var first = grain.putIfAbsent(key, cost);
+                    if (first == null) rawGap = rawGap.subtract(available.get(key));
+                    else if (cost.compareTo(first) < 0) grain.put(key, cost);
+                    min = min == null ? cost : min.min(cost);
+                }
+                weights[j] = min;
+                rawGap = rawGap.add(group.need.multiply(min));
+            }
+        }
+
         // A shared key fixes w[j]/w[i] = price[j,k]/price[i,k]. Traverse
         // each key's incidence list once, checking all alternate paths.
         // This component is connected by construction. Clearing denominators
         // yields integer row weights even if some key scales are fractional.
         private boolean ratioScale(long at, long work, Map<K, BigInteger> quantum) {
             var owners = new HashMap<K, List<Integer>>();
-            for (int j = 0; j < groups.size(); j++) {
-                for (K key : groups.get(j).prices.keySet()) {
-                    budget.check();
-                    owners.computeIfAbsent(key, k -> new ArrayList<>()).add(j);
-                }
-            }
+            indexPrices(owners);
             var ratios = new ExactRational[groups.size()];
             var queue = new ArrayDeque<Integer>();
             ratios[0] = ExactRational.ONE;
@@ -845,6 +965,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     }
                 }
             }
+            // The row minima are about to be replaced by exact ratios.
+            // Drop the paired column cache even on a partial conversion.
+            grain = null;
             var common = ExactRational.of(lcm);
             for (int j = 0; j < groups.size(); j++) {
                 if (budget.workSince(at) >= work) return false;
