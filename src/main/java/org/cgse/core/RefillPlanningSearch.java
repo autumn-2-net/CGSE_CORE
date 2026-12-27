@@ -22,6 +22,9 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private RefillPreviewSelection<K> canonicalSelection;
     private RefillRescheduling<K> rescheduling;
     private RefillPublication<K> replacement;
+    private RefillOpening<K> opening;
+    private long openingLimit;
+    private boolean tightened, competingSources;
 
     RefillPlanningSearch<K> retainTrades(boolean enabled) { retainTrades = enabled; return this; }
     private final GraphCompiler<K> compiler;
@@ -100,6 +103,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 result = replacement.result();
                 closeReplacement();
                 if (terminalTried) return finish();
+                if (tightened) return false;
                 rescheduling = new RefillRescheduling<>(result, stock, external, force, ignoreTargetStock,
                         compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded, budget)
                         .graphMode(compiler.mode());
@@ -118,6 +122,30 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (next.feasible()) return finish();
                 return false;
             }
+            if (opening != null) {
+                // A paid word may complete its independent replay under
+                // the owner budget even when speculative search must stop.
+                if (service.work() < openingLimit || opening.replaying()) {
+                    if (!opening.step()) return false;
+                    var next = opening.result();
+                    if (next != null) {
+                        memory += opening.takeCharge();
+                        result = approved = next;
+                        closeOpening();
+                        checkedOptions.add(next);
+                        if (next.feasible()) return finish();
+                        tightened = true;
+                        prior = original;
+                        proposal = next;
+                        priorStart = checkedOptions.size();
+                        importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
+                        return false;
+                    }
+                }
+                closeOpening();
+                startCanonical();
+                return false;
+            }
             if (service.work() >= allowance) return finish();
             if (rescheduling != null) {
                 if (!rescheduling.step()) return false;
@@ -127,7 +155,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 // The original terminal-boundary solver must still get its turn.
                 return false;
             }
-            if (canonical != null) return rebuild();
+            if (canonical != null || importPrior != null || canonicalSelection != null) return rebuild();
             if (prefixSearch != null) {
                 if (service.work() - trialStarted >= trialAllowance) { endTrial(); return false; }
                 if (service.work() - prefixStarted >= prefixAllowance) {
@@ -207,8 +235,13 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                         // as true terminal materials.
                         if (outputs != null && outputs.hasNext()) {
                             var entry = outputs.next();
-                            if (entry.getValue() > producing.inputs().getOrDefault(entry.getKey(), 0L) && !produced.contains(entry.getKey())) {
-                                reserve(64); produced.add(entry.getKey());
+                            if (entry.getValue() > producing.inputs().getOrDefault(entry.getKey(), 0L)) {
+                                if (produced.contains(entry.getKey())) {
+                                    // Only competing sources reachable from this order justify
+                                    // a full allocation search in place of fixed-cycle recovery.
+                                    var node = order == null ? null : order.get(entry.getKey());
+                                    if (node != null && node.sources.size() > 1) competingSources = true;
+                                } else { reserve(64); produced.add(entry.getKey()); }
                             }
                         } else if (recipes.hasNext()) {
                             producing = recipes.next(); outputs = producing.outputs().entrySet().iterator();
@@ -218,7 +251,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                             // of an alternative bill. Use the complete positive
                             // producer index for a comparison independent of
                             // traversal order and the remaining work slice.
-                            if (startCanonical()) return false;
+                            if (startOpening() || startCanonical()) return false;
                         }
                     }
                     case 5 -> {
@@ -230,6 +263,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                         } else if (recipes.hasNext()) inputs = recipes.next().inputs().keySet().iterator();
                         else {
                             recipes = null; inputs = null; phase = 2;
+                            if (tightened) return finish();
                             refreshBoundaries();
                             // A broad coupled graph may be hard with every
                             // purchase removed at once. Relax one completed
@@ -399,6 +433,27 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         } catch (PlanningBudget.Exhausted exhausted) { budget.failureDetail(failure); return finish(); }
     }
 
+    private boolean startOpening() {
+        // Attempt one finite entry payment inside the existing view allowance.
+        // Never project an assumed startup quantity into a proof or a cache.
+        if (!retainTrades || components.isEmpty() ||
+                boundaryKeys.size() != original.missingExact().size() || compiler.mode() != GraphMode.FULL ||
+                stock.containsKey(original.target()) || external.contains(original.target())) return false;
+        var options = compiler.producers(original.target());
+        if (options.size() != 1) return false;
+        var entry = options.get(0);
+        if (entry.executionOutputs().getOrDefault(original.target(), 0L) >= original.amount() ||
+                boundaryKeys.size() > entry.inputs().size() || excluded.contains(entry.id())) return false;
+        openingLimit = service.work() + (allowance - service.work()) / 4;
+        opening = new RefillOpening<>(compiler, original, entry, trialStock, external, requestedSeeds, excluded,
+                force, budget, competingSources);
+        return true;
+    }
+
+    private void closeOpening() {
+        if (opening != null) { opening.close(); opening = null; }
+    }
+
     private boolean startCanonical() {
         if (!retainTrades || components.isEmpty()) return false;
         // This is a fresh production word. Only explicit final reserves
@@ -463,7 +518,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         // carry cheaper, independent trades under another supply.
         merge(prior, proposal, canonicalSelection.result());
         shown = prior = null;
-        canonical.close(); canonical = null; canonicalSelection = null; proposal = null;
+        if (canonical != null) canonical.close();
+        canonical = null; canonicalSelection = null; proposal = null;
         return false;
     }
 
@@ -562,6 +618,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         trial++; phase = 2;
     }
     private boolean finish() {
+        closeOpening();
         closePrefix();
         if (startup != null) { startup.close(); startup = null; }
         restoredSummary = null;
@@ -603,6 +660,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     GraphPlan<K> result() { return rescheduling == null ? result : rescheduling.result(); }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     public void close() {
+        closeOpening();
         if (comparing != null) { comparing.close(); comparing = null; }
         closePrefix(); prefixGoal = null;
         if (work != null) work.close(); work = null;

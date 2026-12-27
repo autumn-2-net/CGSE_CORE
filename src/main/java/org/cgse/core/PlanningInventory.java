@@ -135,6 +135,39 @@ public final class PlanningInventory {
         return new FrozenAmounts<>(Collections.unmodifiableMap(result), wide.isEmpty() ? Map.of() : Collections.unmodifiableMap(wide));
     }
 
+    /** Build an immutable finite top-up one entry at a time. Existing wide
+     * balances are borrowed by reference and cannot be edited through the
+     * bounded view. The caller accounts for each key and the new small map. */
+    static final class TopUp<K> {
+        private final java.util.Iterator<Map.Entry<K, Long>> cursor;
+        private final Map<K, BigInteger> wide;
+        private Map<K, Long> values = new LinkedHashMap<>();
+
+        TopUp(Map<K, Long> stock) {
+            cursor = stock.entrySet().iterator();
+            wide = stock instanceof FrozenAmounts<K> original ? original.wide : Map.of();
+        }
+
+        boolean copyNext() {
+            if (!cursor.hasNext()) return false;
+            var entry = cursor.next();
+            values.put(entry.getKey(), entry.getValue());
+            return true;
+        }
+
+        void add(K key, long amount) {
+            if (values == null || cursor.hasNext() || amount <= 0) throw new IllegalStateException();
+            values.put(key, Math.addExact(values.getOrDefault(key, 0L), amount));
+        }
+
+        Map<K, Long> finish() {
+            if (values == null || cursor.hasNext()) throw new IllegalStateException();
+            var result = new FrozenAmounts<>(Collections.unmodifiableMap(values), wide);
+            values = null;
+            return result;
+        }
+    }
+
     static final class FrozenAmounts<K> extends AbstractMap<K, Long> {
         private final Map<K, Long> values;
         private final Map<K, BigInteger> wide;
