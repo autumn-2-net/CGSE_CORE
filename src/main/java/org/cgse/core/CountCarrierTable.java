@@ -221,7 +221,7 @@ final class CountCarrierTable implements CountContinuation {
                     position = 0;
                     groupIndex = 0;
                     indexBytes = 256L + 160L * m;
-                    if (m != groupCount && indexBytes <= b.availableBytes() && b.tryReserve(indexBytes)) {
+                    if (m != groupCount && b.tryReserveSpare(indexBytes)) {
                         held += indexBytes;
                         unmatched = new HashMap<>();
                         stage = Stage.PAIR;

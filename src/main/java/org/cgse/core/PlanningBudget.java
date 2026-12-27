@@ -779,11 +779,18 @@ public final class PlanningBudget {
         return previous;
     }
 
-    /** Optional strategies may decline a workspace without exhausting the order. */
-    boolean tryReserve(long bytes) {
+    /** A speculative index or sample must never retire a parked frontier.
+     * Testing availableBytes() before a reclaiming request is insufficient:
+     * another worker can still consume that space between the two calls. */
+    boolean tryReserveSpare(long bytes) {
         if (bytes < 0) throw new IllegalArgumentException("Negative memory reservation");
         checkpoint();
-        if (admit(bytes)) return true;
+        return admit(bytes);
+    }
+
+    /** Optional strategies may decline a workspace without exhausting the order. */
+    boolean tryReserve(long bytes) {
+        if (tryReserveSpare(bytes)) return true;
         var worker = workers.get(Thread.currentThread());
         var parked = worker == null ? null : worker.parked;
         if (parked == null) return false;
