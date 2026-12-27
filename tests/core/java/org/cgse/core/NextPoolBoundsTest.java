@@ -50,14 +50,17 @@ public final class NextPoolBoundsTest {
             while (!w.step()) {}
             var p = w.result().plan();
             check(p.feasible() == expected.isEmpty() && p.missingExact().equals(expected), b.diagnostics());
+            // A missing catalyst has no first producer. In the other negative
+            // order 8 * 10 parts cost 80 units of left/right. Only 79 are
+            // stocked, and the two competing feeders both charge one bulk.
+            // Require the global cut and the payable witness to replay.
+            boolean blocked = !expected.isEmpty();
+            NextBindingSessionTest.evidence(w, GraphMode.FULL, blocked, blocked);
             if (expected.isEmpty()) {
                 PlanVerifier.verify(p);
                 PlanVerifier.verifyRuntimeInventory(p);
             } else {
-                // The funded inputs cannot reach 80 terminal parts or provide the
-                // first catalyst. A one-unit bill is both necessary and sufficient.
-                check(!p.conditionalPreview() && w.originalProofComplete(), b.diagnostics());
-                NextBindingSessionTest.evidence(w, GraphMode.FULL, true, true);
+                check(p.conditionalPreview() != blocked && w.originalProofComplete() == blocked, b.diagnostics());
                 PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("target", 10, false, p.steps(), p.recipes(),
                         p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
             }
@@ -91,6 +94,20 @@ public final class NextPoolBoundsTest {
         run(rules, Map.of("bulk", 80L, "extra", 1L), true, Map.of());
         rules.subList(rules.size() - 2, rules.size()).clear();
         run(rules, Map.of("bulk", 80L), true, Map.of("catalyst", ONE));
+        rules.remove(rules.size() - 1);
+        for (int length : new int[]{1, 2, 12}) {
+            var chain = new ArrayList<>(rules);
+            String from = "used";
+            for (int i = 1; i < length; i++) {
+                String next = "wash" + i;
+                chain.add(rule(next, List.of(slot(from)), next));
+                from = next;
+            }
+            chain.add(rule("restore", List.of(slot(from), slot("water")), "catalyst"));
+            run(chain, Map.of("bulk", 80L, "water", 80L), true, Map.of("catalyst", ONE));
+            run(chain, Map.of("bulk", 80L, "water", 79L), true, Map.of("catalyst", ONE));
+            run(chain, Map.of("bulk", 80L, "water", 80L, "catalyst", 1L), false, Map.of());
+        }
     }
 
     private static Input<String> options(int left, int right) {
