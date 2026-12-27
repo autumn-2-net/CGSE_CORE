@@ -57,7 +57,7 @@ final class CountVectorPartition implements CountContinuation {
     private long neighborhoodAt;
     private List<ExactLinearProgram.Constraint> projected;
     private BigInteger[] binLower, binUpper;
-    private long matchingAt;
+    private long matchingAt, residualPrice;
     private boolean matchingTried, matchingEntered;
     private long memory, work, until, maximumWork, completedProgress, prepareStarted;
     private int bin, attempt, verified;
@@ -401,7 +401,11 @@ final class CountVectorPartition implements CountContinuation {
         // inexpensive matching and the ordinary kernel keep their frontiers.
         if (bin > 0 || order.length <= FIRST_BIN_ENUMERATION_GROUPS) affine.enumerateBox();
         long estimate = bin == 0 ? 0 : CountMeetInMiddle.scoutWork(projected, lo, hi, budget);
-        matchingTried = estimate <= 0 || estimate > maximumWork - work;
+        // The same immutable projection is still active at handoff. Its table estimate
+        // can exceed actual target-pruned work by an order of magnitude. The deferred
+        // repair already owns a bounded grant, so allow its affordable prefix to run.
+        residualPrice = estimate;
+        matchingTried = estimate <= 0 || !deferredActive && estimate > maximumWork - work;
         matchingEntered = false;
         // Preserve cheap rounding/kernel successes before paying for a table.
         // Price that scout against the residual matcher, with bounded headroom:
@@ -414,11 +418,7 @@ final class CountVectorPartition implements CountContinuation {
     }
     private void beginMatching() {
         matchingTried = true;
-        // A completed bin may shrink the next domain by orders of magnitude.
-        // Re-estimate the residual instead of blindly running another lattice
-        // walk. The existing matcher owns its table across all handoffs.
-        long estimate = CountMeetInMiddle.scoutWork(projected, binLower, binUpper, budget);
-        if (estimate > 0 && estimate <= maximumWork - work) {
+        if (residualPrice > 0 && (deferredActive || residualPrice <= maximumWork - work)) {
             matchingEntered = true;
             matching = new CountMeetInMiddle(projected, binLower, binUpper, budget, 32768).retained();
         }

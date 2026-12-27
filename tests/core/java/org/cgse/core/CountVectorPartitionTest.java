@@ -39,6 +39,7 @@ public final class CountVectorPartitionTest {
         firstBinEnumeration();
         boundedMatchingRecovery();
         deferredCandidates();
+        pricedDeferredCandidate();
         capacityProjection();
         boundaries();
         System.out.println("Vector partition: 12 whole/sliced pairs, 12 permutations, worker handoff and scope/limit controls; solved=" + solved);
@@ -216,7 +217,11 @@ public final class CountVectorPartitionTest {
     }
 
     private static Result solve(Model model, long quantum, ExecutorService worker) throws Exception {
-        var budget = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
+        return solve(model, quantum, worker, 16_000_000);
+    }
+
+    private static Result solve(Model model, long quantum, ExecutorService worker, long cap) throws Exception {
+        var budget = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime);
         int pauses = 0; BigInteger[] counts;
         try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, quantum)) {
             check(search != null, "Expected vector structure");
@@ -324,13 +329,21 @@ public final class CountVectorPartitionTest {
         } finally { check(budget.reservedBytes() == 0, "Main first-bin search leaked workspace"); }
     }
 
+    private static void pricedDeferredCandidate() throws Exception {
+        var model = model(31, false, 21, 3, 2, 997);
+        check(valid(model, model.witness), "Invalid deferred-pricing fixture");
+        // The final residual table has a large unpruned price but a short target-pruned path.
+        check(solve(model, 262144, null, 9_600_000).counts != null, "Deferred match priced out");
+    }
+
     private static void deferredCandidates() throws Exception {
+        int solved = 0;
         for (int seed = 0; seed < 48; seed++) {
             var input = model(seed, false, 18 + seed % 7, 3, 2, 997);
             check(valid(input, input.witness), "Hard allocation constructive oracle");
             var result = solve(input, 262144, null);
-            // Seed 31 remains unresolved, with a constructive SAT oracle. Its
-            // bounded failure must not become a negative global conclusion.
+            if (result.counts != null) solved++;
+            // Keep the old saturation and rejection controls even if the wider run succeeds.
             if (seed != 31) check(result.counts != null, "Historical allocation lost: " + seed);
             else {
                 check(result.work < 2_400_000, "Deferred quota renewed across branches");
@@ -385,7 +398,7 @@ public final class CountVectorPartitionTest {
         } finally {
             check(guarded.reservedBytes() == held, "Memory refusal retained a basis"); guarded.release(held);
         }
-        System.out.println("Deferred allocations: 47/48 planted witnesses; original/shifted/permuted main-count replay, tiny grants, worker handoff, cancellation and memory headroom passed");
+        System.out.println("Deferred allocations: " + solved + "/48 planted witnesses; original/shifted/permuted main-count replay, tiny grants, worker handoff, cancellation and memory headroom passed");
     }
 
     private static void capacityProjection() {
