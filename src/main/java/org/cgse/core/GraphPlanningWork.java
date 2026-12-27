@@ -1239,7 +1239,34 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
+    private CountPaymentExchange<K> paymentExchange;
+    private boolean paymentOffered;
+
+    private boolean exchangeable(GraphPlan<K> incumbent) {
+        var head = latest().plan();
+        return PlanRetention.preview(incumbent) && PlanRetention.sameWitness(head, incumbent) &&
+                incumbent.alternatives().isEmpty() && head.alternatives().isEmpty() &&
+                incumbent.refillOptimality() == null && head.refillOptimality() == null;
+    }
+
+    private boolean stepExchange() {
+        if (!paymentExchange.step(compiler, stock, requiredSeeds, external, excluded, forceCraft, started)) return false;
+        var plan = paymentExchange.result;
+        if (plan != null && !targetStockRebaseRequired(plan) && positiveRefillVerified == paymentExchange.receipt &&
+                exchangeable(paymentExchange.receipt)) {
+            refillDeficitMemory += paymentExchange.takeCharge();
+            retainPositiveRefill(plan.feasible() ? plan : MissingMaterialExpansion.terminalResult(plan));
+            // A second paid witness cannot replace the first on its own.
+            // The original physical check and strict box improvement authorize it.
+            if (!plan.feasible()) outcomes.improve(positiveRefillVerified, completeDomain());
+        }
+        paymentExchange.close();
+        paymentExchange = null;
+        return result != null && finishResult();
+    }
+
     private boolean stepCountTurn(PlanningScheduler.Slice slice) {
+        if (paymentExchange != null) return stepExchange();
         if (!countSearch.step(slice)) return false;
         if (countSearch.terminalLimit() != null) {
             result = limited(countSearch.terminalLimit());
@@ -1259,6 +1286,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         GraphPlan<K> counted = countSearch.result();
         boolean proved = countSearch.infeasible();
+        // A paused branch can already hold a stock witness. Settle it before
+        // spending any more service on optional repair of a paid alternative.
+        if (counted == null && !proved && !paymentOffered && missingPreview && nesting == 0 &&
+                graphMode == GraphMode.FULL && countSearch.paused() && exchangeable(positiveRefillVerified)) {
+            paymentExchange = countSearch.exchange(positiveRefillVerified);
+            if (paymentExchange != null) {
+                paymentOffered = true;
+                return false;
+            }
+        }
         budget.note("integer_counts", "witness=" + (counted != null) + "; proven_infeasible=" + proved);
         if (countSearch.paused()) {
             parkedCounts = countSearch;
@@ -2919,7 +2956,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 positiveRefill != null && positiveRefill.checkedOptions(normalized) ? positiveRefillVerified : null;
         if (refillChoice == null || refillChoice == previous) refillChoice = positiveRefillVerified;
         // Keep physical storage charged alongside the normalized output maps.
-        positiveRefillRetained = positiveRefill;
+        if (positiveRefill != null) positiveRefillRetained = positiveRefill;
         admitBill(positiveRefillVerified);
         budget.note("positive_refill", normalized.feasible() ? "verified_feasible_witness" : "conditional_manufacturing_witness");
         if (normalized.feasible()) {
@@ -3392,6 +3429,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public void close() {
         outcomes.retire();
+        if (paymentExchange != null) { paymentExchange.close(); paymentExchange = null; }
         packingCompletionOwner = null;
         packingCompletionUntil = 0;
         if (countDemand != null) countDemand.close();

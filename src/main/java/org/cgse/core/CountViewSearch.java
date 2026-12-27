@@ -18,6 +18,13 @@ final class CountViewSearch implements AutoCloseable {
     private final List<Search> searches = new ArrayList<>();
     private final CountPortfolioPolicy policy = new CountPortfolioPolicy();
     private Search active;
+    private Search paymentSource;
+
+    CountPackingPopulation paymentSource() {
+        return paymentSource != null && !paymentSource.done &&
+                paymentSource.specialist instanceof CountPackingPopulation population &&
+                population.canOfferParent() ? population : null;
+    }
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges shared = new PlanningBudget.Charges();
     private long work, until, compiledUntil, packingService;
@@ -885,6 +892,8 @@ final class CountViewSearch implements AutoCloseable {
                             var search = new Search(active.view, policy.add(active.view.shape().cost(), Engine.POPULATION),
                                     Engine.POPULATION);
                             search.specialist = frontier;
+                            // Identity coordinates only. We reprice against the original rows.
+                            if (active.view.inverse() == null) paymentSource = search;
                             // A paid frontier can pass on its service preference
                             // up to its own measured work. Never grant more work.
                             search.continuationCheckpoint = packing.work();

@@ -481,17 +481,7 @@ final class CountPackingPopulation implements CountContinuation {
             // it only once those operations have finished across yields.
             if (phase == Phase.START || best >= target) iterations++;
             if (best < target) return false;
-            var x = structure.lower.clone();
-            for (int i = 0; i < n; i++) {
-                budget.check();
-                int column = structure.columns[order[i]];
-                if (span == null) x[column] = (child.bits[i >>> 6] & (1L << i)) == 0 ? BigInteger.ZERO : BigInteger.ONE;
-                else {
-                    var amount = BigInteger.valueOf(child.amount[i]);
-                    x[column] = structure.reversed != null && structure.reversed[order[i]] ?
-                            structure.upper[column].subtract(amount) : x[column].add(amount);
-                }
-            }
+            var x = point(child);
             // This row space and the caller's restored model are checked
             // independently of all approximate rankings and cached deltas.
             if (structure.accepts(x)) counts = x;
@@ -513,5 +503,28 @@ final class CountPackingPopulation implements CountContinuation {
         if (volume != null) { volume.close(); volume = null; }
         prior = null;
         budget.release(memory); memory = 0;
+    }
+
+    boolean canOfferParent() {
+        return memory != 0 && span == null && iterations >= EPOCH && size != 0 &&
+                pool[0].gain == best && best < target;
+    }
+
+    int parentCount() { return size; }
+    BigInteger[] parentPoint(int rank) { return point(pool[rank]); }
+
+    private BigInteger[] point(Member point) {
+        var x = structure.lower.clone();
+        for (int i = 0; i < n; i++) {
+            budget.check();
+            int column = structure.columns[order[i]];
+            if (span == null) x[column] = (point.bits[i >>> 6] & (1L << i)) == 0 ? BigInteger.ZERO : BigInteger.ONE;
+            else {
+                var amount = BigInteger.valueOf(point.amount[i]);
+                x[column] = structure.reversed != null && structure.reversed[order[i]] ?
+                        structure.upper[column].subtract(amount) : x[column].add(amount);
+            }
+        }
+        return x;
     }
 }
