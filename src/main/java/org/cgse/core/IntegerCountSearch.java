@@ -154,6 +154,21 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Equal dimensions or matching ids do not establish complete supply.
         // Check the destination's whole backward closure, including seed goals
         // and exclusions. Object identity also covers bindings and slot semantics.
+        // The selected columns alone cannot tell whether consuming the last
+        // unit still leaves a legal restart source. Check before sharing cuts.
+        if (model.graphMode != destination.mode()) return Handoff.DECLINED;
+        if (preserve && model.graphMode == GraphMode.FULL) {
+            if (!model.verificationExcluded.equals(excluded)) return Handoff.DECLINED;
+            var sources = destination.verificationCatalog();
+            if (model.verificationRecipes != sources) {
+                if (model.verificationRecipes == null || model.verificationRecipes.size() != sources.size()) return Handoff.DECLINED;
+                var other = sources.iterator();
+                for (var recipe : model.verificationRecipes) {
+                    budget.compilationCheck();
+                    if (recipe != other.next()) return Handoff.DECLINED;
+                }
+            }
+        }
         long workspace = (512L << 10) + 64L * model.recipes.size();
         if (!budget.tryReserve(workspace)) return Handoff.DECLINED;
         boolean sameOrder;
@@ -546,7 +561,26 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
+    // An ordinary split covers its parent. The regular finish gate will
+    // conclude the same thing on the next turn, but the request can expire
+    // before that turn (including while the last children are being joined).
+    // DEAD alone is insufficient: it can mean a partition cursor, not proof.
+    private boolean finalContradictions(List<IntegerCountBranch<K>> wave) {
+        if (best != null || unresolved || wave.isEmpty() || !pending.isEmpty() || !deferred.isEmpty() ||
+                scheduleContinuations.hasPending() || shell != null || reachability != null) return false;
+        for (var branch : wave) {
+            if (branch.model != model || branch.current.isEmpty() || branch.state != IntegerCountBranch.State.DEAD ||
+                    !branch.assumptionsClosed || !branch.children.isEmpty() || branch.proofTask ||
+                    branch.auxiliaryMode != 0 || branch.splitWitness || branch.autonomousSchedule) return false;
+        }
+        return true;
+    }
+
     private void merge(List<IntegerCountBranch<K>> wave, boolean continueSearch) {
+        if (finalContradictions(wave)) {
+            rootProved = true;
+            budget.note("count_proof_task", "scope=closed_partition; outcome=PROVEN_INFEASIBLE");
+        }
         // Inspect every completed sibling before optional conflict caches or
         // resumed workspaces can encounter the shared limit. An earlier sibling
         // exhausting during merge must not hide a later closed root proof.

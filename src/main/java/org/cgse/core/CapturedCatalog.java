@@ -268,11 +268,17 @@ public final class CapturedCatalog<K> {
             return inventoryProof && result != null && !result.plan().feasible() && result.coverage().complete();
         }
 
+        private PlanningBudget.Limit requestStop;
+
+        PlanningBudget.Limit requestStop() { return requestStop; }
+
         private void recordInventoryProof() {
             // A negative answer in a support trial or incomplete binding
             // projection cannot certify the inventory of the whole capture.
-            if (solving != null && graphMode == GraphMode.FULL && coverage.complete() && !allocationView)
+            if (solving != null && graphMode == GraphMode.FULL && coverage.complete() && !allocationView) {
                 inventoryProof |= solving.originalProofComplete();
+                requestStop = solving.domainStop();
+            }
         }
         private GraphMode graphMode = GraphMode.FULL;
         private CatalystPolicy catalystPolicy = CatalystPolicy.STOCK;
@@ -402,13 +408,7 @@ public final class CapturedCatalog<K> {
                 if (statePlanning.step()) {
                     var plan = statePlanning.result(); statePlanning.close(); statePlanning = null;
                     if (plan != null) {
-                        if (stateSourceHints != null && sharedProducers)
-                            stateSourceHints.retain(entries, stateSourceIndices, budget);
-                        if ((stateRecoveryTried || stateHintsTried) && stateSources != entries && stateSupports != null && sharedProducers)
-                            stateSupports.retainExpanded(target, requiredSeeds.keySet(), stateSources, budget);
-                        if (stateStock == null && stateSupports != null && sharedProducers)
-                            stateSupports.retainStockKeys(target, requiredSeeds.keySet(), stateSources,
-                                    plan.initialExact().keySet(), stock.size(), budget);
+                        rememberState(plan);
                         closeStateStock();
                         allocationView = true;
                         finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
@@ -440,8 +440,7 @@ public final class CapturedCatalog<K> {
             } else if (phase == 11) {
                 if (refillRecovery.step()) {
                     var recovered = refillRecovery.result(); refillRecovery.close(); refillRecovery = null;
-                    finish(recovered == null ? refillCandidate : recovered, recovered != null && recovered.feasible() ?
-                            GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL);
+                    finishRecovery(recovered);
                 }
             } else {
                 boolean done = solving.stepAdmitted(slice);
@@ -453,6 +452,29 @@ public final class CapturedCatalog<K> {
                 }
             }
             return result != null;
+        }
+
+        // State restoration and force checks have finished. Publishing
+        // structural hints for future requests cannot revoke this witness.
+        // Cancellation stays exceptional and finish() still owns startup.
+        private void rememberState(GraphPlan<K> plan) {
+            if (!sharedProducers || stateSupports == null) return;
+            try {
+                stateSourceHints.retain(entries, stateSourceIndices, budget);
+                if ((stateRecoveryTried || stateHintsTried) && stateSources != entries)
+                    stateSupports.retainExpanded(target, requiredSeeds.keySet(), stateSources, budget);
+                if (stateStock == null)
+                    stateSupports.retainStockKeys(target, requiredSeeds.keySet(), stateSources,
+                            plan.initialExact().keySet(), stock.size(), budget);
+            } catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
+                budget.note("candidate_state", "optional retention stopped; limit=" + stop.limit());
+            }
+        }
+
+        private void finishRecovery(GraphPlan<K> recovered) {
+            var plan = recovered == null ? refillCandidate : recovered;
+            finish(plan, plan.feasible() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL);
         }
 
         private void indexPotentialProducer() {
@@ -1146,27 +1168,50 @@ public final class CapturedCatalog<K> {
             // a raw input. Keep physical startup and explicit reserve deficits,
             // but never accept a loan of the order itself or of an external key.
             private GraphPlan<K> checkedPreview(GraphPlan<K> plan) {
+                // Physical funding and forbidden-key checks are mandatory for
+                // every debt. Source labels are optional and scoped to this
+                // support, so never pass through the trial's labels on refusal.
+                long bytes = 128L * plan.missingExact().size();
+                boolean explain = budget.tryReserve(bytes);
                 var sources = new LinkedHashMap<K, GraphPlan.MissingSource>();
-                for (var item : plan.missingExact().entrySet()) {
-                    budget.compilationCheck();
-                    K key = item.getKey();
-                    if (external.contains(key) || key.equals(target)) return null;
-                    var need = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
-                    if (!need.subtract(PlanningInventory.exactAmount(stock, key)).equals(item.getValue())) return null;
-                    var source = plan.missingBoundary(key).source();
-                    if (producers.containsKey(key) && source == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
-                        source = GraphPlan.MissingSource.EXCLUDED_SOURCES;
-                    reserve(128);
-                    sources.put(key, source);
+                boolean accepted = false;
+                try {
+                    for (var item : plan.missingExact().entrySet()) {
+                        budget.compilationCheck();
+                        K key = item.getKey();
+                        if (external.contains(key) || key.equals(target)) return null;
+                        var need = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
+                        if (!need.subtract(PlanningInventory.exactAmount(stock, key)).equals(item.getValue())) return null;
+                        if (explain) {
+                            var source = plan.missingBoundary(key).source();
+                            if (producers.containsKey(key) && source == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
+                                source = GraphPlan.MissingSource.EXCLUDED_SOURCES;
+                            sources.put(key, source);
+                        }
+                    }
+                    accepted = true;
+                } finally {
+                    if (explain) {
+                        if (accepted) memory += bytes;
+                        else budget.release(bytes);
+                    }
                 }
                 var checked = plan.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
                 if (plan.alternatives().isEmpty()) return checked;
                 var alternatives = new ArrayList<GraphPlan<K>>();
-                for (var option : plan.alternatives()) {
-                    budget.compilationCheck();
-                    var local = option.withAlternatives(List.of());
-                    if (!local.feasible()) local = checkedPreview(local);
-                    if (local != null) alternatives.add(local);
+                try {
+                    for (var option : plan.alternatives()) {
+                        budget.compilationCheck();
+                        var local = option.withAlternatives(List.of());
+                        if (!local.feasible()) local = checkedPreview(local);
+                        if (local != null) alternatives.add(local);
+                    }
+                } catch (PlanningBudget.Exhausted limit) {
+                    // The primary has passed physical replay, original-stock
+                    // reconciliation and the support loan checks. Only completed
+                    // options may follow it through the normal startup guard.
+                    refillCandidate = checked.withAlternatives(alternatives);
+                    throw limit;
                 }
                 return checked.withAlternatives(alternatives);
             }
@@ -1296,6 +1341,7 @@ public final class CapturedCatalog<K> {
 
         private void acceptOrExpand(GraphPlan<K> plan) {
             recordInventoryProof();
+            var terminalStop = solving.domainStop();
             solving.close();
             solving = null;
             if (symbolic != null) {
@@ -1329,6 +1375,9 @@ public final class CapturedCatalog<K> {
                     phase = 11;
                 } else finish(plan, reason);
             }
+            // A restricted domain can own the terminal stop without owning a
+            // proof. Ignore optional trials which only scheduled another step.
+            if (result != null) requestStop = terminalStop;
         }
 
         private void resumeAfterTrial() {
@@ -1500,7 +1549,15 @@ public final class CapturedCatalog<K> {
         }
 
         private void completeVerified(GraphPlan<K> plan, GraphPlan.Result reason) {
-            if (symbolic == null || !plan.feasible() && plan.missingExact().isEmpty()) finishUnchecked(plan, reason);
+            if (limitedHandoff && reachable != null && plan == reachable.result()) {
+                // Normal coverage enumeration may have stopped anywhere, including
+                // before an upstream producer beyond the prefix was activated.
+                coverage = reachable.witnessCoverage(++revision, index -> {
+                    var state = active.get(index);
+                    return state == null ? BigInteger.ZERO : state.domain.coveredPrefix();
+                });
+                finishUnchecked(plan, reason);
+            } else if (symbolic == null || !plan.feasible() && plan.missingExact().isEmpty()) finishUnchecked(plan, reason);
             else {
                 symbolic.ready(plan, reason);
                 if (limitedHandoff) symbolic.deliver();
@@ -1604,18 +1661,34 @@ public final class CapturedCatalog<K> {
                 completeVerified(startupPlan.withAlternatives(startupAlternatives), startupReason);
                 return result;
             }
-            if (symbolic != null && symbolic.savedPreview != null) {
-                completeVerified(symbolic.savedPreview, GraphPlan.Result.INCOMPLETE_MODEL);
+            // A stock-funded forward proof outranks a previous bill. With
+            // preservation enabled it still needs the original startup guard.
+            if (!preserve && reachable != null && reachable.result() != null) {
+                allocationView = true;
+                finish(reachable.result(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
                 return result;
             }
-            if (refillCandidate != null) {
-                finish(refillCandidate, GraphPlan.Result.INCOMPLETE_MODEL);
+            var saved = symbolic == null ? null : symbolic.savedPreview;
+            if (refillCandidate != null && saved == null) {
+                // accept() publishes only after fully recomputing the
+                // original-stock deficits. Source annotations are optional.
+                finishRecovery(refillRecovery == null ? null : refillRecovery.result());
                 return result;
             }
-            GraphPlan<K> retained = solving == null ? null : solving.limited(limit);
+            // A completed support is preferred to a paid projection bill
+            // only after the full request contract has been checked. A pending
+            // original-network startup guard cannot run on an exhausted budget.
+            GraphPlan<K> retained = null;
+            if (solving != null && (saved == null || !preserve)) {
+                try { retained = solving.limited(limit); }
+                catch (PlanningBudget.Exhausted exhausted) {
+                    if (saved == null) throw exhausted;
+                }
+            }
             recordInventoryProof();
             checkHandoffCancellation();
             if (retained != null && retained.feasible()) finish(retained, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+            else if (saved != null) completeVerified(saved, GraphPlan.Result.INCOMPLETE_MODEL);
             else if (retained != null && !retained.missingExact().isEmpty() && !allocationView &&
                     (coverage.complete() || conditionalPreviews && !remaining) &&
                     (retained.result() == GraphPlan.Result.MISSING_INPUT || retained.result() == GraphPlan.Result.MISSING_SEED ||

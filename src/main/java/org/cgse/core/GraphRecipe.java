@@ -206,20 +206,21 @@ public final class GraphRecipe<K> {
     }
 
     public static <K> Map<K, Long> amounts(Map<K, Long> source) {
-        if (source.isEmpty()) return Collections.emptyMap();
-        if (source.size() == 1) {
-            var entry = source.entrySet().iterator().next();
+        // Size and iteration may observe different revisions of a copy-on-write map.
+        var entries = source.entrySet().iterator();
+        if (!entries.hasNext()) return Collections.emptyMap();
+        Map<K, Long> result = null;
+        do {
+            var entry = entries.next();
             K key = Objects.requireNonNull(entry.getKey());
             Long value = entry.getValue();
             CheckedAmounts.nonNegative(value);
-            return value == 0 ? Collections.emptyMap() : Collections.singletonMap(key, value);
-        }
-        Map<K, Long> result = new LinkedHashMap<>();
-        source.forEach((key, amount) -> {
-            Objects.requireNonNull(key);
-            CheckedAmounts.nonNegative(amount);
-            if (amount != 0) result.put(key, amount);
-        });
+            if (result == null) {
+                if (!entries.hasNext()) return value == 0 ? Collections.emptyMap() : Collections.singletonMap(key, value);
+                result = new LinkedHashMap<>();
+            }
+            if (value != 0) result.put(key, value);
+        } while (entries.hasNext());
         return Collections.unmodifiableMap(result);
     }
 }

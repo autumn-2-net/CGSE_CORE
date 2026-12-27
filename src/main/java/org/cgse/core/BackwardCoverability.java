@@ -145,7 +145,10 @@ final class BackwardCoverability<K> implements AutoCloseable {
         }
         try {
             charge();
-            if (!startupDone) return startupStep();
+            if (!startupDone) {
+                startupStep();
+                return startupVerifying && startupCursor == recipes.size() && finish(Result.CLOSED);
+            }
             if (verifying) return verifyStep();
             if (active == null) {
                 if (pending.isEmpty()) {
@@ -160,12 +163,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 if (!basis.contains(active)) {
                     active = null;
                     return false;
-                }
-                if (leq(active.required(), initial)) {
-                    var path = new ArrayList<PlanStep>();
-                    for (Node n = active; n.next() != null; n = n.next()) path.add(n.edge());
-                    witness = new PlanStep.Sequence(path);
-                    return finish(Result.WITNESS);
                 }
                 expanded++;
                 cursor = 0;
@@ -187,24 +184,22 @@ final class BackwardCoverability<K> implements AutoCloseable {
             if (times.compareTo(BigInteger.ONE) > 0) {
                 var repeated = repeat(action.summary(), times);
                 remember(new Node(predecessor(active.required(), repeated), active, PlanStep.repeat(action.program(), times), active.depth() + 1));
+                if (result != null) return true;
             }
             remember(new Node(predecessor(active.required(), action.summary()), active, action.program(), active.depth() + 1));
-            // A funded predecessor is already a concrete executable witness.
-            // Do not make it wait behind exponentially many unrelated prefixes.
-            if (!pending.isEmpty() && leq(pending.peekFirst().required(), initial)) active = null;
-            return false;
+            return result != null;
         } catch (LocalLimit limit) {
             return finish(Result.UNKNOWN);
         }
     }
 
-    private boolean startupStep() {
+    private void startupStep() {
         if (startupCursor < recipes.size()) {
             var recipe = recipes.get(startupCursor++);
             for (var input : recipe.inputs().entrySet()) {
                 charge();
                 Integer key = positions.get(input.getKey());
-                if (key != null && !unbounded.get(key) && initial.get(key).compareTo(BigInteger.valueOf(input.getValue())) < 0) return false;
+                if (key != null && !unbounded.get(key) && initial.get(key).compareTo(BigInteger.valueOf(input.getValue())) < 0) return;
             }
             for (K output : recipe.outputs().keySet()) {
                 charge();
@@ -215,22 +210,20 @@ final class BackwardCoverability<K> implements AutoCloseable {
                     startupChanged = true;
                 }
             }
-            return false;
+            return;
         }
-        if (startupVerifying) return finish(Result.CLOSED);
         startupCursor = 0;
         if (startupChanged) {
             startupChanged = false;
-            return false;
+            return;
         }
         for (int k = 0; k < keys.size(); k++) if (!unbounded.get(k) && initial.get(k).compareTo(goal.get(k)) < 0) {
             // No reachable marking can exceed this finite component of the
             // optimistic box. Recheck every original transition before using it.
             startupVerifying = true;
-            return false;
+            return;
         }
         startupDone = true;
-        return false;
     }
 
     private List<BigInteger> predecessor(List<BigInteger> after, SequenceSummary<K> action) {
@@ -244,25 +237,23 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private boolean verifyStep() {
-        if (verifyNode == basis.size()) return finish(Result.CLOSED);
         Node node = basis.get(verifyNode);
-        if (leq(node.required(), initial)) throw new IllegalStateException("Invalid coverability exclusion");
-        if (verifyRecipe == recipes.size()) {
-            verifyNode++;
-            verifyRecipe = 0;
-            return false;
+        if (verifyRecipe == 0 && leq(node.required(), initial)) throw new IllegalStateException("Invalid coverability exclusion");
+        if (verifyRecipe < recipes.size()) {
+            var recipe = recipes.get(verifyRecipe);
+            var before = new ArrayList<BigInteger>();
+            for (int k = 0; k < keys.size(); k++) {
+                charge();
+                K key = keys.get(k);
+                BigInteger in = BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L));
+                BigInteger out = BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L));
+                before.add(in.add(node.required().get(k).subtract(out).max(BigInteger.ZERO)));
+            }
+            if (!covered(before)) throw new IllegalStateException("Invalid coverability fixpoint");
+            if (++verifyRecipe < recipes.size()) return false;
         }
-        var recipe = recipes.get(verifyRecipe++);
-        var before = new ArrayList<BigInteger>();
-        for (int k = 0; k < keys.size(); k++) {
-            charge();
-            K key = keys.get(k);
-            BigInteger in = BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L));
-            BigInteger out = BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L));
-            before.add(in.add(node.required().get(k).subtract(out).max(BigInteger.ZERO)));
-        }
-        if (!covered(before)) throw new IllegalStateException("Invalid coverability fixpoint");
-        return false;
+        verifyRecipe = 0;
+        return ++verifyNode == basis.size() && finish(Result.CLOSED);
     }
 
     private boolean covered(List<BigInteger> vector) {
@@ -272,13 +263,21 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     private void remember(Node node) {
         if (covered(node.required())) return;
+        // A terminal predecessor needs no new antichain entry or sibling.
+        // The caller still checks bindings, stock and the full physical word.
+        if (leq(node.required(), initial)) {
+            var path = new ArrayList<PlanStep>(node.depth());
+            for (Node n = node; n.next() != null; n = n.next()) path.add(n.edge());
+            witness = new PlanStep.Sequence(path);
+            finish(Result.WITNESS);
+            return;
+        }
         long bytes = 192L + keys.size() * 96L;
         if (!budget.tryReserve(bytes)) throw new LocalLimit();
         memory += bytes;
         basis.removeIf(old -> leq(node.required(), old.required()));
         basis.add(node);
-        if (leq(node.required(), initial)) pending.addFirst(node);
-        else pending.addLast(node);
+        pending.addLast(node);
     }
 
     private boolean leq(List<BigInteger> left, List<BigInteger> right) {

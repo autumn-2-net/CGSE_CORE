@@ -177,7 +177,10 @@ final class CountHittingSet implements AutoCloseable {
             for (Node pending : part.open) part.lower = part.lower.min(pending.bound);
             return false;
         } catch (Stop stopped) {
-            return finish("local_limit");
+            // Completed nodes already contributed a safe lower bound.
+            // A cutoff must not erase equality with a verified incumbent.
+            optimal = ready && !infeasible && lowerBound().equals(cost());
+            return finish(optimal ? "optimal" : "local_limit");
         }
     }
 

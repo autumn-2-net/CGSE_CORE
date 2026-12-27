@@ -143,6 +143,7 @@ final class CountQuickSolve implements AutoCloseable {
         }
         if (phase == 1) {
             if (!reduction.step()) return false;
+            if (reduction.infeasible()) return finish(null, true);
             if (!congruenceAttempted) {
                 if (congruence == null) congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
                 if (!congruence.step()) return false;
@@ -199,7 +200,7 @@ final class CountQuickSolve implements AutoCloseable {
                 if (!components.step()) return false;
                 var value = components.counts();
                 boolean impossible = components.infeasible();
-                if (!trial) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(components.learnedConflicts(), budget), budget);
+                if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(components.learnedConflicts(), budget), budget);
                 components.close();
                 components = null;
                 if (value != null || impossible) return finish(value, impossible);
@@ -285,7 +286,7 @@ final class CountQuickSolve implements AutoCloseable {
                 if (!binary.step()) return false;
                 var value = binary.counts();
                 boolean impossible = binary.infeasible();
-                if (!trial) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(binary.learnedConflicts(), budget), budget);
+                if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(binary.learnedConflicts(), budget), budget);
                 binary.close();
                 binary = null;
                 if (value != null || impossible) return finish(value, impossible);
@@ -320,7 +321,7 @@ final class CountQuickSolve implements AutoCloseable {
             if (!domainSearch.step()) return false;
             var value = domainSearch.counts();
             boolean impossible = domainSearch.infeasible();
-            if (!trial) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(domainSearch.learnedConflicts(), budget), budget);
+            if (!trial && !impossible) memory += CountMapping.retain(learned, CountMapping.representatives(reduction.representatives()).conflicts(domainSearch.learnedConflicts(), budget), budget);
             domainSearch.close();
             domainSearch = null;
             if (value != null || impossible) return finish(value, impossible);

@@ -209,7 +209,18 @@ public final class PlanningScheduler implements AutoCloseable {
         }
 
         public <R> CompletableFuture<List<R>> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
-            return fork(phase, partitions, Function.identity());
+            return fork(phase, snapshot(partitions, workers), Function.identity());
+        }
+
+        // Capture before submitting any supplier. Check the actual snapshot bound
+        // while copying, so a caller cannot race admission or force an unbounded copy.
+        private static <R> List<Supplier<R>> snapshot(List<? extends Supplier<R>> partitions, long maximum) {
+            var tasks = new ArrayList<Supplier<R>>();
+            for (var task : partitions) {
+                if (tasks.size() >= maximum) throw new IllegalArgumentException("Too many parallel partitions");
+                tasks.add(java.util.Objects.requireNonNull(task));
+            }
+            return tasks;
         }
 
         private <R, T> CompletableFuture<T> fork(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions,
@@ -270,9 +281,8 @@ public final class PlanningScheduler implements AutoCloseable {
 
         /** Workers claim bounded continuations from the same order queue; no nested pools or blocking joins. */
         public <R> CompletableFuture<List<R>> forkStealing(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
-            if (partitions.size() <= workers) return fork(phase, partitions);
-            if (partitions.size() > 2 * workers) throw new IllegalArgumentException("Too many resident continuations");
-            var tasks = List.copyOf(partitions);
+            var tasks = snapshot(partitions, 2L * workers);
+            if (tasks.size() <= workers) return fork(phase, tasks, Function.identity());
             var next = new AtomicInteger();
             var outputs = new java.util.concurrent.atomic.AtomicReferenceArray<R>(tasks.size());
             var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
@@ -432,8 +442,15 @@ public final class PlanningScheduler implements AutoCloseable {
                     } catch (Throwable failed) { failure = failed; }
                 }
             }
-            failure = cleanup(work, budget, failure);
+            var closed = cleanup(work, budget, failure);
             releaseAdmission();
+            // Public completion still follows both drains. A failed close is
+            // secondary only for a verified result from an engine publisher.
+            if (failure == null && cause(closed) instanceof RuntimeException fault &&
+                    !(fault instanceof java.util.concurrent.CancellationException) &&
+                    PlanRetention.published(work, result)) {
+                PlanRetention.secondaryFailure(budget, "cleanup", fault);
+            } else failure = closed;
             if (failure == null) future.complete(result);
             else future.completeExceptionally(failure);
         }

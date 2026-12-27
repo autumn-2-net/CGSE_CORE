@@ -119,6 +119,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 if (!refining.step()) return false;
                 if (refining.result() != candidate) memory += refining.takeResultCharge();
                 candidate = refining.result(); refining.close(); refining = null;
+                if (candidate.feasible()) { result = candidate; return complete(); }
                 frontier.offer(candidate); phase = Phase.FRONTIER; return false;
             }
             if (phase == Phase.FRONTIER) {
@@ -173,14 +174,12 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 // Net production is ForceCraftProof's sufficient physical proof.
                 if (verifying.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                     candidate.markNetProductionVerified();
+                if (candidate.feasible()) { result = candidate; return complete(); }
                 if (trading) {
                     verifying.close(); verifying = null;
-                    if (candidate.feasible()) { frontier.offer(candidate); phase = Phase.FRONTIER; }
-                    else {
-                        refining = MissingMaterialExpansion.alternative(tradeoffCompiler, candidate, stock, external,
-                                tradeoffExcluded, force, ignoreTargetStock, budget, order);
-                        phase = Phase.REFINE;
-                    }
+                    refining = MissingMaterialExpansion.alternative(tradeoffCompiler, candidate, stock, external,
+                            tradeoffExcluded, force, ignoreTargetStock, budget, order);
+                    phase = Phase.REFINE;
                 } else { result = candidate; if (resizing) endTrial(); else endRoot(); }
                 return false;
             }

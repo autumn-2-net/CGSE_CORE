@@ -23,7 +23,8 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
     private Set<K> supplied;
     private Map<K, BigInteger> deficits;
     private Iterator<Map.Entry<K, BigInteger>> funding;
-    private long work, memory;
+    private long work, memory, resultBytes;
+    private PlanVerification<K> replay;
     private boolean done;
     private Map<K, Long> requestedSeeds;
 
@@ -80,11 +81,20 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
                 return false;
             }
             if (restoring != null) {
-                if (!restoring.step()) return false;
-                proposal = restoring.plan; restoring.close(); restoring = null;
-                if (proposal == null || !proposal.feasible()) return finish();
-                long bytes = 512L + 160L * proposal.initialExact().size();
+                if (replay == null) {
+                    if (!restoring.step()) return false;
+                    proposal = restoring.plan;
+                    if (proposal == null || !proposal.feasible()) return finish();
+                    // The projected word dropped terminal ports. Check the full
+                    // bindings and their original prefixes before repricing.
+                    replay = new PlanVerification<>(proposal, budget, restoring);
+                }
+                if (!replay.step()) return false;
+                replay.close(); replay = null;
+                restoring.close(); restoring = null;
+                long bytes = 512L + 160L * ((long) proposal.initialExact().size() + proposal.recipes().size());
                 if (!budget.tryReserve(bytes)) return finish();
+                resultBytes = bytes;
                 memory += bytes;
                 deficits = new LinkedHashMap<>(); funding = proposal.initialExact().entrySet().iterator();
             }
@@ -120,10 +130,19 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
+    long takeResultCharge() {
+        if (result == null) return 0;
+        long bytes = resultBytes;
+        memory -= bytes;
+        resultBytes = 0;
+        return bytes;
+    }
+
     @Override public void close() {
         if (search != null) { search.close(); search = null; }
+        if (replay != null) { replay.close(); replay = null; }
         if (restoring != null) { restoring.close(); restoring = null; }
         if (view != null) { view.close(); view = null; }
-        budget.release(memory); memory = 0;
+        budget.release(memory); memory = resultBytes = 0;
     }
 }

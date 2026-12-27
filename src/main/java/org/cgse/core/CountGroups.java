@@ -46,6 +46,11 @@ final class CountGroups implements AutoCloseable {
         if (!solving.step()) return false;
         var result = solving.counts();
         infeasible = solving.infeasible();
+        if (infeasible) {
+            solving.close();
+            solving = null;
+            return complete = true;
+        }
         var columns = new ArrayList<List<Integer>>();
         for (int i = 0; i <= Arrays.stream(mapping).max().orElse(-1); i++) columns.add(new ArrayList<>());
         for (int i = 0; i < mapping.length; i++) columns.get(mapping[i]).add(i);

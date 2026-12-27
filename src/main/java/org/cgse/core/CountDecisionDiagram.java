@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Reduced multi-valued decision diagram with exact residual-state subsumption. */
-final class CountDecisionDiagram implements CountContinuation {
+final class CountDecisionDiagram implements CountContinuation.WithProof {
 
     private record Node(List<BigInteger> residual, Node parent, int value) {}
 
@@ -240,7 +240,8 @@ final class CountDecisionDiagram implements CountContinuation {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return infeasible;
     }
 

@@ -15,29 +15,18 @@ final class CapturedProofCodec {
     private static final int LEGACY_MAGIC = 0x43474431; // CGD1 has implicit LEGACY input modes
     private static final int MODE_MAGIC = 0x43474432; // CGD2 adds explicit input modes
     private static final int MAGIC = 0x43474433; // CGD3 retains exact physical stock
-    private static final long MAX_FILE = 64L << 20;
     private final CapturedProof.Guard guard = new CapturedProof.Guard(20_000_000, 128L << 20);
 
     static void write(Path path, CapturedProof.Certificate proof) throws IOException {
-        try (var output = new DataOutputStream(new BufferedOutputStream(new FilterOutputStream(Files.newOutputStream(path)) {
-            long remaining = MAX_FILE;
-            @Override public void write(int value) throws IOException {
-                if (--remaining < 0) throw new IOException("Captured proof exceeds file limit");
-                out.write(value);
-            }
-            @Override public void write(byte[] values, int offset, int length) throws IOException {
-                if (length > remaining) throw new IOException("Captured proof exceeds file limit");
-                remaining -= length; out.write(values, offset, length);
-            }
-        }))) {
-            new CapturedProofCodec().encode(output, proof);
+        try {
+            ProofArchive.write(path, output -> new CapturedProofCodec().encode(output, proof));
         } catch (CapturedProof.Limit | IllegalArgumentException failure) {
             throw new IOException("Invalid or oversized captured proof", failure);
         }
     }
 
     static CapturedProof.Certificate read(Path path) throws IOException {
-        if (Files.size(path) > MAX_FILE) throw new IOException("Captured proof exceeds file limit");
+        if (Files.size(path) > ProofArchive.MAX_FILE) throw new IOException("Captured proof exceeds file limit");
         try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             var proof = new CapturedProofCodec().decode(input);
             if (input.read() != -1) throw new IOException("Trailing captured proof bytes");

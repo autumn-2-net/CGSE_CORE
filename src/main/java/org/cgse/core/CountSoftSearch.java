@@ -142,9 +142,10 @@ final class CountSoftSearch implements AutoCloseable {
             search.close();
             search = null;
             if (candidate != null) {
-                best = Arrays.copyOf(candidate, originalVariables);
-                upper = cost(best);
-                return false;
+                var next = Arrays.copyOf(candidate, originalVariables);
+                upper = cost(next);
+                best = next;
+                return upper.equals(lower) && finish(true);
             }
             if (!closed) return finish(false);
             if (best == null) {
@@ -152,7 +153,7 @@ final class CountSoftSearch implements AutoCloseable {
                 return finish(true);
             }
             lower = trial.add(BigInteger.ONE);
-            return false;
+            return upper.equals(lower) && finish(true);
         } finally {
             work += budget.threadWork() - before;
         }

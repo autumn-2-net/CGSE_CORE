@@ -519,9 +519,13 @@ public final class PlanningBudget {
 
     /** Cancellation/time check without charging another search state. */
     public void checkpoint() {
+        checkCancellation();
+        checkDeadline();
+    }
+
+    void checkCancellation() {
         if (attemptStopped || requestCancelled())
             throw new CancellationException("Graph planning cancelled");
-        checkDeadline();
     }
 
     private void checkDeadline() {
@@ -823,7 +827,7 @@ public final class PlanningBudget {
                 if (outcome == CandidateOutcome.ACCEPTED && firstVerifiedSearch < 0) {
                     firstVerifiedSearch = searchWork();
                     firstVerifiedCompilation = compilationWork();
-                    firstVerifiedNanos = elapsedNanos();
+                    firstVerifiedNanos = PlanRetention.reportedElapsed(PlanningBudget.this, PlanningBudget.this);
                 }
             }
         }

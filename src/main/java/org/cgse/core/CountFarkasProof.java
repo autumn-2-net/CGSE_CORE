@@ -58,16 +58,8 @@ final class CountFarkasProof implements AutoCloseable {
                 phase = Phase.VERIFY;
                 return false;
             }
-            for (int i = 0; i < 64; i++) {
+            for (int i = 0; i < 64 && index < rows.size(); i++) {
                 budget.check();
-                if (index == rows.size()) {
-                    if (phase == Phase.VERIFY) {
-                        blocked = upper.signum() < 0 && negativeSums == 0;
-                        return finish();
-                    }
-                    phase = Phase.SOLVE;
-                    return false;
-                }
                 var row = rows.get(index);
                 if (phase == Phase.SCALE) {
                     if (entries == null) {
@@ -118,6 +110,14 @@ final class CountFarkasProof implements AutoCloseable {
                     index++;
                 }
             }
+            if (index < rows.size()) return false;
+            // All original rows are now accounted for. Publish in this
+            // turn, including when the last row closed exactly at the cut.
+            if (phase == Phase.VERIFY) {
+                blocked = upper.signum() < 0 && negativeSums == 0;
+                return finish();
+            }
+            phase = Phase.SOLVE;
             return false;
         } finally {
             work += budget.threadWork() - before;

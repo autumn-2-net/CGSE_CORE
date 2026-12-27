@@ -64,7 +64,26 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
         // Wide state families can exceed the generic selector's rule limit.
         // The concrete bill already names a small positive support. Retain
         // original entries, including every alternative of each tool slot.
-        if (budget.nextEnabled()) previewCounts = new PlanCountComputation(preview.steps());
+        if (budget.nextEnabled()) {
+            var known = preview.knownPatternTimes();
+            if (known == null) previewCounts = new PlanCountComputation(preview.steps());
+            else useCounts(known, false);
+        }
+    }
+
+    private void useCounts(Map<String, BigInteger> exact, boolean paidWorkspace) {
+        counts = exact;
+        if (entries.size() <= 128 || counts.isEmpty() || counts.size() > 128) return;
+        // A cold count pass already reserved blocks covering its temporary
+        // index. A borrowed map still needs space for the support projection.
+        if (!paidWorkspace) {
+            long bytes = 2048L + 128L * counts.size();
+            if (!budget.tryReserve(bytes)) return;
+            memory += bytes;
+        }
+        previewRecipes = counts.keySet().iterator();
+        bindings = new LinkedHashSet<>();
+        support = new ArrayList<>();
     }
 
     boolean step() {
@@ -84,12 +103,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
             if (!budget.tryReserve(bytes)) { previewCounts = null; return false; }
             memory += bytes;
             if (previewCounts.step(budget)) {
-                counts = previewCounts.result();
-                if (entries.size() > 128 && counts.size() <= 128) {
-                    previewRecipes = counts.keySet().iterator();
-                    bindings = new LinkedHashSet<>();
-                    support = new ArrayList<>();
-                }
+                useCounts(previewCounts.result(), true);
                 previewCounts = null;
             }
         } else if (previewRecipes != null && previewRecipes.hasNext()) {
@@ -311,9 +325,12 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
             BigInteger deficit = value.getValue().subtract(PlanningInventory.exactAmount(stock, value.getKey()));
             if (deficit.signum() > 0) deficits.put(value.getKey(), deficit);
         }
-        result = new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), deficits, deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
-                GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes(), plan.planningNanos());
+        // Only the debt annotation changed. Retain this exact funded
+        // word's physical receipt and immutable indices, never a trial's
+        // source labels, alternatives or seed-optimality claim.
+        result = GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), deficits,
+                deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
+                        GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
         // The outer FULL owner verifies startup against all original
         // producers before publishing either kind of physical retry.
         if (deficits.isEmpty()) done = true;

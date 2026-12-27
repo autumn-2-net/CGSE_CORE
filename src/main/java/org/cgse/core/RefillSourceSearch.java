@@ -139,6 +139,13 @@ final class RefillSourceSearch<K> implements AutoCloseable {
                 if (!expansion.step()) return false;
                 candidate = expansion.result();
                 if (candidate == null || force && expansion.prefixProduction().compareTo(credit) < 0) { endTrial(false); return false; }
+                if (candidate.feasible()) {
+                    result = candidate;
+                    accepted++;
+                    memory += expansion.takeResultCharge();
+                    expansion.close(); expansion = null;
+                    return finish();
+                }
                 comparison = new RefillFrontier.Comparison<>(candidate, result, budget);
                 phase = Phase.COMPARE; return false;
             }

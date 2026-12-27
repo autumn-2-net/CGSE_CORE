@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Exact finite-domain matching. Every signature includes every remaining constraint. */
-final class CountMeetInMiddle implements CountContinuation {
+final class CountMeetInMiddle implements CountContinuation.WithProof {
 
     private static final int MAX_STATES = 1_048_576;
 
@@ -1371,7 +1371,8 @@ final class CountMeetInMiddle implements CountContinuation {
         return Math.max(0, estimate - work) + 262144;
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return complete && infeasible;
     }
 

@@ -83,10 +83,14 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
         // The request path already owns its immutable, ordered seed map.
         try {
             Iterator<K> rest;
-            if (additional.isEmpty()) rest = Collections.emptyIterator();
-            else if (copyRoots) {
-                reserve(64L + 8L * additional.size());
-                rest = new ArrayList<>(additional).iterator();
+            if (copyRoots) {
+                var snapshot = new ArrayList<K>();
+                for (K key : additional) {
+                    budget.checkpoint();
+                    reserve(snapshot.isEmpty() ? 72 : 8);
+                    snapshot.add(key);
+                }
+                rest = snapshot.iterator();
             } else rest = additional.iterator();
             roots = new Iterator<>() {
                 boolean first = true;

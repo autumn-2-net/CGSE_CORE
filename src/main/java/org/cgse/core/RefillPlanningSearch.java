@@ -101,10 +101,15 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (!terminalSearch.step()) return false;
                 var next = terminalSearch.result();
                 if (next == null) { terminalSearch.close(); terminalSearch = null; return finish(); }
-                reserve(512L + 160L * (next.initialExact().size() + next.recipes().size()));
+                // The restored and fully charged terminal plan is the new
+                // primary even if there is no grant left to rank the old bill.
+                var prior = result;
+                result = next;
+                memory += terminalSearch.takeResultCharge();
                 terminalSearch.close(); terminalSearch = null;
+                if (result.feasible()) return finish();
                 var options = new ArrayList<GraphPlan<K>>();
-                options.add(result); options.addAll(result.alternatives());
+                options.add(prior); options.addAll(prior.alternatives());
                 terminalFrontier = new RefillFrontier<>(next, budget);
                 terminalOptions = options.iterator();
                 terminalFrontier.offer(terminalOptions.next().withAlternatives(List.of()));
@@ -136,15 +141,27 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                     if (canonicalDeficits == null) {
                         if (!canonical.step()) return false;
                         canonicalDeficits = new RefillDeficitNormalization<>(canonical.result(), stock, external,
-                                ignoreTargetStock, budget);
+                                ignoreTargetStock, budget).recheckOptions(new RefillWitnessCheck<>(
+                                        compiler, trialStock, external, requestedSeeds, excluded, force, budget));
                     }
-                    if (!canonicalDeficits.step()) return false;
+                    boolean archived = canonicalDeficits.step();
                     var next = canonicalDeficits.result();
+                    // The original-domain expander has already replayed the primary.
+                    // Only its fully repriced, production-checked word can bypass
+                    // an unfinished archive. Raw options still need their own check.
+                    boolean funded = next != null && next.feasible() &&
+                            (!force || external.contains(next.target()) || next.netProductionVerified());
+                    if (!archived && !funded) return false;
                     memory += canonicalDeficits.takeResultCharge();
                     canonicalDeficits.close(); canonicalDeficits = null;
                     proposal = next.feasible() ? next : GraphPlan.ownedRefill(next, next.steps(), next.recipes(),
                             next.initialExact(), next.missingExact(), original.result(), budget.nodes())
                             .withMissingSourcesFrom(next).withAlternatives(next.alternatives());
+                    if (funded) {
+                        result = proposal;
+                        memory += canonical.takeResultCharge();
+                        return finish();
+                    }
                     canonicalSelection = new RefillPreviewSelection<>(result, proposal, budget,
                             budget.nextEnabled() ? produced : null, stock);
                 }
@@ -152,10 +169,11 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 boolean accept = canonicalSelection.result() == proposal;
                 if (accept) {
                     memory += canonical.takeResultCharge();
-                    reserve(128L + 32L * (1L + result.alternatives().size() + proposal.alternatives().size()));
-                    var options = new ArrayList<GraphPlan<K>>();
-                    options.add(result); options.addAll(result.alternatives()); options.addAll(proposal.alternatives());
+                    var prior = result;
                     result = proposal.withAlternatives(List.of());
+                    reserve(128L + 32L * (1L + prior.alternatives().size() + proposal.alternatives().size()));
+                    var options = new ArrayList<GraphPlan<K>>();
+                    options.add(prior); options.addAll(prior.alternatives()); options.addAll(proposal.alternatives());
                     canonicalFrontier = new RefillFrontier<>(result, budget);
                     canonicalOptions = options.iterator();
                     canonicalFrontier.offer(canonicalOptions.next().withAlternatives(List.of()));
@@ -409,14 +427,18 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                         phase = 6; return false;
                     }
                     case 6 -> {
-                        if (!comparing.step()) return false;
-                        result = comparing.result();
+                        boolean published = comparing.step();
+                        var selected = comparing.result();
+                        // While still ranking, keep the full old archive until a
+                        // new primary has actually been verified and selected.
+                        if (published || selected.steps() != result.steps()) result = selected;
+                        if (!published) return false;
                         comparing.close();
                         comparing = null;
                         if (result.steps() == proposal.steps()) {
                             budget.note("refill_boundary_search", "verified; missing_keys=" + deficits.size() +
                                     "; produced_boundaries=" + proposedProduced + "; original_missing=" + original.missingExact().size());
-                            if (coordinateTrial) { trialMemory = memory; endTrial(); return false; }
+                            if (coordinateTrial && !result.feasible()) { trialMemory = memory; endTrial(); return false; }
                             return finish();
                         }
                         for (var option : result.alternatives()) {
@@ -441,6 +463,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
 
     private void beginComparison() {
         comparing = new RefillPublication<>(result, proposal, budget);
+        comparing.recheck(new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget));
         if (preferCandidate) comparing.preferProposal();
     }
 
@@ -519,6 +542,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     GraphPlan<K> result() { return rescheduling == null ? result : rescheduling.result(); }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     public void close() {
+        if (comparing != null) { comparing.close(); comparing = null; }
         closePrefix(); prefixGoal = null;
         if (work != null) work.close(); work = null;
         if (restoring != null) { restoring.close(); restoring = null; }

@@ -102,6 +102,13 @@ final class RefillPublication<K> implements AutoCloseable {
             if (terminalTrade) next = MissingMaterialExpansion.terminalResult(next);
         }
         pending.removeFirst();
+        // Eligibility checks are complete. Paying nothing wins before the
+        // next slice, even when a trade uses a different raw material.
+        if (next.feasible() && !frontier.primary().feasible()) {
+            frontier = new RefillFrontier<>(next, budget);
+            pending.clear();
+            return true;
+        }
         frontier.offer(next, next == preferred, terminalSources);
         terminalSources = null;
         comparing = true;

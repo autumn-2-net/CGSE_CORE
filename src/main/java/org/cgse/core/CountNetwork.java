@@ -11,7 +11,7 @@ import java.util.*;
  * bipartite allocation/Hall constraints. A multi-resource hyperedge is refused.
  * Infeasible cuts are translated back into independently checked Farkas weights.
  */
-final class CountNetwork implements CountContinuation {
+final class CountNetwork implements CountContinuation.WithProof {
 
     private static final class Stop extends RuntimeException {
 
@@ -819,7 +819,8 @@ final class CountNetwork implements CountContinuation {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return infeasible;
     }
 

@@ -8,6 +8,11 @@ import java.util.List;
 
 /** An owned specialist frontier. Pausing does not finish the finite search or prove anything. */
 interface CountContinuation extends AutoCloseable {
+    /** A completed contradiction for the exact rows and intervals passed to this search. */
+    interface WithProof extends CountContinuation {
+        boolean infeasible();
+    }
+
     boolean step();
     boolean paused();
     void resume(long quantum);

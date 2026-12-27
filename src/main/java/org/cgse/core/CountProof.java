@@ -11,6 +11,8 @@ import java.util.*;
 /** Portable scoped integer certificates and an independent arithmetic checker. */
 public final class CountProof {
 
+    private static final long MAX_ARCHIVE_MEMORY = 128L << 20;
+
     private CountProof() {}
 
     public record Row(Map<Integer, BigInteger> terms, BigInteger upper) {
@@ -740,7 +742,8 @@ public final class CountProof {
         }
 
         public synchronized void write(Path path) throws IOException {
-            try (DataOutputStream output = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(path)))) {
+            if (bytes > MAX_ARCHIVE_MEMORY) throw new IOException("Certificate exceeds replay memory");
+            ProofArchive.write(path, output -> {
                 int version = !symmetries.isEmpty() ? 0x43475039 : !diagrams.isEmpty() ? 0x43475038 : !knapsacks.isEmpty() ? 0x43475037 : !derivations.isEmpty() ? 0x43475036 : !cliques.isEmpty() ? 0x43475035 : rounding.isEmpty() ? 0x43475033 : 0x43475034;
                 if (!inductions.isEmpty()) version = 0x43475041;
                 if (rounding.stream().anyMatch(proof -> proof.kind != RoundingKind.FLOOR)) version = 0x43475042;
@@ -751,9 +754,9 @@ public final class CountProof {
                 if (!affineConflicts.isEmpty()) version = 0x43475045;
                 output.writeInt(version);
                 output.writeBoolean(truncated);
-                output.writeInt(entries.size());
+                output.writeInt(length(entries.size(), 8192));
                 for (var proof : entries) certificate(output, proof, version);
-                output.writeInt(executions.size());
+                output.writeInt(length(executions.size(), 8192));
                 for (var proof : executions) {
                     output.writeUTF(proof.scope());
                     output.writeInt(proof.kind().ordinal());
@@ -761,58 +764,58 @@ public final class CountProof {
                     vectors(output, proof.inputs());
                     vectors(output, proof.outputs());
                     vectors(output, proof.states());
-                    output.writeInt(proof.marked().size());
+                    output.writeInt(length(proof.marked().size(), 16384));
                     for (int id : new TreeSet<>(proof.marked())) output.writeInt(id);
                 }
-                output.writeInt(divisibility.size());
+                output.writeInt(length(divisibility.size(), 8192));
                 for (var proof : divisibility) {
                     output.writeUTF(proof.scope);
-                    output.writeInt(proof.variables);
+                    output.writeInt(length(proof.variables, 16384));
                     rows(output, proof.axioms);
-                    output.writeInt(proof.multipliers.size());
+                    output.writeInt(length(proof.multipliers.size(), 65536));
                     for (var value : proof.multipliers) integer(output, value);
                 }
                 if (version >= 0x43475034) {
-                    output.writeInt(rounding.size());
+                    output.writeInt(length(rounding.size(), 8192));
                     for (var proof : rounding) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 16384));
                         rows(output, proof.axioms);
-                        output.writeInt(proof.multipliers.size());
+                        output.writeInt(length(proof.multipliers.size(), 65536));
                         for (var value : proof.multipliers) integer(output, value);
                         integer(output, proof.divisor);
-                        output.writeInt(proof.lower.size());
+                        output.writeInt(length(proof.lower.size(), 16384));
                         for (var value : proof.lower) integer(output, value);
                         rows(output, List.of(proof.consequence));
                         if (version >= 0x43475042) output.writeByte(proof.kind.ordinal());
                     }
                 }
                 if (version >= 0x43475035) {
-                    output.writeInt(cliques.size());
+                    output.writeInt(length(cliques.size(), 8192));
                     for (var proof : cliques) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 16384));
                         rows(output, proof.axioms);
                         for (int id = 0; id < proof.variables; id++) {
                             integer(output, proof.lower.get(id));
                             output.writeBoolean(proof.upper.get(id) != null);
                             if (proof.upper.get(id) != null) integer(output, proof.upper.get(id));
                         }
-                        output.writeInt(proof.literals.size());
+                        output.writeInt(length(proof.literals.size(), 256));
                         for (int literal : proof.literals) output.writeInt(literal);
                         for (int witness : proof.witnesses) output.writeInt(witness);
                         rows(output, List.of(proof.consequence));
                     }
                 }
                 if (version >= 0x43475036) {
-                    output.writeInt(derivations.size());
+                    output.writeInt(length(derivations.size(), 8192));
                     for (var proof : derivations) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 16384));
                         rows(output, proof.axioms);
-                        output.writeInt(proof.steps.size());
+                        output.writeInt(length(proof.steps.size(), 65536));
                         for (var step : proof.steps) {
-                            output.writeInt(step.parents.size());
+                            output.writeInt(length(step.parents.size(), 65536));
                             for (var parent : step.parents.entrySet()) {
                                 output.writeInt(parent.getKey());
                                 integer(output, parent.getValue());
@@ -823,10 +826,10 @@ public final class CountProof {
                     }
                 }
                 if (version >= 0x43475037) {
-                    output.writeInt(knapsacks.size());
+                    output.writeInt(length(knapsacks.size(), 8192));
                     for (var proof : knapsacks) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 16384));
                         rows(output, List.of(proof.source, proof.consequence));
                         for (int id = 0; id < proof.variables; id++) {
                             integer(output, proof.lower.get(id));
@@ -836,51 +839,51 @@ public final class CountProof {
                     }
                 }
                 if (version >= 0x43475038) {
-                    output.writeInt(diagrams.size());
+                    output.writeInt(length(diagrams.size(), 8192));
                     for (var proof : diagrams) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 128));
                         rows(output, proof.axioms);
                         for (int id = 0; id < proof.variables; id++) {
                             integer(output, proof.lower.get(id));
                             integer(output, proof.upper.get(id));
                             output.writeInt(proof.order.get(id));
                         }
-                        output.writeInt(proof.layers.size());
+                        output.writeInt(length(proof.layers.size(), 129));
                         for (var layer : proof.layers) vectors(output, layer);
                     }
                 }
                 if (version >= 0x43475039) {
-                    output.writeInt(symmetries.size());
+                    output.writeInt(length(symmetries.size(), 8192));
                     for (var proof : symmetries) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(proof.variables);
+                        output.writeInt(length(proof.variables, 192));
                         rows(output, proof.axioms);
-                        output.writeInt(proof.permutations.size());
+                        output.writeInt(length(proof.permutations.size(), 16));
                         for (var permutation : proof.permutations) for (int id : permutation) output.writeInt(id);
                         rows(output, proof.leaders);
                     }
                 }
                 if (version >= 0x43475041) {
-                    output.writeInt(inductions.size());
+                    output.writeInt(length(inductions.size(), 8192));
                     for (var proof : inductions) {
                         vectors(output, List.of(proof.problem().initial(), proof.problem().goal()));
                         vectors(output, proof.problem().inputs());
                         vectors(output, proof.problem().outputs());
-                        output.writeInt(proof.depth());
+                        output.writeInt(length(proof.depth(), 6));
                         certificate(output, proof.base(), version);
                         certificate(output, proof.induction(), version);
                     }
                 }
                 if (version >= 0x43475044) {
-                    output.writeInt(affine.size());
+                    output.writeInt(length(affine.size(), 8192));
                     for (var proof : affine) CountAffineProof.write(output, proof);
                 }
                 if (version >= 0x43475045) {
-                    output.writeInt(affineConflicts.size());
+                    output.writeInt(length(affineConflicts.size(), 8192));
                     for (var proof : affineConflicts) CountAffineConflictProof.write(output, proof);
                 }
-            }
+            });
         }
     }
 
@@ -1188,6 +1191,7 @@ public final class CountProof {
     }
 
     private static void integer(DataOutputStream out, BigInteger value) throws IOException {
+        if (value.bitLength() >= 65536 * 8) throw new IOException("Oversized certificate integer");
         byte[] bytes = value.toByteArray();
         out.writeInt(bytes.length);
         out.write(bytes);
@@ -1202,15 +1206,18 @@ public final class CountProof {
     }
 
     static int length(DataInputStream in, int max) throws IOException {
-        int length = in.readInt();
+        return length(in.readInt(), max);
+    }
+
+    static int length(int length, int max) throws IOException {
         if (length < 0 || length > max) throw new IOException("Certificate size exceeds limit");
         return length;
     }
 
     static void rows(DataOutputStream out, List<Row> rows) throws IOException {
-        out.writeInt(rows.size());
+        out.writeInt(length(rows.size(), 65536));
         for (var row : rows) {
-            out.writeInt(row.terms.size());
+            out.writeInt(length(row.terms.size(), 16384));
             for (var term : row.terms.entrySet()) {
                 out.writeInt(term.getKey());
                 integer(out, term.getValue());
@@ -1233,9 +1240,9 @@ public final class CountProof {
     }
 
     private static void vectors(DataOutputStream out, List<List<BigInteger>> vectors) throws IOException {
-        out.writeInt(vectors.size());
+        out.writeInt(length(vectors.size(), 65536));
         for (var vector : vectors) {
-            out.writeInt(vector.size());
+            out.writeInt(length(vector.size(), 16384));
             for (var value : vector) integer(out, value);
         }
     }
@@ -1252,20 +1259,20 @@ public final class CountProof {
 
     static void certificate(DataOutputStream output, Certificate proof, int version) throws IOException {
         output.writeUTF(proof.scope);
-        output.writeInt(proof.variables);
+        output.writeInt(length(proof.variables, 16384));
         rows(output, proof.axioms);
-        output.writeInt(proof.forbidden.size());
+        output.writeInt(length(proof.forbidden.size(), 8192));
         for (var clause : proof.forbidden) rows(output, clause);
-        output.writeInt(proof.farkas.size());
+        output.writeInt(length(proof.farkas.size(), 65536));
         for (var weight : proof.farkas) {
             integer(output, weight.numerator);
             integer(output, weight.denominator);
         }
         output.writeBoolean(proof.closed);
         if (version >= 0x43475043) {
-            output.writeInt(proof.derived.size());
+            output.writeInt(length(proof.derived.size(), 8192));
             for (var step : proof.derived) {
-                output.writeInt(step.parents.size());
+                output.writeInt(length(step.parents.size(), 65536));
                 for (var parent : step.parents.entrySet()) {
                     output.writeInt(parent.getKey());
                     integer(output, parent.getValue());
@@ -1301,8 +1308,8 @@ public final class CountProof {
     }
 
     public static Journal read(Path path) throws IOException {
-        if (Files.size(path) > 64L << 20) throw new IOException("Certificate archive too large");
-        Journal journal = new Journal(128L << 20);
+        if (Files.size(path) > ProofArchive.MAX_FILE) throw new IOException("Certificate archive too large");
+        Journal journal = new Journal(MAX_ARCHIVE_MEMORY);
         try (DataInputStream input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
             int version = input.readInt();
             if ((version < 0x43475032 || version > 0x43475039) && (version < 0x43475041 || version > 0x43475045)) throw new IOException("Unsupported certificate format");

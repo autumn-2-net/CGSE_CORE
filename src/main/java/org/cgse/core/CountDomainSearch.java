@@ -12,7 +12,7 @@ import java.util.*;
  * lower-bound face of a wide domain can yield a witness but cannot export a
  * negative conclusion or a learned clause about the unrestricted model.
  */
-final class CountDomainSearch implements CountContinuation {
+final class CountDomainSearch implements CountContinuation.WithProof {
 
     private final List<ExactLinearProgram.Constraint> original;
     private final BigInteger[] lower, upper;
@@ -139,7 +139,7 @@ final class CountDomainSearch implements CountContinuation {
             if (retaining && lazy.paused()) return paused = true;
             counts = lazy.counts();
             infeasible = lazy.infeasible();
-            memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
+            if (!infeasible) memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
             lazy.close();
             lazy = null;
             complete = true;
@@ -167,7 +167,7 @@ final class CountDomainSearch implements CountContinuation {
                 if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Integer encoding violates original row");
             }
         }
-        if (!trial) for (var conflict : search.learnedConflicts()) {
+        if (!trial && !infeasible) for (var conflict : search.learnedConflicts()) {
             // Long threshold clauses are valuable inside the encoded search,
             // but can flood the small cross-strategy pool with nearly identical
             // interval combinations. Export short implications in that case.
@@ -202,7 +202,8 @@ final class CountDomainSearch implements CountContinuation {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return infeasible;
     }
 

@@ -29,7 +29,7 @@ final class CountReduction implements AutoCloseable {
     private int[] representatives;
     private long memory, work, allowance;
     private int cursor, saturatedPairs;
-    private boolean complete, changed, saturated, implicationsDone;
+    private boolean complete, changed, saturated, implicationsDone, infeasible;
     private CountImplications implications;
     private CountResiduePresolve residues;
     private CountStride stride;
@@ -91,6 +91,27 @@ final class CountReduction implements AutoCloseable {
         capacityStrengthening = true;
     }
 
+    boolean infeasible() { return infeasible; }
+
+    // A proved constant failure closes this domain independently of the
+    // optional storage for other cuts. Preserve an explicit contradictory row
+    // for consumers which inspect the compiled system directly.
+    private boolean contradiction() {
+        infeasible = true;
+        var row = new ExactLinearProgram.Constraint(Map.of(), BigInteger.ONE.negate());
+        if (compiled) rows.add(row);
+        else {
+            source.add(row);
+            identity();
+        }
+        return complete = true;
+    }
+
+    private static boolean contradictory(List<ExactLinearProgram.Constraint> cuts) {
+        for (var row : cuts) if (row.terms().isEmpty() && row.upper().signum() < 0) return true;
+        return false;
+    }
+
     boolean step() {
         if (complete) return true;
         budget.check();
@@ -103,6 +124,7 @@ final class CountReduction implements AutoCloseable {
                 if (hall == null) hall = new CountHall(rows, lower, upper, budget);
                 if (!hall.step()) return false;
                 var extra = hall.cuts();
+                if (contradictory(extra)) return contradiction();
                 long bytes = 192L * extra.size() + 192L * extra.stream().mapToLong(r -> r.terms().size()).sum();
                 if (!extra.isEmpty() && budget.tryReserve(bytes)) {
                     memory += bytes;
@@ -120,6 +142,7 @@ final class CountReduction implements AutoCloseable {
                 if (hermite == null) hermite = new CountHermite(rows, lower.length, budget);
                 if (!hermite.step()) return false;
                 var extra = hermite.cuts();
+                if (contradictory(extra)) return contradiction();
                 long bytes = 192L * extra.size() + 192L * extra.stream().mapToLong(r -> r.terms().size()).sum();
                 if (!extra.isEmpty() && budget.tryReserve(bytes)) {
                     memory += bytes;
@@ -132,7 +155,7 @@ final class CountReduction implements AutoCloseable {
             }
             if (finalBounds != null) {
                 if (!finalBounds.step()) return false;
-                if (finalBounds.blocked()) rows.add(new ExactLinearProgram.Constraint(Map.of(), BigInteger.ONE.negate()));
+                if (finalBounds.blocked()) return contradiction();
                 else {
                     lower = finalBounds.lowerBounds();
                     upper = finalBounds.upperBounds();
@@ -147,6 +170,7 @@ final class CountReduction implements AutoCloseable {
             if (residues == null) residues = new CountResiduePresolve(source, sourceLower, sourceUpper, budget);
             if (!residues.step()) return false;
             var extra = residues.cuts();
+            if (contradictory(extra)) return contradiction();
             long bytes = 384L * extra.size();
             if (!extra.isEmpty() && budget.tryReserve(bytes)) {
                 memory += bytes;
@@ -171,6 +195,7 @@ final class CountReduction implements AutoCloseable {
         if (!implicationsDone) {
             if (implications == null) implications = new CountImplications(source, sourceLower, sourceUpper, budget);
             if (!implications.step()) return false;
+            if (implications.infeasible()) return contradiction();
             var extra = implications.cuts();
             if (!extra.isEmpty() && budget.tryReserve(384L * extra.size())) {
                 memory += 384L * extra.size();

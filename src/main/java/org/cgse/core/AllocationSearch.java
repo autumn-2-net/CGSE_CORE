@@ -566,6 +566,7 @@ final class AllocationSearch<K> {
         final Map<K, List<GraphRecipe<K>>> producers = new HashMap<>();
         final Map<K, Long> seeds = new LinkedHashMap<>();
         final Map<K, BigInteger> initial = new LinkedHashMap<>();
+        boolean initialBeyondLong;
         final Map<K, BigInteger> missing = new LinkedHashMap<>();
         final Deque<K> todo = new ArrayDeque<>();
         final Set<K> walked = new HashSet<>();
@@ -814,13 +815,16 @@ final class AllocationSearch<K> {
                         if (!preview || purchases != null && !purchases.contains(key)) return true;
                         missing.put(key, required.subtract(PlanningInventory.exactAmount(stock, key)));
                     }
-                    if (required.signum() > 0) initial.put(key, required);
+                    if (required.signum() > 0) {
+                        initialBeyondLong |= required.bitLength() > Long.SIZE - 1;
+                        initial.put(key, required);
+                    }
                 } else {
                     proposed = new GraphPlan<>(target, amount, preserve, witness, used, initial, seeds, missing,
                             missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT,
                             budget.nodes(), System.nanoTime() - started);
                     if (scheduleFold != null && scheduleFold.counts() != null) proposed.retainCounts(scheduleFold.counts());
-                else if (computation != null) proposed.retainBatches(computation);
+                else if (computation != null) proposed.retainBatches(computation, used);
                     if (force && !external.contains(target) && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0) {
                         verifying = new PlanVerification<>(proposed, budget, this);
                         stage = 5;

@@ -89,10 +89,9 @@ final class CountSupplySearch<K> implements AutoCloseable {
                 case LOAD -> load(left);
                 case SEEDS -> seedFloors(left);
                 case BOUNDS -> {
-                    boolean ready = floors.step();
+                    boolean ready = advanceBounds();
                     // A producer-free deficit already excludes a funded
                     // order. Only a preview needs the other price floors.
-                    blocked = floors.blocked();
                     if (ready || floors.circulating()) phase = Phase.DOMAIN;
                     yield false;
                 }
@@ -333,6 +332,12 @@ final class CountSupplySearch<K> implements AutoCloseable {
     }
 
     private boolean replay(AllocationSearch.Candidate<K> assembly) {
+        // An alternative must dominate the retained bill to merit replay.
+        // Do not spend a second charged pass after the physical check succeeds.
+        if (checkingAlternative && !improves()) {
+            candidate = checked;
+            return assess();
+        }
         long bytes = assembly.witnessBytes();
         if (!budget.tryReserve(bytes)) return finish();
         candidateBytes = bytes;
@@ -370,7 +375,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
 
     private boolean propagate() {
         if (!residual.step()) return false;
-        blocked = residual.blocked();
+        blocked |= residual.blocked();
         residual.close();
         residual = null;
         phase = blocked ? Phase.REFINE : Phase.DEBITS;
@@ -378,9 +383,9 @@ final class CountSupplySearch<K> implements AutoCloseable {
     }
 
     private boolean verify() {
-        if (!replay.step(candidate)) return false;
+        if (!replay.step(candidate, true)) return false;
         boolean polishing = descent != null;
-        if ((checkingAlternative || polishing) && (!replay.accepted() || !improves())) {
+        if ((checkingAlternative || polishing) && !replay.accepted()) {
             replay.reset();
             replay = null;
             budget.release(candidateBytes);
@@ -389,7 +394,13 @@ final class CountSupplySearch<K> implements AutoCloseable {
             return polishing ? resumeDebits() : assess();
         }
         if (!replay.accepted()) return finish();
-        if (polishing) resumeDebits();
+        // BalanceTrial already required a strict componentwise improvement
+        // against this same checked bill. A successful descent either finishes
+        // or tries to improve again. Resume grouped propagation only on exit.
+        if (polishing) {
+            descent.close();
+            descent = null;
+        }
         if (checkingAlternative || polishing) {
             budget.release(savedBytes);
             retained -= savedBytes;
@@ -514,10 +525,19 @@ final class CountSupplySearch<K> implements AutoCloseable {
         return false;
     }
 
+    private boolean advanceBounds() {
+        try {
+            return floors.step();
+        } finally {
+            // Propagation may prove a shortage before processing an unrelated
+            // row in the same slice. Nothing about its unfinished prices is final.
+            blocked |= floors.blocked();
+        }
+    }
+
     private boolean resume(long left) {
         phase = Phase.RESUME;
-        if (!floors.step()) return false;
-        blocked = floors.blocked();
+        if (!advanceBounds()) return false;
         if (blocked) phase = Phase.REFINE;
         else {
             dual = new CountFarkasProof(model.recipes.size(), model.constraints, budget, left);
@@ -528,7 +548,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
 
     private boolean certify(long left) {
         if (!dual.step()) return false;
-        blocked = dual.blocked();
+        blocked |= dual.blocked();
         if (blocked) phase = Phase.REFINE;
         else if (support != null) {
             // A second scarce ingredient outside the proposed bill may

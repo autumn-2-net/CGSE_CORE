@@ -20,7 +20,14 @@ public final class CapturedProof {
 
     public record Pattern(String id, String binding, List<CapturedRecipe.Input<Integer>> inputs,
                           List<CapturedRecipe.Amount<Integer>> outputs, boolean external, boolean complete) {
-        public Pattern { inputs = List.copyOf(inputs); outputs = List.copyOf(outputs); }
+        public Pattern {
+            inputs = List.copyOf(inputs);
+            outputs = List.copyOf(outputs);
+            for (var input : inputs)
+                for (var candidate : input.candidates())
+                    if (candidate.family() != null)
+                        throw new IllegalArgumentException("Dynamic state families cannot form a finite certificate");
+        }
     }
 
     /** Resource identity is an integer, never a display name or toString(). */
@@ -30,7 +37,24 @@ public final class CapturedProof {
 
     public record Request(int target, long amount, Map<Integer, Long> stock, Set<Integer> external,
                           Map<Integer, Long> requiredSeeds, boolean preserve, boolean forceCraft) {
-        public Request { stock = PlanningInventory.snapshot(stock); external = Set.copyOf(external); requiredSeeds = Map.copyOf(requiredSeeds); }
+        public Request {
+            stock = PlanningInventory.snapshot(stock);
+            external = Set.copyOf(external);
+            requiredSeeds = Map.copyOf(requiredSeeds);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof Request that
+                    && target == that.target && amount == that.amount && preserve == that.preserve && forceCraft == that.forceCraft
+                    && external.equals(that.external) && requiredSeeds.equals(that.requiredSeeds)
+                    && PlanningInventory.sameAmounts(stock, that.stock);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(target, amount, stock, external, requiredSeeds, preserve, forceCraft);
+        }
     }
 
     public enum Kind { BATCH, SEQUENCE, REPEAT }

@@ -100,12 +100,12 @@ public final class CountAffineConflictProof {
     }
 
     static void write(DataOutputStream out, Certificate p) throws IOException {
-        out.writeInt(p.originalVariables);
+        out.writeInt(CountProof.length(p.originalVariables, 1024));
         CountProof.rows(out, p.originalAxioms);
         CountProof.certificate(out, p.source, 0x43475045);
         CountProof.rows(out, p.sourceMapping);
         CountProof.rows(out, p.originalClause);
-        out.writeInt(p.targetVariables);
+        out.writeInt(CountProof.length(p.targetVariables, 1024));
         CountProof.rows(out, p.targetAxioms);
         CountProof.rows(out, p.targetMapping);
         CountProof.rows(out, p.targetClause);

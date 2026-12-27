@@ -978,6 +978,24 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
     List<Variant<K>> variants() { return List.copyOf(variants.values()); }
 
+    /** Export only bindings already owned by this verified word. No activation,
+     * recipe decoding or enumeration of discarded candidates during handoff. */
+    CapturedCatalog.Coverage witnessCoverage(long revision, java.util.function.IntFunction<BigInteger> prefix) {
+        if (result == null) throw new IllegalStateException("Unverified forward witness");
+        var ordinals = new LinkedHashMap<Integer, List<BigInteger>>();
+        for (var variant : variants.values())
+            ordinals.computeIfAbsent(variant.entry(), k -> new ArrayList<>()).add(variant.ordinal());
+        var scopes = new ArrayList<CapturedCatalog.DomainCoverage>(ordinals.size());
+        ordinals.forEach((index, extra) -> {
+            var domain = domains.get(index);
+            var expanded = prefix.apply(index);
+            if (expanded.signum() != 0) extra.removeIf(o -> o.compareTo(expanded) < 0);
+            scopes.add(new CapturedCatalog.DomainCoverage(entries.get(index).id(), expanded,
+                    domain.size(), extra, domain.captureComplete()));
+        });
+        return new CapturedCatalog.Coverage(revision, scopes, false);
+    }
+
     /** Bounded scheduling estimate, never evidence of feasibility or reachability. */
     boolean promising(long remainingWork) {
         if (remainingWork <= 0) return false;

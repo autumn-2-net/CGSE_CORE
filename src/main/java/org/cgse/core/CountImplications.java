@@ -27,7 +27,7 @@ final class CountImplications implements AutoCloseable {
     private final long allowance;
     private long work, memory;
     private int phase, cursor, scan, group, origin, edges;
-    private boolean complete;
+    private boolean complete, infeasible;
 
     CountImplications(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         this.rows = rows;
@@ -56,6 +56,8 @@ final class CountImplications implements AutoCloseable {
             reverse[i] = new BitSet(size);
         }
     }
+
+    boolean infeasible() { return infeasible; }
 
     boolean step() {
         if (complete) return true;
@@ -126,6 +128,9 @@ final class CountImplications implements AutoCloseable {
             if (!binary.get(id)) return false;
             int literal = 2 * id + 1;
             if (component[literal] == component[literal ^ 1]) {
+                // Both truth assignments are impossible in this exact domain.
+                // The optional cut cache may already be full.
+                infeasible = true;
                 forbid(literal);
                 forbid(literal ^ 1);
                 return finish("contradictory_literals");

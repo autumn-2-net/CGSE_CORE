@@ -3,7 +3,7 @@
 
 package org.cgse.core;
 
-import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
@@ -52,7 +52,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             pending = current.result();
             inventoryProof |= current.originalProofComplete();
             budget.note("catalysts", "attempt=" + attempts + "; extra=" + extra + "; minimum=" + minimum + "; result=" + pending.result());
-            if (completedPreview(pending)) {
+            if (PlanRetention.preview(pending)) {
                 if (preview == null) preview = pending;
                 else previewSelection = new RefillPreviewSelection<>(preview, pending, budget);
             }
@@ -62,8 +62,11 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
             // These are completed jobs for the same request. The catalyst
             // policy orders incomparable choices but cannot discard an
             // alternative merely because it needs more stock on one key.
-            var first = previewSelection.result();
-            publication = new RefillPublication<>(first, first == preview ? pending : preview, budget);
+            var previous = preview;
+            // Both primary words are fully checked. Commit the per-key
+            // comparison before merging alternatives, which may yield.
+            preview = previewSelection.result();
+            publication = new RefillPublication<>(preview, preview == previous ? pending : previous, budget);
             previewSelection = null;
         }
         if (publication != null) {
@@ -83,7 +86,11 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         if (switch (candidate.result()) {
             case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT -> true;
             default -> false;
-        }) return finish(best == null ? withPreview(candidate) : unproven(best));
+        }) {
+            if (best == null) return finish(withPreview(candidate));
+            publish(best, true);
+            return true;
+        }
         // A hard stop during an optional bill cannot undo a completed
         // inventory proof. Do not start a new trial on the exhausted account.
         if (candidate.result() == GraphPlan.Result.INFEASIBLE && current.requestStop() != null &&
@@ -92,7 +99,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         if (first) {
             first = false;
             if (candidate.feasible() || policy.parallelism() == 1) return finish(candidate);
-            if (completedPreview(candidate) && current.independentSupply()) {
+            if (PlanRetention.preview(candidate) && current.independentSupply()) {
                 budget.note("catalysts", "policy_independent_supply");
                 return finish(candidate);
             }
@@ -125,13 +132,6 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
     PlanningBudget.Limit requestStop() { return current.requestStop(); }
     boolean originalProofComplete() { return inventoryProof && result != null && !result.feasible(); }
 
-    private static boolean completedPreview(GraphPlan<?> plan) {
-        return !plan.missingExact().isEmpty() && switch (plan.result()) {
-            case MISSING_INPUT, MISSING_SEED, INCOMPLETE_MODEL -> true;
-            default -> false;
-        };
-    }
-
     private GraphPlan<K> withPreview(GraphPlan<K> plan) {
         if (plan.feasible() || preview == null) return plan;
         if (plan != preview) budget.note("catalysts", "retained_refill; missing_keys=" + preview.missingExact().size());
@@ -153,8 +153,8 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
     }
 
     private boolean finish(GraphPlan<K> plan) {
-        publish(plan);
-        if (previewView == null || !completedPreview(plan)) return true;
+        publish(plan, false);
+        if (previewView == null || !PlanRetention.preview(plan)) return true;
         display = previewView.select(result);
         return false;
     }
@@ -171,29 +171,32 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         if (previewView != null) { previewView.close(); previewView = null; }
     }
 
-    private void publish(GraphPlan<K> plan) {
-        result = attempts == 1 ? plan : new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
-                plan.recipes(), plan.initialExact(), plan.seeds(), plan.missingExact(), plan.result(), budget.nodes(), System.nanoTime() - started)
-                .withSeedOptimality(plan.seedOptimality()).withAlternatives(plan.alternatives()).withMissingSourcesFrom(plan);
-    }
-
-    private GraphPlan<K> unproven(GraphPlan<K> plan) {
-        return new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(), plan.initialExact(),
-                plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, budget.nodes(), System.nanoTime() - started);
+    private void publish(GraphPlan<K> plan, boolean interruptedAcceleration) {
+        if (attempts == 1 && !interruptedAcceleration) { result = plan; return; }
+        // Only the chosen trial owns these seed bounds. The separate policy
+        // search may still be open even when its physical plan is certified.
+        var reason = interruptedAcceleration ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : plan.result();
+        result = plan.reported(reason, budget.nodes(), System.nanoTime() - started)
+                .withSeedOptimality(plan.seedOptimality()).withAlternatives(plan.alternatives());
     }
 
     @Override
     public GraphPlan<K> limited(PlanningBudget.Exhausted limit) {
+        if (display != null) result = display.result();
         closeDisplay();
         if (result != null) return result;
-        if (best != null) { publish(unproven(best)); return result; }
-        // A later optional acceleration trial must not erase an earlier
-        // verified refill when it runs out of work, time or memory. Harvest a
-        // completed feasible result first; interrupted comparisons keep the
-        // already published preview unchanged.
+        if (budget.requestCancelled()) throw new CancellationException("Graph planning cancelled");
+        // The previous affordable policy remains available until the current
+        // higher policy independently certifies its own execution word.
         var candidate = pending == null ? current.limited(limit) : pending;
         inventoryProof |= current.originalProofComplete();
-        publish(withPreview(candidate));
+        if (budget.requestCancelled()) throw new CancellationException("Graph planning cancelled");
+        if (best == null) publish(withPreview(candidate), false);
+        else {
+            boolean stronger = extra > low && candidate.feasible() && candidate.amount() == best.amount()
+                    && candidate.target().equals(best.target()) && candidate.preserveSeeds() == best.preserveSeeds();
+            publish(stronger ? candidate : best, true);
+        }
         return result;
     }
 

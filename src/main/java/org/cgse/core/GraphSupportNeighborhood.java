@@ -13,6 +13,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
     private final long amount, started;
     private final Map<K, Long> stock, seeds;
     private final Set<K> external;
+    private final Set<String> excluded;
     private final boolean preserve, force;
     private final PlanningBudget budget;
     private final Map<String, GraphRecipe<K>> pool = new LinkedHashMap<>();
@@ -31,6 +32,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         this.amount = amount;
         this.stock = stock;
         this.external = external;
+        this.excluded = excluded;
         this.seeds = seeds;
         this.preserve = preserve;
         this.force = force;
@@ -116,6 +118,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         try {
             if (!running) return true;
             if (work >= until) {
+                if (verifiedWitness() != null) finishWitness();
                 running = false;
                 return true;
             }
@@ -142,7 +145,7 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
                 // its compiler, arithmetic cuts and count continuations. No
                 // negative result or learned clause escapes to the full catalog.
                 var compiler = new GraphCompiler<>(recipes, sourceCompiler.mode(), sourceCompiler.verificationCatalog());
-                search = new IntegerCountSearch<>(compiler, target, amount, stock, seeds, external, Set.of(),
+                search = new IntegerCountSearch<>(compiler, target, amount, stock, seeds, external, excluded,
                         preserve, force, budget, started);
                 if (!search.admitted() && residual.releaseRankings() > 0) {
                     search.close();
@@ -165,6 +168,12 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
             return true;
         } catch (PlanningBudget.Exhausted failure) {
             if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
+            if (verifiedWitness() != null) {
+                finishWitness();
+                running = false;
+                budget.failureDetail(previousFailure);
+                return true;
+            }
             if (search != null) search.close();
             search = null;
             retrySearch = residual.releaseRankings() > 0;
@@ -187,6 +196,19 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
 
     GraphPlan<K> result() {
         return result;
+    }
+
+    // The nested count engine returns only replayed positive witnesses.
+    // Its negative evidence remains scoped to a restricted recipe pool.
+    GraphPlan<K> verifiedWitness() {
+        var plan = search == null ? result : search.result();
+        return plan != null && plan.feasible() ? plan : null;
+    }
+
+    private void finishWitness() {
+        result = verifiedWitness();
+        if (search != null) search.close();
+        search = null;
     }
 
     IntegerCountSearch<K> takeFullSearch(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,

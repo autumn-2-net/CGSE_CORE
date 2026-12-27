@@ -96,6 +96,8 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
             // Optional reuse cannot discard an already verified witness. The
             // shared budget stays exhausted, stopping any later mandatory work.
             budget.note("count_schedule_reuse", "verified_witness_cache_declined; " + exhausted.limit());
+        } catch (RuntimeException fault) {
+            PlanRetention.secondaryFailure(budget, "count_schedule_reuse", fault);
         }
     }
 

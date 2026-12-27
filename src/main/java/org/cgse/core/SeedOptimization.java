@@ -153,7 +153,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 phase = 2;
             }
             case 2 -> {
-                if (priceSupports()) return false;
+                if (!cardinalityProven && priceSupports()) return false;
                 if (supportLowerBound > cardinality) {
                     cardinality = supportLowerBound;
                     nextLevel = false;
@@ -166,7 +166,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     if (cardinalityProven) lowerBound = best.seeds().size();
                     quantityKeys = new ArrayList<>(best.seeds().keySet());
                     phase = 5;
-                    return false;
+                    return quantityKeys.isEmpty() && finish("searched");
                 }
                 if (nextLevel) {
                     nextLevel = false;
@@ -277,12 +277,15 @@ final class SeedOptimization<K> implements AutoCloseable {
                 }
                 searching.close();
                 searching = null;
+                if (phase == 5 && low != null && low.compareTo(high) >= 0) return nextQuantity();
             }
             case 4 -> {
                 if (verifying != null) {
                     if (!verifying.step()) return false;
-                    verifying.close();
+                    if (verifying.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
+                        candidate.markNetProductionVerified();
                     best = candidate;
+                    verifying.close();
                     if (options.stream().noneMatch(old -> SeedPortfolio.dominates(old, candidate))) {
                         options.removeIf(old -> SeedPortfolio.dominates(candidate, old));
                         if (options.size() < 32) options.add(candidate);
@@ -293,10 +296,13 @@ final class SeedOptimization<K> implements AutoCloseable {
                             quantityKeys = new ArrayList<>(best.seeds().keySet());
                             quantityIndex = 0;
                             low = high = null;
+                            if (lowerBound > best.seeds().size()) cardinalityProven = false;
                             lowerBound = Math.min(lowerBound, best.seeds().size());
                         } else high = BigInteger.valueOf(best.seeds().get(quantityKeys.get(quantityIndex)));
                     }
                     phase = quantityKeys == null ? 2 : 5;
+                    if (phase == 5 && quantityKeys.isEmpty()) return finish("searched");
+                    if (phase == 5 && low != null && low.compareTo(high) >= 0) return nextQuantity();
                     return false;
                 }
                 if (counting != null) {
@@ -334,11 +340,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     low = BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
                     high = BigInteger.valueOf(best.seeds().get(key));
                 }
-                if (low.compareTo(high) >= 0) {
-                    quantityIndex++;
-                    low = high = null;
-                    return false;
-                }
+                if (low.compareTo(high) >= 0) return nextQuantity();
                 middle = low.add(high).shiftRight(1);
                 supplied = new LinkedHashMap<>(raw);
                 best.seeds().forEach((seed, value) -> supplied.put(seed, BigInteger.valueOf(value)));
@@ -348,6 +350,12 @@ final class SeedOptimization<K> implements AutoCloseable {
             default -> throw new IllegalStateException("Invalid seed optimization phase");
         }
         return false;
+    }
+
+    private boolean nextQuantity() {
+        // Commit the final closed interval before asking for another grant.
+        low = high = null;
+        return ++quantityIndex == quantityKeys.size() && finish("searched");
     }
 
     private void beginSearch() {
@@ -376,14 +384,25 @@ final class SeedOptimization<K> implements AutoCloseable {
         for (int j = i + 1; j < combination.length; j++) combination[j] = combination[j - 1] + 1;
     }
 
+    private void supportBound(int count) {
+        if (count <= supportLowerBound) return;
+        supportLowerBound = count;
+        lowerBound = Math.max(lowerBound, mandatory.size() + count);
+        if (mandatory.size() + count == best.seeds().size()) cardinalityProven = true;
+    }
+
     private void addSupportCut(BitSet cut) {
-        if (!supportCuts.add((BitSet) cut.clone())) return;
+        if (supportCuts.contains(cut)) return;
+        // A nonempty verified cut already requires one optional seed type.
+        // Archiving it to avoid revisiting other combinations is secondary.
+        if (!cut.isEmpty()) supportBound(1);
+        long bytes = 192L + 96L * cut.cardinality();
+        budget.reserve(bytes);
+        memory += bytes;
+        supportCuts.add((BitSet) cut.clone());
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         for (int i = cut.nextSetBit(0); i >= 0; i = cut.nextSetBit(i + 1)) terms.put(i, BigInteger.ONE.negate());
         supportRows.add(new ExactLinearProgram.Constraint(terms, BigInteger.ONE.negate()));
-        long bytes = 192L + 96L * terms.size();
-        budget.reserve(bytes);
-        memory += bytes;
         // Pairwise disjoint necessary supports demand distinct seed types.
         // This is a checked lower bound, not an estimate from a failed search.
         BitSet occupied = new BitSet();
@@ -392,11 +411,9 @@ final class SeedOptimization<K> implements AutoCloseable {
             budget.check();
             if (!clause.isEmpty() && !clause.intersects(occupied)) {
                 occupied.or(clause);
-                packed++;
+                supportBound(++packed);
             }
         }
-        supportLowerBound = Math.max(supportLowerBound, packed);
-        lowerBound = Math.max(lowerBound, mandatory.size() + supportLowerBound);
     }
 
     /**
@@ -423,8 +440,7 @@ final class SeedOptimization<K> implements AutoCloseable {
         long before = budget.threadWork();
         try {
             if (!supportPricing.step()) return true;
-            supportLowerBound = Math.max(supportLowerBound, supportPricing.lowerBound().intValueExact());
-            lowerBound = Math.max(lowerBound, mandatory.size() + supportLowerBound);
+            supportBound(supportPricing.lowerBound().intValueExact());
             supportPricing.close();
             supportPricing = null;
             return false;
@@ -477,19 +493,27 @@ final class SeedOptimization<K> implements AutoCloseable {
             BigInteger gap = need.subtract(PlanningInventory.exactAmount(stock, key));
             if (!external.contains(key) && gap.signum() > 0) missing.put(key, gap);
         }
-        if (seeds.size() > best.seeds().size() || original.feasible() && !missing.isEmpty()) return null;
+        if (seeds.size() > best.seeds().size() || best.feasible() && !missing.isEmpty()) return null;
         return new GraphPlan<>(original.target(), original.amount(), true, program, usedRecipes, initial, seeds, missing,
                 missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, budget.nodes(), original.planningNanos());
     }
 
+    private GraphPlan<K> certified(boolean quantities) {
+        // A second, more permissive material search need not clear an existing
+        // certificate for the unchanged word if its own proof is incomplete.
+        var old = best.seedOptimality();
+        if (old != null && (old.cardinalityProven() && !cardinalityProven ||
+                old.quantitiesParetoProven() && !quantities && (old.cardinalityProven() || !cardinalityProven)))
+            return best;
+        return best.withSeedOptimality(new GraphPlan.SeedOptimality(Math.min(lowerBound, best.seeds().size()),
+                best.seeds().size(), cardinalityProven, quantities, !original.feasible(), flexibleMaterials));
+    }
+
     private boolean finish(String detail) {
-        if (!detail.equals("searched")) {
-            cardinalityProven = false;
-            amountsProven = false;
-        }
+        // Cardinality closes independently before any per-key amount search.
+        if (!detail.equals("searched")) amountsProven = false;
         complete = true;
-        best = best.withSeedOptimality(new GraphPlan.SeedOptimality(Math.min(lowerBound, best.seeds().size()),
-                best.seeds().size(), cardinalityProven, amountsProven, !original.feasible(), flexibleMaterials));
+        best = certified(amountsProven);
         budget.note("global_seeds", detail + "; types=" + original.seeds().size() + "->" + best.seeds().size() +
                 "; lower_bound=" + lowerBound + "; cardinality_proven=" + cardinalityProven + "; amounts_proven=" + amountsProven +
                 "; all_source_recipes=" + recipes.size() + "; trials=" + trials + "; work=" + usedWork());
@@ -499,7 +523,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() {
-        return best;
+        return !complete && cardinalityProven ? certified(false) : best;
     }
 
     List<GraphPlan<K>> options() {
@@ -518,7 +542,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     }
 
     boolean amountsProven() {
-        return amountsProven;
+        return complete && amountsProven;
     }
 
     int lowerBound() {

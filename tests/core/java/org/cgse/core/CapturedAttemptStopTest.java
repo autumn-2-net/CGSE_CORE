@@ -1,0 +1,88 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+/** Capture with a single binding: the owner must report a stop even when a stronger result survives. */
+public final class CapturedAttemptStopTest {
+    private static final class Order implements PlanningScheduler.Work<GraphPlan<String>> {
+        final PlanningBudget b;
+        final RequestPlanningWork<String> owner;
+        final boolean stop;
+        boolean cut;
+
+        Order(String mode) {
+            boolean complete = !mode.equals("omitted");
+            stop = !mode.equals("noise");
+            var slot = new CapturedRecipe.Input<>(1, List.of(
+                    new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("raw", 1), null, false)));
+            var recipe = new CapturedRecipe<>(List.of(slot), List.of(new CapturedRecipe.Amount<>("part", 1)), true, false);
+            var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
+            b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
+                    () -> false, System::nanoTime, !mode.equals("graph"));
+            if (!stop) b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "Recovered optional probe");
+            owner = new RequestPlanningWork<>(null, catalog, "part", 1, stop ? Map.of() : Map.of("raw", 1L),
+                    Set.of(), null, true, false, "DEFAULT", CatalystPolicy.STOCK,
+                    complete, !complete, b, () -> false, ignored -> {});
+        }
+
+        @Override public boolean advance(PlanningScheduler.Slice slice) {
+            boolean done = owner.advance(slice);
+            if (!done && stop && !cut && b.diagnostics().contains("order_proven_infeasible;")) {
+                cut = true;
+                b.charge(b.remainingWork());
+                b.compilationCharge(b.remainingCompilationWork());
+            }
+            return done;
+        }
+
+        @Override public PlanningBudget activeBudget() { return owner.activeBudget(); }
+        @Override public GraphPlan<String> result() { return owner.result(); }
+        @Override public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return owner.limited(limit); }
+        @Override public CompletableFuture<?> waitingFor() { return owner.waitingFor(); }
+        @Override public void close() { owner.close(); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (String mode : args.length == 0 ? new String[]{"next", "graph", "noise", "omitted"} : args) {
+            var order = new Order(mode);
+            GraphPlan.Result result;
+            try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {
+                try {
+                    var plan = scheduler.submit(order, order.b).get(10, TimeUnit.SECONDS);
+                    result = plan.result();
+                    if (plan.feasible()) PlanVerifier.verify(plan);
+                } catch (ExecutionException failure) {
+                    result = PlanningFailure.result(failure);
+                }
+            }
+            var attempts = order.owner.attempts();
+            var report = attempts.primary();
+            System.out.println(mode + " " + result + " " + attempts);
+            if (report == null || attempts.fallback() != null) throw new AssertionError("Unexpected attempt owner");
+            if (!order.stop) {
+                if (report.stoppedBy() != null || report.lastObservedLimit() != PlanningBudget.Limit.GRAPH_LIMIT ||
+                        report.fullInfeasibilityProven() || !order.owner.result().feasible())
+                    throw new AssertionError("Optional limit promoted to a terminal stop");
+            } else if (mode.equals("omitted")) {
+                if (report.fullInfeasibilityProven() || result == GraphPlan.Result.INFEASIBLE)
+                    throw new AssertionError("Omitted providers cannot support a root proof");
+            } else {
+                if (!order.cut || result != GraphPlan.Result.INFEASIBLE || !report.fullInfeasibilityProven() ||
+                        report.refill() != null || report.result() != result)
+                    throw new AssertionError("Missing original proof " + order.b.diagnostics());
+                if (report.stoppedBy() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                        report.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT)
+                    throw new AssertionError("Capture dropped the child's terminal stop");
+            }
+            if (order.b.reservedBytes() != 0) throw new AssertionError("Leaked memory");
+        }
+    }
+}

@@ -23,6 +23,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
     private Deque<Frame> stack = new ArrayDeque<>();
     private SequenceSummary<K> result;
     private Map<String, BigInteger> flat;
+    private PlanStep countedWord;
     private long ports, writes;
     private K last;
     private boolean path = true, adjacent;
@@ -39,7 +40,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
     SummaryComputation(PlanStep step, Map<String, GraphRecipe<K>> recipes, PlanningBudget budget,
                        boolean countBatches) {
         this(step, recipes, budget, Map.of());
-        if (countBatches && step instanceof PlanStep.Sequence) flat = new LinkedHashMap<>();
+        if (countBatches && step instanceof PlanStep.Sequence) {
+            countedWord = step;
+            flat = new LinkedHashMap<>();
+        }
+    }
+
+    boolean indexes(PlanStep word, Map<String, GraphRecipe<K>> bindings) {
+        return result != null && flat != null && countedWord == word && recipes == bindings;
     }
 
     Map<String, BigInteger> batchCounts() {

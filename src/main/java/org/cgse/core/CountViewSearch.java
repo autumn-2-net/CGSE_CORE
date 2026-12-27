@@ -75,6 +75,7 @@ final class CountViewSearch implements AutoCloseable {
         CountCdcl cdcl;
         CountJump jump;
         CountContinuation specialist;
+        boolean covering;
         BigInteger[] proposal;
         PlanningBudget proposalBudget;
         long proposalBytes;
@@ -112,6 +113,7 @@ final class CountViewSearch implements AutoCloseable {
                 budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; imported_version=" + domains.version());
             if (specialist != null) specialist.resume(quantum);
             else if (engine == Engine.RESOURCE_FLOW) {
+                covering = true; // An infeasible relaxation excludes the view.
                 specialist = new CountNetwork(view.rows(), domains.lower(), domains.upper(), budget,
                         view.shape().resourceRow(), quantum);
             }
@@ -172,6 +174,7 @@ final class CountViewSearch implements AutoCloseable {
             cdcl = null;
             jump = null;
             specialist = null;
+            covering = false;
         }
 
         boolean step() {
@@ -193,11 +196,9 @@ final class CountViewSearch implements AutoCloseable {
         }
 
         boolean infeasible() {
-            // A verified cut of the resource relaxation excludes the full view.
-            if (specialist instanceof CountNetwork network) return network.infeasible();
-            // These brief scouts only propose original-coordinate candidates.
-            // Their cutoff or local proof never displaces the retained engines.
-            if (specialist != null) return false;
+            if (specialist != null)
+                return covering && specialist instanceof CountContinuation.WithProof proof &&
+                        !proof.paused() && proof.infeasible();
             return cdcl != null ? cdcl.infeasible() : solver != null && solver.infeasible();
         }
     }
@@ -552,6 +553,9 @@ final class CountViewSearch implements AutoCloseable {
         for (Search search : searches) if (search.view == view && search.engine == engine) return false;
         Search search = new Search(view, policy.add(view.shape().cost(), engine), engine);
         search.specialist = frontier;
+        // matches() established identical rows and intervals. The continuation
+        // still decides whether it completed an exact proof or only a trial.
+        search.covering = true;
         search.scope = new CountModelViews.Domains(view.lower(), view.upper(), 0);
         search.progress = frontier.progress();
         search.work = frontier.work();

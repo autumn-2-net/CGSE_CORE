@@ -98,6 +98,12 @@ final class CountCoreSoft implements AutoCloseable {
             if (!proof.closed() || CountProof.verify(proof, Math.max(1, allowance - work), budget::charge) != CountProof.Verdict.VERIFIED) return finish();
             var core = new BitSet();
             for (int j = 0; j < soft.size(); j++) if (relaxed[j].signum() == 0) core.set(j);
+            // A checked core with no active preference is already a
+            // hard contradiction. No minimization or next turn is needed.
+            if (core.isEmpty()) {
+                infeasible = true;
+                return finish();
+            }
             minimizer = new CountCoreMinimize(hard, low, high, soft, core, proof, budget,
                     Math.min(8192, Math.max(0, (allowance - work) / 4)));
             probe.close();

@@ -130,6 +130,8 @@ public final class PlanCountComputation {
         }
     }
 
+    boolean counts(PlanStep word) { return complete && root == word; }
+
     public Map<String, BigInteger> result() {
         if (!complete) throw new IllegalStateException("Counts incomplete");
         return Collections.unmodifiableMap(counts);

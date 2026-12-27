@@ -121,6 +121,10 @@ final class CountSupplyBounds implements AutoCloseable {
             }
             return false;
         } finally {
+            // The relaxed saving bound can already exclude current stock.
+            // Integer correction can strengthen it or recover a bill later.
+            // Publish only the monotone deficit, never an unfinished exchange.
+            if (tariffs != null) blocked |= tariffs.envelope.blocked();
             work += budget.threadWork() - before;
         }
     }
@@ -974,7 +978,6 @@ final class CountSupplyBounds implements AutoCloseable {
                 }
             } else if (envelope.step(allowance - work - 64)) {
                 exchange = envelope;
-                blocked |= exchange.blocked();
                 finish();
             }
         }

@@ -59,7 +59,7 @@ final class CountCoreMinimize implements AutoCloseable {
             if (!traced) {
                 traced = true;
                 traceRoot();
-                return false;
+                return core.isEmpty() && finish();
             }
             if (probe != null) {
                 if (!probe.step()) return false;
@@ -70,7 +70,7 @@ final class CountCoreMinimize implements AutoCloseable {
                 else split();
                 probe.close();
                 probe = null;
-                return false;
+                return core.isEmpty() && finish();
             }
             removed = pending.pop();
             removed.and(core);
@@ -87,7 +87,7 @@ final class CountCoreMinimize implements AutoCloseable {
             if (verdict == CountProof.Verdict.VERIFIED) accept(replay);
             else if (remaining() >= 4096) probe = new CountLcg(rows, low, high, budget, Math.min(2048, remaining() / 3), true);
             else split();
-            return false;
+            return core.isEmpty() && finish();
         } finally {
             work += budget.threadWork() - started;
         }

@@ -11,7 +11,7 @@ import java.util.*;
  * extendible interface assignment, not just one local choice. Complexity is
  * admitted by induced domain product; large domains never expand per unit.
  */
-final class CountSeparator implements CountContinuation {
+final class CountSeparator implements CountContinuation.WithProof {
 
     private static final class Stop extends RuntimeException {
 
@@ -354,7 +354,8 @@ final class CountSeparator implements CountContinuation {
         return counts == null ? null : counts.clone();
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return infeasible;
     }
 

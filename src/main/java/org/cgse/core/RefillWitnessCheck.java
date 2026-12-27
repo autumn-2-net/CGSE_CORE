@@ -119,6 +119,11 @@ final class RefillWitnessCheck<K> {
 
     boolean accepted() { return accepted; }
 
+    boolean netProduction(GraphPlan<K> plan) {
+        return accepted && replay != null && replay.checkedFold(plan) != null &&
+                replay.summary().delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0;
+    }
+
     /** Transfer the arithmetic and its existing charge together. A different
      * binding of the same step ids never qualifies for reuse. */
     PlanVerification.Fold<K> takeFold() {

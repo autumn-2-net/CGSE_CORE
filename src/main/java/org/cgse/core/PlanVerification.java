@@ -31,6 +31,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final SummaryComputation<K> computation;
     private PlanCountComputation counts;
+    private Map<String, BigInteger> multiplicities;
     private long refillWorkFloor = -1;
     private SequenceSummary<K> summary;
     private Iterator<K> keys;
@@ -118,12 +119,12 @@ public final class PlanVerification<K> implements AutoCloseable {
             computation = new SummaryComputation<>(plan.steps(), plan.recipes(), budget, known);
             boolean needProduction = collectProduction && (!sameAssembly || assembled.force &&
                     assembled.summary.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) < 0);
-            counts = needProduction ? new PlanCountComputation(plan.steps()) : null;
-            totals = needProduction ? new LinkedHashMap<>() : null;
+                totals = needProduction ? new LinkedHashMap<>() : null;
         }
     }
 
     public boolean step() {
+        if (phase == 4) { budget.checkCancellation(); return true; }
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
             return stepMeasured();
         }
@@ -145,8 +146,8 @@ public final class PlanVerification<K> implements AutoCloseable {
             case 2 -> {
                 if (counts.step(budget)) {
                     if (budget.nextEnabled()) plan.retainCounts(counts);
-                    patterns = counts.result().entrySet().iterator();
-                    phase = 3;
+                    beginProduction(counts.result());
+                    counts = null;
                 }
             }
             case 3 -> {
@@ -166,6 +167,12 @@ public final class PlanVerification<K> implements AutoCloseable {
         return phase == 4;
     }
 
+    private void beginProduction(Map<String, BigInteger> exact) {
+        multiplicities = exact;
+        patterns = exact.entrySet().iterator();
+        phase = 3;
+    }
+
     private void verifyKeys() {
         // Visit delta, target and seeds in their original order without copying
         // a union. Every prefix requirement from the trusted fold has a delta
@@ -183,8 +190,17 @@ public final class PlanVerification<K> implements AutoCloseable {
                 if (summary.delta().containsKey(key)) continue;
             } else {
                 keys = null;
-                if (refillWorkFloor >= 0 && budget.nodes() >= refillWorkFloor) counts = null;
-                phase = counts == null ? 4 : 2; return;
+                if (totals == null || refillWorkFloor >= 0 && budget.nodes() >= refillWorkFloor) {
+                    phase = 4;
+                    return;
+                }
+                // The paid index contains only firing multiplicities of this
+                // exact immutable word. Gross outputs use the current bindings.
+                // A refill quality pass still owns its existing scheduling floor.
+                var known = refillWorkFloor < 0 ? plan.knownPatternTimes() : null;
+                if (known != null) beginProduction(known);
+                else { counts = new PlanCountComputation(plan.steps()); phase = 2; }
+                return;
             }
             BigInteger goal = BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L));
             if (key.equals(plan.target())) goal = goal.add(BigInteger.valueOf(plan.amount()));
@@ -208,14 +224,14 @@ public final class PlanVerification<K> implements AutoCloseable {
 
     BigInteger physicalProduced(K key) {
         if (phase != 4) throw new IllegalStateException("Verification incomplete");
-        if (counts == null) throw new IllegalStateException("Production totals were not requested");
+        if (multiplicities == null) throw new IllegalStateException("Production totals were not requested");
         return totals.getOrDefault(key, BigInteger.ZERO);
     }
 
     Map<String, BigInteger> patternCounts() {
         if (phase != 4) throw new IllegalStateException("Verification incomplete");
-        if (counts == null) throw new IllegalStateException("Production totals were not requested");
-        return counts.result();
+        if (multiplicities == null) throw new IllegalStateException("Production totals were not requested");
+        return multiplicities;
     }
 
     @Override

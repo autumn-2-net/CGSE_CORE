@@ -183,6 +183,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         return result;
     }
 
+    GraphPlan<K> verifiedSupport() {
+        return neighborhood.verifiedWitness();
+    }
+
     boolean supportProposal() {
         return result != null && proposalView < 0;
     }

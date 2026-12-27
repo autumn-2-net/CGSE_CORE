@@ -16,8 +16,13 @@ public final class HistoricalBudgetSafeTest {
     static void set(Object clock,String name,long value)throws Exception{var f=clock.getClass().getDeclaredField(name);f.setAccessible(true);f.setLong(clock,value);}
     static long get(Object clock,String name)throws Exception{var f=clock.getClass().getDeclaredField(name);f.setAccessible(true);return f.getLong(clock);}
     static void expectLimit(Runnable r){try{r.run();throw new AssertionError("expected search limit");}catch(PlanningBudget.Exhausted e){check(e.limit()==PlanningBudget.Limit.SEARCH_LIMIT,"wrong limit");}}
+    // A worker stores whole diagnostic units separately from exact search and
+    // compilation ticks. Offset the units to exercise the same signed wrap.
+    static void offset(Object clock,long units,int fraction)throws Exception{
+        set(clock,"annotations",units);set(clock,"searchTicks",fraction);
+    }
     static void ordinary(long units,int fraction)throws Exception{
-        var b=budget(100_000_000);var clock=clock(b);set(clock,"total",units);set(clock,"fraction",fraction);long start=b.threadWork(),ticks=0;Random random=new Random(441771);
+        var b=budget(100_000_000);var clock=clock(b);offset(clock,units,fraction);long start=b.threadWork(),ticks=0;Random random=new Random(441771);
         for(int i=0;i<50000;i++){
             int kind=random.nextInt(5),bits=random.nextInt(4096),amount;
             if(kind==0){b.check();amount=16;}else if(kind==1){amount=random.nextInt(97);b.charge(amount);amount*=16;}else{
@@ -27,7 +32,7 @@ public final class HistoricalBudgetSafeTest {
             ticks+=amount;long expected=units+(fraction+ticks+15)/16;
             check(b.nodes()==(ticks+15)/16,"global arithmetic");check(b.threadWork()==expected,"modulo clock");
             check(b.threadWork()-start==(fraction+ticks+15)/16-(fraction==0?0:1),"clock delta");
-            check(b.remainingWork()==100_000_000-b.nodes(),"remaining");check(get(clock,"fraction")>=0&&get(clock,"fraction")<16,"fraction invariant");
+            check(b.remainingWork()==100_000_000-b.nodes(),"remaining");check(get(clock,"searchTicks")==fraction+ticks&&get(clock,"compilationTicks")==0,"exact worker ticks");
         }
     }
     static void sticky()throws Exception{
@@ -60,7 +65,7 @@ public final class HistoricalBudgetSafeTest {
         var b=budget(1_000_000);var proof=new CountProof.Certificate("clock-test",1,List.of(new CountProof.Row(Map.of(0,BigInteger.ONE),BigInteger.ZERO),new CountProof.Row(Map.of(0,BigInteger.ONE.negate()),BigInteger.ONE.negate())),List.of(),List.of(),true);
         try(var core=new CountCoreMinimize(List.of(),new BigInteger[]{BigInteger.ZERO},new BigInteger[]{BigInteger.ONE},List.of(),new BitSet(),proof,b,16384)){
             Method trace=CountCoreMinimize.class.getDeclaredMethod("traceCharge",long.class);trace.setAccessible(true);
-            var clock=clock(b);set(clock,"total",Long.MAX_VALUE-4);set(clock,"fraction",0);long start=b.threadWork(),until=start+10;
+            var clock=clock(b);offset(clock,Long.MAX_VALUE-4,0);long start=b.threadWork(),until=start+10;
             for(int i=0;i<10;i++)trace.invoke(core,until);
             check(b.threadWork()-start==10,"deadline clock delta");
             try{trace.invoke(core,until);throw new AssertionError("deadline did not expire");}catch(InvocationTargetException e){check(e.getCause().getClass().getSimpleName().equals("TraceLimit"),"wrong trace expiry");}

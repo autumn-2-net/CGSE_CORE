@@ -66,6 +66,10 @@ final class CountComponents implements AutoCloseable {
         }
         if (aggregationReduction != null && equation == null) {
             if (!aggregationReduction.step()) return false;
+            if (aggregationReduction.infeasible()) {
+                fail();
+                return true;
+            }
             var component = components.get(cursor);
             if (aggregationReduction.variables() <= 3 && aggregationReduction.variables() < component.lower.length) {
                 equation = new CountDiophantine(aggregationReduction.rows(), aggregationReduction.lower(), aggregationReduction.upper(), budget);
@@ -148,7 +152,7 @@ final class CountComponents implements AutoCloseable {
             if (!binary.step()) return false;
             var found = binary.counts();
             boolean impossible = binary.infeasible();
-            importConflicts(binary.learnedConflicts());
+            if (!impossible) importConflicts(binary.learnedConflicts());
             binary.close();
             binary = null;
             if (found != null || impossible) accept(found, impossible);
@@ -161,8 +165,8 @@ final class CountComponents implements AutoCloseable {
         if (polishing != null) {
             if (!polishing.step()) return false;
             var found = polishing.counts();
-            importConflicts(polishing.learnedConflicts());
             boolean impossible = polishing.infeasible();
+            if (!impossible) importConflicts(polishing.learnedConflicts());
             polishing.close();
             polishing = null;
             accept(found, impossible);

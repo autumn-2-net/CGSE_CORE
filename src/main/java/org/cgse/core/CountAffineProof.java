@@ -154,18 +154,18 @@ public final class CountAffineProof {
     }
 
     static void write(DataOutputStream out, Certificate p) throws IOException {
-        out.writeInt(p.originalVariables);
+        out.writeInt(CountProof.length(p.originalVariables, 1024));
         CountProof.rows(out, p.originalAxioms);
         out.writeUTF(p.source.scope());
-        out.writeInt(p.source.variables());
+        out.writeInt(CountProof.length(p.source.variables(), 1024));
         CountProof.rows(out, p.source.axioms());
-        out.writeInt(p.source.steps().size());
+        out.writeInt(CountProof.length(p.source.steps().size(), 64));
         for (var step : p.source.steps()) {
             CountProof.rows(out, List.of(new CountProof.Row(step.parents(), step.divisor()), step.consequence()));
         }
         CountProof.rows(out, p.sourceMapping);
         CountProof.rows(out, List.of(p.originalCut));
-        out.writeInt(p.targetVariables);
+        out.writeInt(CountProof.length(p.targetVariables, 1024));
         CountProof.rows(out, p.targetAxioms);
         CountProof.rows(out, p.targetMapping);
         CountProof.rows(out, List.of(p.targetCut));

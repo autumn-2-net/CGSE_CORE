@@ -12,7 +12,7 @@ import java.util.*;
  * backjump over unrelated choices. Trial fixed counts and local cutoffs never
  * become infeasibility proofs for the parent integer model.
  */
-final class CountBoolean implements CountContinuation {
+final class CountBoolean implements CountContinuation.WithProof {
 
     private record Row(int[] variables, BigInteger[] coefficients, BigInteger upper, Integer cardinality) {
 
@@ -400,7 +400,8 @@ final class CountBoolean implements CountContinuation {
         return List.copyOf(learned);
     }
 
-    boolean infeasible() {
+    @Override
+    public boolean infeasible() {
         return complete && infeasible;
     }
 

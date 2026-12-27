@@ -101,6 +101,7 @@ final class PlanAssembly<K> implements AutoCloseable {
     }
 
     boolean step() {
+        if (result != null) { budget.checkCancellation(); return true; }
         try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
             return stepMeasured();
         }
@@ -228,7 +229,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                         missing.isEmpty() ? GraphPlan.Result.FEASIBLE : missingSeed ? GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT,
                         budget.nodes(), System.nanoTime() - started);
                 if (counting != null) result.retainCounts(counting);
-                else result.retainBatches(computation);
+                else result.retainBatches(computation, recipes);
                 phase = 7;
             }
             default -> {

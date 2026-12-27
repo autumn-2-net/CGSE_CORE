@@ -506,6 +506,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             if (budget.nodes() - startupRepairStart >= startupRepairWork) { finishStartupRepair(false); return; }
             if (!startupRepair.step()) return;
             var repaired = startupRepair.result();
+            if (repaired.feasible()) { finishStartupRepair(true); return; }
             boolean improved = false;
             for (K key : startupRepairKeys) {
                 budget.check();
@@ -535,7 +536,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private void finishStartupRepair(boolean accept) {
         if (startupRepair == null) return;
         if (accept) {
-            candidate = startupRepair.result();
+            result = candidate = startupRepair.result();
             startupRepair.releaseOriginalSummary();
             memory += startupRepair.takeResultCharge();
             verification.close(); verification = startupRepair.verification;
@@ -872,7 +873,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             if (budget.nodes() - improvementStart >= improvementWork) return finishImprovement(false);
             if (!comparingMixture) {
                 if (improvement.step()) {
-                    candidate = improvement.result(); keys = candidate.missingExact().keySet().iterator();
+                    candidate = improvement.result();
+                    if (candidate.feasible()) return finishImprovement(true);
+                    keys = candidate.missingExact().keySet().iterator();
                     strict = candidate.missingExact().size() < result.missingExact().size(); comparingMixture = true;
                 }
                 return false;
@@ -1145,6 +1148,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
 
     GraphPlan<K> result() {
+        if (pruning != null) return pruning.result();
         if (boundarySearch != null && !boundarySearchDone) return boundarySearch.result();
         if (sourceSearch != null && !sourceSearchDone) return sourceSearch.result();
         if (reallocation != null && !reallocationDone) return reallocation.result();
@@ -1161,7 +1165,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
      * builder charge; close still releases verifier/child scratch separately. */
     long takeResultCharge() {
         if (result == null) throw new IllegalStateException("No completed refill to retain");
-        long charge = memory; memory = 0; return charge;
+        long charge = memory - originalSummaryBytes;
+        memory = originalSummaryBytes;
+        return charge;
     }
     boolean diagnosing() { return diagnostics != null; }
     private Map<K, Long> purchaseStock() {

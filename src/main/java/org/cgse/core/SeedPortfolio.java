@@ -22,6 +22,8 @@ final class SeedPortfolio<K> implements AutoCloseable {
     private boolean flexible, complete;
     private DemandExpansion<K> rescheduling;
     private AllocationSearch.Candidate<K> assembling;
+    private RefillWitnessCheck<K> replay;
+    private GraphPlan<K> proposal;
     private long rescheduleWork, rescheduleCharge;
     private long rescheduleAllowance;
     private Map<K, BigInteger> rescheduleStock, rescheduleGoals;
@@ -97,14 +99,27 @@ final class SeedPortfolio<K> implements AutoCloseable {
             releaseReschedule();
             return false;
         }
-        if (assembling != null) {
-            if (!assembling.step()) return false;
-            var proposal = assembling.plan;
-            assembling.close(); assembling = null;
-            if (proposal != null && (dominates(proposal, best) || terminalReplacement(proposal))) {
-                retain(proposal); best = proposal;
+        if (replay != null) {
+            if (!replay.step(proposal)) return false;
+            if (replay.accepted()) {
+                retain(proposal);
+                best = proposal;
                 search.close(); search = searchFor(best);
             }
+            replay.reset(); replay = null; proposal = null;
+            return false;
+        }
+        if (assembling != null) {
+            if (!assembling.step()) return false;
+            var p = assembling.plan;
+            if (p != null && (p.feasible() && !best.feasible() || dominates(p, best) || terminalReplacement(p))) {
+                // Reuse a matching arithmetic fold but still check the bill,
+                // recipe bindings, physical prefixes and any production claim.
+                proposal = p;
+                replay = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
+                replay.fromAssembly(assembling);
+            }
+            assembling.close(); assembling = null;
             return false;
         }
         if (!search.step()) return false;
@@ -208,9 +223,13 @@ final class SeedPortfolio<K> implements AutoCloseable {
     @Override
     public void close() {
         if (rescheduling != null) { rescheduling.close(); rescheduling = null; }
+        if (replay != null) { replay.reset(); replay = null; proposal = null; }
         if (assembling != null) { assembling.close(); assembling = null; }
         releaseReschedule();
-        if (search != null) search.close();
-        search = null;
+        if (search != null) {
+            best = search.result();
+            search.close();
+            search = null;
+        }
     }
 }

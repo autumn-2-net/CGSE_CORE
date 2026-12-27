@@ -37,12 +37,19 @@ public final class GraphPlan<K> {
     Map<String, BigInteger> knownPatternTimes() { return exactTimes; }
 
     void retainBatches(SummaryComputation<K> fold) {
+        retainBatches(fold, recipes);
+    }
+
+    /** The creating owner passes the same bindings it just froze into
+     * this plan. Never import a sibling word's counts or graph shape. */
+    void retainBatches(SummaryComputation<K> fold, Map<String, GraphRecipe<K>> frozenFrom) {
+        if (!fold.indexes(steps, frozenFrom)) return;
         exactTimes = fold.batchCounts();
         shape = fold.executionShape();
     }
 
     void retainCounts(PlanCountComputation counts) {
-        exactTimes = counts.result();
+        if (counts.counts(steps)) exactTimes = counts.result();
     }
 
     JitExecutionGraph<K> executionGraph() {
@@ -306,6 +313,18 @@ public final class GraphPlan<K> {
         return new GraphPlan<>(original, steps, recipes, initial, missing, result, searchNodes, original.planningNanos);
     }
 
+    /** Same word and bindings after a fresh stock, seed, startup and force
+     * check. Keep immutable execution indices only. A prior order's supply
+     * boundaries, options and optimality claims have no authority here. */
+    GraphPlan<K> replayed(PlanVerification<K> verification, long work, long nanos) {
+        var fold = verification.checkedFold(this);
+        if (fold == null) throw new IllegalStateException("Missing replay verification");
+        var copy = new GraphPlan<>(this, steps, recipes, initial, Map.of(),
+                Result.FEASIBLE_NOT_PROVEN_OPTIMAL, work, nanos);
+        copy.netProductionVerified = fold.delta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
+        return copy;
+    }
+
     /** Publish the same validated physical word with request-level statistics.
      * The caller owns the result scope, alternatives and optimality claim. */
     GraphPlan<K> reported(Result result, long work, long nanos) {
@@ -333,6 +352,7 @@ public final class GraphPlan<K> {
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
             if (recipes == original.recipes) {
+                executionDependencies = original.executionDependencies;
                 jitGraph = original.jitGraph;
                 shape = original.shape;
             }
