@@ -142,7 +142,7 @@ final class RegionCounts<K> implements AutoCloseable {
                     return false;
                 }
             }
-            recurrence = new CountRecurrence<>(model, counts, recipes.stream().map(SequenceSummary::recipe).toList(), budget);
+            recurrence = new CountRecurrence<>(model, counts, budget);
         }
         if (alternatives != null) {
             if (!alternatives.step()) return false;
@@ -153,7 +153,7 @@ final class RegionCounts<K> implements AutoCloseable {
             // This selected-region solution is only a proposal. Preserve all
             // upstream boundary ports in its program and check startup/seed
             // requirements before the enclosing graph can accept it.
-            recurrence = new CountRecurrence<>(model, counts, recipes.stream().map(SequenceSummary::recipe).toList(), budget);
+            recurrence = new CountRecurrence<>(model, counts, budget);
         }
         if (recurrence != null) {
             if (!recurrence.step()) return false;

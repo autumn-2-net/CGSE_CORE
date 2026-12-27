@@ -42,6 +42,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean hasActivationLoop;
     private int attempt, cursor, passes;
     private boolean exact, startupChecked, batchSensitive;
+    private boolean limitedStart, recurrencePending;
     private int[] components;
     private int independentComponents;
     private long orderedAway;
@@ -532,13 +533,23 @@ final class CountSchedule<K> implements AutoCloseable {
         if (!startupChecked && readyOrder == null) {
             startupChecked = true;
             if (blockedEndpoint(false)) return finish(Result.DEAD);
-            recurrence = new CountRecurrence<>(model, original, summaries, budget);
+            if (model.graphMode == GraphMode.FULL && !batchSensitive && original.length >= 3) {
+                // Only a forced, partial first batch gets the cycle probe
+                // before the ordinary scan. Keep competing or complete
+                // starts available for bulk dispatch.
+                if (limitedStart) recurrence = new CountRecurrence<>(model, original, summaries, budget);
+                else recurrencePending = true;
+            }
         }
         if (recurrence != null) {
             if (!recurrence.step()) return false;
             witness = recurrence.witness();
             recurrence.close();
             recurrence = null;
+            if (recurrencePending) {
+                recurrencePending = false;
+                if (witness == null) return nextAttempt();
+            }
             if (witness != null) {
                 witnessSource = WitnessSource.RECURRENCE;
                 return finish(Result.WITNESS);
@@ -984,6 +995,9 @@ final class CountSchedule<K> implements AutoCloseable {
             if (missing[i] == 0) ready.addLast(i);
             else pending++;
         }
+        // Reuse this exact startup scan for ordering hints only. A change
+        // to the hint never modifies readiness, grants or the deadlock test.
+        int onlyStarter = !reverse && ready.size() == 1 ? ready.getFirst() : -1;
         BigInteger[] residual = null;
         while (pending > 0 && !ready.isEmpty()) {
             int i = ready.removeFirst();
@@ -1018,6 +1032,7 @@ final class CountSchedule<K> implements AutoCloseable {
                     threshold = debit.subtract(copies.multiply(change));
                 }
                 if (watch != null) {
+                    if (i == onlyStarter) limitedStart = true;
                     if (residual == null) residual = new BigInteger[original.length];
                     residual[i] = original[i].subtract(grant);
                     pending++;
@@ -1035,6 +1050,10 @@ final class CountSchedule<K> implements AutoCloseable {
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
                     int next = queue.remove().recipe();
                     if (--missing[next] == 0) {
+                        // A same-rate downstream stage favors bulk dispatch
+                        // together with its producer.
+                        if (i == onlyStarter && original[next].compareTo(original[i]) >= 0)
+                            limitedStart = false;
                         pending--;
                         ready.addLast(next);
                     }
@@ -1063,8 +1082,12 @@ final class CountSchedule<K> implements AutoCloseable {
             return false;
         }
         if (preferredOnly) return finish(Result.UNKNOWN);
-        // Preserve recurrence and the first cheap physical scan. A short-period
-        // candidate precedes general order retries only when that scan stalls.
+        if (recurrencePending) {
+            recurrence = new CountRecurrence<>(model, original, summaries, budget);
+            return false;
+        }
+        // A short-period candidate precedes general order retries only
+        // when the physical scan and recurrence have both failed.
         if (!periodTried && model.graphMode == GraphMode.FULL) {
             if (fired != null && blockedEndpoint(true)) return finish(Result.DEAD);
             periodTried = true;
@@ -1568,7 +1591,12 @@ final class CountSchedule<K> implements AutoCloseable {
         witness = null;
         budget.note("count_schedule_order", "assembly_rejected; same_counts_alternative_order");
         switch (witnessSource) {
-            case RECURRENCE, PERIOD, REVERSE_REPAIR -> reset();
+            case RECURRENCE -> {
+                // A deferred recurrence already consumed the first greedy attempt.
+                if (limitedStart) reset();
+                else nextAttempt();
+            }
+            case PERIOD, REVERSE_REPAIR -> reset();
             case WINDOW -> {
                 // The whole-period proposal preempted either a ready
                 // scan or a component search. Preserve its alternatives.
