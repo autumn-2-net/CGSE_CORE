@@ -105,17 +105,20 @@ final class CountModelViews implements AutoCloseable {
      * branch guards and other rows must still match the verifier's target.
      */
     CountProof.Source source(View view) {
+        return view == original ? source(templateModel, view.lower, budget) : null;
+    }
+
+    static CountProof.Source source(RecipeCountModel<?> model, BigInteger[] lower, PlanningBudget budget) {
         var journal = budget.proofJournal();
-        var model = templateModel;
-        if (journal == null || view != original || model == null || model.verificationRecipes == null ||
-                model.recipes.size() != view.lower.length) return null;
+        if (journal == null || model == null || model.verificationRecipes == null ||
+                model.recipes.size() != lower.length) return null;
         return new CountProof.Source(journal, export -> {
             int n = model.recipes.size();
             var catalog = model.verificationRecipes;
             if (!export.prepare(catalog.size() + 3L * n, 128L + 128L * n)) return null;
             var columns = new IdentityHashMap<GraphRecipe<?>, Integer>();
             for (int i = 0; i < n; i++)
-                if (view.lower[i].signum() < 0 || columns.put(model.recipes.get(i), i) != null) return null;
+                if (lower[i].signum() < 0 || columns.put(model.recipes.get(i), i) != null) return null;
             var ids = new Integer[n];
             int filled = 0, ordinal = 0;
             for (var recipe : catalog) {

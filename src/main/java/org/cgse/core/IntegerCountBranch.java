@@ -81,6 +81,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountRoundingCuts rounding;
     boolean roundingTried;
     CountZeroHalfCuts zeroHalf;
+    CountRowBalance rowBalance;
+    boolean rowBalanceAttempted;
     ExactRational[] coverPoint, coverFallback;
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
     int coverRounds;
@@ -742,6 +744,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             acceptCuts(cuts);
             return;
         }
+        if (rowBalance != null) {
+            if (!rowBalance.step()) return;
+            try (var found = rowBalance) {
+                rowBalance = null;
+                if (found.prices() != null && found.right().signum() < 0 && acceptBalancedRows(found.prices())) return;
+            }
+            afterBounds();
+            return;
+        }
         if (zeroHalf != null) {
             if (!zeroHalf.step()) return;
             var cuts = zeroHalf.cuts();
@@ -1277,6 +1288,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (structural != null) return "count_structure";
         if (sourceFace != null) return "count_source_face";
         if (packing != null) return "count_dp";
+        if (rowBalance != null) return "count_row_balance";
         if (covering != null || cliques != null || rounding != null || zeroHalf != null) return "count_cuts";
         if (neighborhood != null) return "count_heuristics";
         if (branchProbe != null) return "count_probing";
@@ -1465,7 +1477,36 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         beginScheduling();
     }
 
+    // The offer is independent of any local cuts or propagated domains.
+    // Replay on the unmodified count matrix before publishing a contradiction.
+    private boolean acceptBalancedRows(BigInteger[] prices) {
+        var rows = model.constraints;
+        int n = model.recipes.size();
+        long terms = 0;
+        budget.wordOperations(0, rows.size());
+        for (var row : rows) terms += row.terms().size();
+        if (budget.remainingWork() < 4L * rows.size() + 2 * terms + n) return false;
+        long bytes = 512L * n + 512L * rows.size() + 192L * terms + 8192L;
+        if (!budget.tryReserve(bytes)) return false;
+        try {
+            budget.charge(rows.size()+terms);
+            var weights = Arrays.stream(prices).map(ExactRational::of).toArray(ExactRational[]::new);
+            var cert = CountProof.certificate("row_balance", n, rows, List.of(), weights, true);
+            if (CountProof.verify(cert, budget.remainingWork(), budget::charge) != CountProof.Verdict.VERIFIED)
+                return false;
+            closeModel();
+            budget.exportProof(sink -> sink.addCertificate("row_balance", n, rows, List.of(), weights, true,
+                    List.of(), CountModelViews.source(model, lower, budget)));
+            return true;
+        } finally { budget.release(bytes); }
+    }
+
     private void afterBounds() {
+        if (!rowBalanceAttempted && current.isEmpty() && auxiliaryMode == 0 && !proofTask && !candidateOnly) {
+            rowBalanceAttempted = true;
+            rowBalance = CountRowBalance.open(model.constraints, model.recipes.size(), true, budget, budget.remainingWork());
+            if (rowBalance != null) return;
+        }
         if (current.isEmpty() && auxiliaryMode == 0)
             zeroHalf = CountZeroHalfCuts.pairs(linearConstraints, lower, upper, budget);
         if (zeroHalf == null) beginReduction();
@@ -2255,6 +2296,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         covering = null;
         if (rounding != null) rounding.close();
         rounding = null;
+        if (rowBalance != null) rowBalance.close();
+        rowBalance = null;
         if (zeroHalf != null) zeroHalf.close();
         zeroHalf = null;
         if (neighborhood != null) neighborhood.close();

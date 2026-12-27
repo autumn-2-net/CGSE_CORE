@@ -1,0 +1,346 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import static java.math.BigInteger.*;
+
+/**
+ * Find a price vector on a subset of sparse primal rows. This searches only
+ * binary prices in original and primitive row units. Explicit singleton
+ * endpoints lift the answer back into the original matrix. Failure has no
+ * semantic meaning. A consumer must check any offer on its exact source.
+ */
+final class CountRowBalance implements AutoCloseable {
+    private final List<ExactLinearProgram.Constraint> rows;
+    private final PlanningBudget budget;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private final int n, m, maxBits;
+    private final boolean projectEndpoints;
+    private long memory;
+    private long lcm = 1;
+    private final long[] divisor;
+    private boolean content, normalize;
+    private final long allowance;
+    private final int[] first, next, index, group, size, link, tail, touched, lower, upper;
+    private final long[] weight, balance, prefix;
+    private final byte[] signs;
+    private final boolean[] seen, queued;
+    private final ArrayDeque<Integer> pending = new ArrayDeque<>();
+    private int cursor, used, count;
+    private enum Stage { INDEX, PEEL, LCM, LIFT, SCALE, END }
+    private Stage stage = Stage.INDEX;
+    private final long[] sum;
+    private final BigInteger[] price;
+    private BigInteger rhs = ZERO;
+    private boolean valid;
+
+    static CountRowBalance open(List<ExactLinearProgram.Constraint> rows, int n, boolean projectEndpoints,
+                                PlanningBudget budget, long quantum) {
+        int m = rows.size();
+        long grant = Math.min(quantum, budget.remainingWork());
+        if (m < 2 || n < 1 || grant < (long)m + n) return null;
+        long mark = budget.threadTicks(), entries = 0;
+        budget.wordOperations(0, m);
+        for (var row : rows) entries += row.terms().size();
+        if (entries == 0 || entries + m > Integer.MAX_VALUE || estimate(n,m,entries) > grant) return null;
+        long bytes = 8192L + 256L*n + 352L*m + 144L*entries;
+        if (!budget.tryReserve(bytes)) return null;
+        try {
+            var trial = new CountRowBalance(rows,n,(int)entries,projectEndpoints,budget,grant,bytes);
+            trial.service.includeSearchTicks(budget.threadTicks() - mark);
+            return trial;
+        } catch (RuntimeException | Error ex) {
+            budget.release(bytes);
+            throw ex;
+        }
+    }
+
+    // One incidence build, one column gather and one filtering pass, plus
+    // room for copying and replaying a negative certificate. Revisits are
+    // data dependent and the owner may pause before the next column.
+    private static long estimate(int n, int m, long entries) {
+        long scans = 3L*n + m + 3L*entries;
+        long integers = m + 3L*entries;
+        long first = PlanningBudget.units(scans*PlanningBudget.Operation.SCAN.ticks +
+                                         integers*PlanningBudget.Operation.INTEGER.ticks);
+        return first + 3L*m + 2L*entries;
+    }
+
+    private CountRowBalance(List<ExactLinearProgram.Constraint> rows, int n, int entries, boolean projectEndpoints,
+                            PlanningBudget budget, long allowance, long bytes) {
+        this.rows = rows; this.budget = budget; this.n = n; this.m = rows.size();
+        this.projectEndpoints = projectEndpoints;
+        memory = bytes;
+        this.allowance = allowance;
+        maxBits = 62 - (32 - Integer.numberOfLeadingZeros(m - 1));
+        first = new int[n]; next = new int[entries]; index = new int[entries]; weight = new long[entries];
+        Arrays.fill(first,-1);
+        group = new int[m]; size = new int[m]; link = new int[m]; tail = new int[m];
+        touched = new int[m]; seen = new boolean[m]; balance = new long[m]; prefix = new long[m];
+        lower = new int[n]; upper = new int[n]; signs = new byte[n]; queued = new boolean[n];
+        sum = new long[n];
+        price = new BigInteger[m]; Arrays.fill(price,ZERO);
+        divisor = new long[m]; Arrays.fill(divisor,1L);
+    }
+
+    boolean step() {
+        if (stage == Stage.END) return true;
+        try (var ignored = service.enter(budget)) {
+            budget.checkpoint();
+            if (service.work() >= allowance) return decline();
+            switch (stage) {
+                case INDEX -> {
+                    if (!add(cursor)) return decline();
+                    if (++cursor == m) {
+                        cursor = 0;
+                        budget.wordOperations(0,n);
+                        boolean balanced = true;
+                        for (int j = 0; j < n; j++)
+                            if (sum[j] != 0 && !liftable(j)) { balanced = false; break; }
+                        if (balanced) stage = normalize ? Stage.LCM : Stage.LIFT;
+                        else {
+                            budget.wordOperations(0,n);
+                            for (int j = 0; j < n; j++) enqueue(j);
+                            stage = Stage.PEEL;
+                        }
+                    }
+                }
+                case PEEL -> {
+                    if (!pending.isEmpty()) peel(pending.removeFirst());
+                    else if (count == 0) return retry();
+                    else stage = normalize ? Stage.LCM : Stage.LIFT;
+                }
+                case LCM -> {
+                    budget.wordOperations(0,1);
+                    long d = divisor[cursor];
+                    if (group[cursor] >= 0 && d != 1) {
+                        budget.wordOperations(3,0);
+                        long f = d / gcd(lcm, d);
+                        if (lcm > Long.MAX_VALUE / f) return decline();
+                        lcm *= f;
+                    }
+                    if (++cursor == m) { cursor = 0; stage = Stage.LIFT; }
+                }
+                case LIFT -> {
+                    if (!lift(cursor)) return retry();
+                    if (++cursor == n) {
+                        if (count == 0 || rhs.signum() > 0) return retry();
+                        if (lcm > 1) {
+                            cursor = 0;
+                            budget.wordOperations(2,0);
+                            rhs = rhs.multiply(BigInteger.valueOf(lcm));
+                            stage = Stage.SCALE;
+                        } else {
+                            valid = true;
+                            stage = Stage.END;
+                        }
+                    }
+                }
+                case SCALE -> {
+                    budget.wordOperations(0,1);
+                    if (price[cursor].signum() > 0) {
+                        budget.wordOperations(3,0);
+                        price[cursor] = price[cursor].multiply(BigInteger.valueOf(lcm / divisor[cursor]));
+                    }
+                    if (++cursor == m) {
+                        valid = true;
+                        stage = Stage.END;
+                    }
+                }
+            }
+            return stage == Stage.END;
+        }
+    }
+
+    private boolean add(int i) {
+        var row = rows.get(i);
+        var terms = row.terms();
+        if (row.upper().bitLength() > maxBits) return false;
+        budget.wordOperations(terms.size()+1, terms.size());
+        if (projectEndpoints && terms.size() == 1) {
+            group[i] = -1;
+            var t = terms.entrySet().iterator().next();
+            int j = t.getKey();
+            // Unit supports lift without any division. Other singleton
+            // rows may be left out, never assumed to constrain the point.
+            if (t.getValue().abs().equals(ONE)) {
+                int[] best = t.getValue().signum() < 0 ? lower : upper;
+                if (best[j] == 0 || row.upper().compareTo(rows.get(best[j]-1).upper()) < 0) best[j] = i+1;
+            }
+            return true;
+        }
+        if (terms.isEmpty() && row.upper().signum() >= 0) { group[i] = -1; return true; }
+        group[i] = tail[i] = i;
+        link[i] = -1;
+        size[i] = terms.size()+1;
+        long d = content && !normalize ? 1 : Math.abs(row.upper().longValue());
+        for (var term : terms.entrySet()) {
+            int j = term.getKey();
+            var a = term.getValue();
+            if (a.bitLength() > maxBits) return false;
+            if (a.signum() == 0) continue;
+            signs[j] |= (byte)(a.signum() < 0 ? 1 : 2);
+            next[used] = first[j]; first[j] = used;
+            long v = a.longValue();
+            if (d != 1) d = Math.abs(v)==1 ? 1 : gcd(d,Math.abs(v));
+            index[used] = i; weight[used++] = v;
+            sum[j] += v;
+        }
+        if (d > 1) {
+            content = true;
+            if (normalize) {
+                budget.wordOperations(terms.size()*3+1,terms.size());
+                divisor[i] = d;
+                for (int e=used-1; e>=0 && index[e]==i; e--) weight[e] /= d;
+                for (var term : terms.entrySet()) {
+                    long v = term.getValue().longValue();
+                    sum[term.getKey()] -= v - v/d;
+                }
+            }
+        }
+        price[i] = ONE;
+        count++;
+        rhs = rhs.add(BigInteger.valueOf(row.upper().longValue() / divisor[i]));
+        return true;
+    }
+
+    // The original rows may already balance despite having different
+    // common factors. Only a missed discovery can justify a second pass.
+    private boolean retry() {
+        if (normalize || !content) return decline();
+        if (estimate(n,m,weight.length) > Math.min(allowance-service.work(), budget.remainingWork())) return decline();
+        budget.wordOperations(0,n);
+        Arrays.fill(first,-1);
+        budget.wordOperations(0,n);
+        Arrays.fill(sum,0);
+        budget.wordOperations(0,m);
+        Arrays.fill(price,ZERO);
+        rhs = ZERO;
+        used = cursor = count = 0;
+        normalize = true;
+        stage = Stage.INDEX;
+        return false;
+    }
+
+    private boolean liftable(int j) {
+        return signs[j] == 2 && lower[j] > 0 || signs[j] == 1 && upper[j] > 0;
+    }
+
+    private void enqueue(int j) {
+        if (queued[j] || signs[j] == 0) return;
+        if (liftable(j)) return;
+        pending.addLast(j);
+        queued[j] = true;
+    }
+
+    private void peel(int j) {
+        queued[j] = false;
+        int k = 0;
+        for (int x = first[j]; x != -1; x = next[x]) {
+            budget.wordOperations(1,1);
+            int owner = group[index[x]];
+            if (owner < 0) continue;
+            if (!seen[owner]) {
+                seen[owner] = true;
+                touched[k++] = owner;
+                balance[owner] = 0;
+            }
+            balance[owner] += weight[x];
+        }
+        // Every active group has a common 0/1 multiplier. A column with
+        // exactly two opposite contributions forces their multipliers equal.
+        long plus = 0, minus = 0;
+        int active = 0;
+        budget.wordOperations(k,k);
+        for (int t=0; t<k; t++) {
+            int a = touched[t]; seen[a] = false;
+            long v = balance[a];
+            if (v == 0) continue;
+            touched[active++] = a;
+            if (v>0) plus += v;
+            else minus -= v;
+        }
+        if (plus == minus) {
+            if (active == 2) {
+                int a = touched[0], b = touched[1];
+                if (size[a] > size[b]) move(b,a);
+                else move(a,b);
+            }
+            return;
+        }
+        // A selected group needs the opposite magnitude in the interval
+        // spanned by all other groups and divisible by their common divisor.
+        long gcd = 0;
+        for (int t=0; t<active; t++) {
+            prefix[t] = gcd;
+            gcd = gcd(gcd, Math.abs(balance[touched[t]]));
+        }
+        gcd = 0;
+        for (int t=active-1; t>=0; t--) {
+            int a = touched[t];
+            long v = balance[a], other = gcd(prefix[t],gcd);
+            if (v>minus || -v>plus || other!=0 && v%other!=0) move(a,-1);
+            gcd = gcd(gcd,Math.abs(v));
+        }
+    }
+
+    private long gcd(long a,long b) {
+        int cost=1;
+        while (b != 0) {
+            long r = a%b; a=b; b=r;
+            cost++;
+        }
+        budget.wordOperations(cost,0);
+        return a;
+    }
+
+    private void move(int a,int b) {
+        for (int i=a; i!=-1; i=link[i]) {
+            group[i] = b;
+            var terms = rows.get(i).terms();
+            budget.wordOperations(1,terms.size());
+            if (b >= 0) {
+                for (int j : terms.keySet()) enqueue(j);
+            } else {
+                price[i] = ZERO;
+                count--;
+                long d = divisor[i];
+                budget.wordOperations((d==1 ? 1 : 2)*terms.size()+1,0);
+                rhs = rhs.subtract(BigInteger.valueOf(rows.get(i).upper().longValue()/d));
+                for (var e : terms.entrySet()) {
+                    sum[e.getKey()] -= e.getValue().longValue()/d;
+                    enqueue(e.getKey());
+                }
+            }
+        }
+        if (b>=0) {
+            link[tail[b]] = a;
+            tail[b] = tail[a];
+            size[b] += size[a];
+        }
+    }
+
+    private boolean lift(int j) {
+        budget.wordOperations(0,1);
+        long value = sum[j];
+        if (value == 0) return true;
+        int id = (value>0 ? lower[j] : upper[j])-1;
+        if (id < 0) return false;
+        budget.wordOperations(3,1);
+        price[id] = BigInteger.valueOf(Math.abs(value));
+        rhs = rhs.add(price[id].multiply(rows.get(id).upper()));
+        return true;
+    }
+
+    private boolean decline() { stage=Stage.END; return true; }
+    long work() { return service.work(); }
+    BigInteger[] prices() { return valid ? price : null; }
+    BigInteger right() { return valid ? rhs : null; }
+
+    @Override public void close() {
+        budget.release(memory);
+        memory = 0;
+    }
+}
