@@ -362,7 +362,24 @@ final class CapturedBounds<K> {
             return minimum + 1;
         }
 
-        // Propagate a raw price through single-product feeders. The cheapest
+        // Only a suggestion. Even discarded or already priced coproducts
+        // enter the independent original-row checks before publication.
+        private CapturedRecipe.Amount<K> pricedOutput(Rule<K> rule, Links index, Map<K, BigInteger> prices) {
+            if (rule.outputs().size() == 1) return rule.outputs().get(0);
+            CapturedRecipe.Amount<K> chosen = null;
+            for (var out : rule.outputs()) {
+                tick.run();
+                K key = out.what();
+                if (out.amount() <= 0 || order.external.contains(key)) continue;
+                if (key.equals(order.target)) return out;
+                if (!order.required.containsKey(key) && index.outputs.get(key).readers.isEmpty()) continue;
+                // Competing producers should cap the same tentative price.
+                if (chosen == null || prices.containsKey(key) && !prices.containsKey(chosen.what())) chosen = out;
+            }
+            return chosen;
+        }
+
+        // Propagate a raw price along one output per feeder. The cheapest
         // provider caps each intermediate value. Extra stock is paid for by
         // deficit(), and every rule (including omitted or cyclic providers)
         // must pass admits() before the proposal can justify a conclusion.
@@ -388,9 +405,8 @@ final class CapturedBounds<K> {
             for (int i = 0; i < end; i++) {
                 tick.run();
                 var rule = rules.get(index.order.get(i));
-                if (rule.outputs().size() != 1) continue;
-                var out = rule.outputs().get(0);
-                if (out.amount() <= 0 || order.external.contains(out.what())) continue;
+                var out = pricedOutput(rule, index, prices);
+                if (out == null || out.amount() <= 0 || order.external.contains(out.what())) continue;
                 var total = ZERO;
                 for (var row : rule.inputs()) {
                     BigInteger minimum = null;

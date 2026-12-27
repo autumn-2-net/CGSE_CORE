@@ -177,13 +177,35 @@ final class CapturedCertification<K> implements AutoCloseable {
     private CapturedCountProjection<K>.Check question;
     private CapturedProof.Claim checking;
     private K subject;
-    private final List<Integer> derivation = new ArrayList<>();
+    private final ArrayList<Integer> derivation = new ArrayList<>();
     private final List<CapturedProof.Projection<K>> proved = new ArrayList<>();
-    private boolean projecting, rowReserved;
+    private boolean projecting, rowReserved, invoiceProbe;
+    private long projectionStorage;
+
+    private boolean keepProjection(long bytes) {
+        if (!reserve(bytes)) return false;
+        projectionStorage += bytes;
+        return true;
+    }
 
     boolean step() {
-        if (projecting) return countStep();
+        if (projecting) {
+            if (!countStep()) return false;
+            if (!invoiceProbe || claims.contains(REFILL_PARETO)) return true;
+            // The interval check is incomplete. Preserve published cuts and
+            // give the untouched remaining account to the price search.
+            discardPartial();
+            counts = null;
+            question = null;
+            derivation.trimToSize();
+            budget.release(projectionStorage);
+            memory -= projectionStorage;
+            projecting = false;
+            at = 0;
+            return false;
+        }
         if (!ordinaryStep()) return false;
+        if (invoiceProbe) return true;
         // Spend no search quota on this relaxation while the stock frontier
         // still needs it. A funded word closes the stock question directly.
         if (early || phase == Phase.READ || rules.size() != sourceSize ||
@@ -197,8 +219,8 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     private boolean countStep() {
         if (counts == null) {
-            if (!reserve(1024)) return true;
-            counts = new CapturedCountProjection<>(order, budget::charge, this::reserve, true);
+            if (!keepProjection(1024)) return true;
+            counts = new CapturedCountProjection<>(order, budget::charge, this::keepProjection, true);
             at = 0;
         }
         if (at < rules.size()) return !counts.add(rules.get(at++));
@@ -247,10 +269,23 @@ final class CapturedCertification<K> implements AutoCloseable {
             if (checking != REFILL_TYPES) return true;
             // No global support claim. Keep all previously published cuts,
             // but never attach a partial support derivation to a unit claim.
-            proved.subList(paid.projections().size(), proved.size()).clear();
-            derivation.clear();
+            discardPartial();
         }
         return nextChallenge();
+    }
+
+    private void discardPartial() {
+        // The two membership sets also feed price checks. An incomplete
+        // projection must not grant credit after its row trace is gone.
+        int keep = paid.projections().size();
+        while (proved.size() > keep) {
+            budget.check();
+            var cut = proved.remove(proved.size() - 1);
+            (cut.claim() == REFILL_TYPES ? needed : tight).remove(cut.key());
+            projectionStorage += 64L * cut.rows().size();
+        }
+        projectionStorage += 64L * derivation.size();
+        derivation.clear();
     }
 
     private boolean nextChallenge() {
@@ -462,6 +497,13 @@ final class CapturedCertification<K> implements AutoCloseable {
                 // Before any physical receipt run only the incidence passes.
                 // An LP must not take over the stock frontier's opportunity.
                 if (early) return true;
+                // Challenge a checked invoice with sparse integer bounds
+                // before building a price LP. These checks include stock
+                // and support. A tight price only targets the unpaid units.
+                if (!invoiceProbe && !bill.isEmpty() && !claims.contains(REFILL_PARETO)) {
+                    invoiceProbe = projecting = true;
+                    break;
+                }
                 if (separation == null) {
                     separation = new CapturedPriceSearch<>(rules, order, bill, !claims.contains(ORIGINAL_INFEASIBLE), budget, bounds.activation(), units);
                 }
