@@ -69,6 +69,19 @@ public final class CorpusEvidenceTest {
                 Map.of("ore", 1), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
         check(GraphFixtureRegression.review(bill, "SAT", "goal", 2, false, true, stock, Set.of(), source)
                 .equals("open"), "conditional answer decided SAT");
+        var reported = bill.reportedInDomain(GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var open = new PlanningSnapshot<>(1, 2, reported, false);
+        var proved = new PlanningSnapshot<>(2, 2, reported, true);
+        check(GraphFixtureRegression.review(reported, open, "UNSAT", "goal", 2, false, true, stock,
+                Set.of(), source).equals("open"), "A bill cannot replace the original proof");
+        check(GraphFixtureRegression.review(reported, proved, "UNSAT", "goal", 2, false, true, stock,
+                Set.of(), source).isEmpty(), "Lost a matching proof");
+        reject(() -> GraphFixtureRegression.review(reported, proved, "SAT", "goal", 2, false, true,
+                stock, Set.of(), source));
+        reject(() -> GraphFixtureRegression.review(reported, new PlanningSnapshot<>(1, 3, reported, true),
+                "UNSAT", "goal", 2, false, true, stock, Set.of(), source));
+        reject(() -> GraphFixtureRegression.review(bill, open, "UNSAT", "goal", 2, false, true,
+                stock, Set.of(), source));
         var invalid = new GraphPlan<>("goal", 2, false, word, source, Map.of("ore", 2), Map.of(),
                 Map.of("ore", 2), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
         reject(() -> GraphFixtureRegression.review(invalid, "SAT", "goal", 2, false, true, stock, Set.of(), source));

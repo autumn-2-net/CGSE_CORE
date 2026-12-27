@@ -42,15 +42,46 @@ public final class HistoricalOrderRegressionTest {
             if(s.c>=1){var n=new State(s.a+1,s.b,s.c-1,s.fresh);if(seen.add(n))todo.add(n);}
         }return false;
     }
+    // Only main and recycle can fire. Each main needs two A up front and
+    // leaves one of them behind. Use the shortest recycle prefix each time.
+    static boolean funded(Map<String,Long> stock,int amount,boolean force){
+        long initialA=stock.get("A"),initialC=stock.get("C");
+        long a=initialA,b=stock.get("B"),c=initialC,made=0;
+        if(!force&&c>=amount)return true;
+        // Fewer than amount physical outputs allow at most k mains. A
+        // balance alone then bounds the gain by this increasing function.
+        long k=(amount-1L)/3;
+        long smallerGain=3*k-Math.max(0,k-initialA);
+        while(b>=3&&a+c>=2){
+            long recycle=Math.max(0,2-a);
+            a+=recycle;c-=recycle;
+            a--;b-=3;c+=3;made+=3;
+            if(c>=amount&&(!force||made>=amount&&c-initialC>smallerGain))return true;
+        }
+        return false;
+    }
+    static void review(GraphPlan<String> p,PlanningSnapshot<String> evidence,int amount,boolean funded,String label){
+        check(evidence.requestedAmount()==amount,label+" wrong proof scope");
+        // A bill by itself describes the displayed word. The independent
+        // proof bit belongs to the original inventory and requested amount.
+        if(funded)check(!evidence.originalInfeasible()&&p.result()!=GraphPlan.Result.INFEASIBLE,
+                label+" false original infeasibility "+p.result());
+        if(p.feasible())check("C".equals(p.target())&&p.amount()==amount&&!p.preserveSeeds()&&
+                p.missingExact().isEmpty()&&!evidence.originalInfeasible(),label+" wrong funded order");
+    }
     static void randomized(){
         var rng=new Random(2026100301L);
         for(int sample=0;sample<180;sample++){
             var stock=Map.of("A",(long)rng.nextInt(4),"B",(long)rng.nextInt(16),"C",(long)rng.nextInt(7));int amount=1+rng.nextInt(12);
             for(boolean force:new boolean[]{false,true}){
-                boolean ref=oracle(stock,amount,force);
+                boolean ref=oracle(stock,amount,force),funded=funded(stock,amount,force);
+                check(!funded||ref,"constructive witness contradicts BFS sample="+sample);
                 for(int order=0;order<3;order++){
                     var rs=recipes(order==0);if(order>0)Collections.shuffle(rs,rng);
-                    var p=solve(rs,amount,stock,force);cases++;
+                    var budget=new PlanningBudget(0,3_000_000,128L<<20,()->false,System::nanoTime);
+                    var work=new GraphPlanner<>(new GraphCompiler<>(rs)).begin("C",amount,stock,false,force,budget);
+                    var p=PlanRetention.solve(work,budget);cases++;
+                    review(p,work.latest(),amount,funded,"sample="+sample+" force="+force+" order="+order);
                     check(!p.feasible()||ref,"false feasible sample="+sample+" force="+force+" stock="+stock+" amount="+amount+" first="+rs.get(0).id()+" result="+p.result()+" missing="+p.missing()+" counts="+p.patternTimes());
                     if(ref&&!p.feasible()){if(p.missing().isEmpty())unknown++;else missing++;}
                     System.out.println("CASE "+sample+" "+force+" "+order+" "+ref+" "+p.result()+" "+stock+" "+amount);

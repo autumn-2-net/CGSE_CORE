@@ -21,7 +21,7 @@ public final class HistoricalCycleDetailTest {
             if(!p.feasible())throw new AssertionError(c.name+" amount="+c.amount+" "+p.result()+" "+budget.diagnostics());
             PlanVerifier.verify(p);PlanVerifier.verifyRuntimeInventory(p);
             p.initial().forEach((k,v)->{if(v>c.stock.getOrDefault(k,0L))throw new AssertionError("unfunded initial "+k);});
-            HistoricalFixtures.verify(f,HistoricalFixtures.summary(p.steps(),p.recipes()));
+            HistoricalFixtures.delivery(f,p,true,true);
         }finally{work.close();}
         if(budget.reservedBytes()!=0)throw new AssertionError("memory retained");
     }

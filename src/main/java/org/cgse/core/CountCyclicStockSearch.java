@@ -101,11 +101,16 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             budget.checkpoint();
             if (work >= allowance) return finish();
             if (phase == 0) {
-                if (allowance < 65536) return finish();
+                // A floor probe already borrows the complete row model.
+                // It cannot restart a fresh projection. Keep its paid
+                // turn even when a full cold build would not qualify.
+                if (allowance < 65536 && !floorProbe) return finish();
                 model = parent != null ? parent.terminalView(external) :
                         RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
                 if (model == null) return finish();
-                long bytes = 4096L + 768L * (model.recipes.size() + model.rowKeys.size());
+                // A borrowed floor probe never enters full-stock retention.
+                // Its only potential row edits belong to startup loans.
+                long bytes = 4096L + 768L * (model.recipes.size() + (floorProbe ? 0L : model.rowKeys.size()));
                 if (!budget.tryReserve(bytes)) return finish();
                 memory = bytes;
                 for (var recipe : model.recipes) { budget.check(); recipes.put(recipe.id(), recipe); }
@@ -183,6 +188,9 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 if (!topology.step()) return false;
                 if (!topology.available()) { topology.close(); topology = null; return tryOriginal(); }
                 if (fromFloors) {
+                    // The order and component labels stay live. Release
+                    // dead Tarjan stacks before reserving ready queues.
+                    topology.seal();
                     // Physical seed verification below decides what must be
                     // replenished. Restoring all intermediate stock is optional.
                     schedule = CountSchedule.componentBalanced(model, counts, topology, budget, 512);
@@ -388,6 +396,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private void rememberStartup() {
         if (startupTried || candidate.startupLoans.isEmpty()) return;
         long bytes = 256L + 384L * candidate.startupLoans.size() + 192L * seeds.size();
+        if (floorProbe) bytes += 768L * candidate.startupLoans.size();
         if (!budget.tryReserve(bytes)) return;
         budget.release(startupMemory); startupMemory = bytes;
         startupLoans = new LinkedHashMap<>(candidate.startupLoans);

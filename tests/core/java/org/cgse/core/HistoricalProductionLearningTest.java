@@ -36,7 +36,7 @@ public class HistoricalProductionLearningTest {
             var budget=new PlanningBudget(0,1_000_000,64L<<20,()->false,System::nanoTime);
             try(var search=new CountLcg(rows,low,high,budget,1_000_000,true).learnedRelaxation()) {
                 do{while(!search.step()){}if(!search.paused())break;search.resume(32768);}while(budget.remainingWork()>8192);
-                var x=search.counts();
+                var x=HistoricalCountAssertions.retained(rows,low,high,search);
                 if(search.certificate()!=null) {
                     var proof=search.certificate();derived+=proof.derived().size();
                     if(proof.axioms().size()!=rows.size()+2*n)throw new AssertionError("learned rows disguised as axioms "+test);
@@ -47,7 +47,7 @@ public class HistoricalProductionLearningTest {
                         if(CountProof.verify(invalid,2_000_000)!=CountProof.Verdict.INVALID)throw new AssertionError("tampered LP derivation accepted");
                     }
                 }
-                if(x!=null){HistoricalCountAssertions.verify(rows,low,high,x);sat++;}
+                if(x!=null)sat++;
                 else if(search.infeasible()){
                     if(CountProof.verify(search.certificate(),2_000_000)!=CountProof.Verdict.VERIFIED)throw new AssertionError("invalid final LCG proof test="+test);
                     unsat++;proofs++;

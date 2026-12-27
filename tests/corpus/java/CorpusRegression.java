@@ -60,7 +60,7 @@ public final class CorpusRegression {
                             plan = scheduler.submit(work, budget).get();
                         }
                     } finally { work.close(); }
-                    String evidence = GraphFixtureRegression.review(plan, expected, target, amount, preserve, force,
+                    String evidence = GraphFixtureRegression.review(plan, work.latest(), expected, target, amount, preserve, force,
                             stock, external, primitives);
                     String extra = GraphFixtureRegression.detail(evidence);
                     if (GraphFixtureRegression.unresolved(evidence)) {

@@ -79,6 +79,18 @@ final class HistoricalFixtures {
         }
         return new Summary(need,delta,nodes);
     }
+    /** A plan may pass its own replay but serve a different target or use a substituted recipe. */
+    static Summary delivery(Fixture f,GraphPlan<String> plan,boolean preserve,boolean force){
+        if(!plan.feasible())throw new AssertionError("Expected funded order "+f.name);
+        Map<String,GraphRecipe<String>> primitives=new HashMap<>();
+        for(var recipe:f.recipes)
+            if(primitives.put(recipe.id(),recipe)!=null)throw new AssertionError("Duplicate binding "+recipe.id());
+        String evidence=GraphFixtureRegression.review(plan,"SAT",f.target,f.amount,preserve,force,f.stock,Set.of(),primitives);
+        if(!evidence.isEmpty())throw new AssertionError(f.name+" unchecked delivery: "+evidence);
+        var result=summary(plan.steps(),plan.recipes());
+        verify(f,result);
+        return result;
+    }
     static void verify(Fixture f,Summary s){
         for(var e:s.need.entrySet())if(e.getValue().compareTo(BigInteger.valueOf(f.stock.getOrDefault(e.getKey(),0L)))>0)throw new AssertionError("Unfunded prefix "+f.name+" "+e);
         if(BigInteger.valueOf(f.stock.getOrDefault(f.target,0L)).add(s.delta.getOrDefault(f.target,BigInteger.ZERO)).compareTo(BigInteger.valueOf(f.amount))<0)throw new AssertionError("Unmet goal");

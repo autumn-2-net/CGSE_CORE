@@ -72,6 +72,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact, reverseTried;
     private long memory, labelMemory, programMemory;
+    private PlanStep.Batch[] lastBatch;
     private CountScheduleOrder<K> guidedOrder;
     private CountScheduleWord<K> word;
     private final BitSet fired;
@@ -554,7 +555,8 @@ final class CountSchedule<K> implements AutoCloseable {
                     consumeRepeat(i, used[i].multiply(extra));
             }
             if (!reserveProgram(extra)) return finish(Result.UNKNOWN);
-            program.add(PlanStep.repeat(passBody, extra.add(BigInteger.ONE)));
+            if (extra.signum() == 0) program.addAll(pass);
+            else program.add(PlanStep.repeat(passBody, extra.add(BigInteger.ONE)));
             // One fixed scan order can split a resource-return cycle over
             // several passes. Join only witnessed passes, then check the full
             // prefix and remaining multiset before skipping any future work.
@@ -652,7 +654,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 }
                 used[recipe] = used[recipe].add(runs);
                 if (fired != null) fired.set(recipe);
-                pass.add(PlanStep.batch(model.recipes.get(recipe).id(), runs));
+                pass.add(batch(recipe, runs));
             }
             return false;
         }
@@ -806,6 +808,27 @@ final class CountSchedule<K> implements AutoCloseable {
         return maximum.min(stock.subtract(required).divide(change.negate()).add(BigInteger.ONE));
     }
 
+    // Physical leaves are immutable. Share repeated firings of the same
+    // size across passes without coalescing dispatches or changing order.
+    // Index only once the program itself pays at least the array's size.
+    private PlanStep batch(int recipe, BigInteger runs) {
+        String id = model.recipes.get(recipe).id();
+        if (runs.bitLength() > 63) return PlanStep.batch(id, runs);
+        if (lastBatch == null && !program.isEmpty()) {
+            long bytes = 24L + 8L * original.length;
+            if (bytes <= programMemory && bytes <= budget.availableBytes() && budget.tryReserve(bytes)) {
+                memory += bytes;
+                programMemory += bytes;
+                lastBatch = new PlanStep.Batch[original.length];
+            }
+        }
+        var last = lastBatch == null ? null : lastBatch[recipe];
+        if (last != null && last.runs() == runs.longValue()) return last;
+        var step = new PlanStep.Batch(id, runs.longValueExact());
+        if (lastBatch != null) lastBatch[recipe] = step;
+        return step;
+    }
+
     private boolean reserveProgram(BigInteger copies) {
         long bytes = 256L + 96L * (copies.bitLength() / 63);
         if (!budget.tryReserve(bytes)) return false;
@@ -897,6 +920,7 @@ final class CountSchedule<K> implements AutoCloseable {
         held.clear();
         held.putAll(initialHeld);
         program.clear();
+        lastBatch = null;
         pass.clear();
         passBody = null;
         cannotRepeat = false;
@@ -1666,6 +1690,7 @@ final class CountSchedule<K> implements AutoCloseable {
             recurrence = null;
         }
         if (support != null) model.close();
+        lastBatch = null;
         budget.release(memory);
         memory = 0;
         labelMemory = 0;

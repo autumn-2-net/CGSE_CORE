@@ -479,18 +479,19 @@ final class CountViewSearch implements AutoCloseable {
             // Tightenings coalesce until this handoff. Only a change in
             // the free columns can re-open a declined structural probe.
             if (last != null && fixed <= last.fixed()) continue;
-            CountContinuation partition = null;
-            if (domains.version() != 0 || view.shape().unfixed() <= CountGroupedPartition.MAX_ACTIVE_COLUMNS)
-                partition = CountGroupedPartition.createMultiway(
-                        view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
+            if (domains.version() == 0 && view.shape().unfixed() > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
+            var input = CountGroupedPartition.inspect(view.rows(), domains.lower(), domains.upper(),
+                    budget, CountPortfolioPolicy.MIN_QUANTUM, true);
+            if (input == null) continue;
+            CountContinuation partition = CountGroupedPartition.create(input, budget, CountPortfolioPolicy.MIN_QUANTUM);
             // Vector allocation requires single-sign rows and at least four
             // capacity groups after fixed terms are removed. The compiler
             // already visits those terms: do not copy/reduce an inapplicable model to
             // rediscover that fact before the ordinary engines' first turn.
             // New shared bounds may fix the offending coordinates, so a
             // hint from the declared domains cannot reject that new scope.
-            if (partition == null && (view.shape().vectorAllocation() || domains.version() != 0)) partition = CountVectorPartition.create(
-                    view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
+            if (partition == null && (view.shape().vectorAllocation() || domains.version() != 0))
+                partition = CountVectorPartition.create(input, budget, CountPortfolioPolicy.MIN_QUANTUM);
             if (partition == null) continue;
             Search search = new Search(view, policy.add(view.shape().cost(), Engine.GROUPED_PARTITION), Engine.GROUPED_PARTITION);
             search.specialist = partition;

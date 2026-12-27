@@ -37,16 +37,9 @@ public final class HistoricalUnboundedHintTest {
                     solver.resume(quantum); resumes++;
                 }
                 boolean possible = cap == null || cap.compareTo(b(2)) >= 0;
-                var x = solver.counts();
+                var x = HistoricalCountAssertions.retained(rows, low, high, solver);
                 if (possible) {
                     if (x == null || solver.infeasible()) throw new AssertionError("Finite hint lost unbounded escape");
-                    for (int i = 0; i < n; i++) if (x[i].signum() < 0 || high[i] != null && x[i].compareTo(high[i]) > 0)
-                        throw new AssertionError("Hint escaped original bounds");
-                    for (var row : rows) {
-                        var sum = BigInteger.ZERO;
-                        for (var term : row.terms().entrySet()) sum = sum.add(term.getValue().multiply(x[term.getKey()]));
-                        if (sum.compareTo(row.upper()) > 0) throw new AssertionError("Invalid coloring witness");
-                    }
                 } else if (x != null || !solver.infeasible() || CountProof.verify(solver.certificate(), 20_000_000) != CountProof.Verdict.VERIFIED)
                     throw new AssertionError("Pigeonhole proof missing or invalid");
                 cases++;

@@ -39,6 +39,7 @@ public final class CountVectorPartitionTest {
         firstBinEnumeration();
         boundedMatchingRecovery();
         deferredCandidates();
+        capacityProjection();
         boundaries();
         System.out.println("Vector partition: 12 whole/sliced pairs, 12 permutations, worker handoff and scope/limit controls; solved=" + solved);
     }
@@ -387,6 +388,48 @@ public final class CountVectorPartitionTest {
         System.out.println("Deferred allocations: 47/48 planted witnesses; original/shifted/permuted main-count replay, tiny grants, worker handoff, cancellation and memory headroom passed");
     }
 
+    private static void capacityProjection() {
+        var model = model(2, false);
+        int n = CountVectorPartition.MAX_ACTIVE_COLUMNS + 1;
+        var low = Arrays.copyOf(model.low, n);
+        var high = Arrays.copyOf(model.high, n);
+        var witness = Arrays.copyOf(model.witness, n);
+        var terms = new TreeMap<Integer, BigInteger>();
+        for (int i = model.low.length; i < n; i++) {
+            low[i] = high[i] = witness[i] = BigInteger.valueOf(i % 7 - 3);
+            terms.put(i, BigInteger.valueOf(i % 5 + 1));
+        }
+        // Leave one coordinate live until another engine publishes its
+        // singleton consequence. The initial mixed row cannot be grouped.
+        int late = n - 1;
+        high[late] = low[late].add(BigInteger.ONE);
+        var rows = new ArrayList<>(model.rows);
+        terms.put(0, BigInteger.ONE.negate());
+        rows.add(new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(late, BigInteger.ONE), low[late]));
+        var original = new Model(rows, low, high, witness);
+        var budget = new PlanningBudget(0, 500_000, 64L << 20, () -> false, System::nanoTime);
+        try (var views = CountModelViews.create(rows, low, high, budget);
+             var search = new CountViewSearch(views, budget)) {
+            search.resume(1);
+            check(!search.hasGroupedPartition(), "Ignored a live mixed-sign column");
+            while (!search.step()) {}
+            var fixed = high.clone(); fixed[late] = low[late];
+            views.publishBounds(views.available().get(0), low, fixed);
+            search.resume(16384);
+            check(search.hasGroupedPartition() && budget.diagnostics().contains("count_vector_partition"),
+                    "Fixed padding suppressed a newly eligible vector allocation");
+            do {
+                while (!search.step()) {}
+                if (search.counts() != null || !search.retained()) break;
+                search.resume(16384);
+            } while (true);
+            check(!search.infeasible() && search.counts() != null && valid(original, search.counts()),
+                    "Shared-domain witness violated the original problem");
+        }
+        check(budget.reservedBytes() == 0, "Leaked projected vector workspace");
+    }
+
     private static void boundaries() throws Exception {
         var model = model(2, false); var rows = new ArrayList<>(model.rows);
         // Singleton side conditions are checked in the original coordinates,
@@ -400,7 +443,30 @@ public final class CountVectorPartitionTest {
         check(CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096) == null, "Memory refusal ignored");
         budget.release(held);
         var high = model.high.clone(); high[0] = null;
-        check(CountVectorPartition.create(model.rows, model.low, high, budget, 4096) == null, "Invented finite endpoint");
+        high[1] = high[1].add(BigInteger.ONE.shiftLeft(77));
+        // In shifted coordinates a*sum(x) <= a*capacity + a-1 still
+        // implies the original finite member widths, even after rounding.
+        var scaled = new ArrayList<>(model.rows);
+        var row = scaled.get(0);
+        var terms = new TreeMap<Integer, BigInteger>();
+        row.terms().forEach((id, a) -> terms.put(id, a.multiply(BigInteger.TEN)));
+        scaled.set(0, new ExactLinearProgram.Constraint(terms, row.upper().multiply(BigInteger.TEN).add(BigInteger.valueOf(9))));
+        try (var search = CountVectorPartition.create(scaled, model.low, high, budget, 97)) {
+            check(search != null, "Missed a provable capacity row");
+            check(search.matches(scaled, model.low, high) && !search.matches(scaled, model.low, model.high),
+                    "Declared and effective widths confused");
+            while (true) {
+                if (!search.step()) continue;
+                if (!search.paused()) break;
+                search.resume(97);
+            }
+            check(search.counts() != null && valid(model, search.counts()), "Implied-bound witness violated original rows");
+        }
+        check(high[0] == null, "Input domain mutated");
+        var unbounded = scaled.subList(1, scaled.size());
+        check(CountVectorPartition.create(unbounded, model.low, high, budget, 4096) == null, "Invented finite endpoint");
+        high[1] = model.high[1].subtract(BigInteger.ONE);
+        check(CountVectorPartition.create(scaled, model.low, high, budget, 4096) == null, "Overrode a tighter endpoint");
         try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
             check(search != null, "Cancellation admission"); search.step(); cancel.set(true);
             boolean stopped = false;
@@ -410,6 +476,11 @@ public final class CountVectorPartitionTest {
         check(budget.reservedBytes() == 0, "Cancellation/refusal memory leak");
         var lowBudget = new PlanningBudget(0, 8192, 64L << 20, () -> false, System::nanoTime);
         check(CountVectorPartition.create(model.rows, model.low, model.high, lowBudget, 4096) == null, "Small request displaced");
+        var enough = new PlanningBudget(0, 262144, 64L << 20, () -> false, System::nanoTime);
+        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, enough, 4096)) {
+            check(search != null, "Charged the admission scan twice at the resource boundary");
+        }
+        check(enough.reservedBytes() == 0, "Admission boundary leaked workspace");
     }
     private static boolean valid(Model model, BigInteger[] p) {
         for (int i = 0; i < p.length; i++) if (p[i].compareTo(model.low[i]) < 0 || p[i].compareTo(model.high[i]) > 0) return false;

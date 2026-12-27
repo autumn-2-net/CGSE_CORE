@@ -39,8 +39,8 @@ public final class HistoricalPhaseSavingTest {
                 ended=true;break;
             }
             check(ended,"step loop did not finish");if(SAVED.get(solver)!=null)phaseRuns++;
-            var x=solver.counts();
-            if(x!=null){check(oracle,"false SAT");check(valid(rows,x),"false witness");for(int i=0;i<x.length;i++)check(x[i].compareTo(lo[i])>=0&&x[i].compareTo(hi[i])<=0,"outside bounds");sat++;}
+            var x=HistoricalCountAssertions.retained(rows,lo,hi,solver);
+            if(x!=null){check(oracle,"false SAT");sat++;}
             else if(solver.infeasible()){check(!oracle,"false UNSAT");check(CountProof.verify(solver.certificate(),20_000_000)==CountProof.Verdict.VERIFIED,"invalid certificate");proofs++;unsat++;}
             else{declines++;check(bytes<64L<<20||limit<500000,"unexplained tiny model UNKNOWN");}
         }catch(PlanningBudget.Exhausted expected){cutoffs++;}

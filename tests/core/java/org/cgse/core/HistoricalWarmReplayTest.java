@@ -77,7 +77,7 @@ public final class HistoricalWarmReplayTest {
                             GraphPlan.Result.MISSING_INPUT,GraphPlan.Result.MISSING_SEED).contains(p.result()))
                         throw new AssertionError("Unresolved historical warm input: "+f.name()+" "+p.result());
                     if (p.feasible() != oracle) throw new AssertionError("Independent warm oracle mismatch: "+f.name());
-                    if (p.feasible()) { verify(f,summary(p.steps(),p.recipes())); PlanVerifier.verifyRuntimeInventory(p); }
+                    if (p.feasible()) { delivery(f,p,true,true); PlanVerifier.verifyRuntimeInventory(p); }
                     else if (!p.missingExact().isEmpty()) {
                         var funded = new LinkedHashMap<>(f.stock());
                         p.missingExact().forEach((k,v)->funded.merge(k,v.longValueExact(),Math::addExact));

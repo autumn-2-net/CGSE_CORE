@@ -31,8 +31,8 @@ public final class HistoricalLazyLcgTest {
         systems++;var budget=new PlanningBudget(0,8_000_000,128L<<20,()->false,System::nanoTime);
         try(var solver=solver(rows,lo,hi,budget)){
             while(true){while(!solver.step())cached(solver,rows);cached(solver,rows);if(solver.paused()){pauses++;solver.resume(1024);}else break;}
-            BigInteger[] counts=solver.counts();
-            if(counts!=null){sat++;check(feasible,"false SAT rows="+rows);check(holds(rows,counts),"invalid witness");for(int i=0;i<lo.length;i++)check(counts[i].compareTo(lo[i])>=0&&(hi[i]==null||counts[i].compareTo(hi[i])<=0),"outside domain");}
+            var counts=HistoricalCountAssertions.retained(rows,lo,hi,solver);
+            if(counts!=null){sat++;check(feasible,"false SAT rows="+rows);}
             else if(solver.infeasible()){unsat++;check(!feasible,"false infeasible "+rows+" lo="+Arrays.toString(lo)+" hi="+Arrays.toString(hi));}
             else unknown++;
             if(solver.certificate()!=null){check(CountProof.verify(solver.certificate(),8_000_000)==CountProof.Verdict.VERIFIED,"bad certificate "+rows+" "+budget.diagnostics());proofs++;}
@@ -41,7 +41,9 @@ public final class HistoricalLazyLcgTest {
         check(budget.reservedBytes()==0,"memory leak");work+=budget.nodes();
     }
     static void lifecycle(List<ExactLinearProgram.Constraint> rows,BigInteger[] lo,BigInteger[] hi,PlanningBudget budget){
-        try(var solver=solver(rows,lo,hi,budget)){while(true){while(!solver.step()){}if(solver.paused())solver.resume(1024);else break;}check(!solver.infeasible()||!oracle(rows,lo,hi),"limit false infeasible");}
+        try(var solver=solver(rows,lo,hi,budget)){while(true){while(!solver.step()){}if(solver.paused())solver.resume(1024);else break;}
+            HistoricalCountAssertions.retained(rows,lo,hi,solver);
+            check(!solver.infeasible()||!oracle(rows,lo,hi),"limit false infeasible");}
         catch(PlanningBudget.Exhausted|CancellationException expected){}check(budget.reservedBytes()==0,"lifecycle memory leak "+budget.reservedBytes());
     }
     public static void main(String[]args)throws Exception{

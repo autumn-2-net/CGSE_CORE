@@ -47,6 +47,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private Iterator<Map.Entry<K, CountFarkasProof.Price>> priceScan;
     private Phase phase = Phase.LOAD;
     private long work, memory, retained;
+    private boolean readmitted;
     private int index, attained, matched;
     private boolean blocked, fundedStockTried, alternativePrice, splitOnly, joint;
     private final List<K> protectedStock = new ArrayList<>();
@@ -86,7 +87,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         try {
             budget.checkpoint();
             long left = allowance - work;
-            if (left <= 0) return finish();
+            if (left <= 0) return settle();
             return switch (phase) {
                 case LOAD -> load(left);
                 case SEEDS -> seedFloors(left);
@@ -125,6 +126,28 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         } finally {
             if (!fundedTurn) work += charges.add(budget, before);
         }
+    }
+
+    // The probe quota admits searches. If an actual firing word
+    // already exists at that boundary, complete only its first assembly
+    // and replay on the same request account. No new ordering, startup
+    // repair, or purchase search may be admitted from this path.
+    private boolean settle() {
+        // A price-free comparison can finish certifying the verified
+        // bill against its mandatory debits. Zero admits no new trial.
+        if (checked != null)
+            return blocked && phase == Phase.REFINE && dual == null ? refine(0) : finish();
+        if (!blocked && !readmitted) return finish();
+        if (phase == Phase.REPLAY) return verify();
+        if (phase != Phase.PROPOSE) return finish();
+        var word = cyclic != null ? cyclic.assembly() : demand.assembly();
+        if (word == null) return finish();
+        if (!word.step()) return false;
+        candidate = word.plan;
+        if (candidate == null || !candidate.feasible() && !word.preview) return finish();
+        if (cyclic != null) { cyclic.close(); cyclic = null; }
+        else closeDemand();
+        return replay(word);
     }
 
     private boolean load(long left) {
@@ -173,9 +196,13 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // or paused propagation to retain. Rebuilding uses the same cumulative
     // allowance if the direct trial fails, never a fresh local budget.
     @Override public boolean releaseFor(long shortage) {
-        if (index != 0 || !preferBalance() || checked != null || shortage > model.memory + floors.retainedBytes())
-            return false;
+        if (index != 0 || !preferBalance() || checked != null) return false;
+        long vacant = TERMINAL_BYTES * model.rowKeys.size();
+        if (shortage > model.memory + floors.retainedBytes() + vacant) return false;
         releaseModel();
+        budget.release(vacant);
+        memory -= vacant;
+        readmitted = true;
         phase = Phase.LOAD;
         return true;
     }
@@ -208,9 +235,16 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // When only part of the raw supply needs replenishing, keep the
         // other stock bounds while repairing the existing vector. This
         // restricted probe cannot prove anything about other purchases.
-        boolean probe = blocked && !fullTrial && required.size() < supplied.size();
+        // Only a parked preflight evicted by a competing direct
+        // balance gets a second chance to use its recomputed floors.
+        // Keep the original external set and every raw stock bound.
+        boolean probe = !fullTrial && floors.groupedFloors() != null &&
+                (blocked ? required.size() < supplied.size() : readmitted);
         if ((fullTrial || probe) && (!blocked || required.size() > external.size())) {
-            fundedStockTried = !blocked;
+            // This one paid retry has now left the parked state.
+            // Drop only the optional support heuristic, not the floors.
+            if (!blocked && probe) floors.retireSeparator();
+            fundedStockTried = !blocked && !probe;
             cyclic = new CountCyclicStockSearch<>(compiler, target, amount, stock, blocked ? required : external,
                     Map.of(), Set.of(), preserve, true, budget, started);
             cyclic.startAtFloors(model, floors, probe);

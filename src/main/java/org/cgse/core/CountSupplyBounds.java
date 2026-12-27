@@ -1332,10 +1332,15 @@ final class CountSupplyBounds implements AutoCloseable {
     }
 
     // Called by the owner before any Support or Completion can borrow
-    // the edges. Once a stock conflict is proved without split advice,
-    // neither the support separator nor the completion pass is needed.
+    // the edges. After a proved stock deficit, or on readmission
+    // under pressure, retire only the optional dual support separator.
+    // support() then directs new proofs to the original rows.
     void discardSupport() {
-        if (!blocked || phase != Phase.DONE || hasMix() || incidenceBytes == 0) return;
+        if (blocked) retireSeparator();
+    }
+
+    void retireSeparator() {
+        if (phase != Phase.DONE || hasMix() || incidenceBytes == 0) return;
         edge = null;
         outputsOf = columns = null;
         classes = null;

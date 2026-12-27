@@ -159,13 +159,8 @@ public final class CountDecisionQueueTest {
                     resumptions++;
                     continue;
                 }
-                BigInteger[] witness = search.counts();
+                var witness = HistoricalCountAssertions.result(model.rows, model.low, model.high, search.counts(), search.infeasible());
                 check(witness != null || search.infeasible(), "Small Boolean model unexpectedly unfinished");
-                if (witness != null) {
-                    check(satisfies(model.rows, witness), "Queue witness violates original rows");
-                    for (int i = 0; i < witness.length; i++)
-                        check(witness[i].compareTo(model.low[i]) >= 0 && witness[i].compareTo(model.high[i]) <= 0, "Original domain violation");
-                }
                 conflicts += CONFLICTS.getInt(search);
                 restarts += RESTARTS.getInt(search);
                 weightedCuts += ((List<?>) field("weightedRows").get(search)).size();
@@ -218,7 +213,8 @@ public final class CountDecisionQueueTest {
             check(budget.tryReserve(lease), "Optional queue refusal setup");
             try { while (!search.step()) {} }
             finally { budget.release(lease); }
-            check(ATTEMPTED.getBoolean(search) && QUEUE.get(search) == null && search.counts() != null,
+            var witness = HistoricalCountAssertions.result(List.of(), low, high, search.counts(), search.infeasible());
+            check(ATTEMPTED.getBoolean(search) && QUEUE.get(search) == null && witness != null,
                     "Optional queue refusal killed the underlying search");
         }
         check(budget.reservedBytes() == 0, "Refused queue leaked memory");
@@ -250,7 +246,8 @@ public final class CountDecisionQueueTest {
             try (var search = new CountCdcl(List.of(), low, high, budget, 2_000_000).retained()) {
                 if (reference == 1) ATTEMPTED.setBoolean(search, true);
                 while (!search.step()) {}
-                check(search.counts() != null && Arrays.stream(search.counts()).allMatch(BigInteger.ONE::equals), "Variable/tie ordering changed");
+                var witness = HistoricalCountAssertions.result(List.of(), low, high, search.counts(), search.infeasible());
+                check(witness != null && Arrays.stream(witness).allMatch(BigInteger.ONE::equals), "Variable/tie ordering changed");
                 work[reference] = WORK.getLong(search);
             }
             check(budget.reservedBytes() == 0, "Selection benchmark leaked memory");

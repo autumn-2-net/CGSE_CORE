@@ -63,8 +63,7 @@ public class HistoricalAdaptivePermutationTest {
                         if (!search.paused()) break;
                         search.resume(variation == 1 ? 17 : variation == 2 ? 127 : 4096); resumes++;
                     } while (true);
-                    if (search.counts() != null) {
-                        HistoricalCountAssertions.verify(changed, changedLow, changedHigh, search.counts());
+                    if (HistoricalCountAssertions.retained(changed, changedLow, changedHigh, search) != null) {
                         if (!feasible) throw new AssertionError("false SAT: " + model + "/" + variation);
                         sat++;
                     } else if (search.infeasible()) {

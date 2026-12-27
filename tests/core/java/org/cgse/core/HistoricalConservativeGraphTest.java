@@ -52,7 +52,8 @@ public final class HistoricalConservativeGraphTest {
                     var ordered = new ArrayList<>(recipes);
                     if (order > 0) Collections.shuffle(ordered, new Random(173L * sample + order));
                     var budget = new PlanningBudget(0, 40_000_000, 128L << 20, () -> false, System::nanoTime);
-                    var work = new GraphPlanningWork<>(new GraphCompiler<>(ordered), "" + (size - 1), amount, stock, false, false, budget);
+                    String target = "" + (size - 1);
+                    var work = new GraphPlanningWork<>(new GraphCompiler<>(ordered), target, amount, stock, false, false, budget);
                     try {
                         while (!work.step()) {}
                         var plan = work.result();
@@ -62,8 +63,8 @@ public final class HistoricalConservativeGraphTest {
                         if (plan.feasible() != oracle) throw new AssertionError("Finite-state oracle mismatch " + wide + "/" + sample + "/" + order);
                         if (plan.feasible()) {
                             PlanVerifier.verifyRuntimeInventory(plan);
-                            HistoricalFixtures.verify(new HistoricalFixtures.Fixture("conserved", ordered, stock, plan.target(), amount, false),
-                                    HistoricalFixtures.summary(plan.steps(), plan.recipes()));
+                            HistoricalFixtures.delivery(new HistoricalFixtures.Fixture("conserved", ordered, stock,
+                                    target, amount, false), plan, false, false);
                         }
                         checked++;
                     } finally { work.close(); }

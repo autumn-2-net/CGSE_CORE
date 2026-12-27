@@ -18,7 +18,11 @@ public final class HistoricalFallbackEdgeTest {
   GraphPlan<String> plan;
   try {while(!work.step()){}plan=work.result();}finally{work.close();}
   check(budget.reservedBytes()==0,"workspace leak="+budget.reservedBytes());
-  if(plan.feasible())verify(plan,stock,force);
+  if(plan.feasible()){
+   check("C".equals(plan.target())&&plan.amount()==amount&&!plan.preserveSeeds()&&plan.missingExact().isEmpty(),
+           "wrong funded order");
+   verify(plan,stock,force);
+  }
   else if(mode==GraphMode.ACYCLIC)check(plan.result()==GraphPlan.Result.INCOMPLETE_MODEL,"restricted negative escaped: "+plan.result());
   checks++;return plan;
  }
@@ -51,8 +55,10 @@ public final class HistoricalFallbackEdgeTest {
   var loops=List.of(recipe("out",Map.of("C",1L),Map.of("A",1L)),recipe("back",Map.of("A",1L,"B",1L),Map.of("C",1L)));
   check(!plan(loops,3,Map.of("C",100L,"B",100L),Map.of(),true,131072,64L<<20).feasible(),"zero-output fuel loop");
   var simple=List.of(recipe("make",Map.of("A",1L),Map.of("C",1L)));
-  check(plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),true,131072,64L<<20).patternTimes().get("make")==3,"force stored zero-run");
-  check(plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),false,131072,64L<<20).patternTimes().isEmpty(),"non-force stock");
+  p=plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),true,131072,64L<<20);
+  check(p.feasible()&&p.patternTimesExact().equals(Map.of("make",BigInteger.valueOf(3))),"force stored zero-run");
+  p=plan(simple,3,Map.of("A",3L,"C",100L),Map.of(),false,131072,64L<<20);
+  check(p.feasible()&&p.patternTimesExact().isEmpty(),"non-force stock");
   var parentTool=List.of(recipe("parent",Map.of("A",1L,"X",1L),Map.of("C",1L)),recipe("child",Map.of("A",1L,"B",1L),Map.of("A",1L,"X",1L)));
   check(plan(parentTool,1,Map.of("A",1L,"B",1L),Map.of(),true,131072,64L<<20).feasible() == (mode == GraphMode.FULL),"parent input tool borrow retained in FULL; excluded physical self-return in ACYCLIC");
   var partial=List.of(recipe("first",Map.of("X",1L),Map.of("C",1L)),recipe("second",Map.of("Y",1L),Map.of("C",1L)),recipe("x",Map.of("A",1L),Map.of("X",1L)),recipe("y",Map.of("B",1L),Map.of("Y",1L)));

@@ -15,7 +15,8 @@ public final class HistoricalViewOracleTest {
    boolean reachable=oracle(rows,vars);var budget=new PlanningBudget(0,500000,64L<<20,()->false,System::nanoTime);
    try(var models=CountModelViews.create(rows,lo,hi,budget)){models.compileLight();try(var search=new CountViewSearch(models,budget)){
     for(int turn=0;turn<8;turn++){search.resume(32768);while(!search.step()){}if(search.counts()!=null||search.infeasible()||!search.retained())break;}
-    if(search.counts()!=null){if(!reachable||!valid(search.counts(),rows))throw new AssertionError("false witness");for(var x:search.counts())if(x.signum()<0||x.compareTo(bi(3))>0)throw new AssertionError("out-of-domain witness");solved++;}
+    var point=HistoricalCountAssertions.result(rows,lo,hi,search.counts(),search.infeasible());
+    if(point!=null){if(!reachable)throw new AssertionError("false witness");solved++;}
     else if(search.infeasible()){if(reachable)throw new AssertionError("false proof");proofs++;}else unknown++;
    }}
    if(budget.reservedBytes()!=0)throw new AssertionError("reservation leak");work+=budget.nodes();

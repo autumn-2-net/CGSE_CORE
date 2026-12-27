@@ -51,21 +51,25 @@ final class CountGroupedPartition implements CountContinuation {
 
     static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                         BigInteger[] high, PlanningBudget budget, long quantum) {
-        return create(rows, low, high, budget, quantum, false);
+        return create(inspect(rows, low, high, budget, quantum, false), budget, quantum);
     }
 
     static CountGroupedPartition createMultiway(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                                 BigInteger[] high, PlanningBudget budget, long quantum) {
         // A single scalar partition already has cheap retained exact paths.
         // Reserve the extra portfolio arm for coupled allocation partitions.
-        return create(rows, low, high, budget, quantum, true);
+        return create(inspect(rows, low, high, budget, quantum, true), budget, quantum);
     }
 
     boolean wide() { return wide; }
 
-    private static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                                BigInteger[] high, PlanningBudget budget, long quantum,
-                                                boolean multiway) {
+    // A synchronous admission handoff only. A retained engine owns its domain
+    // copies and never uses this borrowed view across a suspension.
+    record Input(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
+                 int active, long entries, boolean multiway, boolean scalar) {}
+
+    static Input inspect(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
+                         PlanningBudget budget, long quantum, boolean multiway) {
         if (low.length < 4 || low.length != high.length || rows.size() > 2048 ||
                 quantum <= 0 || budget.remainingWork() < 32768) return null;
         // prepare() substitutes fixed coordinates before building groups.
@@ -88,13 +92,18 @@ final class CountGroupedPartition implements CountContinuation {
             if (entries > 32768) return null;
             if (possibleGroups < 2 && capacityRow(row, low, high, multiway ? 3 : 2, budget)) possibleGroups++;
         }
-        if (possibleGroups < 2) return null;
-        long bytes = 4096L + 256L * low.length + 192L * rows.size() + 256L * entries;
+        return new Input(rows, low, high, active, entries, multiway, possibleGroups >= 2);
+    }
+
+    static CountGroupedPartition create(Input input, PlanningBudget budget, long quantum) {
+        if (input == null || !input.scalar) return null;
+        var low = input.low; var rows = input.rows;
+        long bytes = 4096L + 256L * low.length + 192L * rows.size() + 256L * input.entries;
         if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
-        var result = new CountGroupedPartition(rows, low, high, budget, bytes, quantum);
+        var result = new CountGroupedPartition(rows, low, input.high, budget, bytes, quantum);
         try {
-            result.prepare(active);
-            if (multiway && result.bins.size() < 3 ||
+            result.prepare(input.active);
+            if (input.multiway && result.bins.size() < 3 ||
                     result.wide && result.groups.size() > 256)
                 throw new Declined();
             result.prepareUntil = Long.MAX_VALUE;

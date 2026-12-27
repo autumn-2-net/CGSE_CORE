@@ -72,6 +72,28 @@ public final class GraphFixtureRegression {
     static String review(GraphPlan<String> plan, String expected, String target, long amount,
                          boolean preserve, boolean force, Map<String, Long> stock,
                          Set<String> external, Map<String, GraphRecipe<String>> primitives) {
+        return review(plan, null, expected, target, amount, preserve, force, stock, external, primitives);
+    }
+
+    /** A refill is a word for augmented stock. Only a separate, in-scope
+     * publication can establish impossibility from the original inventory. */
+    static String review(GraphPlan<String> plan, PlanningSnapshot<String> receipt,
+                         String expected, String target, long amount, boolean preserve, boolean force,
+                         Map<String, Long> stock, Set<String> external, Map<String, GraphRecipe<String>> primitives) {
+        if (receipt != null) {
+            if (receipt.requestedAmount() != amount)
+                throw new AssertionError("Wrong publication scope");
+            if (receipt.plan() != null && receipt.plan() != plan)
+                throw new AssertionError("Returned a different plan from the final publication");
+            if (receipt.plan() == null && (plan.feasible() || !plan.missingExact().isEmpty()))
+                throw new AssertionError("Lost the verified witness publication");
+            if (plan.result() == GraphPlan.Result.INFEASIBLE && !receipt.originalInfeasible())
+                throw new AssertionError("Lost the original proof publication");
+        }
+        boolean blocked = plan.result() == GraphPlan.Result.INFEASIBLE ||
+                receipt != null && receipt.originalInfeasible();
+        if (blocked && (plan.feasible() || expected.equals("SAT")))
+            throw new AssertionError("Contradictory original proof " + plan.result());
         if (!Set.of("SAT", "UNSAT", "UNKNOWN").contains(expected))
             throw new AssertionError("Invalid oracle " + expected);
         if (!target.equals(plan.target()) || plan.amount() != amount || plan.preserveSeeds() != preserve)
@@ -87,18 +109,11 @@ public final class GraphFixtureRegression {
             manufactured &= checkWitness(option, target, amount, force, stock, external, primitives);
             if (option.feasible() && !plan.feasible()) throw new AssertionError("Lost funded alternative");
         }
-        switch (plan.result()) {
-            case FEASIBLE, FEASIBLE_NOT_PROVEN_OPTIMAL -> {
-                if (expected.equals("UNSAT")) throw new AssertionError("Unexpected original witness");
-            }
-            case MISSING_INPUT, MISSING_SEED, INFEASIBLE -> {
-                if (expected.equals("SAT")) throw new AssertionError("False negative " + plan.result());
-                if (manufactured && expected.equals("UNKNOWN"))
-                    return negativeEvidence(target, amount, stock, external, primitives.values());
-            }
-            default -> { return manufactured ? "open" : "force_pending"; }
-        }
-        return manufactured ? "" : "force_pending";
+        if (plan.feasible() && expected.equals("UNSAT")) throw new AssertionError("Unexpected original witness");
+        if (!manufactured) return "force_pending";
+        if (plan.feasible()) return "";
+        if (!blocked) return "open";
+        return expected.equals("UNKNOWN") ? negativeEvidence(target, amount, stock, external, primitives.values()) : "";
     }
 
     static boolean unresolved(String evidence) {
@@ -267,9 +282,10 @@ public final class GraphFixtureRegression {
                 CountProof.Journal journal = args.length > 3 ? new CountProof.Journal(16L << 20) : null;
                 if (journal != null) budget.proofJournal(journal);
                 long start = System.nanoTime();
-                GraphPlan<String> plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan(target, amount, stock, false, true, budget);
+                var work = new GraphPlanner<>(new GraphCompiler<>(recipes)).begin(target, amount, stock, false, true, budget);
+                GraphPlan<String> plan = PlanRetention.solve(work, budget);
                 if (budget.reservedBytes() != 0) throw new AssertionError(name + " retained memory");
-                String evidence = review(plan, truth, target, amount, false, true, stock, Set.of(), primitives);
+                String evidence = review(plan, work.latest(), truth, target, amount, false, true, stock, Set.of(), primitives);
                 if (journal != null) {
                     var file = Path.of(args[3]).resolve(name.replaceAll("[^A-Za-z0-9_-]", "_") + ".cgp");
                     journal.write(file);

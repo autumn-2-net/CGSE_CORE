@@ -18,9 +18,13 @@ public final class CountSplitStopTest {
 
     public static void main(String[] args) throws Exception {
         for (String mode : args.length == 0 ? new String[]{
-                "normal", "local", "global", "joined", "funded", "memory", "pendingProof", "deferredProof",
+                "splitPortfolio", "normal", "local", "global", "joined", "funded", "memory", "pendingProof", "deferredProof",
                 "parallelProof", "failedProof", "partialPending", "partialDeferred", "partialParallel",
                 "pendingOpen", "retainedOpen"} : args) {
+            if (mode.equals("splitPortfolio")) {
+                run(mode, false);
+                continue;
+            }
             if (mode.endsWith("Proof") || mode.startsWith("partial") || mode.endsWith("Open")) {
                 run(mode, false);
                 continue;
@@ -62,10 +66,46 @@ public final class CountSplitStopTest {
             split.setAccessible(true);
             var point = new ExactRational[rules.size()];
             Arrays.fill(point, new ExactRational(BigInteger.ONE, BigInteger.TWO));
+            if (mode.equals("splitPortfolio")) {
+                // Supply the same root row metadata as a numeric split. The
+                // three odd-ring recipe coordinates obey xi + xj = 1.
+                var rows = new ArrayList<ExactLinearProgram.Constraint>();
+                for (int i = 0; i < rules.size(); i++) for (var sign : List.of(BigInteger.ONE, BigInteger.ONE.negate()))
+                    rows.add(new ExactLinearProgram.Constraint(Map.of(i, sign, (i + 1) % rules.size(), sign), sign));
+                var low = new BigInteger[rules.size()];
+                var high = low.clone();
+                Arrays.fill(low, BigInteger.ZERO);
+                Arrays.fill(high, BigInteger.ONE);
+                root.modelViews = Objects.requireNonNull(CountModelViews.create(rows, low, high, b));
+            }
             split.invoke(root, point, 0);
             if (mode.equals("local")) search.scout(1);
             if (search.step() || pending.size() != 2 || search.infeasible())
                 throw new AssertionError("Missing complementary integer children");
+            if (mode.equals("splitPortfolio")) {
+                // An unfunded offer must not consume the split event. Even
+                // a serial scout can then try another origin on its own grant.
+                var prepare = IntegerCountSearch.class.getDeclaredMethod("prepareDispatch", int.class);
+                prepare.setAccessible(true);
+                long keep = b.availableBytes() - 256;
+                b.reserve(keep);
+                try {
+                    prepare.invoke(search, 1);
+                    if (pending.size() != 2) throw new AssertionError("Unfunded split offer");
+                } finally {
+                    b.release(keep);
+                }
+                search.boundResumedTurn(120_000);
+                prepare.invoke(search, 1);
+                int admitted = pending.size();
+                if (admitted <= 2 || pending.stream().filter(x -> x.ownsPartition).count() != 2)
+                    throw new AssertionError("Missing split handoff or changed proof scope");
+                prepare.invoke(search, 1);
+                if (pending.size() != admitted) throw new AssertionError("Repeated split handoff");
+                while (!search.step()) {}
+                if (search.result() != null || !search.infeasible()) throw new AssertionError("Unclosed odd ring");
+                return;
+            }
             boolean partial = mode.startsWith("partial");
             boolean open = mode.endsWith("Open");
             if (mode.equals("joined") || mode.endsWith("Proof") || partial || open) {
@@ -152,7 +192,8 @@ public final class CountSplitStopTest {
             if (closed == (funded || partial || open) || (plan != null) != (funded && !memory))
                 throw new AssertionError("Lost proof or wrong coverage at partition handoff");
             if (plan != null) PlanVerifier.verify(plan);
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Partition leaked " + b.reservedBytes());
         }
-        if (b.reservedBytes() != 0) throw new AssertionError("Partition leaked " + b.reservedBytes());
     }
 }

@@ -40,8 +40,8 @@ public final class HistoricalNestedCompilerTest {
             PlanVerifier.verify(p);PlanVerifier.verifyRuntimeInventory(p);
             check(p.initialExact().equals(Map.of("C0",BigInteger.ONE)),"Unexpected starting material");
             var counts=p.patternTimesExact();
-            var independent=HistoricalFixtures.summary(p.steps(),p.recipes());
-            HistoricalFixtures.verify(new HistoricalFixtures.Fixture("nested",recipes,Map.of("C0",1L),"Q0",amount,false),independent);
+            var independent=HistoricalFixtures.delivery(new HistoricalFixtures.Fixture("nested",recipes,
+                    Map.of("C0",1L),"Q0",amount,false),p,true,true);
             check(independent.delta().getOrDefault("C0",BigInteger.ZERO).signum()>=0,"starting catalyst not returned");
             // Retaining a safe physical batch can leave surplus lower-level Q.
             // Require the exact independent execution and causal production floor,

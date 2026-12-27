@@ -65,8 +65,8 @@ public class HistoricalCacheStateTest {
                     if(search.paused()){search.resume(127);continue;}
                     break;
                 }
-                var point=search.counts();expect(oracle==(point!=null),"oracle mismatch test="+test);
-                if(point!=null){HistoricalCountAssertions.verify(rows,lo,hi,point);sat++;}
+                var point=HistoricalCountAssertions.retained(rows,lo,hi,search);expect(oracle==(point!=null),"oracle mismatch test="+test);
+                if(point!=null)sat++;
                 else{expect(search.infeasible(),"tiny unknown");expect(CountProof.verify(search.certificate(),2_000_000)==CountProof.Verdict.VERIFIED,"proof failure");unsat++;proofs++;}
             }
             expect(budget.reservedBytes()==0,"leak");models++;
