@@ -1555,22 +1555,26 @@ final class CountLcg implements AutoCloseable {
             int id = term.getKey();
             if (id == except || term.getValue().signum() == 0) continue;
             boolean minimum = term.getValue().signum() > 0;
-            var literal = new Literal(id, minimum, endpoint(id, minimum, prefix));
-            if (literal.value == null) throw new IllegalStateException("Infinite implication endpoint");
-            if (rootTrue(literal)) continue;
+            BigInteger value = endpoint(id, minimum, prefix);
+            if (value == null) throw new IllegalStateException("Infinite implication endpoint");
+            BigInteger root = minimum ? levelZeroLow[id] : levelZeroHigh[id];
+            if (root != null && (minimum ? root.compareTo(value) >= 0 : root.compareTo(value) <= 0)) continue;
             if (slack.signum() > 0) {
+                // A change smaller than one coefficient cannot weaken this
+                // literal. Reaching the root retires it without allocating it.
                 BigInteger magnitude = term.getValue().abs();
-                BigInteger distance = slack.divide(magnitude);
-                BigInteger root = minimum ? levelZeroLow[id] : levelZeroHigh[id];
-                if (root != null) distance = distance.min(literal.value.subtract(root).abs());
-                if (distance.signum() > 0) {
+                if (slack.compareTo(magnitude) >= 0) {
+                    BigInteger distance = CheckedAmounts.quotient(slack, magnitude);
+                    BigInteger gap = root == null ? null : minimum ? value.subtract(root) : root.subtract(value);
+                    if (gap != null) distance = distance.min(gap);
                     integerCost(distance, magnitude);
                     slack = slack.subtract(distance.multiply(magnitude));
-                    literal = new Literal(id, minimum, minimum ? literal.value.subtract(distance) : literal.value.add(distance));
                     relaxedReasons++;
+                    if (distance.equals(gap)) continue;
+                    value = minimum ? value.subtract(distance) : value.add(distance);
                 }
             }
-            if (!rootTrue(literal)) result.add(literal);
+            result.add(new Literal(id, minimum, value));
         }
         return result;
     }

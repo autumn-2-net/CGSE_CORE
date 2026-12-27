@@ -339,6 +339,11 @@ public final class CountDualTableauTest {
             // The second product differs only in the low limb.
             checkProducts(a, a, a.subtract(ONE), a.add(ONE));
             var wide = i < edge.length ? edge[i] : b.shiftLeft(random.nextInt(97));
+            var divisor = wide.abs().add(ONE);
+            var multiple = divisor.multiply(c);
+            if (!CountDualTableau.content(divisor, multiple).equals(divisor) ||
+                    !CountDualTableau.content(divisor, multiple.add(a)).equals(divisor.gcd(a)))
+                throw new AssertionError("Content failed on exact or perturbed multiple");
             for (var small : edge) {
                 var g = CheckedAmounts.gcd(wide, small);
                 if (!g.equals(wide.gcd(small)) || !g.equals(CheckedAmounts.gcd(small, wide)) ||

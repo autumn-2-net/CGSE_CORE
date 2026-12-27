@@ -1513,6 +1513,17 @@ final class CountDualTableau implements AutoCloseable {
         return product(a, b).add(product(c, d));
     }
 
+    // Substitution usually produces another multiple of the current
+    // row content. For wide entries do one Euclidean step up front:
+    // gcd(g, a) = gcd(g, a % g). A zero remainder settles it immediately.
+    static BigInteger content(BigInteger g, BigInteger a) {
+        if (g.bitLength() > 63 && a.bitLength() > g.bitLength()) {
+            a = a.remainder(g);
+            if (a.signum() == 0) return g;
+        }
+        return gcd(g, a);
+    }
+
     private void add() {
         if (terms == null) {
             if (reversing) {
@@ -1556,7 +1567,7 @@ final class CountDualTableau implements AutoCloseable {
         if (result.signum() == 0) {
             remove(prior);
         } else {
-            if (!common.equals(ONE)) common = gcd(common, result);
+            if (!common.equals(ONE)) common = content(common, result);
             if (old == null) insertNew(row, k, result);
             else {
                 if (old.signum() != result.signum()) {
@@ -1585,7 +1596,7 @@ final class CountDualTableau implements AutoCloseable {
                 t.value = v;
                 if (v.bitLength() > 256) reserve(v.bitLength() >>> 3);
             }
-            if (!common.equals(ONE)) common = gcd(common, v);
+            if (!common.equals(ONE)) common = content(common, v);
         } else if (!common.equals(ONE)) divideRow();
         else { track(row); phase = Phase.NEXT; }
     }
