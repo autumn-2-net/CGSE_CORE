@@ -184,6 +184,10 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             // Do not geometrically shrink the slice for later components.
             long slice = Math.min(componentLimit, remaining);
             counts = new CapturedEdgeCounts<>(group, left, budget, slice);
+            // No other consumer can spend the terminal owner's unused share.
+            // Nested matching still uses its caller's local allowance.
+            if (parent != null && components.isEmpty() && next == rows.size())
+                counts.allowStockWork(remaining - slice);
         }
         if (counts != null) {
             boolean done = counts.step(previous);

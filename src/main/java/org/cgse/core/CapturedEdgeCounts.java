@@ -34,7 +34,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private final List<Group<K>> groups = new ArrayList<>();
     private final Map<K, BigInteger> available = new LinkedHashMap<>();
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private final long allowance;
+    private long allowance, idle;
     private long memory, retained;
     private String declined;
     private BigInteger lower = ZERO, upper, limit;
@@ -58,6 +58,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
 
     private long remaining() { return allowance - service.work(); }
 
+    void allowStockWork(long spare) { idle = spare; }
+
     private long generalTicket(int count) { return 1024L + 8L * count + 4L * available.size(); }
 
     boolean step(CapturedEdgeCounts<K> previous) {
@@ -68,6 +70,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (best == null && !prepare(previous)) return true;
         if (repricing != null) {
             if (!repricing.step()) return false;
+            repricing.finishStockWork();
             repricing.close();
             repricing = null;
         } else if (flow != null) {
@@ -179,6 +182,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (!budget.tryReserve(bytes)) { declined = "storage"; return false; }
         }
         memory = bytes;
+        // Leave the original assignment and terminal balance scans funded.
+        idle = Math.max(0, idle - 2L * n - rows.size() - left.size());
         var pooled = new LinkedHashMap<Map<K, BigInteger>, Group<K>>();
         K first = rows.get(0).choices.iterator().next();
         var stockTotal = ZERO;
@@ -564,11 +569,21 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // Keep the unrestricted model's ticket. The remaining envelope
         // should fund the price scan and a first whole-stack trial on at
         // least one arc per row. Neither is required to prove infeasibility.
-        long room = Math.min(remaining(), CountLcg.searchAllowance(budget));
+        long ceiling = CountLcg.searchAllowance(budget);
+        long room = Math.min(remaining(), ceiling);
+        long minimum = 4L * edges + 4L * available.size() + generalTicket(groups.size());
         long grant = room - generalTicket(edges);
-        if (grant < 4L * edges + 4L * available.size() + generalTicket(groups.size())) return;
+        // If the ordinary pass couldn't start a price trial, preserve
+        // its entire visit, including any paid-plan improvement.
+        if (grant < minimum) grant = 0;
+        idle = Math.min(idle, ceiling - room);
+        grant += idle;
+        if (grant < minimum) return;
         long bytes = 1536L + 128L * edges + 1536L * groups.size() + 1792L * available.size();
-        if (budget.tryReserve(bytes)) repricing = new Reprice(bytes, remaining() - grant);
+        if (budget.tryReserve(bytes)) {
+            allowance += idle;
+            repricing = new Reprice(bytes, remaining() - grant);
+        }
     }
 
     // Tight arcs of the current labels can be tested by ordinary flow. Raise
@@ -599,6 +614,13 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
 
         long grant() { return remaining() - keep; }
 
+        // A trial can use the unused terminal share only while restoring
+        // stock. Keep actual work metered, return the unspent part once.
+        private void finishStockWork() {
+            allowance -= Math.min(idle, Math.max(0, grant()));
+            idle = 0;
+        }
+
         boolean step() {
             if (grant() <= 0) return true;
             if (match == null) return !label();
@@ -610,6 +632,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             if (match.deficit() != null && raise(match.deficit())) return false;
             if (match.deficit() == null && (lift(false) || whole())) return true;
+            // The integral reroute may buy missing stacks even on
+            // a balanced price face. Keep it on the ordinary ticket.
+            finishStockWork();
             match.close();
             match = null;
             return !route(true);
@@ -662,7 +687,12 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 rate.remainder = qr[1];
                 gap = gap.subtract(qr[0]);
             }
-            if (gap.signum() > 0 && !margins()) return false;
+            if (gap.signum() > 0) {
+                // A positive all-edge gap rules out stock on this component.
+                // Keep the spare time for stock only, not another paid tie.
+                finishStockWork();
+                if (!margins()) return false;
+            }
             return route(false);
         }
 

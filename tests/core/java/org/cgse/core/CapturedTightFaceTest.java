@@ -65,7 +65,13 @@ public final class CapturedTightFaceTest {
         }
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>(target, 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("r", "r", recipe)));
-        var budget = new PlanningBudget(0, 65536, 65536, 8192, 128L << 20, () -> false, System::nanoTime);
+        if (!common) run(catalog, initial, target, amount, false, maximum, 32768);
+        run(catalog, initial, target, amount, common, maximum, 65536);
+    }
+
+    private static void run(CapturedCatalog<Integer> catalog, LinkedHashMap<Integer, Long> initial,
+                            int target, int amount, boolean common, int maximum, int limit) {
+        var budget = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime);
         budget.unitCompatibility(common ? (x, y) -> true : Objects::equals);
         try (var work = catalog.begin(target, amount, initial, false, true, budget)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
