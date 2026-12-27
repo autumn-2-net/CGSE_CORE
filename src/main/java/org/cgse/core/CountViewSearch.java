@@ -394,7 +394,10 @@ final class CountViewSearch implements AutoCloseable {
         Engine engine = Engine.PRICED_TABLE;
         if (frontier == null && tight != null) {
             engine = Engine.TIGHT_FACE;
-            frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+            if (shape.unfixed() > tight.cardinality())
+                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+            if (frontier == null)
+                frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
             if (frontier == null)
                 frontier = CountTightBox.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
         }
