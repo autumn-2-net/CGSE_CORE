@@ -148,9 +148,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         }
         // A price-free comparison can finish certifying the verified
         // bill against its mandatory debits. Zero admits no new trial.
-        if (checked != null)
+        // An alternative reaches replay only after strict componentwise improvement.
+        if (checked != null && !checkingAlternative)
             return blocked && phase == Phase.REFINE && dual == null ? refine(0) : finish();
-        if (!blocked && !readmitted) return finish();
+        if (!blocked && !readmitted && !checkingAlternative) return finish();
         if (phase == Phase.REPLAY) return verify();
         if (phase != Phase.PROPOSE) return finish();
         var word = cyclic != null ? cyclic.assembly() : demand.assembly();
@@ -361,7 +362,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 preserve, true, budget, started).terminalBoundary(external, Math.min(DEMAND_WINDOW, left));
         keepCorner = !checkingAlternative && !blocked && floors != null && floors.circulating();
         if (omit != null) demand.avoidConversion(omit);
-        else if (model != null) demand.borrow(model);
+        if (model != null) demand.borrow(model);
         if (keepCorner) demand.keepCorner();
         phase = Phase.PROPOSE;
         return false;
@@ -405,10 +406,17 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 return proposeDemand(paymentTurn ? transfer : left);
             }
         } else {
-            if (!demand.step()) return false;
+            if (!demand.advanceProposal(checkingAlternative)) return false;
             candidate = demand.result();
             if (candidate == null) {
                 closeDemand();
+                if (checkingAlternative && blocked && mixedSurplus) {
+                    // A restricted projection can decline while the shared
+                    // row model is live. Retain the ordinary attempt and its
+                    // final alternative, which can release that model first.
+                    checkingAlternative = mixedSurplus = triedDirect = false;
+                    return proposeDemand(left, required, null);
+                }
                 if (checkingAlternative) return assess();
                 // Keeping all other stocked imports hard did not work.
                 return scarce != null && !triedDirect ? beginDirect() : finish();
@@ -523,7 +531,11 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             phase = Phase.COMPARE;
             return false;
         }
-        if (checkingAlternative) return assess();
+        if (checkingAlternative) {
+            // The accepted word gets its own check against the original floors.
+            if (blocked) index = attained = matched = aboveFloor = 0;
+            return assess();
+        }
         if (blocked && (bulkShortfall ||
                 checked.missingExact().size() <= required.size() - external.size() && !abovePairedLot()))
             phase = Phase.REFINE;
@@ -557,6 +569,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private boolean assess() {
+        if (!blocked && work >= allowance) return finish();
         if (!blocked && keepCorner && demand.compareFloor(checked.missingExact())) {
             keepCorner = false;
             checkingAlternative = true;
@@ -738,6 +751,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // two competing routes. Reprice the constrained terminal domain
         // jointly, retaining the physically verified incumbent throughout.
         if (mixedSurplus && aboveFloor > 0) {
+            // A repair paying a conversion and its co-product together can
+            // overdraw the only input still above its proven floor. Reserve
+            // the other half for the original mixed-source trial.
+            if (scarce != null && protectedStock.isEmpty() && left / 2 >= 32_768) return beginDirect();
             mixedSurplus = false;
             return proposeDemand(left, required, null);
         }
@@ -778,6 +795,12 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 if (RecipeCountModel.change(conversion, input) >= 0 || RecipeCountModel.change(jointSource, input) <= 0)
                     continue;
                 clearScan();
+                if (blocked && mixedSurplus) {
+                    // One alternative, strictly compared with the earned bill.
+                    // On failure the original constrained demand is still live.
+                    checkingAlternative = true;
+                    return proposeDemand(left / 2, supplied, conversion);
+                }
                 if (blocked) {
                     for (K key : protectedStock) { budget.check(); supplied.add(key); }
                     releaseModel();
@@ -815,6 +838,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean endDirect(long left) {
         clearScan();
+        if (blocked && mixedSurplus) return assess();
         if (blocked) return finish();
         // A proposal which can buy every raw ingredient may choose an
         // expensive branch just to save a few runs. Restore the stock

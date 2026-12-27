@@ -88,12 +88,16 @@ final class CountDemandSearch<K> implements AutoCloseable {
         return this;
     }
 
-    boolean step() {
+    boolean step() { return advanceProposal(false); }
+
+    boolean advanceProposal(boolean settleWord) {
         if (done) return true;
         String previous = budget.failureDetail();
         try (var turn = service.enter(budget)) {
             budget.checkpoint();
-            if (work >= allowance) return finish();
+            // A terminal promotion can have a smaller turn than its caller.
+            // Complete only this physical word. Do not retry, rescale or repair.
+            if (work >= allowance && (!settleWord || candidate == null)) return finish();
             if (phase == 0) {
                 if (!prepare()) return finish();
                 if (structuralOnly) { phase = 1; return beginExactLower(); }
@@ -120,6 +124,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                     result = candidate.plan;
                     return finish();
                 }
+                if (work >= allowance) return finish();
                 if (!tryingLower && completeStartup()) return false;
                 return nextAttempt();
             }
@@ -255,23 +260,22 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
-    private Set<String> proposalExclusions;
+    private String omittedConversion;
+    private int omittedColumn = -1;
 
     /** Restrict this count proposal only. Seed recovery and the final
      * physical check both keep the original recipe domain. */
     void avoidConversion(GraphRecipe<K> conversion) {
-        if (phase != 0 || physicalSupply == null || parent != null || !excluded.isEmpty())
+        if (phase != 0 || physicalSupply == null || !excluded.isEmpty() || omittedConversion != null)
             throw new IllegalStateException("Expected a fresh terminal proposal");
-        proposalExclusions = Set.of(conversion.id());
+        omittedConversion = conversion.id();
     }
 
     private boolean prepare() {
         if (allowance < 32768) return false;
         model = parent != null ? parent.terminalView(external) :
-                RecipeCountModel.create(compiler, target, amount, stock, seeds, external,
-                        proposalExclusions == null ? excluded : proposalExclusions, force, budget);
+                RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
         if (model == null) return false;
-        if (proposalExclusions != null) model.verificationExcluded = excluded;
         long terms = 0;
         for (var row : model.constraints) {
             budget.check(); terms += row.terms().size();
@@ -285,6 +289,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         for (int i = 0; i < model.recipes.size(); i++) {
             budget.check(); var recipe = model.recipes.get(i);
             recipes.put(recipe.id(), recipe);
+            if (recipe.id().equals(omittedConversion) && !omitColumn(i)) return false;
             if (!structuralOnly) { ids.put(recipe.id(), i); columns.add(new ArrayList<>()); }
         }
         if (structuralOnly) return true;
@@ -302,6 +307,25 @@ final class CountDemandSearch<K> implements AutoCloseable {
             producers.add(choices.stream().mapToInt(Integer::intValue).toArray());
         }
         counts = new BigInteger[model.recipes.size()]; deficits = new BigInteger[model.constraints.size()];
+        return true;
+    }
+
+    // Substitute zero in the terminal view's private row list. Indices
+    // stay stable and untouched rows remain shared. A separate bound row
+    // would push a full-width projection over its normal admission limit.
+    private boolean omitColumn(int column) {
+        model.rowTemplates = null;
+        model.recoveryTemplates = null;
+        omittedColumn = column;
+        for (int index = 0; index < model.constraints.size(); index++) {
+            budget.check();
+            var source = model.constraints.get(index);
+            if (!source.terms().containsKey(column)) continue;
+            long bytes = CountRefinedProjection.projectedBytes(source);
+            if (!budget.tryReserveSpare(bytes)) return false;
+            memory += bytes;
+            model.constraints.set(index, CountRefinedProjection.atZero(source, column, budget));
+        }
         return true;
     }
 
@@ -356,7 +380,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (!refinementTried && scheduledCounts && allowance - work >= 32768) {
             refinementTried = true; rejectInitial = true; projectionPending = true;
             projection = new CountRefinedProjection<>(model, budget,
-                    Math.max(0, allowance - work) * 3 / 4, 128, false, counts);
+                    Math.max(0, allowance - work) * 3 / 4, 128, false, counts).omit(omittedColumn);
             return false;
         }
         if (projectedCounts) {
@@ -582,7 +606,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
         // Keep scheduling/physical verification room; numerical suggestions
         // cannot publish a count vector as if it were an execution.
         projection = new CountRefinedProjection<>(model, budget,
-                Math.max(0, allowance - work) * 3 / 4, physicalSupply != null ? 512 : 128, physicalSupply != null);
+                Math.max(0, allowance - work) * 3 / 4, physicalSupply != null ? 512 : 128, physicalSupply != null)
+                .omit(omittedColumn);
         if (keepCorner) projection.keepCorner();
         projectionPending = true; projectedCounts = true; refinementTried = true;
         return false;
@@ -615,6 +640,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private void scheduleCheckedCounts() {
+        // The omitted coordinate has no incidence in any checked row.
+        // Even a proposal from an auxiliary refinement must restore it as
+        // zero before scheduling, which satisfies the original equations.
+        if (omittedColumn >= 0) counts[omittedColumn] = BigInteger.ZERO;
         reverseTried = false;
         scheduledCounts = true;
         if (allocation == null && !projectedCounts) {

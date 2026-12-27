@@ -67,6 +67,28 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         validateInitial = initialCounts != null;
     }
 
+    private int omittedColumn = -1;
+
+    CountRefinedProjection<K> omit(int column) {
+        omittedColumn = column;
+        return this;
+    }
+
+    static long projectedBytes(ExactLinearProgram.Constraint source) {
+        return 256L + 128L * source.terms().size();
+    }
+
+    // The input is immutable. Only the owner of the temporary copy pays
+    // for it, whether this is a terminal row or a new local startup guard.
+    static ExactLinearProgram.Constraint atZero(ExactLinearProgram.Constraint source, int column, PlanningBudget budget) {
+        var row = new ExactLinearProgram.RowBuilder();
+        for (var entry : source.terms().entrySet()) {
+            budget.check();
+            if (entry.getKey() != column) row.add(entry.getKey(), entry.getValue());
+        }
+        return row.build(source.upper());
+    }
+
     CountRefinedProjection<K> reuseStockChoices() {
         reuseStockChoices = true;
         return this;
@@ -198,13 +220,27 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         List<ExactLinearProgram.Constraint> prefix = path.extra();
         Path without = extend(prefix, List.of(absent));
         if (without != null) pending.addFirst(without);
-        Path funded = extend(prefix, List.of(present, guard.required()));
+        Path funded = funded(prefix, present, guard);
         if (funded != null) pending.addFirst(funded);
         releasePath();
         branches++;
         budget.note("count_refinement", "necessary_startup; recipe=" + guard.recipe() +
                 "; branch=" + branches + "; alternatives=" + pending.size());
         nextPath();
+    }
+
+    // Project new guards as well. A disabled conversion cannot fund a
+    // startup deficit. This projection has no bearing on the proof model.
+    private Path funded(List<ExactLinearProgram.Constraint> prefix, ExactLinearProgram.Constraint present, CountGuard guard) {
+        if (guard.recipe() == omittedColumn) return null;
+        var required = guard.required();
+        if (omittedColumn < 0 || !required.terms().containsKey(omittedColumn))
+            return extend(prefix, List.of(present, required));
+        long bytes = projectedBytes(required);
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            return extend(prefix, List.of(present, atZero(required, omittedColumn, budget)));
+        } finally { budget.release(bytes); }
     }
 
     private Path extend(List<ExactLinearProgram.Constraint> prefix, List<ExactLinearProgram.Constraint> extra) {
