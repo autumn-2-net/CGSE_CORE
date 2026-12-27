@@ -158,7 +158,7 @@ final class AllocationSearch<K> {
                 BigInteger targetGoal = BigInteger.valueOf(amount).add(force ? reserve.max(PlanningInventory.exactAmount(stock, target)) : reserve);
                 required.put(target, targetGoal);
                 requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
-                expansion = new DemandExpansion<>(relevant, held, required, budget).externallySupplied(external);
+                expansion = new DemandExpansion<>(relevant, held, required, external, budget);
                 phase = 4;
                 if (compiler.mode() == GraphMode.FULL)
                     walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),

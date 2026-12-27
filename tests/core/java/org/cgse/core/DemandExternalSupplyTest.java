@@ -16,7 +16,7 @@ public final class DemandExternalSupplyTest {
             var recipes = new LinkedHashMap<String, GraphRecipe<String>>(); list.forEach(r -> recipes.put(r.id(), r));
             for (var amount : List.of(BigInteger.valueOf(16), BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.valueOf(128)))) {
                 var b = budget();
-                var work = new DemandExpansion<>(recipes, Map.of("seed", BigInteger.ONE), Map.of("G", amount), b).externallySupplied(Set.of("feed"));
+                var work = new DemandExpansion<>(recipes, Map.of("seed", BigInteger.ONE), Map.of("G", amount), Set.of("feed"), b);
                 try {
                     while (!work.step()) {}
                     check(work.result() != null, "External feed incorrectly exhausted");
@@ -33,8 +33,8 @@ public final class DemandExternalSupplyTest {
             }
             for (var stock : List.of(Map.of("seed", BigInteger.ONE), Map.<String, BigInteger>of())) {
                 var b = budget();
-                var work = new DemandExpansion<>(recipes, stock, Map.of("G", BigInteger.valueOf(16)), b);
-                if (stock.isEmpty()) work.externallySupplied(Set.of("feed"));
+                var work = new DemandExpansion<>(recipes, stock, Map.of("G", BigInteger.valueOf(16)),
+                        stock.isEmpty() ? Set.of("feed") : Set.of(), b);
                 try { while (!work.step()) {} check(work.result() == null, "Finite missing feed/seed became external"); }
                 finally { work.close(); }
                 check(b.reservedBytes() == 0, "Failed supply continuation leaked");

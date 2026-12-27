@@ -63,7 +63,12 @@ final class TerminalPriceProof<K> implements AutoCloseable {
         allowance = budget.remainingWork() / 8;
         if (!bills.hasNext() || !budget.tryReserve(1024)) { phase = Phase.DONE; return; }
         memory = 1024;
-        add(plan.target());
+        try {
+            add(plan.target());
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
 
     private void add(K k) {

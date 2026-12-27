@@ -28,18 +28,26 @@ final class DemandExpansion<K> {
     private int phase, rootPasses;
     private boolean failed;
     private boolean protectFinalGoals;
-    private Set<K> external = Set.of();
+    private final Set<K> external;
     private PlanStep result;
     private Frame satisfiedAncestor;
 
     DemandExpansion(Map<String, GraphRecipe<K>> recipes, Map<K, BigInteger> held, Map<K, BigInteger> goals, PlanningBudget budget) {
+        this(recipes, held, goals, Set.of(), budget);
+    }
+
+    /** The owner supplies external ports. Keep their exact prefix requirements in the program. */
+    DemandExpansion(Map<String, GraphRecipe<K>> recipes, Map<K, BigInteger> held, Map<K, BigInteger> goals,
+                    Set<K> supplied, PlanningBudget budget) {
         this.recipes = recipes;
         this.held = new HashMap<>(held);
         this.goals = goals;
         this.budget = budget;
         indexing = recipes.values().iterator();
         allowance = Math.min(1_000_000L, 32_768L + 256L * recipes.size());
-        reserve(256L + 96L * (held.size() + goals.size()));
+        // The prefix and external ports become one lease, including on admission failure.
+        external = Set.copyOf(supplied);
+        reserve(256L + 96L * (held.size() + (long) goals.size()) + (external.isEmpty() ? 0 : 64L + 48L * external.size()));
     }
 
     boolean step() {
@@ -54,16 +62,6 @@ final class DemandExpansion<K> {
     /** Optional executable ordering: reserve other final goals at each root
      * delivery, while internal production may still borrow and return them. */
     DemandExpansion<K> protectFinalGoals() { protectFinalGoals = true; return this; }
-
-    /** External ports are supplied by the owner, not a finite stock sentinel.
-     * The returned program still records their exact prefix requirement. */
-    DemandExpansion<K> externallySupplied(Set<K> supplied) {
-        if (phase != 0 || !frames.isEmpty()) throw new IllegalStateException("Expansion already started");
-        if (supplied.isEmpty()) return this;
-        external = Set.copyOf(supplied);
-        reserve(64L + 48L * external.size());
-        return this;
-    }
 
     private boolean advance() {
         budget.check();

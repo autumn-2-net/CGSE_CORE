@@ -123,7 +123,7 @@ final class RefillRescheduling<K> implements AutoCloseable {
                 attempts++;
                 BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
                 held.put(key, available.subtract(BigInteger.ONE));
-                try { searching = new DemandExpansion<>(original.recipes(), held, goals, budget).externallySupplied(external).protectFinalGoals(); }
+                try { searching = new DemandExpansion<>(original.recipes(), held, goals, external, budget).protectFinalGoals(); }
                 finally { held.put(key, available); }
                 return false;
             }

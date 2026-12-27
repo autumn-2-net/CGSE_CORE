@@ -102,7 +102,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
                 // and Candidate must derive every actual deficit from its word.
                 probeTried = true;
                 rescheduleStock.merge(terminalProbe, BigInteger.ONE, BigInteger::add);
-                rescheduling = new DemandExpansion<>(best.recipes(), rescheduleStock, rescheduleGoals, budget).externallySupplied(external);
+                rescheduling = new DemandExpansion<>(best.recipes(), rescheduleStock, rescheduleGoals, external, budget);
                 return false;
             }
             releaseReschedule();
@@ -217,7 +217,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         fundRescheduleKey(best.target(), held);
         BigInteger reserve = goals.getOrDefault(best.target(), BigInteger.ZERO);
         goals.put(best.target(), BigInteger.valueOf(best.amount()).add(force ? reserve.max(PlanningInventory.exactAmount(stock, best.target())) : reserve));
-        rescheduling = new DemandExpansion<>(best.recipes(), held, goals, budget).externallySupplied(external);
+        rescheduling = new DemandExpansion<>(best.recipes(), held, goals, external, budget);
     }
 
     private void fundRescheduleKey(K key, Map<K, BigInteger> held) {

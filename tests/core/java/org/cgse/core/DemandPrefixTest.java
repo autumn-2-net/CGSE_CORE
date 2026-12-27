@@ -41,8 +41,7 @@ public final class DemandPrefixTest {
 
         var goal = MAX.multiply(BigInteger.valueOf(17));
         var budget = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
-        var demand = new DemandExpansion<>(recipes, Map.of("chip", ONE), Map.of("delivered", goal), budget)
-                .externallySupplied(Set.of("feed"));
+        var demand = new DemandExpansion<>(recipes, Map.of("chip", ONE), Map.of("delivered", goal), Set.of("feed"), budget);
         try {
             while (!demand.step()) {}
             if (consumable) {

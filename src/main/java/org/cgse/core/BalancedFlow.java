@@ -222,8 +222,13 @@ final class BalancedFlow<K> implements AutoCloseable {
         this.preview = preview;
         this.budget = budget;
         allowance = budget.remainingWork() / 8;
-        if (external.contains(target) || !reserve(2048)) phase = Phase.DONE;
-        else material(target, true);
+        try {
+            if (external.contains(target) || !reserve(2048)) phase = Phase.DONE;
+            else material(target, true);
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
 
     private CountStockRepair<K> repair;
