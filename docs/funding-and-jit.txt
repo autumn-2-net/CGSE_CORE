@@ -134,3 +134,107 @@ remains selectable.
 Focused checks include JitMaterialFrontierTest, JitDeliveryOrderTest,
 JitResourceScheduleTest, JitDispatchLedgerTest, JitStateChainTest,
 JitWakeLatencyTest, PrefixEnvelopeTest and GraphCoreTest.
+
+Compiling a certified production chain
+-------------------------------------
+
+For a flat word with no returned inputs the physical fold retains
+every touched key in the delta map, even at net zero. A write to a
+new key therefore proves that the key had no earlier user. If every
+write passes that test, each produced key has a positive peak from
+its first write onward. A debit with no peak must draw external
+stock. A debit with a peak reads an earlier product.
+
+When each step writes one key, every successor reads its immediate
+predecessor and no debit reads any earlier product, the first-use
+order is the unique topological order. This proves a single linear
+component even with repeated use of the same external stock. Emit
+stages backwards, propagating the maximum remaining run count and
+the distance to the last stage. Keep the exact product of runs and
+output per run when checking buffer headroom. The same forecast
+and residual guards still apply. No edge table is needed for this
+case. For other first-writer DAGs only produced keys need port
+objects. Input references remain in the memory estimate.
+
+The certificate belongs to the exact word and bindings. A changed
+binding or a cold restore uses ordinary incidence construction.
+JitCompiledPortsTest compares both paths, including cross-level
+edges, disconnected components and a buffer at the long limit.
+
+Shared capacity after out-of-order output
+
+The owner ledger pays FIFO by material. If two batches return products
+in opposite orders, one owner can be fully paid before either physical
+slot is free. Later a single notification can coincide with two free
+slots. Changing the FIFO ledger would change material ownership.
+
+Within a live shared wait group, count actual release hints and debit
+the count on successful pushes from any queue. A busy check suppresses
+an extra probe for this turn. It does not retire a receipt. Only a new
+grant with an outstanding balance may nominate one more waiter, and only
+after regular work drains in the same turn. A pool has one nomination
+handle and one ordinary retry timer. A wait group that empties loses its
+handle, and neither hints nor provider identities survive a reload.
+The nomination confers no reservation. The usual stock, machine, energy,
+deadline, output space and dispatch checks all apply. A rejected check
+cannot nominate another waiter. See JitProviderPoolTest.splitReleases.
+
+A physical check at the host boundary
+-------------------------------------
+
+The AE controller verifies a plan before withdrawal. The job codec checks
+a decoded plan before giving it to the runtime. Both checks replay the
+concrete word. A runtime with the same immutable plan instance can reuse
+that completed check. The owner publishes one volatile flag after success.
+Concurrent first checks may duplicate work. A failed or interrupted check
+cannot authorize a new instance.
+
+Public verification still performs the physical check on each call.
+The flag is private to the instance and absent from plan copies, the
+solver's proof stream and save data. It establishes neither ownership of
+the initial inventory nor that a key fits in long storage. Opening stock,
+in-flight and deferred supply, returned material, replan scope and seed
+obligations still go through their respective checks. RuntimeFundingReuseTest
+exercises these boundaries on both runtime backends.
+
+Progress when a provider keeps declining
+-----------------------------------------
+
+A five-tick retry can sample only the closed part of a periodic service.
+For example, a machine may be available only at ticks 1 modulo 5. Keep
+the normal retry through the first rotation. During an uninterrupted
+outage let n be the number of full retry intervals since the first miss.
+When n > 5 is a square, wait one extra tick. The scheduler stores only
+the initial tick and clears it on a successful push or an actual receipt.
+
+For a single repeatedly blocked node polled on time, n increases by one
+or two on each retry. Only a square can cause a jump by two, so it cannot
+skip the next square. Each square changes the attempted phase by one
+modulo 5. The runs at fixed stride grow without bound. For service with a
+fixed period q, a long enough run visits the entire residue class modulo
+gcd(5,q). All classes therefore recur. This argument covers periodic
+opportunities in isolation. Other CPUs can still take the slot first.
+The normal intervals remain five or six ticks. A material or energy event
+can bring a fresh check forward within an existing interval.
+
+A second phase problem occurs when other CPUs move the starting position
+of the AE provider iterator. The adapter tracks a weak reference to an
+origin and a relative offset per binding. On every probe it uses only the
+current provider list and skips no entry because of an earlier generation.
+A disappeared origin is replaced. A service identity change clears the
+cursors. Only the current paid handoff authorizes a transfer.
+
+A clean rejection after a positive quote from an exact pool can listen
+for an outstanding receipt for that node. It cannot block all other
+recipes sharing the machines. After an energy denial, JIT retains at most
+one unpaid quote with a live alarm. A subsequent positive-credit tick can
+simulate power once. A positive answer nominates a new preflight after
+elapsed alarms. A failed early check retains the ordinary deadline and
+uses the existing cooldown. A refused or cancelled push cannot cash a
+quote. Reservations, payment and output ownership stay with the
+transaction. No grant, cursor, energy hint or retry phase is serialized.
+
+ProviderRetryProgressTest exercises periodic activation, rejection and a
+combined six-machine rotation on both backends. JitAvailabilityTest covers
+energy and receipt races. GraphAeAdapterTest changes provider registration
+and checks that false returns with mutated slot contents stay in doubt.

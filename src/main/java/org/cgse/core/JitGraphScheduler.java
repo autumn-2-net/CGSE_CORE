@@ -679,6 +679,7 @@ final class JitGraphScheduler<K> {
     long skipIdleTicks(long tick, long limit) {
         if (active >= 0 || !ready.isEmpty() || !flow.isEmpty() || !waking.isEmpty() || !forks.isEmpty() || !optimizer.idle() ||
                 shadow != null && !shadow.idle()) return 0;
+        if (retries.needsPower()) return 0;
         long due = retries.nextDue();
         if (due <= tick) return 0;
         limit = Math.min(limit, due - tick - 1);
@@ -1173,9 +1174,17 @@ final class JitGraphScheduler<K> {
         return true;
     }
 
+    double retryPower(long tick) { return retries.retryPower(tick); }
+
+    void powerAvailable(long tick) { retries.powerAvailable(tick); }
+
+    void waitPower(long tick, double power) {
+        retry(tick, 0, false, power);
+    }
+
     void providerBlocked(long tick, long ticket, boolean inline) {
         if (active >= flowStart && active < ringStart) timing.busy(active - flowStart);
-        retry(tick, ticket, inline);
+        retry(tick, ticket, inline, 0);
     }
 
     void defer(long tick) {
@@ -1185,13 +1194,14 @@ final class JitGraphScheduler<K> {
         retry(tick);
     }
 
-    void retry(long tick) { retry(tick, 0, false); }
+    void retry(long tick) { retry(tick, 0, false, 0); }
 
-    private void retry(long tick, long ticket, boolean inline) {
+    private void retry(long tick, long ticket, boolean inline, double power) {
         if (active < 0 || declineAdvance()) return;
         splitBlockedRing();
         boolean split = ticket != 0 && splitTick == lastPoll && offered.recipe().equals(splitRecipe);
-        retries.schedule(active, lastPoll, tick, ticket, split, inline);
+        if (power > 0) retries.waitPower(active, lastPoll, tick, power);
+        else retries.schedule(active, lastPoll, tick, ticket, split, inline);
         clear();
     }
 

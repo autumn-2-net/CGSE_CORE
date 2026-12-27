@@ -211,23 +211,65 @@ public final class CountProgressSchedulingTest {
         }
     }
 
+    private static List<ExactLinearProgram.Constraint> packingRows(int n, boolean tight) {
+        var random = new Random(4917);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int r = 0; r < 11; r++) {
+            var terms = new TreeMap<Integer, BigInteger>();
+            long bound = 0;
+            for (int i = 0; i < n; i++) {
+                int a = 1 + random.nextInt(100);
+                if (r == 10) {
+                    if (tight) {
+                        // The last lower bound forces every preceding capacity to be tight.
+                        // Both systems still admit the even columns as a witness.
+                        a = 0;
+                        for (var row : rows) a -= row.terms().get(i).intValueExact();
+                    } else a = -a;
+                }
+                terms.put(i, BigInteger.valueOf(a));
+                if (i % 2 == 0) bound += a;
+            }
+            rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(bound)));
+        }
+        return rows;
+    }
+
+    // The original loose model can now finish before the packing handoff.
+    // Validate the counts without assuming which portfolio member found them.
+    private static void packingWitness(long cap, int n) {
+        var rows = packingRows(n, false);
+        var budget = budget(cap);
+        try (var models = CountModelViews.create(rows, filled(n, 0), filled(n, 1), budget);
+             var search = new CountViewSearch(models, budget)) {
+            check(search.packingContinuationQuantum() == 0 &&
+                    search.packingContinuationQuantum(Long.MAX_VALUE) == 0, "Premature scout");
+            models.compileLight();
+            for (int turns = 0; turns < 128 && search.counts() == null; turns++) {
+                search.resume(4096);
+                while (!search.step()) {}
+                check(!search.infeasible(), "Rejected feasible packing");
+            }
+            var counts = search.counts();
+            check(counts != null && counts.length == n, "Packing witness missing");
+            for (var v : counts) check(BigInteger.ZERO.equals(v) || BigInteger.ONE.equals(v), "Non-binary count");
+            for (var row : rows) {
+                var sum = BigInteger.ZERO;
+                for (var term : row.terms().entrySet()) sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
+                check(sum.compareTo(row.upper()) <= 0, "Packing witness violates capacity");
+            }
+            search.packingContinuationQuantum();
+            check(Arrays.equals(counts, search.counts()), "Observation changed candidate");
+        }
+        check(budget.reservedBytes() == 0, "Completed packing leaked");
+    }
+
     private static void packingSampling() throws Exception {
         for (long cap : new long[] {40_000_000, Integer.MAX_VALUE, Long.MAX_VALUE}) {
             var budget = budget(cap);
             int n = 100;
-            var random = new Random(4917);
-            var rows = new ArrayList<ExactLinearProgram.Constraint>();
-            for (int r = 0; r < 11; r++) {
-                var terms = new TreeMap<Integer, BigInteger>();
-                long bound = 0;
-                for (int i = 0; i < n; i++) {
-                    int a = 1 + random.nextInt(100);
-                    if (r == 10) a = -a;
-                    terms.put(i, BigInteger.valueOf(a));
-                    if (i % 2 == 0) bound += a;
-                }
-                rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(bound)));
-            }
+            packingWitness(cap, n);
+            var rows = packingRows(n, true);
             try (var models = CountModelViews.create(rows, filled(n, 0), filled(n, 1), budget);
                  var search = new CountViewSearch(models, budget)) {
                 check(search.packingContinuationQuantum() == 0, "An observation created a packing scout");

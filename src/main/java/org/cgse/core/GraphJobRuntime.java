@@ -61,6 +61,13 @@ public final class GraphJobRuntime<K> {
          * This token stays on the owner thread and never grants capacity. */
         default Object providerPool() { return null; }
 
+        /** Smallest energy quote that failed the last capacity probe, or zero.
+         * Positive values may request an early recheck, never a grant. */
+        default double retryPower() { return 0; }
+
+        /** Simulate only. Capacity and payment are always checked again. */
+        default boolean canSupplyPower(double demand) { return false; }
+
         /** Immutable mandatory return alternatives for this exact batch; no callback may sample randomness. */
         default List<OutputObligations.ReturnChoice<K>> returnChoices(GraphRecipe<K> recipe, long runs) { return List.of(); }
 
@@ -156,6 +163,7 @@ public final class GraphJobRuntime<K> {
     private String reason = "";
     private long remainingDelivery;
     private long dispatches, rejections, checks;
+    private long deniedSince = Long.MIN_VALUE;
     private long version;
 
     public GraphJobRuntime(GraphPlan<K> plan, Map<K, Long> initial, Map<K, Long> emitted) {
@@ -322,6 +330,20 @@ public final class GraphJobRuntime<K> {
     }
 
     public Backend backend() { return backend; }
+
+    // Periodic service can miss the entire fixed-stride retry sequence.
+    // After an initial rotation, delay by one tick on square-numbered
+    // intervals. The constant-stride runs grow while changing phase,
+    // without polling faster. Only a transfer clears the local clock.
+    private long providerRetry(long tick) {
+        if (deniedSince == Long.MIN_VALUE || tick < deniedSince) deniedSince = tick;
+        int stride = PROVIDER_RETRY_TICKS;
+        long age = tick - deniedSince;
+        long phase = age / stride;
+        if (phase <= stride) return tick + stride;
+        long root = (long) Math.sqrt(phase);
+        return tick + stride + (root * root == phase ? 1 : 0);
+    }
 
     private void retry(long tick) {
         if (jit != null) jit.retry(tick);
@@ -493,8 +515,23 @@ public final class GraphJobRuntime<K> {
             settleIfReady(adapter, 1);
             return 0;
         }
-        int pushed = 0;
         long deadline = clock.getAsLong() + 2_000_000L;
+        if (jit != null && intelligentScheduling()) {
+            double demand = jit.retryPower(tick);
+            if (demand > 0) {
+                var owner = jit;
+                long stamp = version;
+                boolean powered = false;
+                try {
+                    powered = adapter.canSupplyPower(demand);
+                } catch (RuntimeException unavailable) {
+                    PlanRetention.checkSignal(unavailable);
+                }
+                if (!canDispatch()) return 0;
+                if (powered && owner == jit && stamp == version && intelligentScheduling()) owner.powerAvailable(tick);
+            }
+        }
+        int pushed = 0;
         int checkBudget = (int) Math.min(4096L, Math.max(0L, workBudget) +
                 (jit == null ? PipelineScheduler.WINDOW : 64L));
         for (int work = 0; pushed < workBudget && work < checkBudget && canDispatch(); work++) {
@@ -594,12 +631,14 @@ public final class GraphJobRuntime<K> {
             Object providerPool = null;
             boolean probe = true;
             boolean inline = false;
+            double unpowered = 0;
             if (selection != null && intelligentScheduling()) {
                 try {
                     providerPool = adapter.providerPool();
                     if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
                     inline = selection.takeInline(recipe.id(), providerPool);
                     if (batch == 0 && (providerPool != null || inline)) probe = adapter.retryOnOutput();
+                    if (batch == 0 && providerPool == null) unpowered = adapter.retryPower();
                 } catch (RuntimeException unavailable) {
                     providerPool = null;
                     probe = false;
@@ -610,8 +649,9 @@ public final class GraphJobRuntime<K> {
             if (batch == 0) {
                 reason = "WAIT_PROVIDER_OR_ENERGY";
                 adaptive.blocked(recipe.id());
-                long due = tick + PROVIDER_RETRY_TICKS;
+                long due = providerRetry(tick);
                 if (selection == null) retry(due);
+                else if (unpowered > 0 && Double.isFinite(unpowered)) selection.waitPower(due, unpowered);
                 else if (!probe) selection.providerBlocked(due, 0, false);
                 else if (providerPool != null) selection.retryPool(due, providerPool, requestedCapacity, inline);
                 else {
@@ -759,6 +799,7 @@ public final class GraphJobRuntime<K> {
                 preparedOutputs.apply(expected);
                 owned.restore(synchronousReturns);
                 dispatches++;
+                deniedSince = Long.MIN_VALUE;
                 pushed++;
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : "";
             } else if (outcome == Outcome.IN_DOUBT) {
@@ -776,7 +817,14 @@ public final class GraphJobRuntime<K> {
                 owned.restore(escrow);
                 rejections++;
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : outcome.name();
-                retry(tick + 5);
+                long due = providerRetry(tick);
+                // A clean refusal of this grant need not block the other
+                // bindings on the pool. Let a real outstanding receipt
+                // advance this node alone, with the original alarm intact.
+                if (outcome == Outcome.REJECTED && providerPool != null && !expected.isEmpty() &&
+                        selection != null && selection == jit && canDispatch())
+                    selection.providerBlocked(due, outputTicket(recipe), false);
+                else retry(due);
             }
             // The provider has returned. Publish the entire ledger before
             // any observer can save it. Buffered receipts now belong only to
@@ -840,20 +888,20 @@ public final class GraphJobRuntime<K> {
         return true;
     }
 
-    private long retryTicket(GraphRecipe<K> recipe, Adapter<K> adapter, boolean probeApproved) {
+    private long outputTicket(GraphRecipe<K> recipe) {
         if (!intelligentScheduling() || recipe.executionOutputs().isEmpty()) return 0;
-        long ticket;
-        if (recipe.executionOutputs().size() > 1) {
-            ticket = obligations.multiOutputProbeTicket(recipe, plan.executionGraph(), jit.probingProvider(),
+        if (recipe.executionOutputs().size() > 1)
+            return obligations.multiOutputProbeTicket(recipe, plan.executionGraph(), jit.probingProvider(),
                     pendingWork.runs, pendingWork.outputs);
-        } else {
-            K key = recipe.dispatch().outputs().get(0).key();
-            ticket = obligations.outputProbeTicket(key, recipe, plan.executionGraph(), pendingWork.runs, pendingWork.outputs);
-            if (ticket == 0) {
-                K sibling = jit.peerReturn(recipe);
-                if (sibling != null) ticket = obligations.outputProbeTicket(sibling, null, Long.MAX_VALUE, true);
-            }
-        }
+        K key = recipe.dispatch().outputs().get(0).key();
+        long ticket = obligations.outputProbeTicket(key, recipe, plan.executionGraph(), pendingWork.runs, pendingWork.outputs);
+        if (ticket != 0) return ticket;
+        K sibling = jit.peerReturn(recipe);
+        return sibling == null ? 0 : obligations.outputProbeTicket(sibling, null, Long.MAX_VALUE, true);
+    }
+
+    private long retryTicket(GraphRecipe<K> recipe, Adapter<K> adapter, boolean probeApproved) {
+        long ticket = outputTicket(recipe);
         if (ticket == 0 || probeApproved) return ticket;
         try {
             return adapter.retryOnOutput() ? ticket : 0;
@@ -1038,6 +1086,7 @@ public final class GraphJobRuntime<K> {
             reason = "STATE_RETURN_CHANGED";
         }
         changed();
+        deniedSince = Long.MIN_VALUE;
         if (notices != null) notices.publish(returnObserver, key);
         if (jit != null && preparedInputs == null) {
             try {

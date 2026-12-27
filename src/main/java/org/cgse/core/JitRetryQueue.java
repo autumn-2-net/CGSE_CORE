@@ -103,8 +103,8 @@ final class JitRetryQueue {
         schedule(node, now, due, 0, pool, score, delivery, false, inline);
     }
 
-    private void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery,
-                          boolean split, boolean inline) {
+    private Retry schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery,
+                           boolean split, boolean inline) {
         if (pool != null) {
             var blocked = pools.get(pool);
             if (blocked != null && blocked.candidates != 0) {
@@ -151,6 +151,8 @@ final class JitRetryQueue {
             timers.add(retry);
             if (ticket != 0) watching.put(ticket, retry);
             if (inline) arm(retry, now);
+            firstDue = timers.first().due;
+            return retry;
         } else {
             // A fresh explicit busy check covers all bindings on this resource.
             // Keep one alarm for the queue. Only the owner can renew it, by
@@ -170,6 +172,7 @@ final class JitRetryQueue {
             if (inline) arm(group.alarm, now);
         }
         firstDue = timers.first().due;
+        return null;
     }
 
     // Match the exact shared alarm. A renewed deadline on the same
@@ -187,6 +190,40 @@ final class JitRetryQueue {
         }
     }
 
+    // One quote per job, one read-only check per later owner tick.
+    // Losing a nomination leaves the real timer in the indexed heap.
+    // A positive hint borrows the same lane as an inline completion,
+    // behind all elapsed deadlines. It never grants an operation.
+    private Retry powerWait;
+    private double demand;
+    private long inspected;
+
+    boolean needsPower() { return powerWait != null; }
+
+    void waitPower(int node, long now, long due, double amount) {
+        var retry = schedule(node, now, due, 0, null, 0, false, false, false);
+        if (now >= retry.due - 1 || powerWait != null && amount >= demand) return;
+        var cooldown = cooldowns.get(node);
+        if (cooldown != null && now < cooldown.until) return;
+        demand = amount;
+        powerWait = retry;
+        inspected = now;
+    }
+
+    double retryPower(long tick) {
+        if (powerWait == null || tick >= powerWait.due || inspected >= tick || inlineRetry != null) return 0;
+        inspected = tick;
+        return demand;
+    }
+
+    void powerAvailable(long tick) {
+        if (powerWait != null && inlineRetry == null && inspected == tick) {
+            inlineRetry = powerWait;
+            powerWait = null;
+            inlineAt = tick;
+        }
+    }
+
     int due(long tick) {
         dueAlarm = null;
         if (inlineRetry != null && tick >= inlineAt && tick < firstDue) {
@@ -201,6 +238,7 @@ final class JitRetryQueue {
         }
         if (tick < firstDue || timers.isEmpty()) return -1;
         var retry = timers.pollFirst();
+        if (powerWait == retry) powerWait = null;
         if (inlineRetry == retry) inlineRetry = null;
         if (retry.pool != null) dueAlarm = retry;
         int node = retry.pool == null ? retry.node : take(retry.pool, true);
