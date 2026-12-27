@@ -53,7 +53,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private int index, attained, matched;
     private boolean blocked, fundedStockTried, alternativePrice, splitOnly, joint;
     private final List<K> protectedStock = new ArrayList<>();
-    private K scarce, convertedOutput;
+    private K scarce, convertedOutput, pairedFloor;
     private boolean triedDirect, mixedSurplus;
     private int aboveFloor;
     private Iterator<GraphRecipe<K>> sources, producers;
@@ -111,7 +111,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 case RESIDUAL -> propagate();
                 case PROPOSE -> propose(left);
                 case REPLAY -> verify();
-                case DESCENT -> descend();
+                case DESCENT -> descend(false);
                 case DEBITS -> checkDebits();
                 case SUPPORT -> support(left);
                 case RESUME -> resume(left);
@@ -136,10 +136,16 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     // The probe quota admits searches. If an actual firing word
-    // already exists at that boundary, complete only its first assembly
+    // already exists at that boundary, complete only that assembly
     // and replay on the same request account. No new ordering, startup
     // repair, or purchase search may be admitted from this path.
     private boolean settle() {
+        // A retained bill does not invalidate a later fixed firing word.
+        // Only the in-progress polish and strict comparison may complete.
+        if (descent != null) {
+            if (phase == Phase.REPLAY) return verify();
+            if (phase == Phase.DESCENT && descent.assembly() != null) return descend(true);
+        }
         // A price-free comparison can finish certifying the verified
         // bill against its mandatory debits. Zero admits no new trial.
         if (checked != null)
@@ -274,6 +280,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (g.signum() <= 0 || !budget.tryReserve(192)) return;
         memory += 192;
         if (floors.shortage(r).compareTo(g) > 0) bulkShortfall = true;
+        else if (floors.shortage(r).signum() > 0 && row.terms().size() == 2) pairedFloor = key;
         var needed = have.add(floors.shortage(r).max(g));
         credits.put(key, CheckedAmounts.ceilDiv(needed, g).multiply(g).subtract(have));
     }
@@ -433,13 +440,13 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // Recomputing a physical order can lower the required circulating
     // reserves. Revisit its paid columns only after a strict componentwise
     // decrease, always using the newly verified seed obligations.
-    private boolean descend() {
+    private boolean descend(boolean settling) {
         if (descent == null) {
             descent = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, true, budget, started);
             descent.trimWitness(checked);
         }
-        if (!descent.step()) return false;
-        if (descent.result() == null) return resumeDebits();
+        if (!(settling ? descent.settleAssembly() : descent.step())) return false;
+        if (descent.result() == null) return settling ? finish() : resumeDebits();
         candidate = descent.result();
         return replay(descent.assembly());
     }
@@ -473,6 +480,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             budget.release(candidateBytes);
             retained -= candidateBytes;
             candidate = checked;
+            if (polishing && work >= allowance) return finish();
             return polishing ? resumeDebits() : assess();
         }
         if (!replay.accepted()) return finish();
@@ -516,12 +524,23 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             return false;
         }
         if (checkingAlternative) return assess();
-        if (blocked && (bulkShortfall || checked.missingExact().size() <= required.size() - external.size()))
+        if (blocked && (bulkShortfall ||
+                checked.missingExact().size() <= required.size() - external.size() && !abovePairedLot()))
             phase = Phase.REFINE;
         else if (compiler.mode() == GraphMode.FULL && !splitOnly &&
                 floors.competingSources() && !stock.isEmpty()) phase = Phase.DESCENT;
         else phase = Phase.DEBITS;
         return false;
+    }
+
+    // Paying the minimum number of distinct inputs need not minimize
+    // quantity. A verified one-key overdraft can still be reduced through
+    // its two consumers. The old bill stays published during strict descent.
+    private boolean abovePairedLot() {
+        if (pairedFloor == null || floors == null || required.size() != external.size() + 1 ||
+                checked.missingExact().size() != 1) return false;
+        return checked.missingExact().getOrDefault(pairedFloor, BigInteger.ZERO)
+                .compareTo(credits.get(pairedFloor)) > 0;
     }
 
     private boolean improves() {

@@ -31,6 +31,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private CountDemandAllocation allocation;
     private Set<K> physicalSupply;
     private CountDemandTrim trimming;
+    private CountSplitRepair<K> split;
+    private boolean triedSplit;
     private BigInteger[] untrimmed;
     private CountBounds exactLower;
     private boolean validatingLower, tryingLower;
@@ -96,6 +98,19 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 if (!prepare()) return finish();
                 if (structuralOnly) { phase = 1; return beginExactLower(); }
                 reset(); phase = 1;
+                return false;
+            }
+            if (split != null) {
+                if (!split.step()) return false;
+                boolean proposed = split.solved();
+                split.close(); split = null;
+                budget.note("count_demand_split", "found=" + proposed);
+                if (!proposed) { counts = null; return beginProjection(); }
+                lowerRow = 0; lowerTerms = null; validatingLower = true;
+                // Use the original time account, and recheck all projected
+                // rows from the beginning before building a firing word.
+                lowerStarted = service.work();
+                lowerAllowance = allowance - lowerStarted;
                 return false;
             }
             if (exactLower != null || validatingLower) return stepExactLower();
@@ -495,7 +510,13 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 lowerTotal = lowerTotal.add(term.getValue().multiply(counts[term.getKey()]));
             } else {
                 if (lowerTotal.compareTo(row.upper()) > 0) {
-                    validatingLower = false; lowerTerms = null; counts = null;
+                    validatingLower = false; lowerTerms = null;
+                    if (parent != null && !triedSplit && !keepCorner && existingBill == null) {
+                        triedSplit = true;
+                        split = CountSplitRepair.propose(parent, model, external, counts, budget);
+                        if (split != null) return false;
+                    }
+                    counts = null;
                     budget.note("count_demand_lower", "original_rows_not_satisfied; resume_original_projection");
                     return beginProjection();
                 }
@@ -611,6 +632,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
 
     @Override public void close() {
+        if (split != null) split.close(); split = null;
         if (trimming != null) trimming.close(); trimming = null;
         restoreStartup();
         if (exactLower != null) exactLower.close(); exactLower = null;

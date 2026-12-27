@@ -10,11 +10,19 @@ import java.util.*;
  * A cheaper bill on the face of a known execution. A stock row drawn
  * equally by two operations can be parameterized as (x, capacity - x).
  * Reassign those operations, including unused siblings. Fix every other
- * count. Only the existing exact balance and physical replay may accept it.
+ * count. The terminal scout can use the same trial directly when
+ * shared outputs already require every group to run. These are proposals
+ * only. Original balance checks and physical replay remain mandatory.
  */
 final class CountSplitRepair<K> implements AutoCloseable {
     private final List<BalancedFlow.Material<K>> rows;
     private final BigInteger[] count, slack;
+    private RecipeCountModel<K> root, terminal;
+    private Set<K> payable;
+    // Index of an input whose common output would exceed this stock
+    // split. This controls the proposal, never a solver conclusion.
+    private int forced = -1;
+    private boolean trimmed;
     private final PlanningBudget budget;
     private final int[] column;
     private final ArrayList<Group> groups = new ArrayList<>();
@@ -32,6 +40,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private static final class Group {
         final int a, b;
         final boolean shortfall;
+        boolean needed;
         long total;
         double x, weight;
 
@@ -64,6 +73,39 @@ final class CountSplitRepair<K> implements AutoCloseable {
         return new CountSplitRepair<>(rows, count, slack, budget, bytes);
     }
 
+    // Try the terminal projection on actual stock before dropping every
+    // purchased-material row. At most one raw input may need an import.
+    static <K> CountSplitRepair<K> propose(RecipeCountModel<K> root, RecipeCountModel<K> terminal,
+                                            Set<K> payable, BigInteger[] lower, PlanningBudget budget) {
+        int relaxations = root.rowKeys.size() - terminal.rowKeys.size();
+        if (relaxations < 2 || relaxations > lower.length / 2) return null;
+        var p = CountSplitRepair.<K>open(List.of(), lower, null, budget);
+        if (p != null) { p.root = root; p.terminal = terminal; p.payable = payable; }
+        return p;
+    }
+
+    private void source(int i) {
+        var key = root.rowKeys.get(i);
+        var row = root.constraints.get(i);
+        if (row.terms().size() != 2 || row.upper().signum() < 0 || row.upper().bitLength() > 52) return;
+        int first = -1;
+        for (var entry : row.terms().entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int j = entry.getKey();
+            if (column[j] != 0 || count[j].signum() != 0 || !entry.getValue().equals(BigInteger.ONE)) return;
+            var slots = root.recipes.get(j).slots();
+            if (slots.size() != 1 || slots.get(0).reusable() || slots.get(0).configuration() ||
+                    slots.get(0).amount() != 1 || !key.equals(slots.get(0).key())) return;
+            if (first < 0) first = j;
+            else {
+                groups.add(new Group(first, j, row.upper().longValueExact(), true));
+                column[first] = groups.size();
+                column[j] = -groups.size();
+                paid++;
+            }
+        }
+    }
+
     private CountSplitRepair(List<BalancedFlow.Material<K>> rows, BigInteger[] count,
                              BigInteger[] slack, PlanningBudget budget, long bytes) {
         this.rows = rows;
@@ -89,13 +131,27 @@ final class CountSplitRepair<K> implements AutoCloseable {
         return stage == Stage.DONE;
     }
 
+    void afterTrim() { trimmed = true; }
+
     private void pair() {
-        if (cursor == rows.size()) {
+        if (cursor == (root == null ? rows.size() : root.rowKeys.size())) {
             cursor = 0;
-            stage = paid < 2 ? Stage.DONE : Stage.PRICE;
+            if (root != null && paid != root.rowKeys.size() - terminal.rowKeys.size()) {
+                stage = Stage.DONE;
+                return;
+            }
+            stage = paid == 0 || trimmed && paid <= 1 ? Stage.DONE : Stage.PRICE;
             return;
         }
         int i = cursor++;
+        if (root != null) {
+            if (payable.contains(root.rowKeys.get(i))) {
+                int n = groups.size();
+                source(i);
+                if (n == groups.size()) stage = Stage.DONE;
+            }
+            return;
+        }
         var row = rows.get(i);
         if (row.terms.size() < 2 || row.key == null || row.perPush) return;
         // A returned lot can leave a zero term. Count nonzero debits, not
@@ -117,29 +173,76 @@ final class CountSplitRepair<K> implements AutoCloseable {
         if (b < 0) return;
         var uses = count[a].add(count[b]);
         boolean owes = slack[i].signum() < 0;
+        int lots = 0;
         if (owes) {
             if (!row.raw) return;
-            uses = uses.subtract(CheckedAmounts.ceilDiv(slack[i].negate(), cost.negate()));
+            var billed = CheckedAmounts.ceilDiv(slack[i].negate(), cost.negate());
+            uses = uses.subtract(billed);
+            // Opening one lot is an improvement even on a single raw
+            // material if the verified order needed multiple lots.
+            lots = billed.equals(BigInteger.ONE) ? 1 : 2;
         }
         if (uses.signum() < 0 || uses.bitLength() > 52 || !owes && uses.signum() == 0) return;
         groups.add(new Group(a, b, uses.longValue(), owes));
         column[a] = groups.size();
         column[b] = -groups.size();
-        if (owes) paid++;
+        paid += lots;
+    }
+
+    // Only spend the full raw stock if some required output can only come
+    // from this pair at a common rate. Otherwise a small order could drain
+    // a large inventory. The lower point need not be complete; this filter
+    // is never used for pruning or for a negative conclusion.
+    private void demand(ExactLinearProgram.Constraint row) {
+        int first = 0;
+        BigInteger rate = null, rest = row.upper();
+        boolean paired = false;
+        for (var e : row.terms().entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int j = e.getKey();
+            BigInteger v = e.getValue();
+            if (v.signum() > 0) {
+                if (count[j].signum() > 0) {
+                    budget.operation(PlanningBudget.Operation.INTEGER,
+                            Math.max(rest.bitLength(), count[j].bitLength() + v.bitLength()));
+                    rest = rest.subtract(v.multiply(count[j]));
+                }
+            } else if (v.signum() < 0) {
+                int id = column[j];
+                if (id == 0 || paired) return;
+                if (first == 0) { first = id; rate = v; }
+                else if (id == -first && v.equals(rate)) paired = true;
+                else return;
+            }
+        }
+        if (paired) {
+            var g = groups.get(Math.abs(first) - 1);
+            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(rest.bitLength(), rate.bitLength() + 52));
+            var full = rate.multiply(BigInteger.valueOf(g.total));
+            if (rest.compareTo(full.subtract(rate)) < 0) g.needed = true;
+            if (rest.compareTo(full) < 0) {
+                int group = Math.abs(first) - 1;
+                if (forced >= 0 && forced != group) stage = Stage.DONE;
+                forced = group;
+            }
+        }
     }
 
     // One additional lot of a previously paid input can open several
     // intervals at once. Prefer a large product of output lot sizes.
     private void price() {
-        if (cursor < rows.size()) {
-            var row = rows.get(cursor++);
-            budget.wordOperations(1, row.terms.size());
-            for (var e : row.terms.entrySet()) {
+        if (paid > 1 && cursor < (root == null ? rows.size() : terminal.constraints.size())) {
+            int i = cursor++;
+            if (root != null) demand(terminal.constraints.get(i));
+            var items = root == null ? rows.get(i).terms : terminal.constraints.get(i).terms();
+            budget.wordOperations(1, items.size());
+            for (var e : items.entrySet()) {
                 int id = column[e.getKey()];
-                if (id != 0 && e.getValue().signum() > 0) {
+                int sign = e.getValue().signum();
+                if (id != 0 && (root == null ? sign > 0 : sign < 0)) {
                     var group = groups.get(Math.abs(id) - 1);
                     if (group.shortfall) {
-                        group.weight += Math.log1p(e.getValue().doubleValue());
+                        group.weight += Math.log1p(Math.abs(e.getValue().doubleValue()));
                         budget.wordOperations(8, 1);
                     }
                 }
@@ -154,12 +257,16 @@ final class CountSplitRepair<K> implements AutoCloseable {
         var random = new SplittableRandom(n);
         for (int j = 0; j < n; j++) {
             var g = groups.get(j);
+            if (root != null && !g.needed) { stage = Stage.DONE; return; }
             if (g.shortfall && (best < 0 || g.weight > groups.get(best).weight)) best = j;
             int k = random.nextInt(j + 1);
             order[j] = order[k];
             order[k] = j;
         }
-        groups.get(best).total++;
+        // On a verified one-lot bill, try discharging that last lot.
+        // The existing paid point remains owned by CountSupplySearch.
+        if (forced >= 0) best = forced;
+        if (paid > 1) groups.get(best).total++;
         for (var g : groups) g.x = .5 * g.total;
         cursor = 0;
         stage = Stage.BANDS;
@@ -169,25 +276,29 @@ final class CountSplitRepair<K> implements AutoCloseable {
     // A[r,a] - A[r,b]. Center first. Opposing rows become a two-sided
     // interval without discovering the pairs or generating a product.
     private void band() {
-        if (cursor == rows.size()) {
+        if (cursor == (root == null ? rows.size() : terminal.constraints.size())) {
             cursor = 0;
             // With only fixed or redundant balances the integral split is free.
             stage = Stage.ROUND;
             return;
         }
         int i = cursor++;
-        var row = rows.get(i);
-        // An unrelated raw deficit may be left unchanged. Never allow
-        // an increase. Ignore fixed co-products without scanning all pairs.
-        double balance = row.raw ? Math.max(0, slack[i].doubleValue()) : slack[i].doubleValue();
-        int used = 0, terms = row.terms.size();
+        var items = root == null ? rows.get(i).terms : terminal.constraints.get(i).terms();
+        // The count model uses positive debits, the balance model negative ones.
+        double balance = root != null ? terminal.constraints.get(i).upper().doubleValue() :
+                rows.get(i).raw ? Math.max(0, slack[i].doubleValue()) : slack[i].doubleValue();
+        int used = 0, terms = items.size();
         double debitA = 0, debitB = 0;
         budget.wordOperations(4 * terms, terms);
-        for (var e : row.terms.entrySet()) {
+        for (var e : items.entrySet()) {
             int j = e.getKey(), id = column[j];
-            if (id == 0 || e.getValue().signum() == 0) continue;
-            int c = Math.abs(id) - 1;
             double a = e.getValue().doubleValue();
+            if (root != null) {
+                a = -a;
+                if (id == 0) balance += count[j].doubleValue() * a;
+            }
+            if (id == 0 || a == 0) continue;
+            int c = Math.abs(id) - 1;
             if (c == best) {
                 if (id > 0) debitA = a;
                 else debitB = a;
@@ -233,7 +344,10 @@ final class CountSplitRepair<K> implements AutoCloseable {
             d += a * r.balance;
             norm += a * r.change[i];
         }
-        long x = Math.max(0L, Math.min(g.total, Math.round(g.x - (norm > 0 ? d / norm : 0))));
+        // A post-trim proposal shares its service window with physical
+        // replay. Prefer one active supplier per pair to keep the word short.
+        long x = trimmed ? (d > 0 ? 0 : g.total) :
+                Math.max(0L, Math.min(g.total, Math.round(g.x - (norm > 0 ? d / norm : 0))));
         for (var r : bands) r.balance += (x - g.x) * r.change[i];
         g.x = x;
         if (cursor == order.length) begin();
@@ -243,7 +357,12 @@ final class CountSplitRepair<K> implements AutoCloseable {
         cursor = 0;
         inc = dec = -1;
         lowest = score = loss(-1, -1, Double.POSITIVE_INFINITY);
-        if (score != 0) { stage = Stage.MOVE; return; }
+        if (score != 0) {
+            if (trimmed) stage = cover() ? Stage.LIFT : Stage.DONE;
+            else stage = Stage.MOVE;
+            return;
+        }
+        if (paid == 1) { stage = Stage.LIFT; return; }
         // The opened lot may itself have become redundant. A free
         // proposal still goes through the same exact physical replay.
         var g = groups.get(best);
@@ -288,8 +407,44 @@ final class CountSplitRepair<K> implements AutoCloseable {
         if (g.x > 0) tryMove(-1, i);
         if (cursor == order.length) {
             if (lowest < score) apply();
+            else if (root != null && cover()) stage = Stage.LIFT;
             else { cursor = source = 0; stage = Stage.EXCHANGE; }
         }
+    }
+
+    // Cover the residual through the already charged input (strictly
+    // below its trimmed cost) or the proposed terminal import.
+    // If the two consumers supply disjoint products, the largest
+    // uncovered lot count on each side suffices for this fixed split.
+    // Otherwise prefer the higher output. Keep this a proposal only.
+    private boolean cover() {
+        if (root != null && forced != best) return false;
+        var g = groups.get(best);
+        long ceiling = 1L << 52;
+        if (trimmed) {
+            budget.operation(PlanningBudget.Operation.INTEGER,
+                    Math.max(count[g.a].bitLength(), count[g.b].bitLength()));
+            var old = count[g.a].add(count[g.b]);
+            if (old.bitLength() > 52) return false;
+            ceiling = old.longValue();
+        }
+        if (g.total + 1 >= ceiling) return false;
+        budget.wordOperations(6 * bands.size(), 3 * bands.size());
+        double a = 0, b = 0;
+        for (var r : bands) {
+            if (r.debitA < 0 || r.debitB < 0) return false;
+            if (r.balance >= 0) continue;
+            if (r.debitA > 0 && r.debitA >= r.debitB)
+                a = Math.max(a, Math.ceil(-r.balance / r.debitA));
+            else if (r.debitB > 0)
+                b = Math.max(b, Math.ceil(-r.balance / r.debitB));
+            else return false;
+        }
+        if (!(a + b > 0 && a + b < ceiling - g.total)) return false;
+        g.x += a;
+        g.total += (long) (a + b);
+        cursor = 0;
+        return true;
     }
 
     private void exchange() {

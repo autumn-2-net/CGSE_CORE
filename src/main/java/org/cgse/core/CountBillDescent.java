@@ -327,9 +327,13 @@ final class CountBillDescent<K> implements AutoCloseable {
                     return;
                 }
                 budget.note("stock_descent", "swaps=" + moved + "; releases=" + reductions + "; repairs=" + repairs);
-                if (priceRaw && competingDebits > 1 && moved == 0 && reductions == 0 && repairs == 0) {
+                if (priceRaw && competingDebits > 0 && moved == 0 && repairs == 0 &&
+                        (reductions == 0 || competingDebits == 1)) {
                     split = CountSplitRepair.open(materials, count, slack, budget);
-                    if (split != null) return;
+                    if (split != null) {
+                        if (reductions != 0) split.afterTrim();
+                        return;
+                    }
                 }
                 phase = Phase.DONE;
                 return;

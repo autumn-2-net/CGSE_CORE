@@ -115,6 +115,27 @@ final class BalanceTrial<K> implements AutoCloseable {
         allowance = budget.remainingWork() / 8;
     }
 
+    // A fixed firing word can finish validation after the proposal turn.
+    // Failure must not start rescaling, new counts, or another schedule.
+    boolean settleAssembly() {
+        try (var visit = service.enter(budget)) {
+            return assembly == null || checkAssembly(true);
+        }
+    }
+
+    private boolean checkAssembly(boolean settling) {
+        if (!assembly.step()) return false;
+        var plan = assembly.plan;
+        var expected = paired == null ? flow.gaps() : paired.gaps();
+        if (physicalStock != null) {
+            if (expected.isEmpty()) proposal = plan;
+            return true;
+        }
+        if (plan != null && (incumbent == null ? plan.missingExact().equals(expected) :
+                improves(plan.missingExact()))) proposal = plan;
+        return proposal != null || paired != null || settling || finishOrder();
+    }
+
     private boolean advance() {
         if (reverse != null) {
             if (!reverse.step()) return false;
@@ -126,18 +147,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             assembly.fromSchedule(fold);
             return false;
         }
-        if (assembly != null) {
-            if (!assembly.step()) return false;
-            var plan = assembly.plan;
-            var expected = paired == null ? flow.gaps() : paired.gaps();
-            if (physicalStock != null) {
-                if (expected.isEmpty()) proposal = plan;
-                return true;
-            }
-            if (plan != null && (incumbent == null ? plan.missingExact().equals(expected) :
-                    improves(plan.missingExact()))) proposal = plan;
-            return proposal != null || paired != null || finishOrder();
-        }
+        if (assembly != null) return checkAssembly(false);
         if (paired != null) {
             if (service.search() - scheduleStart >= allowance) return true;
             budget.check();
