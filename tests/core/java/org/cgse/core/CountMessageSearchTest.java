@@ -43,7 +43,11 @@ public final class CountMessageSearchTest {
     }
 
     private static BigInteger[] solve(Model model, long quantum, boolean handoff) throws Exception {
-        var budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
+        return solve(model, quantum, handoff, 64L << 20);
+    }
+
+    private static BigInteger[] solve(Model model, long quantum, boolean handoff, long memory) throws Exception {
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, memory, () -> false, System::nanoTime);
         ExecutorService worker = handoff ? Executors.newSingleThreadExecutor() : null;
         BigInteger[] counts;
         try (var search = CountMessageSearch.create(model.rows, model.low, model.high, budget, quantum)) {
@@ -93,23 +97,24 @@ public final class CountMessageSearchTest {
         Model m = model(0, false);
         var hi = m.high.clone(); hi[0] = m.low[0].add(BigInteger.valueOf(16)); refused(new Model(m.rows, m.low, hi));
         hi[0] = null; refused(new Model(m.rows, m.low, hi));
-        // One remaining side of a paired row is an ordinary inequality.
-        // The result must still meet that side and every other original bound.
+        // One unpaired face still leaves eleven exact equalities.
         var unpaired = new ArrayList<>(m.rows);
         unpaired.remove(0);
-        var half = new Model(unpaired, m.low, m.high);
-        verify(half, solve(half, 4096, false));
+        solve(new Model(unpaired, m.low, m.high), 1, true);
+        // Without any paired equality the same weighted rows must decline.
+        var inequalities = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < m.rows.size(); i += 2) inequalities.add(m.rows.get(i));
+        refused(new Model(inequalities, m.low, m.high));
+
+        // In [-2,5] neither 3*y nor its negative reaches 2^31. Thus
+        // -2^31*x + 3*y = 0 splits exactly into x = 0 and y = 0.
+        var wide = new ArrayList<ExactLinearProgram.Constraint>();
+        pair(wide, Map.of(0, BigInteger.valueOf(Integer.MIN_VALUE), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
+        var point = solve(new Model(wide, m.low, m.high), 1, false);
+        check(point[0].signum() == 0 && point[1].signum() == 0, "Incorrect wide equality split");
         var oversized = new ArrayList<ExactLinearProgram.Constraint>();
-        pair(oversized, Map.of(0, BigInteger.valueOf(Integer.MIN_VALUE), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
-        // The high limb splits off exactly. On these bounds the first
-        // two coordinates must both vanish, even for the most negative int.
-        var split = new Model(oversized, m.low, m.high);
-        var values = solve(split, 1, true);
-        verify(split, values);
-        check(values[0].signum() == 0 && values[1].signum() == 0, "Split integer residual");
-        var tooWide = new ArrayList<ExactLinearProgram.Constraint>();
-        pair(tooWide, Map.of(0, BigInteger.ONE.shiftLeft(1025), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
-        refused(new Model(tooWide, m.low, m.high));
+        pair(oversized, Map.of(0, BigInteger.ONE.shiftLeft(1024), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
+        refused(new Model(oversized, m.low, m.high));
         var budget = new PlanningBudget(0, 60_000_000, 1, () -> false, System::nanoTime);
         check(CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096) == null && budget.reservedBytes() == 0, "Low-memory admission leaked");
         budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
@@ -145,7 +150,7 @@ public final class CountMessageSearchTest {
         check(budget.reservedBytes() == 0, "Empty finite search leaked");
     }
 
-    private static void inconsistentTriangle() {
+    private static void inconsistentTriangle(long memory) {
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         pair(rows, Map.of(0, BigInteger.TWO, 1, BigInteger.TWO), BigInteger.TWO);
         pair(rows, Map.of(1, BigInteger.TWO, 2, BigInteger.TWO), BigInteger.TWO);
@@ -159,7 +164,7 @@ public final class CountMessageSearchTest {
         for (long quantum : new long[]{1, 32768}) {
             BigInteger[] lo = {BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
             BigInteger[] hi = {BigInteger.ONE, BigInteger.ONE, BigInteger.ONE};
-            var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
+            var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, memory, () -> false, System::nanoTime);
             try (var search = CountMessageSearch.create(rows, lo, hi, budget, quantum)) {
                 check(search != null, "Triangle did not enter private search");
                 while (true) { if (search.paused()) search.resume(quantum); if (search.step() && !search.paused()) break; }
@@ -174,6 +179,32 @@ public final class CountMessageSearchTest {
         }
     }
 
+    private static void mixedIntervals() throws Exception {
+        // After integer rounding the first pair gives x+y=1. The next
+        // three faces reduce to -8 <= 2x-3y <= 0, and 2x <= -1 forces
+        // x <= -1. Exactly (-1,2) survives. Both orientations are tested.
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        int[][] data = {{4, 4, 7}, {-3, -3, -1}, {2, -3, 19}, {4, -6, 1}, {-6, 9, 25}, {2, 0, -1}};
+        for (var row : data) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            for (int i = 0; i < 2; i++) if (row[i] != 0) terms.put(i, BigInteger.valueOf(row[i]));
+            rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(row[2])));
+        }
+        var low = new BigInteger[]{BigInteger.valueOf(-3), BigInteger.valueOf(-3)};
+        var high = new BigInteger[]{BigInteger.valueOf(4), BigInteger.valueOf(4)};
+        var m = new Model(rows, low, high);
+        var expected = new BigInteger[]{BigInteger.ONE.negate(), BigInteger.TWO};
+        check(Arrays.equals(expected, solve(m, 1, true)), "Incorrect signed floor or band");
+        Collections.reverse(rows);
+        check(Arrays.equals(expected, solve(m, 32768, false)), "Reversed mixed faces");
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ZERO));
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+        try (var search = CountMessageSearch.create(rows, low, high, budget, 1)) {
+            check(search == null, "Empty intersection admitted");
+        }
+        check(budget.reservedBytes() == 0, "Empty band leaked");
+    }
+
     public static void main(String[] args) throws Exception {
         for (int seed = 0; seed < 4; seed++) {
             Model model = model(seed, seed >= 2);
@@ -186,8 +217,16 @@ public final class CountMessageSearchTest {
         pair(symmetric, Map.of(0, BigInteger.TWO, 1, BigInteger.TWO), BigInteger.TWO);
         var m = new Model(symmetric, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO},
                 new BigInteger[]{BigInteger.ONE, BigInteger.ONE});
-        check(Arrays.equals(solve(m, 1, true), solve(m, 32768, false)), "Decimation changed with handoff/slices");
-        limits(); infeasibleIsOnlyNoWitness(); inconsistentTriangle();
+        // The smaller caps fit the factor tables but leave less than the
+        // extra 8 KiB needed for optional joint rounding.
+        long small = (1L << 20) + (16L << 10);
+        check(Arrays.equals(solve(m, 1, true, small), solve(m, 32768, false, small)), "Decimation changed with handoff/slices");
+        check(Arrays.equals(solve(m, 1, true), solve(m, 32768, false)), "Joint rounding changed with handoff/slices");
+        limits();
+        infeasibleIsOnlyNoWitness();
+        inconsistentTriangle((1L << 20) + (28L << 10));
+        inconsistentTriangle(64L << 20);
+        mixedIntervals();
         System.out.println("Equality messages: " + checks + " checks; original integers, translated/scaled rows, slices, handoff, admission, cancellation and limits passed");
     }
 }

@@ -12,7 +12,7 @@ public final class CountMessageWindowTest {
     private static long tupleChecks, messageChecks, laterSweeps, nonuniformCavities, zeroWidthTerms;
     private static int checks;
 
-    private record Factor(int[] ids, int[] coefficients, int rhs, int range) {}
+    private record Factor(int[] ids, int[] coefficients, int rhs) {}
 
     private static Object field(Object owner, String name) throws Exception {
         Field f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner);
@@ -40,7 +40,7 @@ public final class CountMessageWindowTest {
                 for (int s = 0; s < prefix[k].length; s++) prefix[k + 1][s + shift] += prefix[k][s] * incoming[k][v];
             }
         }
-        double[][] result = new double[n][]; double[] adjoint = new double[f.range + 1]; adjoint[f.rhs] = 1;
+        double[][] result = new double[n][]; double[] adjoint = new double[spans[n] + 1]; adjoint[f.rhs] = 1;
         for (int k = n - 1; k >= 0; k--) {
             int i = f.ids[k]; double[] next = new double[spans[k] + 1]; result[k] = new double[widths[i] + 1];
             for (int v = 0; v <= widths[i]; v++) if ((masks[i] & (1 << v)) != 0) {
@@ -78,12 +78,7 @@ public final class CountMessageWindowTest {
         }
     }
 
-    private static double update(double old, double probability, boolean geometric) {
-        double value = geometric ? StrictMath.log(Math.max(1e-100, probability)) : probability;
-        return .35 * old + .65 * value;
-    }
-
-    private static void run(int seed) throws Exception {
+    private static void run(int seed, boolean logarithmic) throws Exception {
         Random random = new Random(135790L + seed); int n = 2 + seed % 9;
         BigInteger[] low = new BigInteger[n], high = new BigInteger[n], planted = new BigInteger[n];
         for (int i = 0; i < n; i++) {
@@ -106,9 +101,15 @@ public final class CountMessageWindowTest {
             var reverse = new LinkedHashMap<Integer, BigInteger>(); coefficients.forEach((i, a) -> reverse.put(i, a.negate()));
             rows.add(new ExactLinearProgram.Constraint(reverse, rhs.negate()));
         }
-        var budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
+        // Each row has n terms. Round table storage up to whole KiB so
+        // the small run fits the factors but cannot also fund joint rounding.
+        long tables = (1024L + 4L * n + (n + 1L) * rows.size() + 1) << 10;
+        var budget = new PlanningBudget(0, 60_000_000, logarithmic ? 64L << 20 : tables, () -> false, System::nanoTime);
         try (var search = CountMessageSearch.create(rows, low, high, budget, 1)) {
             check(search != null, "Missing finite equality candidate");
+            check((field(search, "rounding") != null) == logarithmic, "Wrong message representation for the memory cap");
+            check(!(boolean) field(search, "sequential"), "Expected synchronous sweeps for a small equality");
+            String channel = logarithmic ? "logMessages" : "messages";
             while ((int) field(search, "phase") != 2) {
                 if (search.paused()) search.resume(1);
                 check(!search.step() || search.paused(), "Lost constructive input before first factor");
@@ -116,35 +117,41 @@ public final class CountMessageWindowTest {
             sweeps: for (int sweep = 0; sweep < 3; sweep++) {
                 int[] widths = ((int[]) field(search, "widths")).clone(), masks = ((int[]) field(search, "masks")).clone();
                 Object[] raw = (Object[]) field(search, "factors");
-                // These small factors use simultaneous updates. The numerical
-                // representation can change when the rounding pass retires.
-                boolean geometric = field(search, "rounding") != null;
-                check(!geometric || !(boolean) field(search, "sequential"), "Expected simultaneous messages");
-                String channel = geometric ? "logMessages" : "messages";
                 var previous = new ArrayList<double[][]>(); var cavities = new ArrayList<double[][]>();
+                var normalized = new ArrayList<double[][]>();
                 for (Object object : raw) {
                     double[][] messages = (double[][]) field(object, channel);
                     previous.add(Arrays.stream(messages).map(double[]::clone).toArray(double[][]::new));
                     cavities.add(new double[messages.length][]);
+                    normalized.add(new double[messages.length][]);
                 }
                 long before = search.progress();
                 while (search.progress() == before) {
-                    // Capture the real cavity inputs before convolution. The
-                    // reference never reconstructs logs or message collection.
-                    if ((int) field(search, "phase") == 2 && (int) field(search, "factorPart") == 2 &&
-                            (int) field(search, "value") == 0) {
-                        int row = (int) field(search, "cursor"), term = (int) field(search, "term");
-                        int id = ((int[]) field(raw[row], "ids"))[term];
-                        double[] incoming = ((double[][]) field(search, "incoming"))[term];
-                        cavities.get(row)[term] = Arrays.copyOf(incoming, widths[id] + 1);
+                    // Capture both sides of the convolution. Damping can hide
+                    // low bits, especially when probabilities become logarithms.
+                    int row = -1, term = -1, size = 0;
+                    if ((int) field(search, "phase") == 2) {
+                        int part = (int) field(search, "factorPart"), value = (int) field(search, "value");
+                        if ((part == 2 && value == 0) || part == 4) {
+                            row = (int) field(search, "cursor");
+                            term = (int) field(search, "term");
+                            size = widths[((int[]) field(raw[row], "ids"))[term]] + 1;
+                            if (part == 2) {
+                                double[] incoming = ((double[][]) field(search, "incoming"))[term];
+                                cavities.get(row)[term] = Arrays.copyOf(incoming, size);
+                            }
+                            if (part != 4 || value < size) row = -1;
+                        }
                     }
                     if (search.paused()) search.resume(seed % 2 == 0 ? 1 : 32768);
                     check(!search.step() || search.paused(), "Lost requested message sweep");
+                    if (row >= 0 && !search.paused())
+                        normalized.get(row)[term] = Arrays.copyOf((double[]) field(search, "message"), size);
                 }
                 if (sweep > 0) laterSweeps++;
                 for (int r = 0; r < raw.length; r++) {
                     var factor = new Factor((int[]) field(raw[r], "ids"), (int[]) field(raw[r], "coefficient"),
-                            (int) field(raw[r], "rhs"), (int) field(raw[r], "range"));
+                            (int) field(raw[r], "rhs"));
                     for (int k = 0; k < factor.ids.length; k++) {
                         double[] cavity = cavities.get(r)[k]; check(cavity != null, "Missing captured cavity input");
                         int i = factor.ids[k]; if (widths[i] == 0) zeroWidthTerms++;
@@ -161,23 +168,27 @@ public final class CountMessageWindowTest {
                     double[][] actual = (double[][]) field(raw[r], channel);
                     for (int k = 0; k < actual.length; k++) {
                         double count = Arrays.stream(counts[k]).sum(); check(count > 0, "No local tuple for constructive equations");
+                        double[] measured = normalized.get(r)[k];
+                        check(measured != null, "Missing normalized output");
                         for (int v = 0; v < actual[k].length; v++) {
                             messageChecks++;
-                            check(Double.doubleToLongBits(actual[k][v]) == Double.doubleToLongBits(update(previous.get(r)[k][v], expected[k][v], geometric)),
+                            double probability = expected[k][v];
+                            check(Double.doubleToLongBits(measured[v]) == Double.doubleToLongBits(probability),
                                     "Clipping changed dense floating result: seed=" + seed + "; sweep=" + sweep + "; row=" + r + "; term=" + k + "; value=" + v);
-                            double enumerated = update(previous.get(r)[k][v], counts[k][v] / count, geometric);
-                            check(Math.abs(actual[k][v] - enumerated) < 1e-13, "Message disagrees with independent weighted tuples");
+                            check(Math.abs(measured[v] - counts[k][v] / count) < 1e-13, "Message disagrees with independent weighted tuples");
+                            double fresh = logarithmic ? StrictMath.log(Math.max(1e-100, probability)) : probability;
+                            double damped = .35 * previous.get(r)[k][v] + .65 * fresh;
+                            check(Double.doubleToLongBits(actual[k][v]) == Double.doubleToLongBits(damped),
+                                    "Incorrect damping in " + channel + " at seed " + seed);
                         }
                     }
                 }
-                if ((int) field(search, "phase") == 5) break; // Candidate verification follows; no further sweep.
+                // Either the marginals or a subsequent joint rounding can
+                // produce a candidate before another sweep begins.
                 while ((int) field(search, "phase") != 2) {
-                    if (search.paused()) search.resume(1);
                     if ((int) field(search, "phase") == 5) break sweeps;
-                    if (search.step() && !search.paused()) {
-                        check(search.counts() != null, "Lost constructive model between sweeps");
-                        break sweeps;
-                    }
+                    if (search.paused()) search.resume(1);
+                    check(!search.step() || search.paused(), "Lost continuation before next factor");
                 }
             }
         }
@@ -185,8 +196,12 @@ public final class CountMessageWindowTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (int seed = 0; seed < 192; seed++) run(seed);
-        check(tupleChecks > 1000 && messageChecks > 1000, "Insufficient complete tuple coverage");
+        for (boolean logarithmic : new boolean[]{false, true}) {
+            long tuplesBefore = tupleChecks, messagesBefore = messageChecks;
+            for (int seed = 0; seed < 192; seed++) run(seed, logarithmic);
+            check(tupleChecks - tuplesBefore > 1000 && messageChecks - messagesBefore > 1000,
+                    "Insufficient complete tuple coverage for logarithmic=" + logarithmic);
+        }
         check(zeroWidthTerms > 0 && laterSweeps > 0 && nonuniformCavities > 0,
                 "Missing zero-width or later nonuniform-message coverage");
         System.out.println("Message target windows: " + checks + " checks, " + tupleChecks + " complete tuples, " + messageChecks +

@@ -7,9 +7,11 @@ import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Late candidate admission must preserve proof scope and captured completion budgets. */
+/** Candidate admission must preserve proof scope and captured completion budgets. */
 public final class CountMessagePortfolioTest {
     public static void main(String[] args) throws Exception {
+        earlyOpportunity(5, false);
+        earlyOpportunity(6, true);
         BigInteger[] low = new BigInteger[130], high = new BigInteger[130];
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ZERO);
         high[0] = BigInteger.valueOf(3); high[1] = high[2] = BigInteger.ONE;
@@ -22,7 +24,10 @@ public final class CountMessagePortfolioTest {
              var portfolio = new CountViewSearch(models, budget)) {
             models.compileLight();
             check(!(boolean) add.invoke(portfolio), "Message search displaced early exact paths");
-            budget.charge(16_777_216);
+            budget.charge(16_777_215 - budget.searchWork());
+            budget.compilationCheck();
+            check(!(boolean) add.invoke(portfolio), "Compilation displaced the early search window");
+            budget.check();
             portfolio.mode(CountPortfolioPolicy.Mode.PROOF);
             check(!(boolean) add.invoke(portfolio), "Message search entered proof-only task");
             portfolio.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
@@ -59,8 +64,53 @@ public final class CountMessagePortfolioTest {
             check(Arrays.equals(domains.lower(), low) && Arrays.equals(domains.upper(), high) &&
                     domains.version() == 0 && models.conflictVersion() == 0, "Private domains escaped to model facts");
         }
+        try (var models = CountModelViews.create(rows, low, high, budget);
+             var portfolio = new CountViewSearch(models, budget)) {
+            models.compileLight();
+            check((boolean) add.invoke(portfolio), "Missing completion opportunity");
+            budget.charge(budget.remainingWork() - 4);
+            check(portfolio.messageCompletionQuantum() > 0, "Last positive grant was hidden");
+            for (int remaining = 3; remaining >= 0; remaining--) {
+                budget.check();
+                long mark = budget.searchTicks();
+                check(portfolio.messageCompletionQuantum() == 0 && !portfolio.resumable(1),
+                        "Completion would re-enter a zero-length turn with " + remaining + " units");
+                check(budget.searchTicks() == mark, "Eligibility is not solver work");
+            }
+        }
         check(budget.reservedBytes() == 0, "Message portfolio leaked ownership");
-        System.out.println("Message portfolio: late admission, proof isolation, fixed completion allowance and exact candidate passed");
+        System.out.println("Message portfolio passed early and late admission, proof isolation and completion checks");
+    }
+
+    private static void earlyOpportunity(int terms, boolean expected) throws Exception {
+        var low = new BigInteger[130];
+        var high = new BigInteger[130];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.valueOf(7));
+        var weights = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < terms; i++) weights.put(i, BigInteger.valueOf(2 + i));
+        var rows = CountEqualitySupportTest.pair(weights, BigInteger.valueOf(22));
+        var budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);
+        var support = CountViewSearch.class.getDeclaredMethod("addEqualitySupport", boolean.class);
+        var add = CountViewSearch.class.getDeclaredMethod("addEqualityMessage");
+        support.setAccessible(true);
+        add.setAccessible(true);
+        try (var models = CountModelViews.create(rows, low, high, budget);
+             var portfolio = new CountViewSearch(models, budget)) {
+            models.compileLight();
+            check(!(boolean) add.invoke(portfolio), "Candidate jumped the first support scout");
+            budget.charge(4_194_304);
+            field(CountViewSearch.class, "work").setLong(portfolio, 4_194_304);
+            check((boolean) support.invoke(portfolio, false), "Missing initial supported search");
+            portfolio.mode(CountPortfolioPolicy.Mode.PROOF);
+            check(!(boolean) add.invoke(portfolio), "Early message entered proof mode");
+            portfolio.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
+            check((boolean) add.invoke(portfolio) == expected, "Wrong early admission for " + terms + " terms");
+            check(!(boolean) add.invoke(portfolio), "Repeated early admission");
+            budget.charge(16_777_216);
+            check((boolean) add.invoke(portfolio) != expected, "Lost or duplicated late opportunity");
+        }
+        check(budget.reservedBytes() == 0, "Early message leaked ownership");
     }
     private static Field field(Class<?> type, String name) throws Exception {
         Field result = type.getDeclaredField(name); result.setAccessible(true); return result;

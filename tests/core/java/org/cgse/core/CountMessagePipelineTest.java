@@ -29,6 +29,10 @@ public final class CountMessagePipelineTest {
             String name = "message-sparse-144-" + seed + ".txt";
             run(name, read(name));
         }
+        for (int seed : new int[]{0, 2}) {
+            String name = "message-sparse-144-arity7-" + seed + ".txt";
+            run(name, read(name));
+        }
         String name = "message-sparse-257-1";
         Model original = read(name + ".txt");
         run(name, original);
@@ -36,6 +40,54 @@ public final class CountMessagePipelineTest {
         // and term insertion order without depending on a corpus RNG stream.
         for (int order = 1; order <= 2; order++)
             run(name + "/order=" + order, permute(original, name + "-order" + order + ".txt"));
+        // Two of the 257-variable models initially stall in different parts
+        // of the search. The holdout needs the undisturbed DFS priors.
+        for (String file : List.of("message-sparse-144-arity7-1.txt", "message-sparse-257-arity6-0.txt",
+                "message-sparse-257-arity6-2.txt", "message-sparse-144-arity7-holdout.txt"))
+            run(file, read(file), true);
+        run("mixed/upper", capacities(read("message-sparse-144-arity7-1.txt"), false, 14, 6, 0), true);
+        run("mixed/bands", capacities(read("message-sparse-257-arity6-0.txt"), true, 33, 30, 13), true);
+        run("wide/combined", combine(read("message-sparse-257-arity6-0.txt"), BigInteger.valueOf(1000)), true);
+    }
+
+    // Each pair of independently generated balances becomes one wide
+    // equality. The full width of the second sum is smaller than the unit.
+    private static Model combine(Model model, BigInteger unit) {
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int n = 0; n < model.rows.size(); n += 4) {
+            for (int sign = 0; sign < 2; sign++) {
+                var first = model.rows.get(n + sign);
+                var second = model.rows.get(n + sign + 2);
+                var terms = new LinkedHashMap<Integer, BigInteger>();
+                first.terms().forEach((k, a) -> terms.put(k, a.multiply(unit)));
+                BigInteger span = BigInteger.ZERO;
+                for (var t : second.terms().entrySet()) {
+                    int i = t.getKey();
+                    terms.merge(i, t.getValue(), BigInteger::add);
+                    span = span.add(t.getValue().abs().multiply(model.upper[i].subtract(model.lower[i])));
+                }
+                check(span.compareTo(unit) < 0, "Non-unique residual");
+                rows.add(new ExactLinearProgram.Constraint(terms, first.upper().multiply(unit).add(second.upper())));
+            }
+        }
+        return new Model(rows, model.lower, model.upper, model.planted);
+    }
+
+    // Add three capacities with deliberately different scales and nonintegral
+    // endpoints. An upper face permits x <= b, its reverse imposes x >= b-1.
+    private static Model capacities(Model original, boolean bands, int... limits) {
+        var rows = new ArrayList<>(original.rows);
+        for (int k = 1; k <= limits.length; k++) {
+            for (int scale : bands ? new int[]{2, -3} : new int[]{2}) {
+                var terms = new LinkedHashMap<Integer, BigInteger>();
+                terms.put(3 * k, BigInteger.valueOf(2L * scale));
+                terms.put(11 * k, BigInteger.valueOf(-3L * scale));
+                terms.put(17 * k, BigInteger.valueOf(5L * scale));
+                long rhs = scale * (limits[k - 1] - (scale < 0 ? 1L : 0L)) + 1;
+                rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(rhs)));
+            }
+        }
+        return new Model(rows, original.lower, original.upper, original.planted);
     }
 
     private static Scanner fixture(String name) throws Exception {
