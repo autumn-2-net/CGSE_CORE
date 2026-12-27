@@ -25,13 +25,13 @@ final class CountRelaxationNeighborhood implements CountContinuation {
 
     static CountRelaxationNeighborhood create(CountModelViews.View view, CountModelViews.Domains domains,
                                               PlanningBudget budget, long quantum) {
-        int n = domains.lower().length;
+        int n = domains.size();
         if (n < 64 || n > 512 || view.rows().size() > 1024 || view.shape().terms() > 32768 ||
                 budget.remainingWork() < 262144) return null;
         boolean wide = false;
         for (int i = 0; i < n; i++) {
             budget.check();
-            var low = domains.lower()[i]; var high = domains.upper()[i];
+            var low = domains.lower(i); var high = domains.upper(i);
             if (low == null || high == null || low.signum() < 0 || high.bitLength() > 31 || low.compareTo(high) > 0) return null;
             wide |= high.subtract(low).compareTo(BigInteger.valueOf(64)) > 0;
         }
@@ -45,7 +45,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
 
     private CountRelaxationNeighborhood(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                                         BigInteger[] upper, PlanningBudget budget, long quantum, long bytes) {
-        this.rows = List.copyOf(rows); this.lower = lower.clone(); this.upper = upper.clone();
+        this.rows = List.copyOf(rows); this.lower = lower; this.upper = upper;
         this.budget = budget; memory = bytes;
         maximumWork = Math.min(4_194_304, budget.remainingWork() / 8);
         until = quantum;

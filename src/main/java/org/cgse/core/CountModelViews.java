@@ -63,6 +63,19 @@ final class CountModelViews implements AutoCloseable {
     private boolean lightAttempted;
     private long memory;
     private BigInteger[] sharedLower, sharedUpper;
+    private BitSet boundSides;
+    private int prepaidSides;
+    private long waitingBytes;
+    private InitialBounds initialStride, initialReduced;
+    private CountReduction waitingView;
+    private long registrationBytes, registrationWork;
+
+    private static final class InitialBounds {
+        final View view;
+        int next;
+        InitialBounds(View view) { this.view = view; }
+    }
+    private Domains directSnapshot;
     private long factVersion;
     private long[] updated;
     private int fixedColumns, finiteGains;
@@ -113,7 +126,39 @@ final class CountModelViews implements AutoCloseable {
         });
     }
 
-    record Domains(BigInteger[] lower, BigInteger[] upper, long version) {}
+    // Direct snapshots may share either axioms or the current fact arrays.
+    // Keep those arrays private, including when passing a box to a new arm.
+    static final class Domains {
+        private final BigInteger[] lower, upper;
+        private final long version;
+        private final View origin;
+
+        Domains(BigInteger[] lower, BigInteger[] upper, long version) {
+            this(lower, upper, version, null);
+        }
+
+        private Domains(BigInteger[] lower, BigInteger[] upper, long version, View origin) {
+            this.lower = lower;
+            this.upper = upper;
+            this.version = version;
+            this.origin = origin;
+        }
+
+        int size() { return lower.length; }
+        BigInteger lower(int i) { return lower[i]; }
+        BigInteger upper(int i) { return upper[i]; }
+        BigInteger[] lower() { return lower.clone(); }
+        BigInteger[] upper() { return upper.clone(); }
+        long version() { return version; }
+
+        // Branch-local scopes may guard clauses but cannot publish root facts.
+        // A version number is a delivery cursor, not a provenance check.
+        boolean covers(View view) {
+            if (lower == view.lower && upper == view.upper || origin == view) return true;
+            return origin != null && origin.substitution == null && view.substitution == null &&
+                    origin.lower == view.lower && origin.upper == view.upper;
+        }
+    }
 
     private CountModelViews(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                             PlanningBudget budget, long bytes) {
@@ -272,6 +317,24 @@ final class CountModelViews implements AutoCloseable {
         // request, trial face, inventory overlay or set of branch assumptions.
         if (!reduction.matchesScope(original.rows, original.lower, original.upper))
             throw new IllegalArgumentException("Count view belongs to another assumption scope");
+        if (waitingView != reduction) register(reduction);
+        resumeInitialBounds(0);
+    }
+
+    // Do not let an optional fact page displace the other view's metadata.
+    private void defer(CountReduction reduction, long bytes, int variables, List<ExactLinearProgram.Constraint> rows) {
+        // Estimate an inverse map, a Boolean domain scan and shape collection.
+        // A deferred view must also fit a later continuation grant.
+        if (rows.size() > budget.remainingWork()) return;
+        budget.operations(PlanningBudget.Operation.SCAN, 0, rows.size());
+        long cost = (long) original.lower.length + variables + rows.stream().mapToLong(r -> r.terms().size()).sum();
+        registrationWork = waitingView == null ? cost : registrationWork + cost;
+        registrationBytes = waitingView == null ? bytes : Math.min(registrationBytes, bytes);
+        waitingView = reduction;
+    }
+
+    private void register(CountReduction reduction) {
+        waitingView = null;
         var stride = reduction.stride();
         if (stride != null && views.stream().noneMatch(view -> view.name.equals("stride"))) {
             var rows = stride.rows();
@@ -282,8 +345,8 @@ final class CountModelViews implements AutoCloseable {
                 memory += bytes;
                 var view = new View("stride", rows, low, high, shape(rows, low, high, budget), stride::expand, Semantics.EQUIVALENT, stride.substitution());
                 views.add(view);
-                publishBounds(view, low, high);
-            }
+                initialStride = new InitialBounds(view);
+            } else defer(reduction, bytes, low.length, rows);
         }
         var rows = reduction.rows();
         var low = reduction.lower();
@@ -291,23 +354,43 @@ final class CountModelViews implements AutoCloseable {
         reduced = views.stream().filter(v -> v.rows.equals(rows) && Arrays.equals(v.lower, low) && Arrays.equals(v.upper, high)).findFirst().orElse(null);
         if (reduced != null) return;
         long bytes = 256L + 32L * low.length + 384L * original.lower.length;
-        if (!budget.tryReserve(bytes)) return;
+        if (!budget.tryReserve(bytes)) {
+            defer(reduction, bytes, low.length, rows);
+            return;
+        }
         memory += bytes;
         var view = new View("reduced", rows, low, high, shape(rows, low, high, budget), reduction::expand, Semantics.EQUIVALENT, reduction.substitution());
         views.add(view);
         reduced = view;
-        publishBounds(view, low, high);
+        initialReduced = new InitialBounds(view);
+    }
+
+    /** Registration happens once. A temporary workspace or journal refusal
+     * must not lose its fixed columns or keep rereading the accepted prefix. */
+    void resumeInitialBounds(long allowance) {
+        if (waitingView != null && registrationWork <= allowance && registrationBytes <= budget.availableBytes())
+            register(waitingView);
+        if (initialStride != null) initialStride = flush(initialStride);
+        if (initialReduced != null) initialReduced = flush(initialReduced);
+    }
+
+    private InitialBounds flush(InitialBounds pending) {
+        var view = pending.view;
+        if (waitingBytes > budget.availableBytes() || !sharesBounds(view)) return pending;
+        boolean done = publishBounds(view, view.lower, view.upper, null, 0, pending);
+        // Work only decreases. A memory or journal gate may reopen.
+        return done || waitingBytes == 0 ? null : pending;
     }
 
     boolean sharesBounds(View view) {
-        return original.lower.length <= 1024 && budget.remainingWork() >= 8L * original.lower.length + 1024 &&
-                sharesCuts(view);
+        // Only the affine proof format has a dimension cap. Ordinary
+        // root deltas and guarded nogoods pay for their own work.
+        return sharesCuts(view) && (budget.proofJournal() == null ||
+                original.lower.length <= 1024 && view.lower.length <= 1024);
     }
 
     boolean sharesCuts(View view) {
-        // Sparse certified rows have their own term, byte and work caps. The
-        // dense-domain sharing limit must not discard a small consequence in
-        // a large model. Ownership and covering semantics are still required.
+        // Ownership and covering semantics apply to every fact stream.
         return view != null && view.semantics.transfersProof() &&
                 (views.stream().anyMatch(value -> value == view) || auxiliaryViews.stream().anyMatch(value -> value == view));
     }
@@ -366,10 +449,30 @@ final class CountModelViews implements AutoCloseable {
 
     /** Only proved level-zero domains from a registered, covering view enter this request-local pool. */
     boolean publishBounds(View view, BigInteger[] low, BigInteger[] high) {
-        if (!sharesBounds(view) || low.length != view.lower.length || high.length != low.length) return false;
+        return publishBounds(view, low, high, null, 0);
+    }
+
+    boolean publishBounds(View view, BigInteger[] low, BigInteger[] high, CountLcg source, int after) {
+        return publishBounds(view, low, high, source, after, null);
+    }
+
+    private boolean publishBounds(View view, BigInteger[] low, BigInteger[] high, CountLcg source, int after,
+                                  InitialBounds pending) {
+        if (!sharesBounds(view) || low.length != view.lower.length || high.length != low.length ||
+                waitingBytes > budget.availableBytes()) return false;
+        int n = original.lower.length;
+        // A single reduced coordinate can determine several originals.
+        // Keep all aliases and constants on the complete affine path.
+        int count = source != null && view.substitution == null ? (int) source.rootVersion() - after : n;
+        boolean delta = count < n;
+        if (!delta) count = n;
+        int first = pending == null ? 0 : pending.next;
+        if (count - first > budget.remainingWork() / 8) return false;
         int changed = 0;
-        for (int i = 0; i < original.lower.length; i++) {
+        for (int at = first; at < count; at++) {
+            if (pending != null) pending.next = at;
             budget.check();
+            int i = delta ? source.rootColumn(after + at) : at;
             BigInteger l, h;
             if (view.substitution == null) {
                 l = low[i];
@@ -396,17 +499,30 @@ final class CountModelViews implements AutoCloseable {
             boolean tightenLow = l != null && l.compareTo(oldLow) > 0;
             boolean tightenHigh = h != null && (oldHigh == null || h.compareTo(oldHigh) < 0);
             if (!tightenLow && !tightenHigh) continue;
-            if (sharedLower == null) {
-                boolean record = budget.proofJournal() != null;
-                long bytes = 256L + (record ? 368L : 352L) * original.lower.length;
-                if (!budget.tryReserve(bytes)) return false;
-                memory += bytes;
-                sharedLower = original.lower.clone();
-                sharedUpper = original.upper.clone();
-                if (record) updated = new long[2 * original.lower.length];
+            int added = tightenLow && (boundSides == null || !boundSides.get(2 * i)) ? 1 : 0;
+            if (tightenHigh && (boundSides == null || !boundSides.get(2 * i + 1))) added++;
+            if (added > prepaidSides && !reserveSides(added - prepaidSides)) return false;
+            // Readers hold immutable domain pairs. Clone a side only when
+            // the first later write would alter a previously returned array.
+            boolean copyLow = tightenLow && (sharedLower == original.lower ||
+                    directSnapshot != null && sharedLower == directSnapshot.lower);
+            boolean copyHigh = tightenHigh && (sharedUpper == original.upper ||
+                    directSnapshot != null && sharedUpper == directSnapshot.upper);
+            if (copyLow || copyHigh) {
+                if (n > budget.remainingWork() / 4) return false;
+                budget.operations(PlanningBudget.Operation.SCAN, 0, copyLow && copyHigh ? 2 * n : n);
+                if (copyLow) sharedLower = sharedLower.clone();
+                if (copyHigh) sharedUpper = sharedUpper.clone();
             }
-            if (tightenLow) sharedLower[i] = l;
-            if (tightenHigh) sharedUpper[i] = h;
+            prepaidSides -= added;
+            if (tightenLow) {
+                sharedLower[i] = l;
+                boundSides.set(2 * i);
+            }
+            if (tightenHigh) {
+                sharedUpper[i] = h;
+                boundSides.set(2 * i + 1);
+            }
             if (!CountLpLearning.bounded(oldLow, oldHigh) && CountLpLearning.bounded(sharedLower[i], sharedUpper[i])) finiteGains++;
             if (sharedLower[i].equals(sharedUpper[i])) fixedColumns++;
             // A cutoff on the next coordinate must not hide published facts
@@ -423,12 +539,43 @@ final class CountModelViews implements AutoCloseable {
         return true;
     }
 
+    // A retained side can grow to 1024 bits. Pay once per distinct
+    // side in bit-set words, down to a single side under pressure.
+    private boolean reserveSides(int needed) {
+        int n = original.lower.length;
+        boolean first = sharedLower == null, record = first && budget.proofJournal() != null;
+        long base = first ? 256L + (record ? 48L : 32L) * n + 8L * ((2 * n + 63) / 64) : 0;
+        long room = budget.availableBytes() / 8;
+        int batch = (int) Math.min(Math.min(Long.SIZE, 2L * n), (room - base) / 192);
+        long bytes = base + 192L * batch;
+        if (batch < needed || !budget.tryReserve(bytes)) {
+            waitingBytes = 8 * (base + 192L * needed);
+            return false;
+        }
+        memory += bytes;
+        waitingBytes = 0;
+        prepaidSides += batch;
+        if (first) {
+            sharedLower = original.lower;
+            sharedUpper = original.upper;
+            boundSides = new BitSet(2 * n);
+            if (record) updated = new long[2 * n];
+        }
+        return true;
+    }
+
     /** Import into a new engine only; retained engines keep their original trail and proof scope. */
     Domains domains(View view) {
         // Proof-mode engines must begin with the declared view's axioms. A
         // shared bound enters LCG as a checked consequence below, never as an
         // unexplained new root-domain assumption in its final certificate.
         if (sharedLower == null || budget.proofJournal() != null || !sharesBounds(view)) return new Domains(view.lower, view.upper, 0);
+        if (view.substitution == null && view.lower == original.lower && view.upper == original.upper) {
+            if (directSnapshot == null || directSnapshot.version != factVersion)
+                directSnapshot = new Domains(sharedLower, sharedUpper, factVersion, original);
+            return directSnapshot;
+        }
+        if (original.lower.length > budget.remainingWork() / 8) return new Domains(view.lower, view.upper, 0);
         BigInteger[] low = view.lower.clone(), high = view.upper.clone();
         for (int i = 0; i < original.lower.length; i++) {
             budget.check();
@@ -443,7 +590,16 @@ final class CountModelViews implements AutoCloseable {
                         sharedLower[i], sharedUpper[i], budget);
             }
         }
-        return new Domains(low, high, factVersion);
+        return new Domains(low, high, factVersion, view);
+    }
+
+    int nextBoundSide(int start) {
+        if (boundSides == null) return -1;
+        int side = boundSides.nextSetBit(start);
+        int last = side < 0 ? boundSides.length() : side;
+        int words = (last >>> 6) - (start >>> 6);
+        if (words > 0) budget.operations(PlanningBudget.Operation.SCAN, 0, words);
+        return side;
     }
 
     long boundVersion() {
@@ -565,6 +721,7 @@ final class CountModelViews implements AutoCloseable {
 
     void publishConflicts(View view, Domains scope, List<CountConflict> learned, CountFactCursor cursor, Object origin) {
         if (!cursor.ready(learned.size(), budget) || !sharesBounds(view)) return;
+        if ((scope.lower != view.lower || scope.upper != view.upper) && scope.lower.length > budget.remainingWork() / 8) return;
         if (conflicts == null) conflicts = CountViewConflicts.create(budget, original);
         if (conflicts != null) conflicts.publish(view, scope.lower, scope.upper, learned, cursor, origin);
     }
@@ -672,6 +829,10 @@ final class CountModelViews implements AutoCloseable {
         views.clear();
         auxiliaryViews.clear();
         sharedLower = sharedUpper = null;
+        boundSides = null;
+        directSnapshot = null;
+        initialStride = initialReduced = null;
+        waitingView = null;
         updated = null;
         budget.release(memory);
         memory = 0;

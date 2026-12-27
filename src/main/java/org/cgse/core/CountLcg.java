@@ -227,6 +227,7 @@ final class CountLcg implements AutoCloseable {
     private final BigInteger[] rootLow, rootHigh, low, high;
     private final BigInteger[] levelZeroLow, levelZeroHigh;
     private long rootVersion, minimizationWork, minimized;
+    private CountModelViews.View rootOwner;
     private int firstInteger = -1;
     private boolean minimizationEnabled;
     private final double[] activity;
@@ -465,6 +466,15 @@ final class CountLcg implements AutoCloseable {
         this(rows, lower, upper, budget, maximumWork, false, originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source);
     }
 
+    // Only the owning search may bind a covering domain. Proposals and
+    // conditional subproblems keep their roots private.
+    CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
+             long maximumWork, CountProof.Source source, boolean originalVisit) {
+        this(view.rows(), scope, budget, maximumWork, false,
+                originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source);
+        if (scope.covers(view)) rootOwner = view;
+    }
+
     static long workspaceBytes(int variables, int rows, long terms) {
         return 2112 + 552L * variables + 112L * terms + 256L * rows;
     }
@@ -502,6 +512,12 @@ final class CountLcg implements AutoCloseable {
     private CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                      PlanningBudget budget, long maximumWork, boolean retainProof, Purpose purpose,
                      CountProof.Source source) {
+        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, maximumWork, retainProof, purpose, source);
+    }
+
+    private CountLcg(List<ExactLinearProgram.Constraint> rows, CountModelViews.Domains box,
+                     PlanningBudget budget, long maximumWork, boolean retainProof, Purpose purpose,
+                     CountProof.Source source) {
         this.rows = rows;
         originalRows = rows.size();
         this.budget = budget;
@@ -515,20 +531,20 @@ final class CountLcg implements AutoCloseable {
         // Preserve the ordinary quota for all secondary/alternative arms.
         // A sparse first visit can pause just after indexing. Only a
         // retained original view can rely on its already funded handoff.
-        boolean ordinary = CountModelViews.admissible(lower.length, rows.size(), terms, budget);
-        long visit = rootVisit(lower.length, rows.size(), terms);
+        boolean ordinary = CountModelViews.admissible(box.size(), rows.size(), terms, budget);
+        long visit = rootVisit(box.size(), rows.size(), terms);
         boolean sparse = !ordinary && (purpose == Purpose.COUNT || purpose == Purpose.ORIGINAL) &&
-                maximumWork >= visit && CountModelViews.fitsSparseRoot(lower.length, rows.size(), terms, budget.remainingWork());
-        boolean fits = flowBranching && allowance > lower.length + (long) rows.size() + terms ||
+                maximumWork >= visit && CountModelViews.fitsSparseRoot(box.size(), rows.size(), terms, budget.remainingWork());
+        boolean fits = flowBranching && allowance > box.size() + (long) rows.size() + terms ||
                 purpose == Purpose.ORIGINAL && (sparse || visit <= allowance);
         admissionWorkLimited = !fits && allowance < 1024;
         boolean admitted = !admissionWorkLimited && (ordinary || sparse);
-        long bytes = admitted ? workspaceBytes(lower.length, rows.size(), terms) : 0;
+        long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
         admitted = admitted && budget.tryReserve(bytes);
         memory = admitted ? bytes : 0;
         try {
-            rootLow = admitted ? lower.clone() : new BigInteger[0];
-            rootHigh = admitted ? upper.clone() : new BigInteger[0];
+            rootLow = admitted ? box.lower() : new BigInteger[0];
+            rootHigh = admitted ? box.upper() : new BigInteger[0];
             low = rootLow.clone();
             high = rootHigh.clone();
             levelZeroLow = rootLow.clone();
@@ -541,7 +557,7 @@ final class CountLcg implements AutoCloseable {
                 complete = true;
                 return;
             }
-            for (int i = 0; i < lower.length; i++) {
+            for (int i = 0; i < box.size(); i++) {
                 charge();
                 // Only nonnegative counts can use the root catalog dictionary.
                 if (source != null && rootLow[i].signum() < 0) source = null;
@@ -549,9 +565,9 @@ final class CountLcg implements AutoCloseable {
                 incident.add(new ArrayList<>());
                 boundTrail.add(new ArrayList<>());
                 boundTrail.add(new ArrayList<>());
-                if (upper[i] != null && lower[i].compareTo(upper[i]) > 0) conflict = List.of();
-                if (firstInteger < 0 && (upper[i] == null || !lower[i].equals(upper[i]) &&
-                        !(lower[i].signum() == 0 && BigInteger.ONE.equals(upper[i])))) firstInteger = i;
+                if (rootHigh[i] != null && rootLow[i].compareTo(rootHigh[i]) > 0) conflict = List.of();
+                if (firstInteger < 0 && (rootHigh[i] == null || !rootLow[i].equals(rootHigh[i]) &&
+                        !(rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i])))) firstInteger = i;
             }
             proofSource = source;
             for (int r = 0; r < rows.size(); r++) {
@@ -2155,12 +2171,17 @@ final class CountLcg implements AutoCloseable {
         return rootVersion;
     }
 
-    BigInteger[] rootLower() {
-        return levelZeroLow.clone();
+    /** Level zero is a stable trail prefix. Backtracking only pops higher levels. */
+    boolean publishRoots(CountModelViews models, CountModelViews.View view, long after) {
+        if (view == null || view != rootOwner) return false;
+        if (after < 0 || after > rootVersion) throw new IllegalArgumentException("Invalid root cursor");
+        return models.publishBounds(view, levelZeroLow, levelZeroHigh, this, (int) after);
     }
 
-    BigInteger[] rootUpper() {
-        return levelZeroHigh.clone();
+    int rootColumn(int event) {
+        var change = trail.get(event);
+        if (change.level != 0) throw new IllegalStateException("Branch-local root event");
+        return change.literal.variable;
     }
 
     private void reserve(long bytes) {
@@ -2218,6 +2239,11 @@ final class CountLcg implements AutoCloseable {
 
     CountProof.Certificate certificate() {
         return certificate;
+    }
+
+    /** The clause guards must outlive changes to the shared view. */
+    CountModelViews.Domains conflictScope(long version) {
+        return new CountModelViews.Domains(rootLow, rootHigh, version);
     }
 
     List<CountConflict> learnedConflicts() {

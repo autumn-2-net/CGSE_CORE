@@ -8,7 +8,7 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Sparse consequences retain scope/certification without the dense-bound dimension cap. */
+/** Wide consequences respect the independent limits on certificate replay. */
 public final class CountSparseCutTest {
     public static void main(String[] args) {
         for (int size : new int[]{32, 1024, 1025, 1699, 4096, 8192}) sharing(size);
@@ -32,7 +32,7 @@ public final class CountSparseCutTest {
             var alien = foreign.available().get(0);
             Object source = new Object();
             check(models.sharesCuts(view), "registered wide cut scope rejected");
-            if (size > 1024) check(!models.sharesBounds(view), "dense domain cap was removed");
+            check(models.sharesBounds(view) && !models.sharesBounds(alien), "wrong root sharing scope");
             check(!models.sharesCuts(alien), "identical foreign model acquired this scope");
             models.publishCuts(alien, List.of(cut), 0, source);
             check(models.cutVersion() == 0, "foreign cut escaped scope");
@@ -57,6 +57,7 @@ public final class CountSparseCutTest {
             check(models.importCuts(alien, 0, destination, destination) == 0, "foreign destination accepted");
             check(models.importCuts(view, 0, source, destination) == 0, "origin imported its own fact");
             if (size == 1025) {
+                check(!models.sharesBounds(view), "unreplayable roots admitted during certification");
                 check(models.importCuts(view, 0, destination, destination) == 0, "unreplayed transfer escaped proof boundary");
                 check(journal.affine().isEmpty(), "unsupported certificate was recorded");
                 budget.proofJournal(null);

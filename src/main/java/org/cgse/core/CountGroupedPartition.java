@@ -68,10 +68,19 @@ final class CountGroupedPartition implements CountContinuation {
     record Input(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                  int active, long entries, boolean multiway, boolean scalar) {}
 
+    static long workspace(int n, int rows, long entries) {
+        return 4096L + 256L * n + 192L * rows + 256L * entries;
+    }
+
     static Input inspect(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                          PlanningBudget budget, long quantum, boolean multiway) {
         if (low.length < 4 || low.length != high.length || rows.size() > 2048 ||
                 quantum <= 0 || budget.remainingWork() < 32768) return null;
+        // Both consumers must reserve their workspace under the same
+        // memory share. An empty matrix is a lower bound before any scan.
+        long room = budget.availableBytes() / 8;
+        if (workspace(low.length, rows.size(), 0) > room &&
+                CountVectorPartition.workspace(low.length, rows.size(), 0) > room) return null;
         // prepare() substitutes fixed coordinates before building groups.
         // Preserve the raw indexing guard and count live group coordinates separately.
         if (low.length > MAX_ACTIVE_COLUMNS && !CountModelViews.admissible(low.length, rows.size(), 0, budget)) return null;
@@ -98,7 +107,7 @@ final class CountGroupedPartition implements CountContinuation {
     static CountGroupedPartition create(Input input, PlanningBudget budget, long quantum) {
         if (input == null || !input.scalar) return null;
         var low = input.low; var rows = input.rows;
-        long bytes = 4096L + 256L * low.length + 192L * rows.size() + 256L * input.entries;
+        long bytes = workspace(low.length, rows.size(), input.entries);
         if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
         var result = new CountGroupedPartition(rows, low, input.high, budget, bytes, quantum);
         try {

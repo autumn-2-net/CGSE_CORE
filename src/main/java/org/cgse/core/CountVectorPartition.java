@@ -73,9 +73,13 @@ final class CountVectorPartition implements CountContinuation {
         return budget.remainingWork() < MIN_WORK ? null : start(input, budget, quantum);
     }
 
+    static long workspace(int n, int rows, long entries) {
+        return 4096L + 512L * n + 192L * rows + 384L * entries;
+    }
+
     private static CountVectorPartition start(CountGroupedPartition.Input input, PlanningBudget budget, long quantum) {
         if (input == null || input.active() < 8 || input.active() > MAX_ACTIVE_COLUMNS) return null;
-        long bytes = 4096L + 512L * input.low().length + 192L * input.rows().size() + 384L * input.entries();
+        long bytes = workspace(input.low().length, input.rows().size(), input.entries());
         if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
         CountVectorPartition result = null;
         try {

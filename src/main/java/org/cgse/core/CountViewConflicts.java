@@ -65,7 +65,10 @@ final class CountViewConflicts implements AutoCloseable {
             return;
         }
         List<ExactLinearProgram.Constraint> guards = new ArrayList<>();
-        for (int i = 0; i < lower.length; i++) {
+        // A shared declared domain carries no additional guards. Any
+        // different pair of arrays still requires a complete comparison.
+        boolean declared = lower == view.lower() && upper == view.upper();
+        for (int i = 0; !declared && i < lower.length; i++) {
             budget.check();
             if (lower[i].compareTo(view.lower()[i]) > 0)
                 guards.add(bound(i, true, lower[i]));

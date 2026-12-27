@@ -984,6 +984,11 @@ final class CountCdcl implements AutoCloseable {
         return infeasible;
     }
 
+    /** The clause guards must outlive changes to the shared view. */
+    CountModelViews.Domains conflictScope(long version) {
+        return new CountModelViews.Domains(lower, upper, version);
+    }
+
     List<CountConflict> learnedConflicts() {
         return List.copyOf(learned);
     }
