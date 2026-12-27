@@ -22,8 +22,9 @@ import java.util.function.ToLongFunction;
  */
 final class JitExecutionGraph<K> {
     /** Distinct recipe ports. Ordered means every written key is written
-     * once, before any consumption. Computed during the physical fold. */
-    record Shape(long ports, boolean ordered) {}
+     * once before any consumption. In a path every operation also has a
+     * single output and only its successor consumes it. See SummaryComputation. */
+    record Shape(long ports, long writes, boolean ordered, boolean path) {}
 
     record Stage(String recipe, int region, int depth, int ordinal, long priority) {}
     record Ring<K>(PlanStep.Repeat word, List<Stage> stages, List<K> inputs) {}
@@ -63,6 +64,51 @@ final class JitExecutionGraph<K> {
         this.rings = Collections.unmodifiableList(rings);
         this.selected = selected;
         this.network = network;
+    }
+
+    /** On a certified chain the first-use order is the unique topological
+     * order. No incidence table or channel network is required. */
+    private JitExecutionGraph(Map<String, BigInteger> counts, Map<String, GraphRecipe<K>> recipes,
+                              PlanningBudget budget) {
+        selected = counts.size();
+        int n = selected;
+        var regions = new Regions(n);
+        var ids = new ArrayList<String>(n);
+        materials = new HashMap<>((int) Math.min(1L << 30, n * 4L / 3 + 1));
+        forks = false;
+        rings = List.of();
+        network = null;
+        boolean repeated = false;
+        int i = 0;
+        for (String id : counts.keySet()) {
+            if (budget != null && (i & 127) == 0) budget.checkpoint();
+            if (i > 0) regions.join(i, i - 1);
+            ids.add(id);
+            if (!repeated && counts.get(id).compareTo(BigInteger.ONE) > 0) repeated = true;
+            i++;
+        }
+        int region = regions.find(0);
+        long peak = 0;
+        var order = new ArrayList<Stage>(n);
+        for (i = n - 1; i >= 0; i--) {
+            if (budget != null && (i & 127) == 0) budget.checkpoint();
+            String id = ids.get(i);
+            var count = counts.get(id);
+            peak = Math.max(peak, ExactAmounts.capped(count));
+            order.add(new Stage(id, region, n - i, repeated ? order.size() : -1,
+                    JitShadowPlanner.plus(n - i - 1L, peak)));
+            var output = recipes.get(id).executionOutputs().entrySet().iterator().next();
+            var material = SINK;
+            if (i + 1 < n) {
+                var produced = count;
+                if (output.getValue() != 1L) produced = produced.multiply(BigInteger.valueOf(output.getValue()));
+                long room = produced.bitLength() > 63 ? -1 : Long.MAX_VALUE - produced.longValue();
+                material = new Material(region, true, false, room);
+            }
+            materials.put(output.getKey(), material);
+        }
+        Collections.reverse(order);
+        stages = Collections.unmodifiableList(order);
     }
 
     boolean singleSource(K key) {
@@ -193,13 +239,19 @@ final class JitExecutionGraph<K> {
         try {
             var shape = plan.executionShape();
             boolean sized = shape != null && shape.ports <= Integer.MAX_VALUE - counts.size();
+            boolean pipeline = sized && shape.path && !counts.isEmpty();
             if (budget != null) {
                 // The physical fold already counted all distinct recipe ports.
-                long bytes = 352L * counts.size() + (sized ? 336L * shape.ports : 0L);
+                long bytes = 352L * counts.size();
+                // For first-writer order only writes create Port objects.
+                // Keep space for input references even for external supplies.
+                if (sized && !pipeline) bytes += shape.ordered
+                        ? 336L * shape.writes + 64L * (shape.ports - shape.writes) : 336L * shape.ports;
                 int reads = counts.size() + (sized ? (int) shape.ports : 0);
                 if (!budget.tryCacheScan(reads) || !budget.tryReserve(bytes)) return null;
                 reserved = bytes;
             }
+            if (pipeline) return new JitExecutionGraph<>(counts, plan.recipes(), budget);
             var ids = new ArrayList<>(counts.keySet());
             var ports = new HashMap<K, Port>(ids.size());
             var binder = new Incidence<K>(ports, shape);

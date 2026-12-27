@@ -87,15 +87,13 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         GraphRecipe<K> recipe = fixed;
         if (recipe == null) {
             long before = choices.markResolved();
-            CapturedRecipe.Resolved<K> value;
             try {
-                value = choices.resolve(ordinal);
+                recipe = choices.bind(ordinal, id, source.binding());
             } finally {
                 // Return the domain to its pre-trial state, transferring
                 // the binding reservation to this workspace until close.
                 bytes += choices.transferResolved(before);
             }
-            recipe = new GraphRecipe<>(id, source.binding(), value.slots(), value.outputs());
             ordinals.computeIfAbsent(index, unused -> new ArrayList<>()).add(ordinal);
         } else if (!recipe.id().equals(id)) throw new IllegalArgumentException("Mismatched singleton");
         // For telemetry only. No branch or physical check is ever pruned

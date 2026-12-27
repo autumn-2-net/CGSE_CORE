@@ -106,7 +106,28 @@ public final class StockOpeningTest {
         }
     }
 
+    private static void rawRatios() {
+        long lot = Long.MAX_VALUE / 15;
+        var target = Map.of("T", 1L);
+        var a = rule("a", Map.of("R", 6 * lot, "S", 9 * lot), target);
+        var b = rule("b", Map.of("R", 10 * lot, "S", 15 * lot), target);
+        var off = rule("off", Map.of("R", 10 * lot, "S", 15 * lot - 1), target);
+        var partial = rule("partial", Map.of("R", 6 * lot), target);
+        var budget = new PlanningBudget(0, 64_000, 64_000, 8192, 1L << 20,
+                () -> false, System::nanoTime, true);
+        for (var other : List.of(b, off, partial)) {
+            for (var pair : List.of(List.of(a, other), List.of(other, a))) {
+                try (var walk = CapturedStockFrontier.priced(new GraphCompiler<>(pair), "T", 1,
+                        Map.of(), budget)) {
+                    if ((walk != null) != (other == b)) throw new AssertionError(pair);
+                }
+                if (budget.reservedBytes() != 0) throw new AssertionError("raw ratio scratch leaked");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        rawRatios();
         pricedSources();
         for (boolean forced : new boolean[] { false, true }) {
             search(forced, -1, 32L << 20);

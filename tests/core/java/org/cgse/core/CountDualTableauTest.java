@@ -22,6 +22,10 @@ public final class CountDualTableauTest {
     }
 
     private static void oracle(boolean observe, boolean propagate, boolean repeated) {
+        oracle(observe, propagate, repeated, false);
+    }
+
+    private static void oracle(boolean observe, boolean propagate, boolean repeated, boolean prepaid) {
         var rng = new Random(623104);
         int recovered = 0, priced = 0, skipped = 0, rounded = 0;
         int fixed = 0, open = 0;
@@ -56,7 +60,13 @@ public final class CountDualTableauTest {
                 for (int k = 0; k < rows.length; k++) {
                     t.begin(valueOf(rows[k][n]));
                     for (int j = 0; j < n; j++) t.term(j, valueOf(rows[k][j]));
-                    if (k < 2) t.purchase(n + k);
+                    // Use an independently enumerated floor and compare
+                    // total purchases against the original unshifted model.
+                    if (k < 2) {
+                        if (prepaid && least[k] > 0 && least[k] < Integer.MAX_VALUE)
+                            t.purchase(n + k, valueOf((least[k] + 1) / 2));
+                        else t.purchase(n + k);
+                    }
                     t.end();
                 }
                 for (int j = 0; j < n; j++) {
@@ -353,6 +363,7 @@ public final class CountDualTableauTest {
         oracle(true, false, false);
         oracle(true, true, false);
         oracle(true, true, true);
+        oracle(true, true, true, true);
         System.out.println("CountDualTableauTest PASS");
     }
 }

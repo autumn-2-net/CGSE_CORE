@@ -303,11 +303,17 @@ public final class GraphPlan<K> {
     static <K> GraphPlan<K> ownedRefill(GraphPlan<K> original, PlanStep steps,
                                       Map<String, GraphRecipe<K>> recipes, Map<K, BigInteger> initial,
                                       Map<K, BigInteger> missing, Result result, long searchNodes) {
-        return new GraphPlan<>(original, steps, recipes, initial, missing, result, searchNodes);
+        return new GraphPlan<>(original, steps, recipes, initial, missing, result, searchNodes, original.planningNanos);
+    }
+
+    /** Publish the same validated physical word with request-level statistics.
+     * The caller owns the result scope, alternatives and optimality claim. */
+    GraphPlan<K> reported(Result result, long work, long nanos) {
+        return new GraphPlan<>(this, steps, recipes, initial, missing, result, work, nanos).withMissingSourcesFrom(this);
     }
 
     private GraphPlan(GraphPlan<K> original, PlanStep steps, Map<String, GraphRecipe<K>> recipes,
-                      Map<K, BigInteger> initial, Map<K, BigInteger> missing, Result result, long searchNodes) {
+                      Map<K, BigInteger> initial, Map<K, BigInteger> missing, Result result, long searchNodes, long nanos) {
         this.target = original.target;
         this.amount = original.amount;
         this.preserveSeeds = original.preserveSeeds;
@@ -319,7 +325,7 @@ public final class GraphPlan<K> {
         this.result = result;
         this.seedOptimality = null;
         this.searchNodes = searchNodes;
-        this.planningNanos = original.planningNanos;
+        this.planningNanos = nanos;
         // Only a pure result/deficit annotation keeps the physical proof.
         // A changed word, bindings or funded prefix must be checked anew.
         this.netProductionVerified = original.netProductionVerified && steps == original.steps &&

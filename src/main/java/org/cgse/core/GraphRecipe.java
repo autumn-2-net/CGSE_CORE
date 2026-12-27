@@ -31,14 +31,20 @@ public final class GraphRecipe<K> {
         this.outputs = amounts(outputs);
         if (this.outputs.isEmpty()) throw new IllegalArgumentException("Pattern without outputs");
         Map<K, Long> aggregated = new LinkedHashMap<>();
-        Map<K, Long> configuration = new LinkedHashMap<>();
-        Map<K, Long> reusable = new LinkedHashMap<>();
+        Map<K, Long> configuration = null;
+        Map<K, Long> reusable = null;
         boolean returns = false;
         boolean inspectSlots = this.slots.size() <= this.outputs.size();
         for (Slot<K> slot : this.slots) {
             aggregated.merge(slot.key(), slot.amount(), CheckedAmounts::add);
-            if (slot.configuration()) configuration.merge(slot.key(), slot.amount(), CheckedAmounts::add);
-            if (slot.reusable()) reusable.merge(slot.key(), slot.amount(), CheckedAmounts::add);
+            if (slot.configuration()) {
+                if (configuration == null) configuration = new LinkedHashMap<>();
+                configuration.merge(slot.key(), slot.amount(), CheckedAmounts::add);
+            }
+            if (slot.reusable()) {
+                if (reusable == null) reusable = new LinkedHashMap<>();
+                reusable.merge(slot.key(), slot.amount(), CheckedAmounts::add);
+            }
             if (inspectSlots && !returns && this.outputs.containsKey(slot.key())) returns = true;
         }
         // Classify once on the smaller side; reuse the aggregation pass when
@@ -48,9 +54,9 @@ public final class GraphRecipe<K> {
         this.inputReturns = returns;
         this.productiveReturn = returns && grows(aggregated, this.outputs);
         this.inputs = Collections.unmodifiableMap(aggregated);
-        this.configurationInputs = Collections.unmodifiableMap(configuration);
-        this.reusableInputs = reusable.isEmpty() ? Map.of() : Collections.unmodifiableMap(reusable);
-        if (reusable.isEmpty()) this.executionOutputs = this.outputs;
+        this.configurationInputs = configuration == null ? Collections.emptyMap() : Collections.unmodifiableMap(configuration);
+        this.reusableInputs = reusable == null ? Map.of() : Collections.unmodifiableMap(reusable);
+        if (reusable == null) this.executionOutputs = this.outputs;
         else {
             Map<K, Long> actual = new LinkedHashMap<>(this.outputs);
             reusable.forEach((key, amount) -> {

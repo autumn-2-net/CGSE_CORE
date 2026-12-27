@@ -112,13 +112,25 @@ public final class CapturedStateSupportPipelineTest {
         }
         // The explicit parent allowance also covers selection and later state
         // attempts; a fresh constructor cannot grant another half-request.
-        var directBudget = budget(40_000_000);
-        try (var work = new CapturedStatePlanning<>(entries.subList(0, 2), "product", 1_000_000_000L, Map.of("tool:0", 1L, "raw", 1_000_000_000L),
-                Set.of(), Map.of(), false, false, directBudget, 4096)) {
-            while (!work.step()) {}
-            check(work.result() == null && directBudget.nodes() < 8192, "Explicit state-arm remainder was renewed");
+        var stock = Map.of("tool:0", 1L, "raw", 1_000_000_000L);
+        for (boolean selected : List.of(true, false)) {
+            var directBudget = budget(40_000_000);
+            var support = selected ? entries.subList(0, 2) : entries;
+            try (var work = new CapturedStatePlanning<>(support, "product", 1_000_000_000L, stock,
+                    Set.of(), Map.of(), false, false, directBudget, 4096)) {
+                while (!work.step()) {}
+                if (selected) {
+                    check(directBudget.nodes() <= 4096 && work.result() != null && work.result().feasible(),
+                            "Selected state support did not finish inside the parent allowance");
+                    verify(work.result(), entries, stock, 1_000_000_000L);
+                } else {
+                    check(work.result() == null && directBudget.nodes() < 4096 + 32 &&
+                                    work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT,
+                            "Explicit state-arm remainder was renewed");
+                }
+            }
+            check(directBudget.reservedBytes() == 0, "Explicit remaining allowance leaked");
         }
-        check(directBudget.reservedBytes() == 0, "Explicit remaining allowance leaked");
     }
 
     private static void wideSourceFallback() {

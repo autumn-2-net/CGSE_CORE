@@ -148,6 +148,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         try {
             assembly = new AllocationSearch.Candidate<>(order, recipes, target, amount, stock,
                     seeds, external, preserve, force, false, budget, started, mode);
+            if (schedule != null) assembly.fromSchedule(schedule.takeFold());
         } finally { if (observation != null) observation.step(work, nanos); }
     }
 

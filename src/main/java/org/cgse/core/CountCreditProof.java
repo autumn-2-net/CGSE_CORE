@@ -33,7 +33,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         // A root owns a flat list of absorbed rows. Only an untouched
         // row may be absorbed, so the representative is one hop away.
         Row root, joined;
-        boolean counted, mobile, tight;
+        boolean mobile, tight;
         Link incoming;
         Row next, back;
 
@@ -51,14 +51,13 @@ final class CountCreditProof<K> implements AutoCloseable {
     private Row[] rows;
     private BigInteger goal, purchase;
     private BitSet surplus;
-    private int priceCount, unresolved;
     private BitSet dirty;
     private BigInteger[] fee;
     private CountDualTableau tableau;
     private long memory;
     private Phase phase = Phase.INDEX;
-    private int index, producers, fixing, nextDirty;
-    private boolean bulk, success, reverse;
+    private int index, fixing, nextDirty;
+    private boolean success, reverse;
     private Iterator<Map.Entry<Integer, BigInteger>> terms;
     private Term term;
     private ExactRational value;
@@ -112,9 +111,8 @@ final class CountCreditProof<K> implements AutoCloseable {
     // An attained lower bound must value every leftover intermediate
     // at zero. This is only support selection: the independently checked
     // inventory inequality and all inactive columns still have to pass.
-    void tightSupport(BitSet surplus, int outstanding) {
+    void tightSupport(BitSet surplus) {
         this.surplus = surplus;
-        priceCount = outstanding;
     }
 
     private boolean reserve(long n) {
@@ -161,42 +159,18 @@ final class CountCreditProof<K> implements AutoCloseable {
             return;
         }
         var m = order.get(index);
-        if (terms == null) {
-            if (m.perPush || m.raw && index != raw || surplus != null && surplus.get(index) ||
-                    goal == null && index != 0 && index != raw && m.key != null &&
-                            PlanningInventory.exactAmount(stock, m.key).signum() > 0) {
-                if (index == raw || index == 0) { phase = Phase.DONE; return; }
-                fee[index++] = ZERO;
-                return;
-            }
-            if (goal != null) {
-                terms = m.terms.entrySet().iterator();
-                phase = Phase.TERMS;
-                return;
-            }
-            producers = 0;
-            bulk = false;
-            terms = m.terms.entrySet().iterator();
-        }
-        if (terms.hasNext()) {
-            var e = terms.next();
-            if (e.getValue().signum() > 0) {
-                if (active(e.getKey())) producers++;
-                if (!e.getValue().equals(ONE)) bulk = true;
-            }
+        // Only active competing lots suppress a price in the sparse
+        // trial. A dormant route can carry the same marginal cost as a
+        // selected one. Every physical column is still checked.
+        if (m.perPush || m.raw && index != raw || surplus != null && surplus.get(index) ||
+                goal == null && index != 0 && index != raw && m.key != null &&
+                        (m.competingLots || PlanningInventory.exactAmount(stock, m.key).signum() > 0)) {
+            if (index == raw || index == 0) { phase = Phase.DONE; return; }
+            fee[index++] = ZERO;
             return;
         }
-        // A dormant route can carry the same marginal cost as the chosen
-        // one. With R -> T and R -> X -> T, fixing X to zero makes the
-        // unused X -> T look free. Only suppress competing active bulk
-        // exchanges in this sparse trial. Every column is still checked.
-        if (m.key != null && index != raw && index != 0 && producers > 1 && bulk) {
-            fee[index++] = ZERO;
-            terms = null;
-        } else {
-            terms = m.terms.entrySet().iterator();
-            phase = Phase.TERMS;
-        }
+        terms = m.terms.entrySet().iterator();
+        phase = Phase.TERMS;
     }
 
     private void insert() {
@@ -232,7 +206,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         if (c < 0 && nextDirty > 0) c = dirty.nextSetBit(0);
         if (c < 0) {
             index = 0;
-            phase = goal == null ? Phase.BUILD : Phase.INVENTORY;
+            phase = Phase.INVENTORY;
             return;
         }
         dirty.clear(c);
@@ -240,12 +214,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         var r = rows[c];
         // Track the final width while scanning dirty rows. Repricing
         // can change the same row several times before propagation ends.
-        boolean pending = r.pending();
-        r.tight = surplus != null && active(c);
-        if (surplus != null && r.counted != pending) {
-            r.counted = pending;
-            unresolved += r.counted ? 1 : -1;
-        }
+        r.tight = (goal == null || surplus != null) && active(c);
         int sign = r.known.signum();
         if (r.inputs == 0 && sign > 0 || r.outputs == 0 && sign < 0 && active(c)) {
             phase = Phase.DONE;
@@ -302,13 +271,19 @@ final class CountCreditProof<K> implements AutoCloseable {
     private void inventory() {
         if (index == order.size()) {
             index = 0;
-            if (roots == null) finishProjection();
+            if (roots == null) phase = Phase.BUILD;
             else phase = Phase.PROJECT;
             return;
         }
         int i = index++;
         if (ZERO.equals(fee[i])) return;
         var m = order.get(i);
+        if (goal == null) {
+            // Fixed target and raw prices. Every stocked intermediate
+            // already has price zero. Unpriced pairs have no stock term.
+            if (fee[i] == null && m.terms.size() == 2) linkOffers(i, m);
+            return;
+        }
         var a = m.key == null ? ZERO : PlanningInventory.exactAmount(stock, m.key);
         if (i == 0) a = a.subtract(goal);
         if (i == raw) a = a.add(purchase);
@@ -341,18 +316,6 @@ final class CountCreditProof<K> implements AutoCloseable {
                 : r.inputs == 1 && r.known.signum() >= 0;
     }
 
-    private void finishProjection() {
-        if (rows[point.length].pending()) unresolved++;
-        // One inverse price system per independent raw debt competes
-        // with one common stock problem. If the remaining systems are
-        // wider in aggregate, leave pricing to the shared dictionary.
-        if (surplus != null && unresolved * (long) priceCount > Math.min(point.length, order.size())) {
-            phase = Phase.DONE;
-            return;
-        }
-        phase = Phase.BUILD;
-    }
-
     private void offer(int i, BigInteger a, Row leaf, Row other) {
         if (!reserve(64)) return;
         leaf.mobile = true;
@@ -371,7 +334,7 @@ final class CountCreditProof<K> implements AutoCloseable {
         if (frontier == null) {
             boolean first = roots != null;
             Row r = first ? roots : deferred;
-            if (r == null) { finishProjection(); return; }
+            if (r == null) { phase = Phase.BUILD; return; }
             if (first) roots = r.next;
             else deferred = r.next;
             if (r.root != null) return;
@@ -407,10 +370,6 @@ final class CountCreditProof<K> implements AutoCloseable {
         lifted[edge.variable] = ExactRational.ZERO;
         inverse = new Link(leaf, edge.variable, edge.coefficient, inverse);
         Row root = other.root == null ? other : other.root;
-        if (leaf.counted) unresolved--;
-        if (!root.counted) unresolved++;
-        root.tight &= leaf.tight;
-        root.counted = true;
         leaf.root = root;
         root.root = root;
         leaf.joined = root.joined;

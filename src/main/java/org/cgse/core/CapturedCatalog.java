@@ -56,6 +56,8 @@ public final class CapturedCatalog<K> {
     private record Producers<K>(Map<K, List<Integer>> storage, Map<K, List<Integer>> view,
                                 long references, long bytes) {}
     private volatile Producers<K> retainedProducers;
+    private final Map<Integer, GraphRecipe<K>> fixedBindings = new HashMap<>();
+    private volatile long bindingBytes;
     private long producerHits, producerMisses;
     private final CapturedSupportCache<K> stateSupports;
     private final CapturedStateProducers<K> stateProducers;
@@ -81,7 +83,7 @@ public final class CapturedCatalog<K> {
     /** Logical retained auxiliary caches, independent of a request's workspace reservation. */
     public long retainedCacheBytes() {
         return stateSupportMetrics().estimatedBytes() + producerIndexMetrics().estimatedBytes() +
-                stateProducerMetrics().bytes() + stateSourceMetrics().bytes();
+                stateProducerMetrics().bytes() + stateSourceMetrics().bytes() + bindingBytes;
     }
 
     /** Structural containers only; stock, coverage and solver results are never retained here. */
@@ -113,6 +115,21 @@ public final class CapturedCatalog<K> {
             if (retainedProducers == null)
                 retainedProducers = new Producers<>(completed, Collections.unmodifiableMap(completed), references, bytes + 128);
             return retainedProducers;
+        }
+    }
+
+    // The index and its fully decoded singleton entries share a cap.
+    // Never keep a domain cursor, a selected alternative or inventory.
+    private synchronized GraphRecipe<K> cachedBinding(int index) {
+        return fixedBindings.get(index);
+    }
+
+    private void cacheBinding(int index, GraphRecipe<K> recipe, long bytes, PlanningBudget budget) {
+        long room = MAX_PRODUCER_CACHE_BYTES - retainedProducers.bytes;
+        if (bytes > room - bindingBytes || !budget.tryCacheScan(1)) return;
+        synchronized (this) {
+            if (bytes <= room - bindingBytes && fixedBindings.putIfAbsent(index, recipe) == null)
+                bindingBytes += bytes;
         }
     }
 
@@ -1362,13 +1379,12 @@ public final class CapturedCatalog<K> {
         private void allocateInput() {
             if (allocatedIndex < allocated.size()) {
                 BigInteger ordinal = allocated.get(allocatedIndex++);
-                var value = allocating.domain.resolve(ordinal);
                 var source = entries.get(allocating.index);
-                var concreteRecipe = new GraphRecipe<>(source.id() + "#" + ordinal, source.binding(), value.slots(), value.outputs());
+                var concreteRecipe = allocating.domain.bind(ordinal, source.id() + "#" + ordinal, source.binding());
                 allocationRecipes.add(concreteRecipe);
                 if (ordinal.compareTo(allocating.domain.coveredPrefix()) >= 0 && allocating.additional.add(ordinal)) {
                     allocating.recipes.add(0, concreteRecipe);
-                    for (var slot : value.slots()) discover(slot.key());
+                    for (var slot : concreteRecipe.slots()) discover(slot.key());
                     addedAllocation = true;
                     budget.note("candidate_allocation", "domain=" + source.id() + "; ordinal=" + ordinal + "; firings=" + allocationFirings);
                 }
@@ -1534,11 +1550,9 @@ public final class CapturedCatalog<K> {
             // transfer seed optimality or negative conclusions from the view.
             boolean conditional = conditionalPreviews && reason == GraphPlan.Result.INCOMPLETE_MODEL && !plan.missingExact().isEmpty();
             boolean preview = coverage.complete() || plan.feasible() || conditional;
-            var answer = new GraphPlan<>(target, amount, preserve,
-                    preview ? plan.steps() : new PlanStep.Sequence(List.of()), preview ? plan.recipes() : Map.of(),
-                    preview ? plan.initialExact() : Map.of(), preview ? plan.seeds() : Map.of(),
-                    preview ? plan.missingExact() : Map.of(), reason, budget.nodes(), System.nanoTime() - started);
-            if (preview) answer.withMissingSourcesFrom(plan);
+            var answer = preview ? plan.reported(reason, budget.nodes(), System.nanoTime() - started)
+                    : new GraphPlan<K>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
+                            Map.of(), Map.of(), reason, budget.nodes(), System.nanoTime() - started);
             if (graphMode == GraphMode.FULL && coverage.complete() && !allocationView) {
                 answer = answer.withSeedOptimality(plan.seedOptimality()).withAlternatives(plan.alternatives());
             } else if (preview && !plan.alternatives().isEmpty()) {
@@ -1716,10 +1730,16 @@ public final class CapturedCatalog<K> {
             // only exposes edges, including upstreams hidden by the first key.
             boolean discoverEdges() {
                 if (singleton()) {
-                    var fixed = domain.next();
-                    var entry = entries.get(index);
-                    recipes.add(new GraphRecipe<>(entry.id() + "#0", entry.binding(), fixed.slots(), fixed.outputs()));
-                    for (var input : fixed.slots()) discover(input.key());
+                    GraphRecipe<K> recipe = sharedProducers ? cachedBinding(index) : null;
+                    if (recipe == null) {
+                        var entry = entries.get(index);
+                        recipe = domain.bind(BigInteger.ZERO, entry.id() + "#0", entry.binding());
+                        if (sharedProducers) cacheBinding(index, recipe, 144L + 2L * entry.id().length() +
+                                domain.resolvedBytes(recipe.slots().size()), budget);
+                    }
+                    domain.useSingleton();
+                    recipes.add(recipe);
+                    for (var input : recipe.slots()) discover(input.key());
                     return true;
                 }
                 if (slot == source.inputs().size()) return true;

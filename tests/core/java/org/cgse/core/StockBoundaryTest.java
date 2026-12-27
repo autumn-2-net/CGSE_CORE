@@ -16,6 +16,9 @@ public final class StockBoundaryTest {
         for (var factor : List.of(ONE, valueOf(7), ONE.shiftLeft(181))) {
             pivot(budget, factor, true);
             pivot(budget, factor, false);
+            for (int other = 0; other <= 1; other++) {
+                shortPort(budget, factor, other);
+            }
         }
         for (int d : new int[] {5, 7}) {
             singleton(budget, d, d - 1);
@@ -23,6 +26,29 @@ public final class StockBoundaryTest {
             singleton(budget, d, 2L * d - 1);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("stock boundary leaked");
+    }
+
+    // The mandatory run overdrew R. The transfer x can spend an
+    // existing buffer instead of drawing more R. Include the case where
+    // the debit is shared by another unconstrained consumer.
+    private static void shortPort(PlanningBudget budget, BigInteger scale, int other) {
+        try (var b = new CountBalance(2 + other, budget)) {
+            b.begin(false, TWO);
+            b.add(0, ONE);
+            b.end();
+            b.begin(true, scale.negate());
+            b.add(0, scale.negate());
+            b.add(1, scale.negate());
+            if (other != 0) b.add(2, scale.negate());
+            b.end();
+            b.begin(true, ONE, true, ONE);
+            b.add(1, ONE);
+            b.end();
+            while (!b.step(1)) budget.check();
+            var counts = b.point();
+            if (counts == null || !TWO.equals(counts[0]) || !ZERO.equals(counts[1]))
+                throw new AssertionError("spent an overdrawn port");
+        }
     }
 
     // Two active equalities force (x,z)=(2,1). Retaining the whole

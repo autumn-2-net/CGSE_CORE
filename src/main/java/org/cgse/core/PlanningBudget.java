@@ -147,6 +147,7 @@ public final class PlanningBudget {
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
     private final AtomicBoolean lpProximityClaimed = new AtomicBoolean();
     private final AtomicBoolean lpCoreClaimed = new AtomicBoolean();
+    private final AtomicBoolean linkedFlowClaimed = new AtomicBoolean();
     private final AtomicBoolean terminalProjectionClaimed = new AtomicBoolean();
     private volatile Phase phase = Phase.QUEUED;
     private volatile String failureDetail = "";
@@ -176,6 +177,9 @@ public final class PlanningBudget {
 
     /** One bounded conflict-learning core across all representations and workers. */
     boolean claimLpCore() { return lpCoreClaimed.compareAndSet(false, true); }
+
+    /** Do not repeat speculative lot linking when lowering a captured order to fixed recipes. */
+    boolean claimLinkedFlow() { return linkedFlowClaimed.compareAndSet(false, true); }
 
     /** One structural terminal-boundary tail across all views of this order. */
     boolean claimTerminalProjection() { return terminalProjectionClaimed.compareAndSet(false, true); }

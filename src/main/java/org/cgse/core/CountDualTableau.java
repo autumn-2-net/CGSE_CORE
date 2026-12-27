@@ -298,7 +298,16 @@ final class CountDualTableau implements AutoCloseable {
         return phase == Phase.BUILD && insert(cost, variable, ONE);
     }
 
-    boolean purchase(int variable) {
+    boolean purchase(int variable) { return purchase(variable, null); }
+
+    // The purchase occurs in this row only. Substitute p = floor + q,
+    // q >= 0. The constant drops out of the objective, but count() and
+    // checkMinimum() continue to use the original purchase coordinates.
+    boolean purchase(int variable, BigInteger floor) {
+        if (floor != null) {
+            row.rhs = row.rhs.add(floor);
+            offset[variable] = floor;
+        }
         if (!stockFactor.equals(ONE)) stockFactor = gcd(stockFactor, row.rhs);
         incident.get(variable).credit = true;
         return minimize(variable) && term(variable, ONE);

@@ -42,8 +42,9 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     private CountPeriodWindow<K> window;
     private long incidences, pendingPorts, programBytes;
     private String windowOnly;
-    private boolean skipWindow;
+    private boolean skipWindow, blockedEndpoint;
     private SummaryComputation<K> summary;
+    private Map<String, GraphRecipe<K>> bindings;
     private Iterator<Map.Entry<K, BigInteger>> requirements;
 
     CountPeriodSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
@@ -51,10 +52,21 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     }
 
     CountPeriodSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget, boolean skipWindow) {
+        this(model, counts, budget, skipWindow, 4096);
+    }
+
+    // A word-only probe indexes active recipes and their multiplicities.
+    // It never starts component/beam search and needs no such reservation.
+    static <K> CountPeriodSchedule<K> window(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
+        return new CountPeriodSchedule<>(model, counts, budget, false, 2L * counts.length);
+    }
+
+    private CountPeriodSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
+                                boolean skipWindow, long admission) {
         this.model = model; this.counts = counts; this.budget = budget;
         this.skipWindow = skipWindow;
         allowance = Math.min(20_000_000, budget.remainingWork() / 4);
-        if (model.graphMode != GraphMode.FULL || counts.length > 1024 || allowance < 4096) {
+        if (model.graphMode != GraphMode.FULL || counts.length > 1024 || allowance < admission) {
             complete = true; return;
         }
         long ports = 0;
@@ -101,7 +113,15 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
 
     private boolean advance() {
         if (window != null) {
-            if (!window.step()) return false;
+            // Keep the physical frontier hot across adjacent port updates.
+            // Charge every visit and yield before widening the period, where
+            // the parent may want to suspend the primitive recovery instead.
+            int turns = 0;
+            while (!window.step()) {
+                long spent = budget.threadWork() - stepStart;
+                if (++turns >= 32 || spent >= 256 || spent >= allowance - work || window.widening()) return false;
+                budget.check();
+            }
             candidate = window.result();
             if (candidate != null) {
                 programBytes = window.takeProgram();
@@ -114,8 +134,10 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
                 phase = 6;
                 return false;
             }
+            blockedEndpoint = window.blockedEndpoint();
             window.close();
             window = null;
+            if (blockedEndpoint) return stop("blocked_endpoint");
             if (windowOnly != null) return stop(windowOnly);
         }
         if (phase == 0) {
@@ -261,12 +283,17 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         phase = 6;
     }
 
+    CountSchedule.Fold<K> fold() {
+        return witness == null ? null : new CountSchedule.Fold<>(witness, bindings, summary.result(), null);
+    }
+
     private Map<String, GraphRecipe<K>> bindings() {
+        if (bindings != null) return bindings;
         var recipes = new LinkedHashMap<String, GraphRecipe<K>>();
         for (int i = 0; i < counts.length; i++) if (counts[i].signum() > 0) {
             budget.check(); recipes.put(model.recipes.get(i).id(), model.recipes.get(i));
         }
-        return recipes;
+        return bindings = Collections.unmodifiableMap(recipes);
     }
 
     private boolean openWindow(BigInteger minimumRepeat) {
@@ -290,6 +317,8 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     }
 
     boolean widening() { return window != null && window.widening(); }
+
+    boolean blockedEndpoint() { return blockedEndpoint; }
 
     boolean windowWitness() { return programBytes != 0 && witness != null; }
 
@@ -532,7 +561,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (reverse != null) { reverse.close(); reverse = null; }
         if (summary != null) { summary.close(); summary = null; }
         budget.release(memory); memory = 0;
-        prefix = null; prefixSummary = null; requirements = null;
+        bindings = null; prefix = null; prefixSummary = null; requirements = null;
         beam = nextBeam = null; actions = null; affected = consumers = null;
         parents = moves = links = heads = traceParents = traceActions = null;
         keyIds.clear(); minima.clear();

@@ -194,43 +194,40 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             }
             // Leave large repeated production to the count model.
             if (!produced.contains(target) || (amount - 1) / delivery >= terms) return null;
+            // Every nonempty raw row must be a multiple of one lot.
+            // The column gcds so far are a multiple too, so the reduced
+            // old:new ratio must agree across the entire support. This
+            // needs neither a second input pass nor cross-products.
             for (var recipe : recipes) {
+                int rawKeys = units.size() - produced.size(), seen = 0;
+                long earlier = 0, incoming = 0;
                 for (var t : recipe.inputs().entrySet()) {
                     budget.compilationCheck();
-                    if (!units.containsKey(t.getKey())) {
-                        if (units.size() == Long.SIZE - 1 || !budget.tryReserve(256)) return null;
+                    var key = t.getKey();
+                    Long old = units.get(key);
+                    long n = t.getValue();
+                    if (old == null) {
+                        if (rawKeys != 0 || units.size() == Long.SIZE - 1 || !budget.tryReserve(256)) return null;
                         bytes += 256;
+                        units.put(key, n);
+                    } else {
+                        long gcd = CheckedAmounts.commonUnit(old, n);
+                        if (!produced.contains(key)) {
+                            if (++seen == 1) { earlier = old / gcd; incoming = n / gcd; }
+                            else if (earlier != old / gcd || incoming != n / gcd) return null;
+                        }
+                        units.put(key, gcd);
                     }
-                    units.merge(t.getKey(), t.getValue(), CheckedAmounts::commonUnit);
                 }
+                if (seen != 0 && seen != rawKeys) return null;
             }
-            int terminals = units.size() - produced.size();
-            if (terminals == 0 || terminals > 1 && !singleLot(recipes, units, produced, budget)) return null;
+            if (units.size() == produced.size()) return null;
             return begin(List.of(), recipes, recipes.size(), i -> i, units.keySet(), units::get,
                     target, amount, stock, new Funding<>(produced, Map.of(), true, true),
                     Set.of(), Map.of(), true, budget, budget.remainingWork());
         } finally {
             budget.release(bytes);
         }
-    }
-
-    // Divide each raw column by its own gcd. The resulting per-recipe
-    // charges must agree, including implicit zeroes.
-    private static <K> boolean singleLot(List<GraphRecipe<K>> recipes, Map<K, Long> units,
-                                         Set<K> internal, PlanningBudget budget) {
-        for (var recipe : recipes) {
-            long lots = 0;
-            int consumed = 0;
-            for (var term : recipe.inputs().entrySet()) {
-                budget.compilationCheck();
-                if (internal.contains(term.getKey())) continue;
-                long n = term.getValue() / units.get(term.getKey());
-                if (consumed++ > 0 && n != lots) return false;
-                lots = n;
-            }
-            if (consumed > 0 && consumed != units.size() - internal.size()) return false;
-        }
-        return true;
     }
 
     PlanStep steps() {

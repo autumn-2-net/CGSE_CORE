@@ -150,7 +150,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 var fold = reverse.fold();
                 reverse.close(); reverse = null;
                 if (fold == null) return nextAttempt();
-                candidate = assemble(fold.word()).fromReverse(fold);
+                candidate = assemble(fold.word()).fromSchedule(fold);
                 return false;
             }
             if (schedule != null) {

@@ -36,6 +36,10 @@ final class CountBalance implements AutoCloseable {
         // fractional singleton, the other boundary spends this inventory.
         BigInteger reserve;
 
+        boolean unfunded(BigInteger coefficient, BigInteger debt) {
+            return optional && !allowSurplus && coefficient.signum() < 0 && debt.signum() > 0;
+        }
+
         Row(int id, boolean optional, BigInteger rhs, boolean allowSurplus) {
             this.id = id;
             this.optional = optional;
@@ -267,12 +271,12 @@ final class CountBalance implements AutoCloseable {
             return;
         }
         var raw = sharing.next();
-        if (!raw.optional || raw.allowSurplus || raw.terms.size() != 2 || raw.rhs.signum() > 0) return;
+        if (!raw.optional || raw.allowSurplus || raw.terms.size() != 2) return;
         var pair = raw.terms.entrySet().iterator();
         var first = pair.next();
         var second = pair.next();
         if (first.getValue().signum() >= 0 || second.getValue().signum() >= 0) return;
-        if (raw.rhs.signum() == 0) {
+        if (raw.rhs.signum() >= 0) {
             // Other consumers already used the whole opening. Spending
             // the buffer permits zero on this column, so take it now.
             sharing = null;
@@ -324,6 +328,14 @@ final class CountBalance implements AutoCloseable {
         if (deferWidening && pivot.allowSurplus && !pivot.optional && a.signum() > 0 && pivot.rhs.signum() == 0) {
             columns.get(column).remove(pivot);
             phase = Phase.SELECT;
+            return;
+        }
+        // A preceding substitution may have already overdrawn a raw
+        // port. Paying again cannot satisfy this row. Prefer a zero debit
+        // just as at exact exhaustion. Mandatory rows and the credit proof
+        // still decide whether the reconstructed proposal can be used.
+        if (pivot.unfunded(a, pivot.rhs)) {
+            commitSingle(ZERO);
             return;
         }
         var qr = pivot.rhs.divideAndRemainder(a);
@@ -480,7 +492,13 @@ final class CountBalance implements AutoCloseable {
         }
         if (free.size() == 1) {
             int id = free.get(0);
-            var qr = residual.divideAndRemainder(row.terms.get(id));
+            var a = row.terms.get(id);
+            if (row.unfunded(a, residual)) {
+                point[id] = ZERO;
+                phase = Phase.BACK;
+                return;
+            }
+            var qr = residual.divideAndRemainder(a);
             if (qr[0].signum() < 0 || qr[1].signum() != 0) { phase = Phase.DONE; return; }
             point[id] = qr[0];
             phase = Phase.BACK;
@@ -522,7 +540,7 @@ final class CountBalance implements AutoCloseable {
             // A failed split can leave a raw stock target unspent when
             // incident rows cap the consumers. Reuse the existing retry.
             unspent = row.optional && !row.allowSurplus && !freeSupply && residual.signum() < 0;
-            phase = residual.signum() == 0 ? Phase.BACK : Phase.DONE;
+            finishRow();
             return;
         }
         int id = free.get(cursor);
@@ -596,6 +614,13 @@ final class CountBalance implements AutoCloseable {
         } else finishCover();
     }
 
+    private void finishRow() {
+        // All remaining raw terms would add to a debit. The original
+        // unprojected row will be priced with the exact opening stock.
+        boolean shortage = row.optional && !row.allowSurplus && residual.signum() > 0 && !freeSupply;
+        phase = residual.signum() == 0 || shortage ? Phase.BACK : Phase.DONE;
+    }
+
     private void finishCover() {
         if (cover != null) cover.close();
         cover = null;
@@ -603,7 +628,7 @@ final class CountBalance implements AutoCloseable {
             turn = ONE;
             residual = unpaid;
             startCover();
-        } else phase = residual.signum() == 0 ? Phase.BACK : Phase.DONE;
+        } else finishRow();
     }
 
     @Override public void close() {

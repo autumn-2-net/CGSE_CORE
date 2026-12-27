@@ -89,6 +89,17 @@ final class PlanAssembly<K> implements AutoCloseable {
         deferMissingStartup = defer; return this;
     }
 
+    // A physical fold retains a delta entry even for inputs returned in
+    // full. Share its iterator unless the contract adds unvisited keys.
+    static <K> Iterator<K> fundingKeys(SequenceSummary<K> summary, K target, Map<K, Long> seeds) {
+        var touched = summary.delta().keySet();
+        if (seeds.isEmpty() && touched.contains(target)) return touched.iterator();
+        var all = new LinkedHashSet<>(touched);
+        all.add(target);
+        all.addAll(seeds.keySet());
+        return all.iterator();
+    }
+
     boolean step() {
         try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
             return stepMeasured();
@@ -101,14 +112,7 @@ final class PlanAssembly<K> implements AutoCloseable {
             case 0 -> {
                 if (!computation.step()) return false;
                 summary = computation.result();
-                var touched = summary.delta().keySet();
-                if (seeds.isEmpty() && touched.contains(target)) keys = touched.iterator();
-                else {
-                    var all = new LinkedHashSet<>(touched);
-                    all.add(target);
-                    all.addAll(seeds.keySet());
-                    keys = all.iterator();
-                }
+                keys = fundingKeys(summary, target, seeds);
                 phase = 1;
             }
             case 1 -> {

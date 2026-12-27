@@ -86,12 +86,25 @@ public final class CapturedStateReuseTest {
     }
 
     private static void parentAllowance() {
-        for (long allowance : new long[]{512, 1024, 4096}) {
+        var stock = Map.of("tool:0", 1L, "raw", 1_000_000_000L);
+        for (int filler : new int[]{0, 512}) for (long allowance : new long[]{512, 1024, 2048, 4096}) {
             var b = budget(40_000_000);
-            try (var work = new CapturedStatePlanning<>(entries(0), "product", 1_000_000_000L,
-                    Map.of("tool:0", 1L, "raw", 1_000_000_000L), Set.of(), Map.of(), false, false, b, allowance)) {
+            try (var work = new CapturedStatePlanning<>(entries(filler), "product", 1_000_000_000L,
+                    stock, Set.of(), Map.of(), false, false, b, allowance)) {
                 while (!work.step()) {}
-                check(work.result() == null && b.nodes() < allowance + 512, "Child renewed parent's original allowance");
+                check(b.nodes() < allowance + 32, "Child renewed parent's original allowance");
+                var plan = work.result();
+                if (filler == 0 && allowance == 4096) {
+                    // The unpadded two-recipe cycle has a compact witness.
+                    check(plan != null && plan.feasible() && b.nodes() <= allowance, "Lost in-budget state witness");
+                    check(plan.initial().equals(stock), "Changed billion-order stock");
+                    PlanVerifier.verify(plan);
+                    PlanVerifier.verifyRuntimeInventory(plan);
+                } else {
+                    check(plan == null, "Incomplete state work published a plan");
+                    if (filler != 0) check(work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT,
+                            "Expected parent allowance to stop state preparation");
+                }
             }
             check(b.reservedBytes() == 0, "Limited state boundary leaked memory");
         }

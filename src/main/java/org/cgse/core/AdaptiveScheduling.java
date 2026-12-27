@@ -148,6 +148,7 @@ final class AdaptiveScheduling<K> {
     }
 
     void confirm(long id) {
+        if (samples.isEmpty()) return;
         Sample<K> sample = samples.get(id);
         if (sample == null) return;
         if (!sample.confirmed && sample.limited) sample.node.limitedPending++;
@@ -164,6 +165,7 @@ final class AdaptiveScheduling<K> {
     }
 
     void reject(long id) {
+        if (samples.isEmpty()) return;
         Sample<K> sample = samples.remove(id);
         if (sample != null) {
             sample.node.pending.remove(sample);

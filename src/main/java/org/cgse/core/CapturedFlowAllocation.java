@@ -165,6 +165,8 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         return this;
     }
 
+    static long symbolicAllowance(PlanningBudget budget) { return budget.remainingWork() / 3; }
+
     // The projection and the general count solver spend the same
     // symbolic search share. Starting with a live dictionary advances
     // the start counter, never the deadline or the remaining work.
@@ -172,7 +174,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         if (sharedWindow || mode == null) throw new IllegalStateException();
         sharedWindow = true;
         solveStart = budget.searchWork();
-        solveAllowance = budget.remainingWork() / 3;
+        solveAllowance = symbolicAllowance(budget);
     }
 
     // Both stages spend the same share. After a stalled projection,
@@ -674,7 +676,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                 long matchWork = separated == null ? 0 : separated.matchingWork();
                 // Keep room for restoration, verification and the funded pass.
                 // Symbolic search has no subsequent enumeration to budget for.
-                solveAllowance = mode != null ? budget.remainingWork() / 3 :
+                solveAllowance = mode != null ? symbolicAllowance(budget) :
                         Math.min((budget.nextEnabled() ? 131072 : 32768) + matchWork, budget.remainingWork() / 8);
             }
             if (!boundsReserved) {

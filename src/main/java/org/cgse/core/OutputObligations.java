@@ -45,7 +45,9 @@ public final class OutputObligations<K> {
     }
 
     private final Map<K, Long> external = new LinkedHashMap<>();
-    private final Map<Long, Ticket<K>> flights = new LinkedHashMap<>();
+    private Ticket<K> oldest, latest;
+    private int flights;
+    private Map<Long, Ticket<K>> index;
     private final Map<K, Due<K>> byKey = new HashMap<>();
     // Only a homogeneous set of outstanding providers can give a useful
     // machine availability hint. Forget mixed keys until the queue drains.
@@ -145,11 +147,11 @@ public final class OutputObligations<K> {
 
     // Internal handoff only. GraphRecipe.dispatchOutputs and the runtime
     // supply immutable amounts and contracts. Public dispatch still snapshots
-    // caller data. Keep the same key object through commit and final receipt.
-    Long prepare(GraphRecipe<K> recipe, long runs, Map<K, Long> outputs, List<ReturnChoice<K>> choices) {
+    // caller data. A synchronous receipt can retire the owner inside push.
+    long prepare(GraphRecipe<K> recipe, long runs, Map<K, Long> outputs, List<ReturnChoice<K>> choices) {
         if (!capacityAvailable()) throw new IllegalStateException("Too many in-flight batches");
         if (runs <= 0 || recipe.id().isEmpty()) throw new IllegalArgumentException("Invalid output owner");
-        Long id = nextId;
+        long id = nextId;
         add(new Ticket<>(id, recipe.id(), runs, true, choices), outputs, choices);
         return id;
     }
@@ -162,7 +164,16 @@ public final class OutputObligations<K> {
     private void add(Ticket<K> ticket, Map<K, Long> outputs, List<ReturnChoice<K>> choices) {
         if (ticket.id == Long.MAX_VALUE) throw new IllegalArgumentException("Output owner sequence exhausted");
         if (!compatible(outputs, choices)) throw new IllegalArgumentException("Overlapping saved return owners");
-        if (flights.putIfAbsent(ticket.id, ticket) != null) throw new IllegalArgumentException("Duplicate output owner");
+        // New ids are monotone. Preserve arbitrary snapshot order (including
+        // holes) without assuming restored ids arrive in sorted order.
+        if (ticket.id < nextId && index == null) indexOwners();
+        if (index != null && index.putIfAbsent(ticket.id, ticket) != null)
+            throw new IllegalArgumentException("Duplicate output owner");
+        if (latest == null) oldest = ticket;
+        else latest.after = ticket;
+        ticket.before = latest;
+        latest = ticket;
+        flights++;
         outputs.forEach(ticket);
         for (Due<K> due = ticket.first; due != null; due = due.next) {
             var head = byKey.putIfAbsent(due.key, due);
@@ -186,8 +197,36 @@ public final class OutputObligations<K> {
             }
             group.addLast(owner);
         }
-        if (ticket.first == null) flights.remove(ticket.id);
+        if (ticket.first == null) retire(ticket);
         nextId = Math.max(nextId, ticket.id + 1);
+    }
+
+    // The provider confirms or rejects the tail. A receipt already has the
+    // exact ticket through its per-key FIFO. Only arbitrary id lookups and
+    // out-of-order restores need a second index in addition to emission order.
+    private void indexOwners() {
+        index = new HashMap<>();
+        for (var t = oldest; t != null; t = t.after) index.put(t.id, t);
+    }
+
+    private Ticket<K> find(long id) {
+        if (latest == null) return null;
+        if (latest.id == id) return latest;
+        if (index == null) {
+            // This also covers a synchronous receipt before confirmation.
+            if (id < oldest.id || id > latest.id) return null;
+            indexOwners();
+        }
+        return index.get(id);
+    }
+
+    private void retire(Ticket<K> t) {
+        if (t.before == null) oldest = t.after;
+        else t.before.after = t.after;
+        if (t.after == null) latest = t.before;
+        else t.after.before = t.before;
+        if (--flights == 0) index = null;
+        else if (index != null) index.remove(t.id);
     }
 
     /** Called only after an actual return, never on a simulated insertion. */
@@ -287,8 +326,8 @@ public final class OutputObligations<K> {
         confirm(id, null);
     }
 
-    void confirm(Long id, Object pool) {
-        Ticket<K> ticket = flights.get(id);
+    void confirm(long id, Object pool) {
+        Ticket<K> ticket = find(id);
         if (ticket != null) {
             ticket.ambiguous = false;
             ticket.pool = pool;
@@ -303,8 +342,9 @@ public final class OutputObligations<K> {
 
     /** Only the runtime's no-receipts rejection path may discard a prepared owner. */
     public void reject(long id) {
-        Ticket<K> ticket = flights.remove(id);
+        Ticket<K> ticket = find(id);
         if (ticket == null) return;
+        retire(ticket);
         for (var due = ticket.first; due != null; due = due.next) unlink(due);
         for (var choice : ticket.choices) {
             var group = alternatives.get(choice.choice.predicted());
@@ -321,7 +361,7 @@ public final class OutputObligations<K> {
         if (due.next == null) ticket.last = due.prev;
         else due.next.prev = due.prev;
         if (ticket.first == null) {
-            flights.remove(ticket.id);
+            retire(ticket);
             if (ticket.pool != null && observer != null) observer.completed(ticket.id, ticket.pool);
         }
     }
@@ -404,7 +444,7 @@ public final class OutputObligations<K> {
 
     public Map<K, Long> inFlight() {
         Map<K, Long> result = new LinkedHashMap<>();
-        for (var ticket : flights.values()) {
+        for (var ticket = oldest; ticket != null; ticket = ticket.after) {
             for (var due = ticket.first; due != null; due = due.next)
                 result.merge(due.key, due.amount, CheckedAmounts::add);
         }
@@ -418,28 +458,36 @@ public final class OutputObligations<K> {
     }
 
     public boolean capacityAvailable() {
-        return flights.size() < 4096 && nextId < Long.MAX_VALUE;
+        return flights < 4096 && nextId < Long.MAX_VALUE;
     }
 
     public boolean hasFlights() {
-        return !flights.isEmpty();
+        return flights != 0;
     }
 
     public boolean ambiguous() {
-        return flights.values().stream().anyMatch(ticket -> ticket.ambiguous);
+        for (var t = oldest; t != null; t = t.after) if (t.ambiguous) return true;
+        return false;
     }
 
     public void clear() {
         external.clear();
-        flights.clear();
+        index = null;
+        oldest = latest = null;
+        flights = 0;
         byKey.clear();
         providers.clear();
         alternatives.clear();
     }
 
     public Snapshot<K> snapshot() {
-        return new Snapshot<>(external, flights.values().stream().map(ticket -> new Flight<>(ticket.id, ticket.recipe, ticket.runs, ticket.remaining(), ticket.ambiguous,
-                ticket.choices.stream().map(owner -> new ReturnChoice<>(owner.choice.inputSlot(), owner.choice.predicted(), owner.choice.allowed(), owner.remaining)).toList())).toList(), nextId);
+        var saved = new ArrayList<Flight<K>>(flights);
+        for (var t = oldest; t != null; t = t.after) {
+            var choices = t.choices.stream().map(owner -> new ReturnChoice<>(owner.choice.inputSlot(),
+                    owner.choice.predicted(), owner.choice.allowed(), owner.remaining)).toList();
+            saved.add(new Flight<>(t.id, t.recipe, t.runs, t.remaining(), t.ambiguous, choices));
+        }
+        return new Snapshot<>(external, saved, nextId);
     }
 
     // One live balance per (dispatch, output). A linear list preserves the
@@ -460,7 +508,8 @@ public final class OutputObligations<K> {
     }
 
     private static final class Ticket<K> implements java.util.function.BiConsumer<K, Long> {
-        final Long id;
+        Ticket<K> before, after;
+        final long id;
         final long runs;
         final String recipe;
         boolean ambiguous;
@@ -468,7 +517,7 @@ public final class OutputObligations<K> {
         Due<K> first, last;
         final List<ChoiceOwner<K>> choices;
 
-        Ticket(Long id, String recipe, long runs, boolean ambiguous, List<ReturnChoice<K>> contracts) {
+        Ticket(long id, String recipe, long runs, boolean ambiguous, List<ReturnChoice<K>> contracts) {
             this.id = id;
             this.recipe = recipe;
             this.runs = runs;

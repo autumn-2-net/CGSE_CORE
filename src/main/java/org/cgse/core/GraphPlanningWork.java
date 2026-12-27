@@ -914,8 +914,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!verifying.step()) return false;
         if (verifying.summary().delta(target).compareTo(BigInteger.valueOf(amount)) >= 0) {
             best.markNetProductionVerified(); verified = productionVerified = best;
-            // A validated componentwise minimum over terminal keys
-            // cannot be improved by another producer or reordering.
+            // The verified bill attains a lower bound (per key or
+            // on total terminal units). No reordering can reduce it
+            // without introducing a compensating deficit elsewhere.
             if (best == terminalMinimum) {
                 result = MissingMaterialExpansion.terminalResult(best);
                 discardQuantityAnalysis();
@@ -1249,9 +1250,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (tight) terminalMinimum = proposal;
                 else if (tightTransfer) {
                     returnMinimum = proposal;
-                    // A minimum joint purchase can use more of a particular
-                    // input. Keep the original route for a separate replay.
-                    if (candidate != null && !candidate.missingExact().isEmpty()) displacedSource = candidate;
+                    retainSourceTrade();
                 }
                 candidate = proposal;
                 if (missingPreview) verified = productionVerified = proposal;
@@ -1273,6 +1272,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // while another source is already payable from stock.
             if (tryStockFirst) scoutAllocation();
         } else afterSeries();
+    }
+
+    // A minimum joint purchase can use more of a particular input.
+    // Replay the original route independently before offering it.
+    private void retainSourceTrade() {
+        if (candidate != null && !candidate.missingExact().isEmpty()) displacedSource = candidate;
     }
 
     private void stepBalance() {
@@ -1314,6 +1319,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // complete split at the integer price. An unpriced alternative
         // here must not preempt the ordinary preview portfolio.
         boolean tight = balance.tight();
+        boolean joint = balance.jointBill();
         boolean split = plan == null && !supplyTried && budget.nextEnabled() && balance.hasAlternatives();
         tryStockFirst = plan == null && phase == 31 && budget.nextEnabled() && !allocationAttempted &&
                 balance.stockSearchUseful();
@@ -1332,6 +1338,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         } else {
             budget.note("quantity", tight ? "balanced batches meet terminal price bounds" :
                     "positive terminal price bound; verified conditional schedule");
+            if (joint) retainSourceTrade();
             candidate = plan;
             if (tight) terminalMinimum = plan;
             quantityBlocked = true;

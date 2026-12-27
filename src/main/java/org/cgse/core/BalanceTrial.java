@@ -59,6 +59,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     }
 
     boolean hasAlternatives() { return flow.hasAlternatives(); }
+    boolean jointBill() { return flow.jointBill(); }
 
     boolean stockSearchUseful() { return flow.stockSearchUseful(); }
 
@@ -121,7 +122,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             reverse = null;
             if (fold == null) return true;
             assemble(fold.word());
-            assembly.fromReverse(fold);
+            assembly.fromSchedule(fold);
             return false;
         }
         if (assembly != null) {
@@ -150,6 +151,7 @@ final class BalanceTrial<K> implements AutoCloseable {
                     (budget.threadSearchWork() - before) >= allowance && !schedule.checkingOrder() && finishOrder();
             if (schedule.witness() == null) return finishOrder();
             assemble(schedule.witness());
+            assembly.fromSchedule(schedule.takeFold());
             return false;
         }
         if (values == null) {

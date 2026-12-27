@@ -464,7 +464,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         reverse.close(); reverse = null;
         if (word == null) return afterReverse();
         reverseCandidate = true;
-        candidate = assemble(word).fromReverse(fold);
+        candidate = assemble(word).fromSchedule(fold);
         return false;
     }
 

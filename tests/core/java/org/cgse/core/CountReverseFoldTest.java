@@ -14,7 +14,7 @@ public final class CountReverseFoldTest {
         var budget = new PlanningBudget(0, 16_000, 16_000, 0, 1L << 20, () -> false, System::nanoTime, true);
         var rule = recipe(1);
         var stock = Map.of("A", 1L);
-        CountReverseSchedule.Fold<String> fold;
+        CountSchedule.Fold<String> fold;
         try (var input = CountScheduleInput.fixed(List.of(rule), Map.of("B", ONE), stock, Set.of(), budget);
              var reverse = new CountReverseSchedule<>(input, new BigInteger[]{ONE}, budget)) {
             while (!reverse.step()) {}
@@ -40,12 +40,12 @@ public final class CountReverseFoldTest {
         return new GraphRecipe<>("press", "press", List.of(new GraphRecipe.Slot<>("A", input)), Map.of("B", 1L));
     }
 
-    private static void check(PlanningBudget budget, CountReverseSchedule.Fold<String> fold,
+    private static void check(PlanningBudget budget, CountSchedule.Fold<String> fold,
                               GraphRecipe<String> recipe, PlanStep word, Map<String, Long> stock,
                               boolean reusable, boolean accepted) {
         long before = budget.reservedBytes();
         try (var candidate = new AllocationSearch.Candidate<>(word, Map.of("press", recipe),
-                "B", 1, stock, Map.of(), Set.of(), false, true, false, budget, System.nanoTime()).fromReverse(fold)) {
+                "B", 1, stock, Map.of(), Set.of(), false, true, false, budget, System.nanoTime()).fromSchedule(fold)) {
             while (!candidate.step()) {}
             if ((candidate.summary == fold.summary()) != reusable) throw new AssertionError("Wrong reuse " + word);
             if ((candidate.plan != null) != accepted) throw new AssertionError("Wrong stock verdict " + stock);

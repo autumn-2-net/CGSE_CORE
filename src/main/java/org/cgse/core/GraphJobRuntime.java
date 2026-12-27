@@ -106,7 +106,8 @@ public final class GraphJobRuntime<K> {
     private final ExecutionCounts<K> pendingOutputs = new ExecutionCounts<>();
     private final ExecutionCounts<K> pendingInputs = new ExecutionCounts<>();
     private final Deque<K> streamingOutputs = new ArrayDeque<>();
-    private Set<K> changedKeys = new LinkedHashSet<>();
+    private K firstChange;
+    private Set<K> changedKeys;
     private Map<K, Long> uncertainInputs = Map.of();
     // Absolute overrides of expected during a provider handoff. Zero is a
     // tombstone; unrelated outstanding batches stay in the base map.
@@ -125,7 +126,7 @@ public final class GraphJobRuntime<K> {
     private final Map<K, Long> synchronousExpectedReturns = new LinkedHashMap<>();
     private final ToLongFunction<K> availableAfterPush = this::heldAfterReturn;
     private final Predicate<K> pendingCredit = preparedOutputs::positive;
-    private final BiConsumer<K, Long> markSpent = (key, amount) -> changedKeys.add(key);
+    private final BiConsumer<K, Long> markSpent = (key, amount) -> markChanged(key);
     private final BiConsumer<K, Long> consumeOutput = (key, amount) -> pendingOutputs.take(key, amount, 1);
     private long preparingOwner;
     private boolean preparingReturned;
@@ -292,8 +293,8 @@ public final class GraphJobRuntime<K> {
         for (K key : deferredExternal.keySet()) if (!produced.contains(key)) inspect.accept(key);
         if (funding != null) jit.funding(java.util.Collections.unmodifiableMap(funding));
         if (jit != null) jit.seedWindows(pendingInputs::exact, pendingOutputs::exact, expected, owned::get);
-        owned.copyKeysTo(changedKeys);
-        changedKeys.addAll(expected.keySet());
+        owned.copyKeysTo(changes());
+        changes().addAll(expected.keySet());
     }
 
     public Backend backend() { return backend; }
@@ -635,7 +636,7 @@ public final class GraphJobRuntime<K> {
                     if (left == 0) expected.remove(key);
                     else expected.put(key, left);
                     deferredExternal.merge(key, BigInteger.valueOf(postponed), BigInteger::add);
-                    changedKeys.add(key);
+                    markChanged(key);
                     changed();
                     outstanding = left;
                 }
@@ -643,15 +644,15 @@ public final class GraphJobRuntime<K> {
             }
             owned.takeDispatch(escrow);
             escrow.forEach(markSpent);
-            for (int i = 0; i < ports.outputs().size(); i++) changedKeys.add(ports.outputs().get(i).key());
+            for (int i = 0; i < ports.outputs().size(); i++) markChanged(ports.outputs().get(i).key());
             // Host adapters may subscribe every alternative during push, before
             // publish observes this owner. Include even unused third/fourth keys
             // so a rejection or entirely synchronous return removes them too.
-            for (int i = 0; i < returns.size(); i++) changedKeys.addAll(returns.get(i).allowed());
+            for (int i = 0; i < returns.size(); i++) changes().addAll(returns.get(i).allowed());
             preparedInputs = escrow;
             // Install an ambiguous owner before calling the provider: synchronous
             // receipts and synchronous saves must already have a real owner.
-            Long owner = obligations.prepare(recipe, batch, outputs, returns);
+            long owner = obligations.prepare(recipe, batch, outputs, returns);
             preparingOwner = owner;
             // Variable state returns trigger replanning; do not train an ordinary
             // cycle timer on a prediction whose actual material can differ.
@@ -874,7 +875,7 @@ public final class GraphJobRuntime<K> {
             BigInteger remaining = entry.getValue().subtract(BigInteger.valueOf(count));
             if (remaining.signum() == 0) iterator.remove();
             else entry.setValue(remaining);
-            changedKeys.add(key);
+            markChanged(key);
             changed();
         }
     }
@@ -921,8 +922,8 @@ public final class GraphJobRuntime<K> {
             needsStateReplan = true;
             reason = "STATE_RETURN_CHANGED";
         }
-        changedKeys.add(key);
-        if (substituted) changedKeys.add(predicted);
+        markChanged(key);
+        if (substituted) markChanged(predicted);
         resourceChanged(key);
         changed();
         return accepted;
@@ -944,7 +945,7 @@ public final class GraphJobRuntime<K> {
         remainingDelivery = 0;
         state = State.SETTLING;
         reason = "PLACEHOLDER_COMPLETION";
-        changedKeys.add(plan.target());
+        markChanged(plan.target());
         changed();
         return true;
     }
@@ -961,7 +962,7 @@ public final class GraphJobRuntime<K> {
             }
             long delivered = transfer(adapter, plan.target(), remainingDelivery, true);
             if (delivered < 0) return;
-            changedKeys.add(plan.target());
+            markChanged(plan.target());
             remainingDelivery -= delivered;
             if (delivered > 0) changed();
             if (cancelRequested) {
@@ -982,7 +983,7 @@ public final class GraphJobRuntime<K> {
             long refunded = transfer(adapter, key, amount, false);
             if (refunded < 0) return;
             if (owned.get(key) > 0) refundQueue.addLast(key);
-            changedKeys.add(key);
+            markChanged(key);
             if (refunded > 0) changed();
             if (cancelRequested) {
                 cancel();
@@ -1032,7 +1033,7 @@ public final class GraphJobRuntime<K> {
                     return;
                 }
             }
-            changedKeys.add(key);
+            markChanged(key);
             resourceChanged(key);
         }
     }
@@ -1075,8 +1076,8 @@ public final class GraphJobRuntime<K> {
         if (state == State.COMPLETED || state == State.CANCELLED || state == State.CANCELLING) return;
         refundQueue = null;
         // Late machine outputs now bypass this task and enter the network normally.
-        changedKeys.addAll(expected.keySet());
-        changedKeys.addAll(pendingOutputs.keySet());
+        changes().addAll(expected.keySet());
+        changes().addAll(pendingOutputs.keySet());
         expected.clear();
         obligations.clear();
         pendingOutputs.clear();
@@ -1173,7 +1174,7 @@ public final class GraphJobRuntime<K> {
         committedHistory.clear();
         committedHistory.putAll(history);
         acceptedRuns.clear();
-        changedKeys.addAll(pendingOutputs.keySet());
+        changes().addAll(pendingOutputs.keySet());
         pendingRuns.clear();
         pendingOutputs.clear();
         pendingInputs.clear();
@@ -1226,7 +1227,7 @@ public final class GraphJobRuntime<K> {
         jit.invalidateTemplate();
         acceptedRuns.forEach((id, count) -> committedHistory.merge(id, count, BigInteger::add));
         acceptedRuns.clear();
-        stateChain.reconcile(plan.target(), steps, pendingRuns, pendingInputs, pendingOutputs, changedKeys);
+        stateChain.reconcile(plan.target(), steps, pendingRuns, pendingInputs, pendingOutputs, changes());
         plan = replacement;
         lastBatch = null;
         jit = next;
@@ -1362,18 +1363,35 @@ public final class GraphJobRuntime<K> {
         return Set.copyOf(pendingOutputs.keySet());
     }
 
+    // An ordinary receipt dirties one key between host drains. Materialize
+    // the ordered set only on a second distinct key or a bulk inventory change.
+    private void markChanged(K key) {
+        if (changedKeys != null) changedKeys.add(key);
+        else if (firstChange == null) firstChange = key;
+        else if (!firstChange.equals(key)) changes().add(key);
+    }
+
+    private Set<K> changes() {
+        if (changedKeys == null) {
+            changedKeys = new LinkedHashSet<>();
+            if (firstChange != null) {
+                changedKeys.add(firstChange);
+                firstChange = null;
+            }
+        }
+        return changedKeys;
+    }
+
     public Set<K> drainChangedKeys() {
-        int size = changedKeys.size();
-        if (size == 0) return Set.of();
-        if (size == 1) {
-            K key = changedKeys.iterator().next();
-            changedKeys.clear();
+        if (firstChange != null) {
+            K key = firstChange;
+            firstChange = null;
             return Set.of(key);
         }
-        // Transfer the batch without copying or retaining its peak capacity.
+        if (changedKeys == null) return Set.of();
         var keys = changedKeys;
-        changedKeys = new LinkedHashSet<>();
-        return java.util.Collections.unmodifiableSet(keys);
+        changedKeys = null;
+        return keys.isEmpty() ? Set.of() : java.util.Collections.unmodifiableSet(keys);
     }
 
     public boolean finished() {

@@ -240,20 +240,9 @@ final class CountReverseSchedule<K> implements AutoCloseable {
     private boolean stop() { done = true; return true; }
     PlanStep witness() { return witness; }
 
-    /** Only the exact forward word was folded and counted, using the
-     * original recipes (including any ports external to this schedule).
-     * No stock, force-craft or seed conclusion transfers with this data. */
-    record Fold<K>(PlanStep word, Map<String, GraphRecipe<K>> bindings,
-                   SequenceSummary<K> summary, PlanCountComputation counts) {
-        long bytes() {
-            return 512L + 448L * bindings.size() + 128L *
-                    (summary.required().size() + summary.delta().size() + summary.peak().size());
-        }
-    }
-
-    Fold<K> fold() {
+    CountSchedule.Fold<K> fold() {
         return witness == null || originals == null ? null :
-                new Fold<>(witness, Collections.unmodifiableMap(originals), summary.result(), counting);
+                new CountSchedule.Fold<>(witness, Collections.unmodifiableMap(originals), summary.result(), counting);
     }
 
     @Override public void close() {

@@ -203,6 +203,8 @@ final class CountStockReachability<K> implements AutoCloseable {
         }
     }
 
+    boolean preferLinkedLots() { return indexed && pairs != 0 && rows.size() > columns.length; }
+
     enum Deferral { NONE, POOLS, RECURRING_POOLS, WORKING }
 
     // Eliminating one stocked row couples pairs of incident columns.
@@ -211,12 +213,16 @@ final class CountStockReachability<K> implements AutoCloseable {
     // skip only shared pools, keeping all private credit. A failed price
     // check on the sparse stock point favors the original inequalities.
     Deferral deferral(BigInteger amount, boolean includePools) {
+        return deferral(amount, includePools, false);
+    }
+
+    Deferral deferral(BigInteger amount, boolean includePools, boolean recurringOnly) {
         if (!indexed || !split || !join || widestPool == 0) return Deferral.NONE;
-        if (widestPool * (widestPool - 1) >= incidences) return Deferral.WORKING;
         var turns = amount.subtract(ONE).divide(targetLot).add(ONE);
         boolean shortStock = prepaid.compareTo(turns) < 0;
         boolean recurring = turns.compareTo(valueOf(columns.length)) >= 0;
-        if (shortStock && (pairs >= incidences || recurring))
+        if (recurringOnly && !recurring) return Deferral.NONE;
+        if (widestPool * (widestPool - 1) >= incidences || shortStock && (pairs >= incidences || recurring))
             return Deferral.WORKING;
         if (includePools && (pairs >= incidences || shortStock && pairs >= (long) rows.size() + columns.length))
             return recurring ? Deferral.RECURRING_POOLS : Deferral.POOLS;

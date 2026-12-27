@@ -10,6 +10,8 @@ import static java.math.BigInteger.ONE;
 /** Plan-local port information must compile the same stages as a cold restore. */
 public final class JitCompiledPortsTest {
     public static void main(String[] args) {
+        compare(new Random(2197), 3109, 0);
+        for (int variant = 5; variant <= 8; variant++) compare(new Random(6001), 6, variant);
         var rng = new Random(711256054);
         for (int i = 0; i < Integer.getInteger("ports.samples", 56); i++)
             compare(rng, 4 + rng.nextInt(90), i % 5);
@@ -32,14 +34,17 @@ public final class JitCompiledPortsTest {
             if (variant == 1 && i > 0) {
                 if (i > 2) slots.add(new GraphRecipe.Slot<>(rng.nextInt(i - 1), 2));
                 slots.add(new GraphRecipe.Slot<>(rng.nextInt(i), 1));
-            } else if (i > 0) {
+            } else if (i > 0 && !(variant == 5 && i == 2)) {
                 slots.add(new GraphRecipe.Slot<>(i - 1, 1));
+                if (variant == 6 && i == 3) slots.add(new GraphRecipe.Slot<>(0, 3));
             }
             int output = (variant == 2 && i == 1 || variant == 4 && i == 2) ? 0 : i;
-            var recipe = new GraphRecipe<>(id, id, slots, Map.of(output, 2L));
+            var outputs = variant == 7 && i == 1 ? Map.of(output, 2L, -2, 3L)
+                    : Map.of(output, variant == 8 && i == 0 ? Long.MAX_VALUE - 1 : 2L);
+            var recipe = new GraphRecipe<>(id, id, slots, outputs);
             recipes.put(id, recipe);
             ports += recipe.inputs().size() + recipe.executionOutputs().size();
-            batches.add(PlanStep.batch(id, ONE.shiftLeft(rng.nextInt(3))));
+            batches.add(PlanStep.batch(id, variant == 8 ? ONE : ONE.shiftLeft(rng.nextInt(3))));
         }
         if (variant == 3) Collections.reverse(batches);
         var word = new PlanStep.Sequence(batches);
@@ -61,7 +66,15 @@ public final class JitCompiledPortsTest {
             check(plan2.executionShape() == null, "input return treated as ordinary consumption");
         } else {
             var shape = plan2.executionShape();
-            check(shape != null && shape.ports() == ports && shape.ordered() == (variant < 3), "incorrect first-writer scan");
+            check(shape != null && shape.ports() == ports && shape.ordered() == (variant != 3 && variant != 4),
+                    "incorrect first-writer scan");
+            check(shape.path() == (variant == 0 || variant == 8), "chain proof ignored extra or missing edge");
+            if (variant == 0) {
+                var tight = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 512L * size,
+                        () -> false, System::nanoTime, true);
+                check(JitExecutionGraph.compile(plan2, tight) != null && tight.reservedBytes() == 0,
+                        "preparing a chain retained its port table");
+            }
             long scans = (size + ports + 3) / 4;
             var shortBudget = budget(scans - 1);
             plan2.prepareExecutionGraph(shortBudget);
@@ -75,7 +88,13 @@ public final class JitCompiledPortsTest {
             check(rebound.executionShape() == null, "port count survived rebinding");
         }
         var prepared = plan2.executionGraph();
-        for (int i = -1; i < size; i++) {
+        if (variant == 8) {
+            for (long onHand : new long[]{1, 2}) {
+                var p = prepared.project(word, plan.patternTimesExact(), recipes, key -> key == 0 ? onHand : 0, true);
+                check(p.stages().size() == (onHand == 1 ? size : 0), "incorrect buffered output headroom");
+            }
+        }
+        for (int i = -2; i < size; i++) {
             check(restored.singleSource(i) == prepared.singleSource(i), "writers changed");
             check(restored.sharedFeed(i) == prepared.sharedFeed(i), "consumers changed");
         }

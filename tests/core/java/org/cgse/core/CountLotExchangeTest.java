@@ -63,6 +63,7 @@ public final class CountLotExchangeTest {
         binding();
         sparseOpening();
         splitAlignment();
+        strandedDebit();
         density();
         aggregatePools();
         guards();
@@ -144,6 +145,38 @@ public final class CountLotExchangeTest {
         }
         check(b.reservedBytes() == 0, "exchange leaked");
         checked++;
+    }
+
+    private static void strandedDebit() {
+        // The two transfers P->Q form the selected group. Outside it,
+        // 1.5 firings of 2Z->2X fit exactly. Rounding down leaves X short
+        // and rounding up overdraws Z. The unused 3Z->3X must participate.
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        add(rows, "T", 0, 0, 0, 1);
+        add(rows, "P", 3, -1, -2);
+        add(rows, "Q", 0, 1, 2, -3);
+        add(rows, "X", 0, 0, 0, -1, 2, 3);
+        add(rows, "R", -1).raw = true;
+        add(rows, "Z", 0, 0, 0, 0, -2, -3).raw = true;
+        var held = Map.of("R", 2L, "Z", 3L);
+        var b = budget();
+        var n = valueOf(3);
+        BigInteger[] first = {n, valueOf(9), ZERO, n, ONE, ZERO};
+        try (var reach = new CountStockReachability<>(rows, first.length, held, b)) {
+            while (!reach.step()) {}
+        }
+        for (boolean adjust : new boolean[]{false, true}) {
+            try (var ex = new CountLotExchange<>(rows, List.of(), held, n, Map.of("R", ONE), first, b)) {
+                ex.alignPeriod(true, adjust ? i -> i == 4 : null);
+                while (!ex.step()) {}
+                var x = ex.result();
+                if (!adjust) check(x == null, "frozen deficit accepted");
+                else check(x != null && x[0].equals(n) && x[3].equals(n) && x[4].equals(ZERO) && x[5].equals(ONE)
+                        && x[1].add(x[2].shiftLeft(1)).equals(valueOf(9)), "stranded X");
+                check(first[4].equals(ONE) && first[5].equals(ZERO), "changed suspended counts");
+            }
+            check(b.reservedBytes() == 0, "reopened exchange leaked memory");
+        }
     }
 
     // One fifth must come through a 1+2 conversion pair. Moving

@@ -23,12 +23,14 @@ public final class SummaryComputation<K> implements AutoCloseable {
     private Deque<Frame> stack = new ArrayDeque<>();
     private SequenceSummary<K> result;
     private Map<String, BigInteger> flat;
-    private long ports;
+    private long ports, writes;
+    private K last;
+    private boolean path = true, adjacent;
 
     private boolean ordered = true;
 
     JitExecutionGraph.Shape executionShape() {
-        return flat == null ? null : new JitExecutionGraph.Shape(ports, ordered);
+        return flat == null ? null : new JitExecutionGraph.Shape(ports, writes, ordered, ordered && path);
     }
 
     // Only the assembly fold collects counts. Every direct span of the
@@ -98,8 +100,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
                     K key = entry.getKey();
                     // The delta map retains even a zero net balance. Any
                     // earlier touch at a write rules out first-writer order.
-                    if (flat != null && ordered && !frame.debiting && frame.change.containsKey(key))
-                        ordered = false;
+                    if (flat != null && ordered) observePort(frame, key);
                     if (frame.returns) {
                         if (!frame.debiting) {
                             if (frame.spanRecipe.inputs().containsKey(key)) continue;
@@ -254,6 +255,22 @@ public final class SummaryComputation<K> implements AutoCloseable {
         if (peak.signum() > 0) frame.peak.put(key, peak);
     }
 
+    // In first-writer order every written key has a positive peak forever.
+    // Thus a debit with an earlier peak, other than the immediate predecessor,
+    // certifies an extra edge. Repeated external inputs don't add such edges.
+    private void observePort(Frame frame, K key) {
+        if (frame.debiting) {
+            if (!path || last == null) return;
+            if (last.equals(key)) adjacent = true;
+            else if (frame.peak.containsKey(key)) path = false;
+        } else {
+            ordered = !frame.change.containsKey(key);
+            if (last != null && !adjacent) path = false;
+            last = key;
+            adjacent = false;
+        }
+    }
+
     private boolean startSpan(Frame frame, PlanStep child) {
         boolean direct = child instanceof PlanStep.Batch;
         var batch = direct ? (PlanStep.Batch) child : RepeatedBatch.first(child);
@@ -272,7 +289,12 @@ public final class SummaryComputation<K> implements AutoCloseable {
             else {
                 int before = flat.size();
                 flat.merge(batch.recipe(), frame.spanRuns, BigInteger::add);
-                if (before != flat.size()) ports += recipe.inputs().size() + (long) recipe.executionOutputs().size();
+                if (before != flat.size()) {
+                    int outputs = recipe.executionOutputs().size();
+                    path &= outputs == 1;
+                    ports += recipe.inputs().size() + (long) outputs;
+                    writes += outputs;
+                }
             }
         }
         frame.narrow = direct || frame.spanRuns.bitLength() <= 63;

@@ -42,6 +42,7 @@ public final class CountPeriodWindowTest {
         budgetChecks(recipes);
         disputedStock();
         primitiveWord();
+        tiledTail();
         recovery();
         delayedEnablers();
         contestedOpenings();
@@ -56,6 +57,21 @@ public final class CountPeriodWindowTest {
     // Each call first verifies the hand-written firing word, then hides
     // its order and asks for the same counts under shuffled registration.
     private static void delayedEnablers() {
+        // Both H and C draw from A. One route to replenish A takes
+        // three H plus B, the other passes through C, F and G.
+        // Individual firings can unlock a competitor several steps later.
+        block(List.of(
+                recipe("a", Map.of("D", 1L), Map.of("E", 1L)),
+                recipe("b", Map.of("A", 1L), Map.of("C", 3L, "D", 1L)),
+                recipe("c", Map.of("F", 1L), Map.of("G", 1L)),
+                recipe("d", Map.of("H", 3L, "B", 1L), Map.of("A", 2L)),
+                recipe("e", Map.of("G", 1L), Map.of("A", 1L)),
+                recipe("f", Map.of("C", 1L), Map.of("K", 1L, "B", 1L)),
+                recipe("g", Map.of("K", 1L, "E", 1L), Map.of("K", 2L, "C", 1L)),
+                recipe("h", Map.of("C", 1L), Map.of("F", 1L)),
+                recipe("i", Map.of("A", 1L), Map.of("H", 1L))),
+                Map.of("A", 10L, "B", 1L, "C", 1L), 9, 8, 7, 8, 2, 4, 8, 3, 1, 0, 5, 5, 6, 7);
+
         // A and E both have competing consumers. Recycling four B is
         // necessary before the last draw on E in the poorer second turn.
         block(List.of(
@@ -119,6 +135,29 @@ public final class CountPeriodWindowTest {
     // the independent inventory replay and does not influence placement.
     // The vector (2,2,1,3,1) has no common repeat. One paid word is
     // a,b,e,b,d,d,a,c,d. In particular c cannot start on the initial D.
+    // A single turn cannot fund the refund. A two-turn bulk would also
+    // require a three-turn suffix. That suffix alone can tile all fifteen.
+    private static void tiledTail() {
+        var rules = List.of(
+                recipe("deposit", Map.of("R", 1L), Map.of("X", 1L, "Y", 2L)),
+                recipe("convert", Map.of("X", 1L, "Y", 1L), Map.of("Z", 1L)),
+                recipe("refund", Map.of("Z", 2L), Map.of("X", 2L, "F", 1L)),
+                recipe("ship", Map.of("F", 1L, "X", 1L), Map.of("T", 1L)));
+        var stock = Map.of("R", 15L);
+        var n = valueOf(15);
+        var amounts = new BigInteger[]{n, n.multiply(TWO), n, n};
+        var b = new PlanningBudget(0, 1600, 1600, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        try (var model = CountScheduleInput.fixed(rules, Map.of("T", n), stock, Set.of(), b);
+             var work = CountSchedule.forFlow(model, amounts, b, false)) {
+            while (!work.step()) b.check();
+            check(work.result() == CountSchedule.Result.WITNESS, "unfunded first turn");
+            check(work.witness() instanceof PlanStep.Repeat w && w.times() == 5, "expected a single three-turn tile");
+            CountPeriodBoundaryTest.replay(work.witness(), rules, stock,
+                    Map.of("deposit", n, "convert", n.multiply(TWO), "refund", n, "ship", n));
+        }
+        check(b.reservedBytes() == 0, "tiled tail leak");
+    }
+
     private static void primitiveWord() {
         var rules = new ArrayList<>(List.of(
                 recipe("a", Map.of("A", 2L, "C", 4L, "D", 2L, "E", 3L), Map.of("T", 2L, "C", 1L)),
@@ -265,6 +304,19 @@ public final class CountPeriodWindowTest {
     // first can take a receipt needed by the prefix. The order below
     // pays all five turns and stays out of the search input.
     private static void suffixReceipts() {
+        // Both sources of B also compete for A. Reading the schedule
+        // backwards, a locally affordable last receipt can prevent the
+        // remaining source of C from fitting at the same boundary.
+        block(List.of(
+                recipe("a", Map.of("A", 2L), Map.of("B", 1L, "D", 1L)),
+                recipe("b", Map.of("A", 6L), Map.of("B", 1L, "C", 1L)),
+                recipe("c", Map.of("A", 2L, "F", 1L), Map.of("C", 1L)),
+                recipe("d", Map.of("A", 1L), Map.of("D", 1L)),
+                recipe("e", Map.of("B", 2L, "C", 1L), Map.of("A", 1L)),
+                recipe("f", Map.of("A", 3L, "C", 1L), Map.of("A", 6L, "C", 1L)),
+                recipe("g", Map.of("D", 1L, "E", 1L), Map.of("A", 4L))),
+                Map.of("A", 6L, "E", 1L, "F", 1L), 1, 3, 2, 5, 0, 6, 1, 4);
+
         block(List.of(
                 recipe("a", Map.of("A", 4L), Map.of("H", 1L, "D", 1L)),
                 recipe("b", Map.of("D", 3L), Map.of("E", 1L, "B", 2L)),

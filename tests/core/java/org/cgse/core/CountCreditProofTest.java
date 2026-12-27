@@ -15,6 +15,7 @@ public final class CountCreditProofTest {
 
     public static void main(String[] args) {
         projected();
+        unbalancedLots();
         stockEquality();
         coupled();
         sources();
@@ -68,16 +69,19 @@ public final class CountCreditProofTest {
     private static boolean tight(List<BalancedFlow.Material<String>> rows, Map<String, Long> stock,
                                  int outstanding, BigInteger... counts) {
         var b = budget(16L << 20, new AtomicBoolean());
-        boolean proved;
-        try (var p = CountCreditProof.withInventory(rows, 1, stock, ONE, ONE, counts, b)) {
-            p.tightSupport(new BitSet(), outstanding);
-            while (!p.done()) {
-                b.check();
-                p.advance();
+        boolean proved = true;
+        // Actually check each terminal of the joint bill independently.
+        for (int raw = 1; raw <= outstanding; raw++) {
+            try (var p = CountCreditProof.withInventory(rows, raw, stock, ONE, ONE, counts, b)) {
+                p.tightSupport(new BitSet());
+                while (!p.done()) {
+                    b.check();
+                    p.advance();
+                }
+                proved &= p.proved();
             }
-            proved = p.proved();
+            check(b.reservedBytes() == 0, "projection leak");
         }
-        check(b.reservedBytes() == 0, "projection leak");
         return proved;
     }
 
@@ -93,6 +97,19 @@ public final class CountCreditProofTest {
         rows.get(0).term(2, ONE);
         rows.get(2).term(2, ONE.negate());
         check(!tight(rows, Map.of("A", 1L), 1, ONE, ONE, ZERO), "dormant cheaper route");
+    }
+
+    private static void unbalancedLots() {
+        // Each input pays for a different intermediate. Neither price
+        // proof can presume the other input is also in short supply.
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        row(rows, "T", 0, 0, 1);
+        row(rows, "R", -1).raw = true;
+        row(rows, "S", 0, -1).raw = true;
+        row(rows, "A", 3, 0, -3);
+        row(rows, "B", 0, 7, -7);
+        check(tight(rows, Map.of(), 2, ONE, ONE, ONE), "separate prices");
+        check(!tight(rows, Map.of("B", 7L), 2, ONE, ONE, ONE), "a prepaid second port");
     }
 
     private static void projected() {
@@ -120,18 +137,21 @@ public final class CountCreditProofTest {
                     var counts = new BigInteger[n];
                     Arrays.fill(counts, ONE);
                     var opening = upper ? Map.of("K", 1L) : Map.<String, Long>of();
-                    check(tight(rows, opening, n >= 4 ? 2 : 1, counts), "project and lift");
+                    check(tight(rows, opening, 2, counts), "project and lift");
+                    check(certify(rows, opening, ONE, ONE, counts), "fixed price projection");
                     for (var m : rows) {
                         var terms = new LinkedHashMap<>(m.terms);
                         m.terms.clear();
                         terms.forEach((i, a) -> m.term(n - 1 - i, a));
                     }
-                    check(tight(rows, opening, n >= 4 ? 2 : 1, counts), "renumbered columns");
+                    check(tight(rows, opening, 2, counts), "renumbered columns");
+                    check(certify(rows, opening, ONE, ONE, counts), "renumbered fixed projection");
                     // Initial intermediate stock can replace R entirely.
                     // A chain link with stock must stay in the opening row.
                     var funded = new HashMap<>(opening);
                     funded.put("H1", 65537L);
                     check(!tight(rows, funded, 1, counts), "priced prepaid intermediate");
+                    check(!certify(rows, funded, ONE, ONE, counts), "fixed prepaid intermediate");
                     // An unused route may deliver the target without R.
                     rows.get(0).term(n, ONE);
                     rows.get(2).term(n, ONE.negate());

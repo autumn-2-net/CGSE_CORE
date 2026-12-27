@@ -9,6 +9,10 @@ import java.util.*;
 /** Integer equation candidates: coupled affine lattices and bounded low-dimensional faces. */
 final class CountDiophantine implements CountContinuation {
 
+    static boolean supportsSize(long columns, long rows) {
+        return columns <= 256 && rows <= 512;
+    }
+
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
@@ -79,7 +83,7 @@ final class CountDiophantine implements CountContinuation {
         this.upper = upper;
         this.budget = budget;
         allowance = Math.min(maximumWork, Math.min(131_072, budget.remainingWork() / 32));
-        if (lower.length > 256 || rows.size() > 512 || allowance < 256) {
+        if (!supportsSize(lower.length, rows.size()) || allowance < 256) {
             complete = true;
             return;
         }

@@ -165,7 +165,13 @@ final class CountKernelSearch implements AutoCloseable {
                 integerCost(term.getValue(), basis.get(j)[term.getKey()]);
                 coefficient = coefficient.add(term.getValue().multiply(basis.get(j)[term.getKey()]));
             }
-            if (coefficient.signum() != 0) terms.put(j, coefficient);
+            if (coefficient.signum() == 0) continue;
+            // A coordinate fixed by the projected domain is part of
+            // the constant. Leave no immutable shortage for the walk.
+            if (low[j].equals(high[j])) {
+                integerCost(coefficient, low[j]);
+                rhs = rhs.subtract(coefficient.multiply(low[j]));
+            } else terms.put(j, coefficient);
         }
         if (terms.isEmpty()) {
             if (rhs.signum() < 0) throw new Stop();

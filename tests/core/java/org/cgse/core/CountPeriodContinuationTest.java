@@ -54,9 +54,31 @@ public final class CountPeriodContinuationTest {
             }
             if (cancel) throw new AssertionError("Did not cancel during order validation");
             CountPeriodBoundaryTest.replay(work.witness(), recipes, stock, expected);
+            // This whole period fits before the component index. A
+            // second incidence traversal here used to take >450 work.
+            if (budget.searchWork() > 400)
+                throw new AssertionError("Repeated topology scan " + budget.searchWork());
+            var fold = work.takeFold();
+            if (fold == null || fold.word() != work.witness() || fold.counts() != null || work.takeFold() != null)
+                throw new AssertionError("Expected a single arithmetic handoff without inferred counts");
+            for (var held : List.of(stock, Map.of("g", 1L))) {
+                try (var trial = new AllocationSearch.Candidate<>(work.witness(), fold.bindings(),
+                        "T", 7, held, Map.of(), Set.of(), false, true, false, budget, System.nanoTime()).fromSchedule(fold)) {
+                    while (!trial.step()) {}
+                    if (trial.summary != fold.summary() || (trial.plan != null) != held.containsKey("w0"))
+                        throw new AssertionError("Wrong arithmetic or startup stock");
+                    if (trial.plan != null) {
+                        if (trial.plan.knownPatternTimes() != null || !trial.plan.patternTimesExact().equals(expected))
+                            throw new AssertionError("Unverified period counts");
+                        PlanVerifier.verify(trial.plan);
+                        PlanVerifier.verifyRuntimeInventory(trial.plan);
+                    }
+                }
+            }
             long retained = budget.reservedBytes();
             if (!work.retryAfterRejectedWitness() || budget.reservedBytes() >= retained)
                 throw new AssertionError("Rejected window still owns its program");
+            if (work.takeFold() != null) throw new AssertionError("Stale arithmetic");
             while (!work.step()) {}
             CountPeriodBoundaryTest.replay(work.witness(), recipes, stock, expected);
         } catch (CancellationException ex) {

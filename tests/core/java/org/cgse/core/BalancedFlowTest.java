@@ -38,6 +38,51 @@ public final class BalancedFlowTest {
         PlanVerifier.verifyRuntimeInventory(funded);
     }
 
+    // Both ports of each stage are consumed together. Stocking the
+    // coproduct C does not pay a single X, so every stage still fires
+    // exactly n times. Giving C the entire price would hide both debts.
+    private static void stockedPorts() {
+        for (int depth : new int[]{32, 96}) {
+            var reference = new long[3];
+            for (boolean first : new boolean[]{false, true}) {
+                long n = 20_003;
+                var rules = new ArrayList<GraphRecipe<String>>();
+                var stock = new HashMap<String, Long>();
+                for (int i = 0; i <= depth; i++) {
+                    var in = new LinkedHashMap<String, Long>();
+                    if (i == 0) {
+                        in.put("R", 2L);
+                        in.put("B", 7L);
+                    } else {
+                        if (first) in.put("C" + i, 1L);
+                        in.put("X" + i, 1L);
+                        if (!first) in.put("C" + i, 1L);
+                        stock.put("C" + i, n);
+                    }
+                    var out = i == depth ? Map.of("T", 1L) : Map.of("C" + (i + 1), 1L, "X" + (i + 1), 1L);
+                    rules.add(rule("r" + i, in, out));
+                }
+                if (first) Collections.reverse(rules);
+                var compiler = new GraphCompiler<>(rules);
+                for (int gaps = 0; gaps <= 2; gaps++) {
+                    stock.put("R", n * 2 - (gaps > 0 ? 1 : 0));
+                    stock.put("B", n * 7 - (gaps > 1 ? 1 : 0));
+                    var b = budget();
+                    try (var trial = new BalanceTrial<>(compiler, "T", n, stock, Set.of(),
+                            false, gaps != 0, b, System.nanoTime())) {
+                        while (!trial.step()) {}
+                        verify(trial.result(), stock, gaps == 0 ? Map.of() :
+                                gaps == 1 ? Map.of("R", ONE) : Map.of("R", ONE, "B", ONE));
+                    }
+                    if (b.reservedBytes() != 0) throw new AssertionError("leaked chain");
+                    if (!first) reference[gaps] = b.searchWork();
+                    else if (b.searchWork() > reference[gaps] + reference[gaps] / 10)
+                        throw new AssertionError("port order changed pricing cost " + b.searchWork());
+                }
+            }
+        }
+    }
+
     private static void turns() {
         // 17*2 + 7*15 + 19 = 158. A cover of the pooled demand 316
         // need not contain a cover of 158, the first physical turn.
@@ -177,6 +222,7 @@ public final class BalancedFlowTest {
     }
 
     public static void main(String[] args) {
+        stockedPorts();
         turns();
         internalLots();
         residues();

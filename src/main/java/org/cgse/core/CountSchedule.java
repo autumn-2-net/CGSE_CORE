@@ -37,7 +37,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean cannotRepeat, stalledOrder;
     private boolean hasActivationLoop;
     private int attempt, cursor, passes;
-    private boolean exact, startupChecked, batchSensitive, hasReturns;
+    private boolean exact, startupChecked, batchSensitive;
     private int[] components;
     private int independentComponents;
     private long orderedAway;
@@ -94,6 +94,32 @@ final class CountSchedule<K> implements AutoCloseable {
     private WitnessSource witnessSource;
     private boolean rejectedWitness, retainWitness;
 
+    // Only arithmetic on the exact word and original bindings transfers.
+    // A period checks prefix inventory but does not independently count
+    // the word. Never infer actual runs from the proposed integer vector.
+    record Fold<K>(PlanStep word, Map<String, GraphRecipe<K>> bindings,
+                   SequenceSummary<K> summary, PlanCountComputation counts) {
+        long bytes() {
+            return PlanVerification.Fold.bytesOf(summary) +
+                    (counts == null ? 128L + 128L * bindings.size() : 384L + 448L * bindings.size());
+        }
+    }
+
+    private final boolean foldForAssembly;
+    private Fold<K> completed;
+
+    // Relinquish this charge before the consumer attempts to retain
+    // the arithmetic against its own workspace. Rejection drops it too.
+    Fold<K> takeFold() {
+        Fold<K> fold = completed;
+        if (fold != null) {
+            completed = null;
+            memory -= fold.bytes();
+            budget.release(fold.bytes());
+        }
+        return fold;
+    }
+
     /** Completed physical scans, for an owning portfolio to interleave another
      * positive candidate without disposing this schedule's continuation. */
     int completedPasses() { return passes; }
@@ -109,7 +135,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     static <K> CountSchedule<K> forFlow(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
                                         boolean balancedFirst) {
-        return new CountSchedule<>(model, counts, budget, balancedFirst, true).preferComponents();
+        return new CountSchedule<>(model, counts, budget, balancedFirst, true);
     }
 
     private CountSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
@@ -119,8 +145,10 @@ final class CountSchedule<K> implements AutoCloseable {
             this.budget = budget;
             this.balancedFirst = balancedFirst;
             fired = budget.nextEnabled() && model.graphMode == GraphMode.FULL ? new BitSet() : null;
+            foldForAssembly = ordered && fired != null;
             original = counts.clone();
             long incidences = 0, inputs = 0, actions = 0, copies = 0;
+            int least = Integer.MAX_VALUE;
             for (int i = 0; i < original.length; i++) {
                 if (original[i].signum() == 0) continue;
                 var rule = model.recipes.get(i);
@@ -129,7 +157,9 @@ final class CountSchedule<K> implements AutoCloseable {
                     actions++;
                     inputs += rule.inputs().size();
                     // A count wider than int cannot be a materialized window.
-                    copies += original[i].bitLength() > 31 ? Integer.MAX_VALUE : original[i].intValue();
+                    int count = original[i].bitLength() > 31 ? Integer.MAX_VALUE : original[i].intValue();
+                    copies += count;
+                    least = Math.min(least, count);
                 }
                 if (original[i].compareTo(BigInteger.ONE) > 0 && rule.inputs().size() == 1 &&
                         rule.outputs().size() == 1) {
@@ -160,6 +190,12 @@ final class CountSchedule<K> implements AutoCloseable {
             }
             memory = bytes;
             if (deferred == 0) prepare();
+            // The common repeat divides the least positive count. Even
+            // with counts saturated above, ceil(copies / least) is a lower
+            // bound on the length of a primitive word. Let the incidence
+            // scan go first if even that many firings outnumber its ports.
+            if (ordered) preferComponents(deferred > 0 && inputs > actions && incidences - inputs > actions &&
+                    1 + (copies - 1) / least <= incidences);
         }
     }
 
@@ -172,7 +208,6 @@ final class CountSchedule<K> implements AutoCloseable {
                     summaries.add(inactive);
                     continue;
                 }
-                hasReturns |= recipe.hasInputReturns();
                 recipes.put(recipe.id(), recipe);
                 SequenceSummary<K> summary = SequenceSummary.recipe(recipe);
                 int index = summaries.size();
@@ -199,12 +234,18 @@ final class CountSchedule<K> implements AutoCloseable {
 
     /** Order the selected physical bindings, including only the active counts.
      * A failed order still leaves the ordinary schedule continuations intact. */
-    CountSchedule<K> preferComponents() {
+    CountSchedule<K> preferComponents() { return preferComponents(false); }
+
+    private CountSchedule<K> preferComponents(boolean tryWindow) {
         if (result == null && model.graphMode == GraphMode.FULL && budget.nextEnabled() && original.length > 1) {
             try {
                 // One-key activation periods can be solved directly. A
                 // dependency order adds no information within such a loop.
                 if (hasActivationLoop) return this;
+                // With both joins and co-products, the whole physical
+                // window can settle the order before building a second
+                // incidence graph. A miss or pause still gets the SCC scan.
+                if (tryWindow && probeWindow(SingleWord.BLOCKED)) return this;
                 topology = new CountScheduleTopology<>(model, original, budget, true).forOrdering();
             }
             catch (RuntimeException | Error failure) { close(); throw failure; }
@@ -318,7 +359,15 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean stepMeasured() {
         budget.check();
         if (result != null) return true;
-        if (reverseRepair != null) return reverseRepair.step();
+        if (reverseRepair != null) {
+            long start = budget.threadWork();
+            do {
+                if (reverseRepair.step()) return true;
+                if (reverseRepair == null) return false;
+                budget.check();
+            } while (budget.threadWork() - start < 128);
+            return false;
+        }
         if (period != null && !pausedWindow) {
             if (word != null && period.checkingOrder()) {
                 word.close();
@@ -336,13 +385,20 @@ final class CountSchedule<K> implements AutoCloseable {
                 }
                 return false;
             }
+            boolean blocked = period.blockedEndpoint();
             witness = period.witness();
             boolean fromWindow = period.windowWitness();
             if (fromWindow && retainWitness) {
                 witnessBytes = period.takeProgram();
                 memory += witnessBytes;
             }
+            var fold = retainWitness && foldForAssembly ? period.fold() : null;
             period.close(); period = null;
+            if (blocked) return finish(Result.DEAD);
+            if (fold != null && budget.tryReserve(fold.bytes())) {
+                completed = fold;
+                memory += fold.bytes();
+            }
             if (probing) {
                 probing = false;
                 if (witness == null) return false;
@@ -369,6 +425,7 @@ final class CountSchedule<K> implements AutoCloseable {
             bounded = null;
             return finish(outcome);
         }
+        if (deferred > 0 && topology == null) preferComponents();
         if (topology != null) {
             if (!topology.step()) return false;
             if (deferred > 0) {
@@ -655,7 +712,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (probedWindow && !whole) return false;
         probedWindow = true;
         if (whole) singleWord = null;
-        period = new CountPeriodSchedule<>(model, original, budget);
+        period = CountPeriodSchedule.window(model, original, budget);
         if (!period.probeWindow(whole ? BigInteger.ONE : BigInteger.TWO)) {
             period.close();
             period = null;
@@ -802,14 +859,15 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     // In a real word each first firing needs its gross inputs. Grant every
-    // positive net gain of an enabled action for all its copies, ignoring
-    // all losses. The resulting stock dominates every reachable prefix.
+    // positive gain but ignore all competing losses. A limited first grant
+    // below postpones only copies that require an additional receipt.
+    // The resulting stock dominates every reachable prefix at closure.
     // Reversing a word swaps its ports and starts at its exact final stock.
     // Failure in either direction rules out just this physical multiset.
     private boolean blockedEndpoint(boolean reverse) {
         if (batchSensitive) return false;
-        record Need(int recipe, long quantity) {}
-        var byAmount = Comparator.comparingLong(Need::quantity);
+        record Need(int recipe, BigInteger quantity) {}
+        var byAmount = Comparator.comparing(Need::quantity);
         Map<K, PriorityQueue<Need>> waiting = new HashMap<>();
         int[] missing = new int[original.length];
         var ready = new ArrayDeque<Integer>();
@@ -833,25 +891,60 @@ final class CountSchedule<K> implements AutoCloseable {
                 K key = input.getKey();
                 if (model.external.contains(key) ||
                         upper.getOrDefault(key, BigInteger.ZERO).compareTo(BigInteger.valueOf(input.getValue())) >= 0) continue;
-                waiting.computeIfAbsent(key, k -> new PriorityQueue<>(byAmount)).add(new Need(i, input.getValue()));
+                waiting.computeIfAbsent(key, k -> new PriorityQueue<>(byAmount)).add(new Need(i, BigInteger.valueOf(input.getValue())));
                 missing[i]++;
             }
             if (missing[i] == 0) ready.addLast(i);
             else pending++;
         }
-        // A returned tool can enable another firing but cannot multiply.
+        BigInteger[] residual = null;
         while (pending > 0 && !ready.isEmpty()) {
             int i = ready.removeFirst();
             var recipe = model.recipes.get(i);
             var debits = reverse ? recipe.outputs() : recipe.inputs();
-            for (var out : (reverse ? recipe.inputs() : recipe.outputs()).entrySet()) {
+            var credits = reverse ? recipe.inputs() : recipe.outputs();
+            var grant = original[i];
+            if (residual != null && residual[i] != null) grant = residual[i];
+            else if (fired != null && !grant.equals(BigInteger.ONE)) {
+                // With debit d and return r < d, firing n times needs at
+                // least n*(d-r)+r receipts including the opening stock.
+                // Observe one limiting port. On reaching its next threshold
+                // freely credit the rest, even if still short elsewhere.
+                // Thus every action enters the queue at most twice.
+                K watch = null;
+                BigInteger threshold = null;
+                for (var input : debits.entrySet()) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    K key = input.getKey();
+                    if (model.external.contains(key)) continue;
+                    long returned = credits.getOrDefault(key, 0L);
+                    long loss = input.getValue() - returned;
+                    if (loss <= 0) continue;
+                    var tokens = upper.get(key);
+                    var debit = BigInteger.valueOf(input.getValue());
+                    var change = BigInteger.valueOf(-loss);
+                    budget.operation(PlanningBudget.Operation.INTEGER, tokens.bitLength());
+                    var copies = batchLimit(grant, tokens, debit, change);
+                    if (copies.equals(grant)) continue;
+                    grant = copies;
+                    watch = key;
+                    threshold = debit.subtract(copies.multiply(change));
+                }
+                if (watch != null) {
+                    if (residual == null) residual = new BigInteger[original.length];
+                    residual[i] = original[i].subtract(grant);
+                    pending++;
+                    missing[i]++;
+                    waiting.computeIfAbsent(watch, k -> new PriorityQueue<>(byAmount)).add(new Need(i, threshold));
+                }
+            }
+            for (var out : credits.entrySet()) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 var queue = waiting.get(out.getKey());
-                if (queue == null || queue.isEmpty()) continue;
                 long gain = out.getValue() - debits.getOrDefault(out.getKey(), 0L);
                 if (gain <= 0) continue;
-                var amount = upper.merge(out.getKey(), BigInteger.valueOf(gain).multiply(original[i]), BigInteger::add);
-                while (!queue.isEmpty() && amount.compareTo(BigInteger.valueOf(queue.peek().quantity())) >= 0) {
+                var amount = upper.merge(out.getKey(), BigInteger.valueOf(gain).multiply(grant), BigInteger::add);
+                while (queue != null && !queue.isEmpty() && amount.compareTo(queue.peek().quantity()) >= 0) {
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
                     int next = queue.remove().recipe();
                     if (--missing[next] == 0) {
@@ -886,7 +979,7 @@ final class CountSchedule<K> implements AutoCloseable {
         // Preserve recurrence and the first cheap physical scan. A short-period
         // candidate precedes general order retries only when that scan stalls.
         if (!periodTried && model.graphMode == GraphMode.FULL) {
-            if (budget.nextEnabled() && hasReturns && blockedEndpoint(true)) return finish(Result.DEAD);
+            if (fired != null && blockedEndpoint(true)) return finish(Result.DEAD);
             periodTried = true;
             period = new CountPeriodSchedule<>(model, original, budget, placedWindow);
             if (probedWindow && !placedWindow && singleWord != null) period.beforeComponents();
@@ -1371,6 +1464,7 @@ final class CountSchedule<K> implements AutoCloseable {
     /** Assembly can reject an executable ordering without rejecting its count vector. */
     boolean retryAfterRejectedWitness() {
         if (result != Result.WITNESS || memory == 0) return false;
+        takeFold();
         rejectedWitness = true;
         result = null;
         witness = null;
@@ -1483,6 +1577,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        completed = null;
         reverseRepair = null;
         if (topology != null) { topology.close(); topology = null; }
         if (period != null) { period.close(); period = null; }

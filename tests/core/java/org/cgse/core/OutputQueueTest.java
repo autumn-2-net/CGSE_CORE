@@ -32,6 +32,8 @@ public final class OutputQueueTest {
     public static void main(String[] args) {
         new OutputQueueTest(420783L).compare(args.length == 0 ? 12500 : Integer.parseInt(args[0]));
         interchangeable();
+        unordered();
+        overlap();
         provider();
         System.out.println("OutputQueueTest PASS");
     }
@@ -128,6 +130,52 @@ public final class OutputQueueTest {
             if (i % 71 == 0) ledger = new OutputObligations<>(ledger.snapshot());
         }
         validate();
+    }
+
+    // An older save can have gaps and a different order from its numeric ids.
+    // The head owns the first receipt even if its id is the greatest.
+    private static void unordered() {
+        var a = new OutputObligations.Flight<>(491L, "a", 1, Map.of(8, 2L), true);
+        var b = new OutputObligations.Flight<>(132L, "b", 1, Map.of(8, 3L), true);
+        var c = new OutputObligations.Flight<>(190L, "c", 1, Map.of(8, 4L), true);
+        var queue = new OutputObligations<>(new OutputObligations.Snapshot<>(Map.of(), List.of(a, b, c), 492L));
+        queue.confirm(491L);
+        queue.reject(132L);
+        queue.confirm(190L);
+        check(!queue.ambiguous());
+        check(queue.receive(8, 3, 491L).preparingAmount() == 2);
+        check(queue.inFlight(8) == 3);
+        check(queue.snapshot().flights().get(0).id() == 190L);
+        long next = queue.dispatch("d", 2, Map.of(8, 2L), true, List.of());
+        check(next == 492L);
+        queue.returned(8, 5);
+        queue.confirm(next);
+        check(!queue.hasFlights());
+        try {
+            new OutputObligations<>(new OutputObligations.Snapshot<>(Map.of(), List.of(a, b, a), 492L));
+            throw new AssertionError("duplicate owner");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().contains("Duplicate"));
+        }
+    }
+
+    private static void overlap() {
+        var outputs = new LinkedHashMap<Integer, Long>();
+        outputs.put(2, 1L);
+        outputs.put(7, 4L);
+        var queue = new OutputObligations<Integer>(Map.of());
+        long a = queue.dispatch("a", 1, outputs, true, List.of());
+        long b = queue.dispatch("b", 1, outputs, true, List.of());
+        for (int i = 0; i < 3; i++) queue.dispatch("tail", 1, Map.of(2, 2L), false);
+        queue.confirm(b);
+        queue.confirm(a);
+        check(queue.receive(2, 4, b).preparingAmount() == 1);
+        check(queue.inFlight(2) == 4 && queue.inFlight(7) == 8);
+        queue = new OutputObligations<>(queue.snapshot());
+        check(queue.receive(7, 5, a).preparingAmount() == 4);
+        check(queue.receive(7, 3, b).preparingAmount() == 3);
+        queue.returned(2, 4);
+        check(!queue.hasFlights());
     }
 
     private static void interchangeable() {
