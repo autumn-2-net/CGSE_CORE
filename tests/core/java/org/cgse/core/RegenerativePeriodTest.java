@@ -102,8 +102,39 @@ public final class RegenerativePeriodTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Opening reservation leaked " + b.reservedBytes());
     }
 
+    private static void joint(long held, long delivery, boolean keep, long batches, long charges) {
+        var rule = new GraphRecipe<>("fire", "fire", List.of(new GraphRecipe.Slot<>("A", 2),
+                new GraphRecipe.Slot<>("B", 3), new GraphRecipe.Slot<>("die", 1)),
+                Map.of("T", 10L, "die", 1L));
+        // One T debit makes both lots. Pricing A and B independently
+        // would incorrectly spend 16 T instead of 8 in each round.
+        var feed = row("feed", "T", 8, Map.of("A", 2L, "B", 3L));
+        var inventory = Map.of("A", 2 * held, "B", 3 * held, "die", 1L);
+        var b = new PlanningBudget(0, 131072, () -> false);
+        var compiler = new GraphCompiler<>(List.of(rule, feed));
+        var graph = compiler.compile("T", Map.of(), Set.of(), b);
+        try (var trial = RegenerativePeriod.tryBegin(compiler, graph, rule, "T", delivery, inventory,
+                Set.of(), keep, true, b, System.nanoTime())) {
+            while (!trial.step()) {}
+            var plan = trial.result();
+            if (plan == null || !plan.feasible()) throw new AssertionError("Missing joint schedule");
+            var counts = plan.patternTimesExact();
+            if (!BigInteger.valueOf(batches).equals(counts.get("fire")) ||
+                    !BigInteger.valueOf(charges).equals(counts.getOrDefault("feed", BigInteger.ZERO)))
+                throw new AssertionError("Unnecessary regeneration " + counts);
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked product balances");
+    }
+
     public static void main(String[] args) throws Exception {
         boundaries();
+        joint(1, 1000, true, 500, 500);
+        joint(21, 1000, true, 420, 400);
+        joint(101, 1000, true, 100, 0);
+        joint(100, 1000, false, 100, 0);
+        joint(1, Long.MAX_VALUE, true, Long.MAX_VALUE / 2 + 1, Long.MAX_VALUE / 2 + 1);
         for (int offset : new int[]{0, 4, -1}) {
             run(offset, false, true, false, null);
             run(offset, false, false, false, null);

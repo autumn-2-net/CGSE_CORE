@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -22,15 +23,31 @@ import java.util.Set;
  */
 final class RegenerativePeriod<K> implements AutoCloseable {
     private enum Pass { ORDER, PRICE, FRONT, BACK, ASSEMBLE }
+    // All products of one physical firing share one batch count. They
+    // have separate demands and separate credits before the anchor.
+    private static final class Product<K> {
+        final Lot<K> source;
+        final long gain;
+        final Product<K> next;
+        long demand, ready;
+
+        Product(Lot<K> source, K key, long ready) {
+            this.source = source;
+            gain = source.recipe.outputs().get(key) - source.recipe.inputs().getOrDefault(key, 0L);
+            this.ready = ready;
+            next = source.products;
+            source.products = this;
+        }
+    }
+
     private static final class Lot<K> {
-        final K product;
         final GraphRecipe<K> recipe;
         Iterator<Map.Entry<K, Long>> ports;
-        long demand, runs, front, ready;
+        Product<K> products;
+        long runs, front;
         boolean sorted;
 
-        Lot(K product, GraphRecipe<K> recipe) {
-            this.product = product;
+        Lot(GraphRecipe<K> recipe) {
             this.recipe = recipe;
             ports = recipe.inputs().entrySet().iterator();
         }
@@ -46,13 +63,16 @@ final class RegenerativePeriod<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final long started;
     private final Lot<K> root;
-    private final Map<K, Lot<K>> selected = new HashMap<>();
+    private final Map<K, Product<K>> selected = new HashMap<>();
+    private final Map<String, Lot<K>> lots = new HashMap<>();
+    private Product<K> credit;
     private final ArrayDeque<Lot<K>> stack = new ArrayDeque<>();
     private final ArrayList<Lot<K>> order = new ArrayList<>();
     private final ArrayList<PlanStep> body = new ArrayList<>();
     private final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
     private Pass pass = Pass.ORDER;
-    private long bytes = 2048, repeats;
+    private long bytes = 2048, repeats, trailing;
+    private boolean paired;
     private int cursor;
     private boolean paying;
     private AllocationSearch.Candidate<K> assembly;
@@ -86,8 +106,10 @@ final class RegenerativePeriod<K> implements AutoCloseable {
         this.preview = preview;
         this.budget = budget;
         this.started = started;
-        root = new Lot<>(target, anchor);
-        selected.put(target, root);
+        root = new Lot<>(anchor);
+        root.runs = 1;
+        lots.put(anchor.id(), root);
+        selected.put(target, new Product<>(root, target, stock.getOrDefault(target, 0L)));
         stack.push(root);
     }
 
@@ -108,7 +130,7 @@ final class RegenerativePeriod<K> implements AutoCloseable {
         if (target.equals(key) || external.contains(key) ||
                 port.getValue() <= top.recipe.outputs().getOrDefault(key, 0L)) return true;
         var known = selected.get(key);
-        if (known != null) return known.sorted;
+        if (known != null) return known.source.sorted;
         var supplier = graph.selected().get(key);
         if (supplier == null) {
             var options = compiler.producers(key);
@@ -116,11 +138,18 @@ final class RegenerativePeriod<K> implements AutoCloseable {
             supplier = options.get(0);
         }
         if (supplier.outputs().getOrDefault(key, 0L) <= supplier.inputs().getOrDefault(key, 0L)) return true;
-        if (!budget.tryReserveSpare(608)) return false;
-        bytes += 608;
-        var nested = new Lot<>(key, supplier);
-        selected.put(key, nested);
-        stack.push(nested);
+        var nested = lots.get(supplier.id());
+        if (nested != null && !nested.sorted) return false;
+        long charge = nested == null ? 704 : 144;
+        if (!budget.tryReserveSpare(charge)) return false;
+        bytes += charge;
+        if (nested == null) {
+            nested = new Lot<>(supplier);
+            lots.put(supplier.id(), nested);
+            stack.push(nested);
+        }
+        selected.put(key, new Product<>(nested, key,
+                stock.getOrDefault(key, 0L) - root.recipe.inputs().getOrDefault(key, 0L)));
         return true;
     }
 
@@ -128,8 +157,6 @@ final class RegenerativePeriod<K> implements AutoCloseable {
         var lot = order.get(cursor);
         if (lot.ports == null) {
             var recipe = lot.recipe;
-            long gain = recipe.outputs().get(lot.product) - recipe.inputs().getOrDefault(lot.product, 0L);
-            lot.runs = lot == root ? 1 : 1 + (lot.demand - 1) / gain;
             lot.ports = recipe.inputs().entrySet().iterator();
             bindings.put(recipe.id(), recipe);
         }
@@ -139,20 +166,45 @@ final class RegenerativePeriod<K> implements AutoCloseable {
             if (next == null) return true;
             long debit = port.getValue() - lot.recipe.outputs().getOrDefault(port.getKey(), 0L);
             if (debit <= 0) return true;
+            if (lot == root) {
+                // The suffix spends only inputs fully replenished by a
+                // period. Keep one gross opening for the next order when
+                // preserving startup stock. This is a proposal, not a bound.
+                long held = stock.getOrDefault(port.getKey(), 0L);
+                long spare = held < port.getValue() ? 0 :
+                        (held - port.getValue()) / debit + (preserve ? 0 : 1);
+                trailing = paired ? Math.min(trailing, spare) : spare;
+                paired = true;
+            }
             if (lot.runs > (Long.MAX_VALUE - next.demand) / debit) return false;
             next.demand += debit * lot.runs;
+            if (next.source != root)
+                next.source.runs = Math.max(next.source.runs, 1 + (next.demand - 1) / next.gain);
         } else {
-            lot.ready = stock.getOrDefault(lot.product, 0L)
-                    - root.recipe.inputs().getOrDefault(lot.product, 0L);
             lot.ports = null;
             if (--cursor >= 0) return true;
-            long gain = root.recipe.outputs().get(target) - root.demand;
-            if (gain <= 0 || root.demand == 0) return false;
-            repeats = 1 + (amount - 1) / gain;
+            long direct = root.recipe.outputs().get(target);
+            long batches = 1 + (amount - 1) / direct;
+            if (trailing >= batches) {
+                var word = new PlanStep.Batch(root.recipe.id(), batches);
+                assemble(word, Map.of(root.recipe.id(), root.recipe));
+                return true;
+            }
+            long gain = direct - root.products.demand;
+            if (gain <= 0 || root.products.demand == 0) return false;
+            // The comparison above proves that this multiplication fits.
+            repeats = 1 + (amount - 1 - trailing * direct) / gain;
             cursor = 0;
             pass = Pass.FRONT;
         }
         return true;
+    }
+
+    private void assemble(PlanStep word, Map<String, GraphRecipe<K>> used) {
+        assembly = new AllocationSearch.Candidate<>(word, used, target, amount, stock,
+                Map.of(), external, preserve, true, preview, budget, started)
+                .startupCatalog(compiler.verificationCatalog(), Set.of());
+        pass = Pass.ASSEMBLE;
     }
 
     private void advance() {
@@ -161,6 +213,15 @@ final class RegenerativePeriod<K> implements AutoCloseable {
             body.add(new PlanStep.Batch(root.recipe.id(), 1));
             cursor = 0;
             pass = Pass.BACK;
+            return;
+        }
+        if (credit != null) {
+            // Saturate only the scheduling hint. The exact replay includes
+            // every coproduct, even if no consumer selected this source.
+            long room = Long.MAX_VALUE - Math.max(0, credit.ready);
+            credit.ready += lot.front > room / credit.gain ? room : credit.gain * lot.front;
+            credit = credit.next;
+            if (credit == null) cursor++;
             return;
         }
         if (lot.ports == null) {
@@ -187,15 +248,11 @@ final class RegenerativePeriod<K> implements AutoCloseable {
             paying = true;
             lot.ports = lot.recipe.inputs().entrySet().iterator();
             body.add(new PlanStep.Batch(lot.recipe.id(), lot.front));
-            long unit = lot.recipe.outputs().get(lot.product) - lot.recipe.inputs().getOrDefault(lot.product, 0L);
-            // Credit only the chosen product. Ignore surplus beyond the
-            // representable range and coproducts until exact verification.
-            long room = Long.MAX_VALUE - Math.max(0, lot.ready);
-            lot.ready += lot.front > room / unit ? room : unit * lot.front;
             return;
         }
+        if (paying) credit = lot.products;
+        else cursor++;
         paying = false;
-        cursor++;
     }
 
     boolean step() {
@@ -218,10 +275,9 @@ final class RegenerativePeriod<K> implements AutoCloseable {
                     if (lot == root) {
                         PlanStep word = FrozenPlanSteps.owned(body);
                         if (repeats > 1) word = new PlanStep.Repeat(word, repeats);
-                        assembly = new AllocationSearch.Candidate<>(word, bindings, target, amount, stock,
-                                Map.of(), external, preserve, true, preview, budget, started)
-                                .startupCatalog(compiler.verificationCatalog(), Set.of());
-                        pass = Pass.ASSEMBLE;
+                        if (trailing > 0) word = new PlanStep.Sequence(List.of(word,
+                                new PlanStep.Batch(root.recipe.id(), trailing)));
+                        assemble(word, bindings);
                         return false;
                     }
                     if (lot.runs > lot.front) body.add(new PlanStep.Batch(lot.recipe.id(), lot.runs - lot.front));
