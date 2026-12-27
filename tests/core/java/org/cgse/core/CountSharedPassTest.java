@@ -53,7 +53,7 @@ public final class CountSharedPassTest {
     }
 
     // The codec stores a row per identity but writes every outgoing reference of each row.
-    private static void checkProgramSize(PlanStep root) {
+    static void checkProgramSize(PlanStep root) {
         var seen = Collections.newSetFromMap(new IdentityHashMap<PlanStep, Boolean>());
         var todo = new ArrayDeque<PlanStep>();
         todo.push(root);
