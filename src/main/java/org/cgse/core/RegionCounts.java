@@ -27,6 +27,7 @@ final class RegionCounts<K> implements AutoCloseable {
     private Map<K, BigInteger> topUp = Map.of();
     private CountLcg alternatives;
     private CountSchedule<K> schedule;
+    private Turnover turnover;
     private CountProgram<K> countedProgram;
     private CountRecurrence<K> recurrence;
     private SummaryComputation<K> computation;
@@ -172,12 +173,21 @@ final class RegionCounts<K> implements AutoCloseable {
             }
             countedProgram.close();
             countedProgram = null;
-            // Prefer a schedule with large dispatchable batches. The binary
-            // program remains a verified fallback, rather than replacing a
-            // readily available bulk schedule with many small alternations.
-            schedule = new CountSchedule<>(model, counts, budget, true);
+            // Preserve the paid program while trying an alternative
+            // firing vector and a bulk schedule for the original counts.
+            tryTurnover();
+        }
+        if (turnover != null) {
+            if (!turnover.step()) return false;
+            if (turnover.choice != null) {
+                result = turnover.choice;
+                return finish("turnover");
+            }
+            turnover.close();
+            turnover = null;
         }
         if (computation == null) {
+            if (schedule == null) schedule = new CountSchedule<>(model, counts, budget, true);
             if (!schedule.step()) return false;
             if (schedule.result() == CountSchedule.Result.WITNESS) body = schedule.witness();
             else return finish("schedule_" + schedule.result() + "; funded_preview=" + (result != null));
@@ -189,10 +199,8 @@ final class RegionCounts<K> implements AutoCloseable {
         Map<K, Long> seeds = seedRequirements(summary);
         if (seeds == null) return finish("seed_capacity");
         seeds.forEach((key, seed) -> reserve.merge(key, seed, Math::max));
-        for (var entry : reserve.entrySet()) {
-            K key = entry.getKey();
-            long additional = Math.max(0, entry.getValue() - seedCredits.getOrDefault(key, 0L));
-            BigInteger goal = demand.getOrDefault(key, BigInteger.ZERO).add(BigInteger.valueOf(additional));
+        for (K key : reserve.keySet()) {
+            BigInteger goal = demand.getOrDefault(key, BigInteger.ZERO).add(extraSeed(reserve, key));
             if (PlanningInventory.exactAmount(stock, key).add(summary.delta(key)).compareTo(goal) < 0) {
                 goals.merge(key, goal, BigInteger::max);
                 changed = true;
@@ -210,6 +218,149 @@ final class RegionCounts<K> implements AutoCloseable {
             return false;
         }
         return finish("witness");
+    }
+
+    private void tryTurnover() {
+        if (!preserve || refinements != 0 || raisedTarget || !topUp.isEmpty() || stock.isEmpty()
+                || model.graphMode != GraphMode.FULL || recipes.size() <= 1) return;
+        // The region supplied set contains external. Extra inputs are
+        // unpriced upstream debits and cannot be scaled with this vector.
+        // A connected ratio forest needs at least n - 1 balance rows.
+        int size = model.rowKeys.size();
+        if (model.external.size() != external.size() || size < recipes.size() - 1 ||
+                size != model.constraints.size() || !needsTurnover()) return;
+        long remaining = allowance - currentWork();
+        long bytes = CountRatioForest.bytes(recipes.size(), size * 2) + 512L * size;
+        // Share the remaining local service with the original schedule.
+        if (remaining > 0 && budget.tryReserveSpare(bytes))
+            turnover = new Turnover(bytes, allowance - remaining / 2);
+    }
+
+    // Only try a different count vector when the counted program still
+    // needs funding and at least one delivery relies more on production
+    // than on stock. This tests one candidate, not global feasibility.
+    private boolean needsTurnover() {
+        boolean fresh = false, unpaid = result == null;
+        for (int i = 0; i < model.rowKeys.size(); i++) {
+            budget.check();
+            var key = model.rowKeys.get(i);
+            var held = PlanningInventory.exactAmount(stock, key);
+            var debt = model.goal(key).subtract(held);
+            fresh |= debt.compareTo(held) > 0;
+            if (!unpaid) {
+                unpaid = result.summary().required(key).compareTo(held) > 0 ||
+                        result.summary().delta(key).compareTo(debt.add(extraSeed(result.seeds(), key))) < 0;
+            }
+            if (fresh && unpaid) return true;
+        }
+        return false;
+    }
+
+    private BigInteger extraSeed(Map<K, Long> seeds, K key) {
+        return BigInteger.valueOf(Math.max(0, seeds.getOrDefault(key, 0L) - seedCredits.getOrDefault(key, 0L)));
+    }
+
+    /**
+     * A private channel with one net producer and one net consumer can
+     * carry its opening stock around a loop. A count vector that drains
+     * it need not have a short period. Try balanced turnover by pairing
+     * opposite rate inequalities, then price a physical primitive against
+     * the original inventory. No demand or stock is scaled with the rates.
+     * These rows form a local proposal only. A failed ratio or
+     * physical schedule always leaves the original counts available.
+     */
+    private final class Turnover implements AutoCloseable {
+        private final long bytes, until;
+        private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
+        private final BigInteger[] lo = new BigInteger[counts.length], hi = new BigInteger[counts.length];
+        private int pairs, row;
+        private CountRatioForest forest;
+        private CountSchedule<K> order;
+        private SummaryComputation<K> replay;
+        private RegionSelection.Choice<K> choice;
+
+        Turnover(long bytes, long until) {
+            this.bytes = bytes;
+            this.until = until;
+        }
+
+        boolean step() {
+            if (replay != null) {
+                if (!replay.step()) return false;
+                return price(replay.result());
+            }
+            if (currentWork() >= until && (order == null || !order.checkingOrder())) return true;
+            if (order != null) {
+                if (!order.step()) return false;
+                if (order.result() != CountSchedule.Result.WITNESS) return true;
+                replay = SummaryComputation.borrowed(order.witness(), byId, budget);
+                return false;
+            }
+            if (row < model.rowKeys.size()) {
+                var goal = model.goal(model.rowKeys.get(row));
+                var source = model.constraints.get(row++);
+                rows.add(new ExactLinearProgram.Constraint(source.terms(), BigInteger.ZERO));
+                if (goal.signum() == 0 && source.terms().size() == 2) {
+                    var it = source.terms().values().iterator();
+                    if (it.next().signum() * it.next().signum() < 0) {
+                        var reverse = new ExactLinearProgram.RowBuilder();
+                        source.terms().forEach((i, a) -> reverse.add(i, a.negate()));
+                        rows.add(reverse.build(BigInteger.ZERO));
+                        pairs++;
+                    }
+                }
+                return false;
+            }
+            if (forest == null) {
+                if (pairs < counts.length - 1) return true;
+                Arrays.fill(lo, BigInteger.ZERO);
+                lo[0] = BigInteger.ONE; // A connected nonzero ratio has every column positive.
+                forest = new CountRatioForest(lo, hi, rows, budget);
+            }
+            if (!forest.advance()) return false;
+            if (forest.blocked()) return true;
+            var proposal = forest.publish(lo, hi);
+            if (proposal == null || proposal.independent().length != 1) return true;
+            var trial = proposal.counts();
+            if (!CountBounds.supports(trial) || model.batchSensitive(trial)) return true;
+            order = CountSchedule.forFlow(model, trial, budget, false);
+            return false;
+        }
+
+        // With nonnegative net change the first copy has the tightest
+        // prefix. Only the delivery and the extra restart reserve remain.
+        private boolean price(SequenceSummary<K> summary) {
+            var seeds = seedRequirements(summary);
+            if (seeds == null) return true;
+            var copies = BigInteger.ZERO;
+            var delivered = BigInteger.ZERO;
+            for (var key : model.rowKeys) {
+                budget.check();
+                var held = PlanningInventory.exactAmount(stock, key);
+                if (summary.required(key).compareTo(held) > 0 || summary.delta(key).signum() < 0) return true;
+                var debt = model.goal(key).subtract(held);
+                var gap = debt.add(extraSeed(seeds, key));
+                if (gap.signum() > 0) {
+                    if (summary.delta(key).signum() == 0) return true;
+                    var priced = CheckedAmounts.ceilDiv(gap, summary.delta(key));
+                    copies = copies.max(priced);
+                    if (debt.compareTo(held) > 0 && debt.compareTo(summary.delta(key)) > 0)
+                        delivered = delivered.max(priced);
+                }
+            }
+            // The price must be set by a repeated fresh delivery. A large
+            // startup reserve on a stocked output cannot increase it.
+            if (copies.signum() == 0 || !copies.equals(delivered)) return true;
+            choice = new RegionSelection.Choice<>(order.witness(), summary, copies, seeds);
+            return true;
+        }
+
+        @Override
+        public void close() {
+            if (replay != null) replay.close();
+            if (order != null) order.close();
+            budget.release(bytes);
+        }
     }
 
     private boolean finish(String detail) {
@@ -242,6 +393,7 @@ final class RegionCounts<K> implements AutoCloseable {
         if (bounds != null) bounds.close();
         if (returns != null) returns.close();
         if (alternatives != null) alternatives.close();
+        if (turnover != null) { turnover.close(); turnover = null; }
         if (schedule != null) schedule.close();
         if (countedProgram != null) countedProgram.close();
         if (model != null) model.close();
