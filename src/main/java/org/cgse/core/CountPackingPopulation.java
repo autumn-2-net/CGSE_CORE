@@ -49,6 +49,9 @@ final class CountPackingPopulation implements CountContinuation {
     private CountPackingPairs pairs;
     private boolean attempted, joined;
     private long tail, exchangeLead;
+    private boolean diagramVisited;
+    private long verification;
+    private CountPackingDiagram diagram;
 
     // Preserve the correlations which a population restart discards.
     private void saveParents() {
@@ -92,6 +95,38 @@ final class CountPackingPopulation implements CountContinuation {
             tail = Math.max(0, walkCredit - firstPass);
         }
         return walkCredit > 0;
+    }
+
+    private boolean exploreDiagram() {
+        if (diagram == null) {
+            diagramVisited = true;
+            // Reserve the mandatory lift and check before the first decision.
+            // An original term has at most 45 coefficient bits, with at most
+            // 31 additional carry bits in a sum, including fixed coordinates.
+            int dim = structure.lower.length;
+            if (walkCredit < dim || budget.remainingWork() < dim) return false;
+            int bits = 1;
+            for (var high : structure.upper) bits = Math.max(bits, high.bitLength());
+            budget.wordOperations(0, dim);
+            long limbs = (bits + 45L + 31 + 63) / 64;
+            if (structure.entries > walkCredit / limbs) return false;
+            verification = (structure.entries * limbs + 1) / 2 + 2L * dim;
+            diagram = CountPackingDiagram.create(structure.matrix, structure.rhs, structure.profit, target,
+                    prior.point, prior.price, prior.cost, prior.rank, budget, walkCredit - dim - verification);
+            return false;
+        }
+        if (!diagram.advance(walkCredit - verification)) return false;
+        var assignment = diagram.result();
+        if (assignment != null) {
+            var candidate = structure.lower.clone();
+            for (int i = 0; i < n; i++)
+                candidate[structure.columns[i]] = assignment[i] ? BigInteger.ONE : BigInteger.ZERO;
+            budget.wordOperations(0, candidate.length + 2 * n);
+            if (structure.accepts(candidate)) counts = candidate;
+        }
+        diagram.close();
+        diagram = null;
+        return counts != null;
     }
 
     private boolean exchange() {
@@ -524,9 +559,13 @@ final class CountPackingPopulation implements CountContinuation {
         // A previous sampling trial may have been interrupted mid-draw.
         // After joining the saved parents, interleave its remaining work
         // with the metric using paid service, independent of worker slices.
-        boolean shared = joined && walk != null && pairs == null && volume != null && walkCredit > 0;
-        boolean proposed = false;
+        // Join the first walk and the paired search before trying a new
+        // restriction. All three and the final metric share one frozen grant.
+        boolean deciding = joined && walk != null && pairs == null && walkCredit > 0 && (!diagramVisited || diagram != null);
+        boolean shared = !deciding && joined && walk != null && pairs == null && volume != null && walkCredit > 0;
+        boolean proposed = deciding;
         try {
+            if (deciding) return exploreDiagram();
             if (pairs != null) {
                 proposed = true;
                 if (!pairs.step(walkCredit)) return false;
@@ -586,6 +625,7 @@ final class CountPackingPopulation implements CountContinuation {
             // An interrupted subproblem spends none of the other's credit.
             if (shared) exchangeLead += proposed ? paid : -paid;
             if (proposed || shared) walkCredit = Math.max(0, walkCredit - paid);
+            if (walkCredit == 0 && diagram != null) { diagram.close(); diagram = null; }
             if (!proposed) generationWork += paid;
         }
     }
@@ -609,6 +649,7 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     @Override public void close() {
+        if (diagram != null) { diagram.close(); diagram = null; }
         if (volume != null) { volume.close(); volume = null; }
         if (pairs != null) { pairs.close(); pairs = null; }
         finishWalk();

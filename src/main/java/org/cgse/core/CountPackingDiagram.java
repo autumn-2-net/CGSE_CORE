@@ -1,0 +1,632 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.Arrays;
+
+/**
+ * A restricted binary choice diagram. A state is one concrete set of selected
+ * columns. Truncating a layer never gives a bound. The LP and covariance model
+ * only choose states to retain. The final balances are checked in integers.
+ */
+final class CountPackingDiagram implements AutoCloseable {
+    private static final int BLOCK = 6, PATTERNS = 1 << BLOCK;
+    // A single 4 KiB grade page. Each layer uses at most this much
+    // breadth, scaled by the current choice's Bernoulli variance.
+    private static final int WIDTH = 512;
+    private enum Stage {
+        PRICE,
+        FACE,
+        BOUNDS,
+        INITIAL,
+        TERMS,
+        PIVOT,
+        SOLVE,
+        LINE,
+        PRIOR,
+        SORT,
+        INITIALIZE,
+        INVERSE,
+        SHRINK,
+        BLOCKS,
+        SCORE,
+        SELECT,
+        COPY,
+        ROW,
+        TEST,
+        DONE
+    }
+    private Stage stage = Stage.PRICE;
+    private final int m, d, all;
+    private final double gap;
+    private final PlanningBudget budget;
+    private long memory;
+    private final long[][] a;
+    private final long[] c, bound, table;
+    private final double[] loss, x, price, z, rhs, step, temp, err, v, norm, odds, prob, grade, score;
+    private final int[] rank, ids, position;
+    private final double[] curvature;
+    private final double[][] h;
+    private byte[][] current, next;
+    private final boolean[] fixed;
+    private double[][] columns, basis;
+    private double[] blocks;
+    private int n, groups, j, t, pass, start, end, size, width, count, cursor, row, skip;
+    private int integers, scans;
+    private double lo, hi, potential, target, stepSize, descent, beta, tilt;
+    private boolean accepted;
+    // The caller establishes CountPackingStructure's long-safe literal
+    // binary domain. All retained input arrays are immutable.
+    static CountPackingDiagram create(long[][] a, long[] rhs, long[] c, long wanted, double[] x, double[] price,
+            double[] loss, int[] rank, PlanningBudget budget, long work) {
+        int d = rhs.length + 2, n = c.length;
+        // Even the first scalar pass needs a binary search on temperature.
+        long startup = Integer.SIZE * (19L * n + 3L * rhs.length + 3) / 4 + 2L * n;
+        if (work < startup || budget.remainingWork() < startup) return null;
+        double gap = -wanted;
+        for (int i = 0; i < n; i++) gap += c[i] * x[i];
+        budget.wordOperations(2 * n, 2 * n);
+        if (!(gap > 0) || !Double.isFinite(gap)) return null;
+        long bytes = 8192L + 16L * d * d + 192L * d + 144L * n + 64L * WIDTH;
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            var out = new CountPackingDiagram(a, rhs, c, wanted, x, price, loss, rank, budget, gap, bytes);
+            bytes = 0;
+            return out;
+        } finally {
+            budget.release(bytes);
+        }
+    }
+
+    private CountPackingDiagram(long[][] a, long[] rhs, long[] c, long wanted, double[] x, double[] price,
+            double[] loss, int[] rank, PlanningBudget budget, double gap, long bytes) {
+        this.a = a;
+        this.c = c;
+        this.x = x;
+        this.price = price;
+        this.loss = loss;
+        this.rank = rank;
+        this.gap = gap;
+        hi = gap;
+        this.budget = budget;
+        memory = bytes;
+        all = c.length;
+        m = rhs.length;
+        d = m + 2;
+        ids = new int[all];
+        fixed = new boolean[all];
+        norm = new double[all];
+        prob = new double[all];
+        odds = new double[all];
+        z = new double[d];
+        step = new double[d];
+        temp = new double[d];
+        err = new double[d];
+        v = new double[Math.max(BLOCK, d)];
+        h = new double[d][d];
+        this.rhs = new double[d];
+        curvature = new double[all];
+        bound = Arrays.copyOf(rhs, m + 1);
+        bound[m] = -wanted;
+        score = new double[2 * WIDTH];
+        grade = new double[WIDTH];
+        position = new int[2 * WIDTH];
+        table = new long[PATTERNS * ((all + BLOCK - 1) / BLOCK)];
+    }
+
+    private long coefficient(int r, int i) { return r == m ? -c[i] : a[r][i]; }
+    private static double logistic(double price) { return 1 / (1 + Math.exp(price)); }
+    private void price() {
+        double t = .5 * (lo + hi), total = t;
+        for (var p : price)
+            if (p > 1.e-7) total += t;
+        for (var q : loss) total += q * logistic(q / t);
+        integers += 9 * all + m;
+        scans += m + all;
+        if (total > gap)
+            hi = t;
+        else
+            lo = t;
+        if (++pass >= Integer.SIZE) {
+            stage = Stage.FACE;
+            pass = 0;
+        }
+    }
+
+    private void face(long work) {
+        // Leave less than half an expected reversal in the fixed tail.
+        double omitted = 0;
+        n = all;
+        while (n > 0 && (omitted += logistic(loss[rank[n - 1]] / hi)) <= .5) n--;
+        integers += (all - n + 1) * 8;
+        scans += 2 * all;
+        if (n == 0 || work < (long) n * d * d) {
+            stage = Stage.DONE;
+            return;
+        }
+        groups = (n + BLOCK - 1) / BLOCK;
+        long bytes = 512L + 16L * n * (4 + d) + 8L * PATTERNS * groups + 2L * WIDTH * (groups + 32L);
+        if (!budget.tryReserveSpare(bytes)) {
+            stage = Stage.DONE;
+            return;
+        }
+        memory += bytes;
+        current = new byte[WIDTH][groups];
+        next = new byte[WIDTH][groups];
+        columns = new double[n][d];
+        basis = new double[n][d];
+        blocks = new double[groups * PATTERNS];
+        for (int i = 0; i < n; i++) ids[i] = rank[i];
+        for (int i = n; i < all; i++) fixed[rank[i]] = x[rank[i]] > .5;
+        scans += 2 * all;
+        stage = Stage.BOUNDS;
+    }
+
+    private void bounds() {
+        for (int i = 0; i < all; i++)
+            if (fixed[i]) bound[row] -= coefficient(row, i);
+        double sum = 0, square = 0;
+        for (int i = 0; i < n; i++) {
+            double w = columns[i][row] = coefficient(row, ids[i]);
+            sum += w;
+            square += w * w;
+        }
+        double mean = sum / n;
+        // A weak row still needs a positive slack price. Scale its floor
+        // by the whole column spread. Preserve the LP's mean log odds
+        // through the compensating change to the delivery equation.
+        double seed = (row == m ? 1 : price[row]) / hi;
+        z[row] = Math.max(seed, 1 / Math.sqrt(Math.max(1., square - sum * mean)));
+        if (row != m)
+            tilt += (z[row] - seed) * sum;
+        else if (sum < 0)
+            z[row] = Math.max(z[row], seed - tilt / sum);
+        integers += all + 3 * n + 18;
+        scans += 2 * all + n;
+        if (++row > m) stage = Stage.INITIAL;
+    }
+
+    private double dot(double[] left, double[] right) {
+        double out = 0;
+        for (int r = 0; r <= m; r++) out += left[r] * right[r];
+        return out;
+    }
+
+    // Minimize q.b + sum log(1+exp(-q.a)) - sum log(q) for positive
+    // prices q. The Hessian is a weighted Gram matrix plus a positive diagonal.
+    private void initial() {
+        potential = 0;
+        for (int r = 0; r <= m; r++) {
+            Arrays.fill(h[r], 0);
+            double s = 1 / z[r];
+            h[r][r] = s * s;
+            rhs[r] = bound[r] - s;
+            potential += z[r] * bound[r] - Math.log(z[r]);
+        }
+        j = 0;
+        stage = Stage.TERMS;
+        integers += d * 12;
+        scans += d * d;
+    }
+
+    private void term() {
+        var w = columns[j];
+        double q = dot(w, z), p = prob[j] = logistic(q);
+        odds[j] = q;
+        potential += Math.max(0., -q) + Math.log1p(Math.exp(-Math.abs(q)));
+        double variance = p * (1 - p);
+        for (int r = 0; r <= m; r++) {
+            rhs[r] -= p * w[r];
+            double factor = variance * w[r];
+            for (int l = 0; l <= r; l++) h[r][l] += factor * w[l];
+        }
+        integers += d * (d + 5) + 24;
+        scans += d * (d + 2);
+        if (++j == n) {
+            stage = Stage.PIVOT;
+            row = 0;
+        }
+    }
+
+    private void pivot() {
+        double inv = 1 / Math.sqrt(h[row][row]);
+        temp[row] = inv;
+        v[row] = step[row] = rhs[row] * inv;
+        for (int r = row + 1; r <= m; r++) {
+            double f = h[r][row] *= inv;
+            rhs[r] -= f * v[row];
+            for (int l = row + 1; l <= r; l++) h[r][l] -= f * h[l][row];
+        }
+        int width = m - row;
+        integers += width * (width + 4) + 4;
+        scans += width * (width + 4) + 5;
+        if (++row > m) stage = Stage.SOLVE;
+    }
+
+    private void solve() {
+        descent = 0;
+        stepSize = 1;
+        for (int r = m; r >= 0; r--) {
+            descent += v[r] * v[r];
+            for (int l = r + 1; l <= m; l++) step[r] -= step[l] * h[l][r];
+            step[r] *= temp[r];
+            if (step[r] > 0) stepSize = Math.min(stepSize, .98 * z[r] / step[r]);
+        }
+        integers += d * (d + 9);
+        scans += d * (d + 6);
+        if (!Double.isFinite(descent)) {
+            stage = Stage.DONE;
+            return;
+        }
+        // End once the predicted reduction falls below half a nat
+        // divided among all coordinates, or at the paid iteration ceiling.
+        if (descent * d <= 1. || ++pass >= Integer.SIZE) {
+            j = 0;
+            stage = Stage.PRIOR;
+            return;
+        }
+        j = -1;
+        stage = Stage.LINE;
+    }
+
+    private void line() {
+        if (j < 0) {
+            target = 0;
+            for (int r = 0; r <= m; r++) {
+                double q = temp[r] = z[r] - stepSize * step[r];
+                target += q * bound[r] - Math.log(q);
+            }
+            integers += 12 * d;
+            scans += 4 * d;
+            j = 0;
+        }
+        double q = dot(columns[j], temp);
+        target += Math.max(0., -q) + Math.log1p(Math.exp(-Math.abs(q)));
+        integers += d * 2 + 18;
+        scans += 2 * d;
+        if (++j < n) return;
+        if (target <= potential - .01 * descent * stepSize) {
+            System.arraycopy(temp, 0, z, 0, d);
+            scans += d;
+            stage = Stage.INITIAL;
+        } else if ((stepSize *= .5) > 1.e-6)
+            j = -1;
+        else {
+            j = 0;
+            stage = Stage.PRIOR;
+        }
+    }
+
+    private void prior() {
+        double norm2 = 1.;
+        var w = columns[j];
+        for (int r = 0; r <= m; r++) {
+            double a = w[r] *= z[r];
+            norm2 += a * a;
+            if (j == 0) err[r] = bound[r] * z[r] - 1;
+            err[r] -= a * prob[j];
+        }
+        // Add the nearest cardinality as a soft observation only.
+        if (j == 0) err[d - 1] = 0;
+        err[d - 1] += prob[j];
+        w[d - 1] = 10;
+        norm[j] = (norm2 - 1) * prob[j] * (1 - prob[j]);
+        integers += d * 7;
+        scans += 4 * d;
+        if (++j == n) {
+            err[d - 1] = 10 * (Math.rint(err[d - 1]) - err[d - 1]);
+            stage = Stage.SORT;
+            j = 1;
+        }
+    }
+
+    private void sort() {
+        if (j < n) {
+            // Hold influential uncertain choices for the suffix.
+            int l = j;
+            while (l > 0 && norm[l] < norm[l - 1]) {
+                double a = norm[l];
+                norm[l] = norm[l - 1];
+                norm[l - 1] = a;
+                a = odds[l];
+                odds[l] = odds[l - 1];
+                odds[l - 1] = a;
+                a = prob[l];
+                prob[l] = prob[l - 1];
+                prob[l - 1] = a;
+                int q = ids[l];
+                ids[l] = ids[l - 1];
+                ids[l - 1] = q;
+                var c = columns[l];
+                columns[l] = columns[l - 1];
+                columns[l - 1] = c;
+                --l;
+            }
+            scans += (j - l) * 20 + 2;
+            j++;
+        }
+        if (j >= n) {
+            for (int r = 0; r < d; r++) {
+                Arrays.fill(h[r], 0);
+                h[r][r] = 1;
+            }
+            scans += d * d;
+            // On a second face the entropy center can already explain most
+            // selected bits. Freeze only a prefix with at most one expected
+            // reversal. No domain fact follows from this estimate.
+            double uncertainty = 0;
+            while (skip + 1 < n && (uncertainty += Math.min(prob[skip], 1 - prob[skip])) <= 1) skip++;
+            integers += 4 * n;
+            scans += n;
+            j = 0;
+            stage = Stage.SHRINK;
+        }
+    }
+
+    private void shrink() {
+        if (j < skip) {
+            int id = ids[j];
+            boolean choose = fixed[id] = prob[j] > .5;
+            if (choose)
+                for (int r = 0; r <= m; r++) bound[r] -= coefficient(r, id);
+            double delta = prob[j] - (choose ? 1 : 0);
+            for (int r = 0; r < d; r++) err[r] += delta * columns[j][r];
+        } else {
+            int x = j - skip;
+            ids[x] = ids[j];
+            prob[x] = prob[j];
+            odds[x] = odds[j];
+            columns[x] = columns[j];
+        }
+        integers += 4 * d;
+        scans += 4 * d;
+        if (++j == n) {
+            n -= skip;
+            groups = (n + BLOCK - 1) / BLOCK;
+            j = n - 1;
+            stage = Stage.INVERSE;
+        }
+    }
+
+    // H is the inverse covariance of still undecided columns at each depth.
+    // Store H.a, a'.H.a and the rank-one update coefficient for later scoring.
+    private void inverse() {
+        double level = 0;
+        var w = columns[j];
+        for (int r = 0; r < d; r++) {
+            double sum = 0;
+            for (int l = 0; l < d; l++) sum += w[l] * h[r][l];
+            v[r] = sum;
+            level += sum * w[r];
+        }
+        double variance = prob[j] * (1 - prob[j]), weight = variance / (1 + level * variance);
+        for (int r = 0; r < d; r++) {
+            double gain = v[r] * weight;
+            for (int l = 0; l <= r; l++) {
+                double entry = h[r][l] - gain * v[l];
+                h[l][r] = h[r][l] = entry;
+            }
+        }
+        System.arraycopy(v, 0, basis[j], 0, d);
+        curvature[j] = level;
+        norm[j] = weight;
+        integers += d * (3 * d + 5) + 8;
+        scans += d * (3 * d + 4);
+        if (!(level >= 0) || !Double.isFinite(level)) {
+            stage = Stage.DONE;
+            return;
+        }
+        if (--j < 0) {
+            stage = Stage.INITIALIZE;
+            j = 0;
+            size = 1;
+        }
+    }
+
+    private void prepare() {
+        double slot = 0;
+        var direction = basis[j];
+        for (int r = 0; r < d; r++) slot += direction[r] * err[r];
+        beta = slot;
+        integers += 2 * d;
+        scans += 2 * d;
+        t = 0;
+        stage = Stage.BLOCKS;
+    }
+
+    private void block() {
+        if (t * BLOCK < j) {
+            int first = t * BLOCK, stop = Math.min(j, first + BLOCK), offset = t * PATTERNS;
+            var direction = basis[j];
+            for (int k = first; k < stop; k++) {
+                double weight = 0;
+                for (int r = 0; r < d; r++) weight += direction[r] * columns[k][r];
+                beta += prob[k] * weight;
+                v[k - first] = weight;
+            }
+            for (int b = 1; b < (1 << (stop - first)); b++)
+                blocks[offset + b] = blocks[offset + (b & (b - 1))] + v[Integer.numberOfTrailingZeros(b)];
+            integers += (stop - first) * (2 * d + 2) + PATTERNS;
+            scans += (stop - first) * (2 * d + 2) + PATTERNS * 2;
+            t++;
+        }
+        if (t * BLOCK >= j) {
+            stage = Stage.SCORE;
+            cursor = 0;
+            width = Math.max(1, (int) (4 * WIDTH * prob[j] * (1 - prob[j])));
+            width = Math.min(width, 2 * size);
+        }
+    }
+
+    // The parent grade combines negative log Bernoulli mass and half
+    // the squared conditional residual. Only relative grades matter.
+    private void score() {
+        var mask = current[cursor];
+        double u = beta;
+        for (int a = 0; a < t; a++) u -= blocks[a * PATTERNS + mask[a]];
+        // chi' = chi + (v/(1+vh))*u*u - 2*(x-p)*u + (x-p)^2*h.
+        double p = prob[j], h = curvature[j];
+        double a = grade[cursor] + (.5 * norm[j] * u + p) * u + .5 * p * p * h;
+        score[cursor] = a;
+        score[cursor + size] = a - u + (.5 - p) * h + odds[j];
+        position[cursor] = cursor;
+        position[cursor + size] = cursor + size;
+        integers += t + 15;
+        scans += 2 * t + 10;
+        if (++cursor == size) {
+            start = 0;
+            end = 2 * size - 1;
+            stage = width == size * 2 ? Stage.COPY : Stage.SELECT;
+            cursor = 0;
+        }
+    }
+
+    private void select() {
+        int l = start, r = end;
+        double pivot = score[position[(start + end) >>> 1]];
+        while (l <= r) {
+            while (score[position[l]] < pivot) l++;
+            while (score[position[r]] > pivot) r--;
+            if (l <= r) {
+                int id = position[l];
+                position[l++] = position[r];
+                position[r--] = id;
+                scans += 4;
+            }
+        }
+        integers += l - start + end - r + 1;
+        scans += 2 * (l - start + end - r) + 2;
+        if (width <= r)
+            end = r;
+        else if (width >= l)
+            start = l;
+        else
+            stage = Stage.COPY;
+        if (start >= end) stage = Stage.COPY;
+    }
+
+    private void copy() {
+        int k = position[cursor], r = k >= size ? k - size : k;
+        var out = next[cursor];
+        System.arraycopy(current[r], 0, out, 0, (j + BLOCK - 1) / BLOCK);
+        if (j % BLOCK == 0) out[j / BLOCK] = 0;
+        if (k >= size) out[j / BLOCK] |= (byte) (1 << (j % BLOCK));
+        grade[cursor] = score[k];
+        integers += 4;
+        scans += 4 + (j + BLOCK - 1) / BLOCK;
+        if (++cursor == width) {
+            var old = current;
+            current = next;
+            next = old;
+            size = width;
+            if (++j == n) {
+                row = m;
+                t = 0;
+                stage = Stage.ROW;
+            } else
+                stage = Stage.INITIALIZE;
+        }
+    }
+
+    private void row() {
+        int first = t * BLOCK, stop = Math.min(n, first + BLOCK), offset = t * PATTERNS;
+        for (int b = 1; b < (1 << (stop - first)); b++)
+            table[offset + b] =
+                    table[offset + (b & (b - 1))] + coefficient(row, ids[first + Integer.numberOfTrailingZeros(b)]);
+        integers += PATTERNS;
+        scans += 3 * PATTERNS;
+        if (++t == groups) {
+            cursor = count = 0;
+            stage = Stage.TEST;
+        }
+    }
+
+    private void test() {
+        // Rows use exact signed integer sums. The proposal passes every
+        // retained row here and is then rechecked against the full model.
+        var mask = current[cursor];
+        long remaining = bound[row];
+        for (int j = 0; j < groups; j++) remaining -= table[j * PATTERNS + mask[j]];
+        if (remaining >= 0) {
+            current[cursor] = current[count];
+            current[count++] = mask;
+        }
+        integers += groups + 1;
+        scans += 2 * groups + 3;
+        if (++cursor < size) return;
+        if (count == 0) {
+            stage = Stage.DONE;
+            return;
+        }
+        if (--row >= 0) {
+            size = count;
+            t = 0;
+            stage = Stage.ROW;
+            return;
+        }
+        mask = current[0];
+        for (int j = 0; j < n; j++) fixed[ids[j]] = (mask[j / BLOCK] & (1 << (j % BLOCK))) != 0;
+        scans += n * 2;
+        integers += 2 * n;
+        accepted = true;
+        stage = Stage.DONE;
+    }
+
+    boolean[] result() { return accepted ? fixed : null; }
+    // allowance is the monotonically decreasing total grant. A temporary
+    // scheduler slice never closes the frontier. The caller keeps the
+    // instance across slices, including a transfer to a different worker.
+    boolean advance(long allowance) {
+        if (stage == Stage.DONE) return true;
+        budget.checkpoint();
+        long room = Math.min(allowance, budget.remainingWork());
+        integers = scans = 0;
+        while (stage != Stage.DONE) {
+            long available = room - ((2 * integers + scans + 3) >> 2);
+            long need = switch (stage) {
+                case PRICE,FACE -> 6L*all+d;
+                case BOUNDS -> 4L*all+16;
+                case TERMS,PIVOT,SOLVE,INITIAL -> (long)d*(d+12)+32;
+                case LINE,PRIOR,SHRINK -> 12L*d+32;
+                case SORT -> 8L*n+d*d;
+                case INVERSE -> 3L*d*d+6*d+10;
+                case INITIALIZE -> 2L*d;
+                case BLOCKS -> BLOCK*(2L*d+3)+PATTERNS;
+                case SELECT -> 5L*(end-start+2);
+                case SCORE,COPY -> groups+16L;
+                case ROW -> 2L*PATTERNS;
+                case TEST -> groups+2L*n+4;
+                case DONE -> 0L;
+            };
+            if(available<need){ stage=Stage.DONE; break;}
+            if (2*integers+scans>0 && ((2*integers+scans+3)>>2)+need>CountPortfolioPolicy.MIN_QUANTUM) break;
+            switch(stage) {
+                case PRICE -> price();
+                case FACE -> face(available);
+                case BOUNDS -> bounds();
+                case INITIAL -> initial();
+                case TERMS -> term();
+                case PIVOT -> pivot();
+                case SOLVE -> solve();
+                case LINE -> line();
+                case PRIOR -> prior();
+                case SORT -> sort();
+                case INVERSE -> inverse();
+                case SHRINK -> shrink();
+                case INITIALIZE -> prepare();
+                case BLOCKS -> block();
+                case SCORE -> score();
+                case SELECT -> select();
+                case COPY -> copy();
+                case ROW -> row();
+                case TEST -> test();
+                case DONE -> {}
+            }
+        }
+        budget.wordOperations(integers,scans);
+        return stage==Stage.DONE;
+    }
+
+    @Override public void close() { stage=Stage.DONE;budget.release(memory); memory=0; }
+}
