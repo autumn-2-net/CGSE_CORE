@@ -134,7 +134,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 return false;
             }
             if (startup != null) {
-                if (!startup.step()) return false;
+                if (!startup.stepReachability()) return false;
                 long bytes = 128L + 128L * compiler.catalog().size();
                 if (!budget.tryReserve(bytes)) return finish();
                 reachabilityMemory = bytes;
