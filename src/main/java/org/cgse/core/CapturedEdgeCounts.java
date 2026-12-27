@@ -40,6 +40,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private BigInteger lower = ZERO, upper, limit;
     private BigInteger[] best;
     private CountLcg solver;
+    private record StockRows(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
+    private StockRows stockRows;
     private long trialBytes;
     private ScaledFlow flow;
     private Reprice repricing;
@@ -91,13 +93,15 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (trialBytes != 0) {
                 budget.release(trialBytes);
                 trialBytes = 0;
-                if (result != null) consider(result, false);
+                if (result != null) consider(result, stockRows != null);
+                if (stockRows != null) return restore(upper.signum() == 0);
             } else if (result != null) {
                 var gap = deficit(result);
                 if (gap.compareTo(limit) > 0) throw new IllegalStateException("Invalid terminal shortage");
                 best = result;
                 upper = gap;
             } else if (excluded && commonUnit) lower = limit.add(ONE);
+            else if (excluded && stockRows != null && improveReceipt()) return false;
             else return restore(false);
         }
         if (trialBytes != 0) return false;
@@ -1474,7 +1478,59 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             constraints.add(new ExactLinearProgram.Constraint(e.getValue(), available.get(e.getKey())));
         }
         if (refill > 0) constraints.add(new ExactLinearProgram.Constraint(bill, limit));
+        if (!commonUnit && refill == 0) stockRows = new StockRows(constraints, low, high);
         solver = CountLcg.proposal(constraints, low, high, budget, remaining(), false);
+    }
+
+    // Reuse the original stock model once. Holding every charged key to its
+    // old debit makes each saving nonnegative. On those rows, requiring a
+    // positive sum is exactly a strict improvement in at least one key,
+    // independent of units. This local proposal exports no lower bound.
+    private boolean improveReceipt() {
+        int size = stockRows.rows().size() + 1;
+        long close = 3L * edges + rows.size() + available.size();
+        long service = Math.min(remaining(), CountLcg.searchAllowance(budget));
+        if (service < generalTicket(edges) + close ||
+                !CountModelViews.admissible(edges, size, 4L * edges, budget)) return false;
+        long bytes = 512L + 320L * edges + 192L * size;
+        if (budget.availableBytes() < bytes + CountLcg.workspaceBytes(edges, size, 4L * edges) ||
+                !budget.tryReserveSpare(bytes)) return false;
+        try {
+            var base = new ArrayList<>(stockRows.rows());
+            var strict = new LinkedHashMap<Integer, BigInteger>();
+            var total = ZERO;
+            var paid = ZERO;
+            for (int r = 2 * groups.size(); r < base.size(); r++) {
+                budget.check();
+                var row = base.get(r);
+                var used = ZERO;
+                for (var e : row.terms().entrySet()) {
+                    budget.check();
+                    used = used.add(best[e.getKey()].multiply(e.getValue()));
+                }
+                if (used.compareTo(row.upper()) <= 0) continue;
+                base.set(r, new ExactLinearProgram.Constraint(row.terms(), used));
+                for (var e : row.terms().entrySet()) {
+                    budget.check();
+                    strict.put(e.getKey(), e.getValue());
+                }
+                total = total.add(used);
+                paid = paid.add(used.subtract(row.upper()));
+            }
+            if (paid.compareTo(ONE) <= 0) return false; // Would repeat the stock test.
+            base.add(new ExactLinearProgram.Constraint(strict, total.subtract(ONE)));
+            var guide = new double[edges];
+            for (int i = 0; i < edges; i++) {
+                budget.check();
+                guide[i] = best[i].doubleValue();
+            }
+            solver = CountLcg.proposal(base, stockRows.low(), stockRows.high(), budget, remaining() - close, false);
+            solver.guide(guide);
+            trialBytes = bytes;
+            return true;
+        } finally {
+            if (trialBytes == 0) budget.release(bytes);
+        }
     }
 
     // Real prices for general inventory limits, normalized row weights for
@@ -1577,6 +1633,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (repricing != null) { repricing.close(); repricing = null; }
         if (flow != null) { flow.close(); flow = null; }
         if (solver != null) solver.close();
+        stockRows = null;
         budget.release(memory + trialBytes);
         trialBytes = 0;
         memory = 0;
