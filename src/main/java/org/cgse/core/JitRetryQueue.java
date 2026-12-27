@@ -201,6 +201,15 @@ final class JitRetryQueue {
     boolean needsPower() { return powerWait != null; }
 
     void waitPower(int node, long now, long due, double amount) {
+        // A real receipt woke this provider. A subsequent energy denial
+        // does not contradict that release. Keep its original deadline,
+        // but let the power service signal independently. Tentative,
+        // inline and energy probes still take the normal cooldown.
+        var wake = promoted.isEmpty() ? null : promoted.get(node);
+        if (wake != null && !wake.borrowed && (wake.alarm.pool != null || wake.alarm.ticket != 0)) {
+            promoted.remove(node);
+            due = Math.min(due, wake.alarm.due);
+        }
         var retry = schedule(node, now, due, 0, null, 0, false, false, false);
         if (now >= retry.due - 1 || powerWait != null && amount >= demand) return;
         var cooldown = cooldowns.get(node);

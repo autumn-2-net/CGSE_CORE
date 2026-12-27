@@ -44,6 +44,11 @@ final class CountNumericRelaxation {
 
         Result solve(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
                      PlanningBudget budget, long maximumWork) {
+            return solve(variables, rows, costs, budget, maximumWork, null);
+        }
+
+        Result solve(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] costs,
+                     PlanningBudget budget, long maximumWork, int[] oldToNew) {
             if (this.budget != budget) {
                 clear();
                 this.budget = budget;
@@ -101,6 +106,7 @@ final class CountNumericRelaxation {
                     matching = true;
                     restored++;
                 }
+                boolean growing = false;
                 if (solver != null) {
                     if (matching) {
                         solver.resetWork(Math.max(1, (maximumWork - (budget.workSince(started))) / 2));
@@ -130,8 +136,13 @@ final class CountNumericRelaxation {
                         // An interrupted warm tableau is not a reusable basis.
                         clearActive();
                     } else {
-                        invalidated++;
-                        park();
+                        growing = oldToNew != null && retainCold && solver.coldPhase == 3 &&
+                                (solver.warmPhase == 0 || solver.warmPhase == 6) && variables > solver.variables &&
+                                oldToNew.length == solver.variables && rows.size() == solver.rowCount;
+                        if (!growing) invalidated++;
+                        // A monotone projection never returns to the old size.
+                        if (oldToNew != null && !growing) clear();
+                        else park();
                     }
                 }
                 long remaining = maximumWork - (budget.workSince(started));
@@ -141,10 +152,15 @@ final class CountNumericRelaxation {
                 // The snapshot can outlive the caller's projected rows. Include
                 // their maps and finite-double (at most 1024-bit) integer data,
                 // plus the separately retained objective, before copying them.
-                long bytes = workspaceBytes(variables, rows.size()) + 256L * (rows.size() + variables + terms);
-                boolean reserved = budget.tryReserve(bytes);
+                long workspace = workspaceBytes(variables, rows.size());
+                long bytes = workspace + 256L * (rows.size() + variables + terms);
+                // A lift reads the caller's projection. Retain the new snapshot
+                // only after the previous snapshot and tableau are unlinked.
+                long extra = growing && previous != null ? Math.max(workspace, bytes - previous.memory()) : bytes;
+                boolean reserved = budget.tryReserve(extra);
                 if (!reserved && previous != null) {
                     clearPrevious();
+                    extra = bytes;
                     reserved = budget.tryReserve(bytes);
                 }
                 if (!reserved) {
@@ -153,11 +169,35 @@ final class CountNumericRelaxation {
                     var result = CountNumericRelaxation.solve(variables, rows, costs, budget, remaining, wideProjection);
                     return result == null ? null : accounted(result, started);
                 }
-                memory = bytes;
+                memory = extra;
                 solver = new CountNumericRelaxation(variables, rows.size(), budget, remaining);
+                boolean expanded = false;
+                if (growing && previous != null) {
+                    boolean rejected = false;
+                    try {
+                        expanded = solver.extend(previous, rows, costs, oldToNew, terms);
+                        if (expanded) reused++;
+                        else fallbacks++;
+                    } catch (Stop incompatible) {
+                        fallbacks++;
+                        rejected = true;
+                    } finally {
+                        long surplus = memory + previous.memory() - bytes;
+                        previous = null;
+                        memory = bytes;
+                        budget.release(surplus);
+                        solver.flush();
+                    }
+                    if (rejected) {
+                        solver = null;
+                        long left = maximumWork - budget.workSince(started);
+                        if (left <= 0) { clearActive(); return null; }
+                        solver = new CountNumericRelaxation(variables, rows.size(), budget, left);
+                    }
+                }
                 Result result;
                 try {
-                    solver.initialize(rows, costs, wideProjection);
+                    if (!expanded) solver.initialize(rows, costs, wideProjection);
                     if (retainCold) {
                         matrix = List.copyOf(rows);
                         objective = costs.clone();
@@ -173,7 +213,7 @@ final class CountNumericRelaxation {
                 } finally {
                     solver.flush();
                 }
-                rebuilt++;
+                if (!expanded) rebuilt++;
                 if (result != null && !result.phaseOneInfeasible()) {
                     matrix = List.copyOf(rows);
                     objective = costs.clone();
@@ -574,6 +614,110 @@ final class CountNumericRelaxation {
         var result = new Result(warmResult.point(), warmResult.dual(), false, charged, pivots);
         warmResult = null;
         return result;
+    }
+
+    /** Lift a completed feasible basis to a strict enlargement of its column domain.
+     * A column is admitted nonbasic at zero. Row scaling must remain that of B.
+     * This is a proposal only. Exact checks on every original recipe are unchanged. */
+    private boolean extend(Session.Saved saved, List<ExactLinearProgram.Constraint> rows,
+                        BigInteger[] objective, int[] oldToNew, long terms) {
+        var old = saved.solver();
+        int prior = old.variables, next = prior + 1, copied = 0;
+        // A nonbasic slack requires a scaled column addition. An incomplete
+        // lift cannot be resumed, so decline before building a large one.
+        long estimate = (rowCount + 1L) * (prior + 2L) + terms * PlanningBudget.Operation.SCAN.ticks +
+                2L * variables + rowCount + prior + 2;
+        for (int id : old.nonbasic) {
+            operation();
+            if (id < prior) continue;
+            int r = id - prior;
+            int added = rows.get(r).terms().size() - saved.matrix().get(r).terms().size();
+            if (added < 0) throw new Stop();
+            estimate += added * (rowCount + 1L);
+        }
+        if ((estimate + operations + OPERATIONS_PER_UNIT - 1) / OPERATIONS_PER_UNIT >= maximumWork)
+            return false;
+        objectiveScale = old.objectiveScale;
+        // Reuse pivot scratch for the inverse map. Slots through prior belong
+        // to the existing tableau, including the nonbasic artificial variable.
+        for (int c = 0; c < variables; c++) {
+            operation();
+            if (copied < prior && oldToNew[copied] == c) {
+                if (!objective[c].equals(saved.objective()[copied])) throw new Stop();
+                pivotColumns[c] = copied++;
+            } else {
+                if (next > variables) throw new Stop();
+                nonbasic[next] = c;
+                pivotColumns[c] = next++;
+                objectiveScale = Math.max(objectiveScale, Math.abs(finite(objective[c].doubleValue())));
+            }
+        }
+        if (copied != prior) throw new Stop();
+        // Basic slacks are unit columns of B^-1. Every other slack is
+        // represented by a tableau column, encoded here by its complement.
+        int[] slack = new int[rowCount];
+        double[] point = new double[prior];
+        for (int r = 0; r < rowCount; r++) {
+            operation();
+            if (!rows.get(r).upper().equals(saved.matrix().get(r).upper()) ||
+                    old.basic[r] < 0 || old.tableau[r][prior + 1] < -EPSILON) throw new Stop();
+            rowScales[r] = old.rowScales[r];
+            int id = old.basic[r];
+            if (id >= prior) slack[id - prior] = r;
+            else point[id] = old.tableau[r][prior + 1];
+            basic[r] = id < prior ? oldToNew[id] : id - prior + variables;
+        }
+        for (int j = 0; j <= prior; j++) {
+            operation();
+            int id = old.nonbasic[j];
+            if (id >= prior) slack[id - prior] = ~j;
+            nonbasic[j] = id < 0 ? id : id < prior ? oldToNew[id] : id - prior + variables;
+        }
+        for (int r = 0; r <= rowCount; r++) {
+            double ratio = r == rowCount ? old.objectiveScale / objectiveScale : 1;
+            for (int j = 0; j <= prior; j++) {
+                operation();
+                tableau[r][j] = finite(old.tableau[r][j] * ratio);
+            }
+            operation();
+            tableau[r][variables + 1] = finite(old.tableau[r][prior + 1] * ratio);
+        }
+        for (int j = prior + 1; j <= variables; j++) {
+            operation();
+            tableau[rowCount][j] = -finite(objective[nonbasic[j]].doubleValue() / objectiveScale);
+        }
+        for (int r = 0; r < rowCount; r++) {
+            var before = saved.matrix().get(r).terms();
+            double bound = finite(rows.get(r).upper().doubleValue() / rowScales[r]);
+            double sum = 0, magnitude = 1 + Math.abs(bound);
+            int matched = 0;
+            for (var term : rows.get(r).terms().entrySet()) {
+                for (int i = 0; i < PlanningBudget.Operation.SCAN.ticks; i++) operation();
+                int key = term.getKey();
+                if (key < 0 || key >= variables) throw new Stop();
+                int j = pivotColumns[key];
+                if (j < prior) {
+                    if (!term.getValue().equals(before.get(j))) throw new Stop();
+                    matched++;
+                    if (point[j] != 0) {
+                        double v = finite(term.getValue().doubleValue() / rowScales[r] * point[j]);
+                        sum = finite(sum + v);
+                        magnitude = finite(magnitude + Math.abs(v));
+                    }
+                    continue;
+                }
+                double a = finite(term.getValue().doubleValue() / rowScales[r]);
+                int k = slack[r];
+                if (k >= 0) tableau[k][j] = finite(tableau[k][j] + a);
+                else for (int i = 0; i <= rowCount; i++) {
+                    operation();
+                    tableau[i][j] = finite(tableau[i][j] + tableau[i][~k] * a);
+                }
+            }
+            if (matched != before.size() || sum > bound + EPSILON * magnitude) throw new Stop();
+        }
+        coldPhase = 3;
+        return true;
     }
 
     private void initialize(List<ExactLinearProgram.Constraint> rows, BigInteger[] objective) {

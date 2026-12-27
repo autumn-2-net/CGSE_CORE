@@ -24,9 +24,12 @@ import appeng.helpers.patternprovider.PatternProviderTarget;
 import appeng.me.service.CraftingService;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Real AE patterns/services and GTL adapter; provider/energy edges are controlled fault doubles. */
 final class GraphAeAdapterTest {
@@ -61,6 +64,7 @@ final class GraphAeAdapterTest {
         GraphCpuHost host = (GraphCpuHost) Proxy.newProxyInstance(GraphCpuHost.class.getClassLoader(),
                 new Class<?>[] { GraphCpuHost.class }, (p, method, args) -> null);
         TestService service = new TestService(storage, energy, provider);
+        intakeCallbacks(service, energy, recipe, pattern, water, lava);
         var adapter = new GtlExecutionAdapter(host, null);
         adapter.services(service, energy);
         check(adapter.resolve(recipe) == pattern && adapter.bindingFailure().isEmpty(), "initial binding resolves");
@@ -100,14 +104,28 @@ final class GraphAeAdapterTest {
         provider.missingTool = false;
         provider.toolsPresent = true;
         energyLimit[0] = 0;
+        double paid = consumed[0];
         check(adapter.capacity(recipe, 100) == 0 && adapter.reason().equals("WAIT_ENERGY"), "insufficient energy blocks");
+        double quote = adapter.retryPower();
+        check(quote > 0 && !adapter.canSupplyPower(quote) && consumed[0] == paid, "denial lost unpaid quote");
         energyLimit[0] = Double.MAX_VALUE;
         provider.reject = true;
-        check(adapter.capacity(recipe, 100) == 5, "energy recovery wakes capacity");
+        check(adapter.canSupplyPower(quote) && consumed[0] == paid, "early check spent power");
+        check(adapter.capacity(recipe, 100) == 5 && adapter.retryPower() == 0, "energy recovery wakes capacity");
         check(adapter.push(recipe, 5, Map.of(water, 5000L)) == GraphJobRuntime.Outcome.REJECTED, "unmodified false is refundable");
+        KeyCounter[] rejected = provider.received;
         provider.mutateOnReject = true;
         check(adapter.capacity(recipe, 100) == 5, "prepare mutation fault");
         check(adapter.push(recipe, 5, Map.of(water, 5000L)) == GraphJobRuntime.Outcome.IN_DOUBT, "mutated false must never clone escrow");
+        check(rejected != provider.received && rejected[0] != provider.received[0] &&
+                rejected[0].get(water) == 5000, "reissued an exposed input");
+        provider.mutateOnReject = false;
+        provider.extra = lava;
+        check(adapter.capacity(recipe, 100) == 5 &&
+                adapter.push(recipe, 5, Map.of(water, 5000L)) == GraphJobRuntime.Outcome.IN_DOUBT,
+                "additional slot contents also make ownership uncertain");
+        provider.extra = null;
+        check(consumed[0] == paid, "rejection spent energy");
         provider.room = 2999;
         check(adapter.capacity(recipe, 100) == 2, "provider buffer headroom further limits negotiated batch");
         provider.reject = provider.mutateOnReject = false;
@@ -141,8 +159,183 @@ final class GraphAeAdapterTest {
         check(!context.of(pattern).equals(fingerprint), "same context still observes effective FOA-style output changes");
         check(adapter.resolve(recipe) == null, "effective multiplier changes cannot reuse the prior execution binding");
         pattern.getOutputs()[0] = savedOutput;
+        rotatingProviders(host, service, energy, recipe);
+        refusalPriority(host, service, energy, recipe);
+        liveRotation(host, service, energy, recipe, energyLimit);
         bindingProfileAndRetry(host, service, energy, energyLimit, recipe);
+        submissionBinding(host, new TestService(storage, energy, provider), energy, recipe);
+        nestedContext(host, recipe);
         System.out.println("Actual AE/GTL adapter: batch, slots, fluid units, energy, preflight and rejection tests passed");
+    }
+
+    private static void liveRotation(GraphCpuHost host, TestService service, IEnergyService energy,
+                                     GraphRecipe<AEKey> recipe, double[] energyLimit) {
+        var adapter = new GtlExecutionAdapter(host, null);
+        var a = new TestProvider(service.provider.pattern);
+        var b = new TestProvider(service.provider.pattern);
+        var c = new TestProvider(service.provider.pattern);
+        var d = new TestProvider(service.provider.pattern);
+        List<List<TestProvider>> changes = List.of(List.of(a, b, c), List.of(c, a, b), List.of(b, c),
+                List.of(b, c, a), List.of(c, b, a), List.of(a, c, d), List.of(d), List.of(d, c),
+                List.of(c, c, a), List.of(a, b, c, d), List.of(b, c, d, a), List.of(b, c, d));
+        service.generation++;
+        service.routes = new ArrayList<>();
+        adapter.services(service, energy, true);
+        // The same collection and generation expose rotations, a short
+        // prefix, extra members, arbitrary reorder, aliases and removals.
+        for (var live : changes) {
+            service.routes.clear();
+            service.routes.addAll(live);
+            // Departed slots deliberately look idle. A stale list would
+            // allow a grant despite every current machine being busy.
+            for (var provider : List.of(a, b, c, d)) provider.busy = live.contains(provider);
+            check(adapter.capacity(recipe, 1) == 0, "stale or incomplete rotation offered capacity");
+            var last = live.get(live.size() - 1);
+            last.busy = false;
+            int before = last.calls;
+            check(adapter.capacity(recipe, 1) == 1 &&
+                    adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED &&
+                    last.calls == before + 1, "live provider missing from changed rotation");
+        }
+        service.routes.clear();
+        check(adapter.capacity(recipe, 1) == 0, "removed all providers");
+        service.routes.add(a);
+        a.busy = false;
+        var key = recipe.slots().get(0).key();
+        var retained = a.received;
+        for (int count : new int[]{3, 3, 1, 4}) {
+            energyLimit[0] = 0;
+            check(adapter.capacity(recipe, 3) == 0 && adapter.capacity(recipe, 3) == 0, "unpaid handoff");
+            energyLimit[0] = Double.MAX_VALUE;
+            check(adapter.capacity(recipe, count) == count && adapter.push(recipe, count, recipe.dispatchInputs(count)) ==
+                    GraphJobRuntime.Outcome.ACCEPTED, "funded quote stayed stale");
+            check(a.received != retained && a.received[0] != retained[0] && a.received[0].get(key) == 1000L * count,
+                    "shared machine counters or stale quantity");
+            retained = a.received;
+            retained[0].clear();
+        }
+        service.routes = null;
+        service.generation++;
+    }
+
+    private static void refusalPriority(GraphCpuHost host, TestService service, IEnergyService energy,
+                                        GraphRecipe<AEKey> recipe) {
+        var pattern = service.provider.pattern;
+        for (int trial = 0; trial < 5; trial++) {
+            var adapter = new GtlExecutionAdapter(host, null);
+            var first = new TestProvider(pattern);
+            var second = new TestProvider(pattern);
+            service.generation++;
+            adapter.services(service, energy, trial != 1);
+            service.routes = List.of(first, second);
+            first.reject = true;
+            check(adapter.capacity(recipe, 1) == 1 &&
+                    adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED, "missing initial refusal");
+            service.routes = List.of(second, first);
+            check(adapter.capacity(recipe, 1) == 1 &&
+                    adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                    "refusal prevented the next independent grant");
+
+            first.reject = false;
+            if (trial == 2) second.busy = true;
+            if (trial == 3) {
+                service.generation++;
+                adapter.services(service, energy, true);
+            }
+            var next = trial == 4 ? new GraphRecipe<>(recipe.id() + ".alternate", recipe.binding(), recipe.slots(),
+                    recipe.outputs()) : recipe;
+            check(adapter.capacity(next, 1) == 1 &&
+                    adapter.push(next, 1, next.inputs()) == GraphJobRuntime.Outcome.ACCEPTED, "recovery lost the sole grant");
+            check(first.calls == (trial == 0 ? 1 : 2) && second.calls == (trial == 0 ? 2 : 1),
+                    "a refusal affected a different recipe, disabled mode, busy peer or new generation");
+            if (trial == 0) {
+                check(adapter.capacity(recipe, 1) == 1 &&
+                        adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED &&
+                        first.calls == 2, "recovered provider did not get a new turn");
+            }
+        }
+        var adapter = new GtlExecutionAdapter(host, null);
+        List<ICraftingProvider> seats = new ArrayList<>();
+        for (int i = 0; i < 63; i++) {
+            var busy = new TestProvider(pattern);
+            busy.busy = true;
+            seats.add(busy);
+        }
+        var last = new TestProvider(pattern);
+        seats.add(last);
+        service.routes = seats;
+        service.generation++;
+        adapter.services(service, energy, true);
+        last.reject = true;
+        check(adapter.capacity(recipe, 1) == 1 &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED, "last slot did not refuse");
+        last.reject = false;
+        check(adapter.capacity(recipe, 1) == 1 &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED &&
+                last.calls == 2, "last deferred bit missed its fallback check");
+        service.routes = null;
+        service.generation++;
+    }
+
+    private static void rotatingProviders(GraphCpuHost host, TestService service, IEnergyService energy,
+                                          GraphRecipe<AEKey> recipe) {
+        var adapter = new GtlExecutionAdapter(host, null);
+        var pattern = service.provider.pattern;
+        // Another CPU consumes one more entry from a two-provider cursor
+        // between retries. The first machine advertises but always refuses.
+        var good = new TestProvider(pattern);
+        var bad = new TestProvider(pattern);
+        bad.reject = true;
+        service.generation++;
+        adapter.services(service, energy);
+        service.routes = List.of(bad, good);
+        check(adapter.capacity(recipe, 1) == 1 &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.REJECTED, "expected refusal");
+        service.routes = List.of(good, bad);
+        check(adapter.capacity(recipe, 1) == 1 &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                "another consumer cancelled local provider rotation");
+        check(good.calls == 1 && bad.calls == 1, "rotation duplicated a handoff");
+
+        // A busy network can change its generation on every attempt.
+        // Recheck membership every time, but retain the fair turn.
+        for (int i = 0; i < 4; i++) {
+            service.routes = i == 1 ? List.of(good, bad) : List.of(bad, good);
+            service.generation++;
+            adapter.services(service, energy);
+            check(adapter.capacity(recipe, 1) == 1, "missing live provider on generation change");
+            var outcome = adapter.push(recipe, 1, recipe.inputs());
+            check(outcome == GraphJobRuntime.Outcome.ACCEPTED ||
+                    outcome == GraphJobRuntime.Outcome.REJECTED, "ambiguous transfer");
+        }
+        check(good.calls == 3 && bad.calls == 3, "registration reset a live provider turn");
+        // Fresh membership with the same service revision still wins.
+        var fresh = new TestProvider(pattern);
+        service.routes = List.of(fresh);
+        check(adapter.capacity(recipe, 1) == 1 &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED &&
+                fresh.calls == 1 && good.calls == 3 && bad.calls == 3, "old cursor authorized a stale machine");
+
+        // A full probe window can also be cancelled by another consumer.
+        // No exact pool token may be inferred from this partial inspection.
+        List<ICraftingProvider> line = new ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            var busy = new TestProvider(pattern);
+            busy.busy = true;
+            line.add(busy);
+        }
+        line.add(good);
+        service.generation++;
+        adapter.services(service, energy);
+        service.routes = line;
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null, "partial probe inferred a pool");
+        Collections.rotate(line, 1);
+        check(adapter.capacity(recipe, 1) == 1 && adapter.providerPool() == null &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                "partial probe lost its continuation");
+        check(good.calls == 4, "lost the only live machine");
+        service.routes = null;
+        service.generation++;
     }
 
     private static void bindingProfileAndRetry(GraphCpuHost host, TestService service, IEnergyService energy,
@@ -170,9 +363,9 @@ final class GraphAeAdapterTest {
         var field = GtlExecutionAdapter.class.getDeclaredField("profile");
         field.setAccessible(true);
         var profile = (BindingProfile) field.get(adapter);
-        check(profile.toString().contains("probes={count=3, fingerprints=3, resolve_ns=") &&
-                profile.toString().contains("accepted={count=1, fingerprints=1, resolve_ns=") &&
-                profile.toString().contains("per_accepted={fingerprints=1.0") &&
+        check(profile.toString().contains("probes={count=3, fingerprints=1, resolve_ns=") &&
+                profile.toString().contains("accepted={count=1, fingerprints=0, resolve_ns=") &&
+                profile.toString().contains("per_accepted={fingerprints=0.0") &&
                 profile.toString().contains("resolve_bytes="), "profile separates capacity probes and accepted pushes");
 
         var equivalent = new GraphRecipe<AEKey>("other", "alternate-encoding", recipe.slots(), recipe.outputs());
@@ -205,6 +398,28 @@ final class GraphAeAdapterTest {
         provider.busy = service.other.busy = true;
         check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
                 "ambiguous multi-provider return");
+        // A full return is only a reason to re-probe an unchanged, fully busy route.
+        // It cannot identify which provider is available, let alone grant capacity.
+        service.other.busy = false;
+        check(adapter.capacity(recipe, 1) == 1 && adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED,
+                "second provider accepts");
+        service.other.busy = true;
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && adapter.retryOnOutput(),
+                "completed batch may wake stable busy routes");
+        provider.busy = false;
+        energyLimit[0] = 0;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "mixed busy and energy denial");
+        energyLimit[0] = Double.MAX_VALUE;
+        provider.room = 0;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "mixed busy and zero capacity");
+        provider.room = Long.MAX_VALUE;
+        provider.busy = true;
+        var oldOther = service.other;
+        service.other = new TestProvider(provider.pattern);
+        service.other.busy = true;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "provider replaced without generation change");
+        service.other = oldOther;
+        check(adapter.capacity(recipe, 1) == 0 && !adapter.retryOnOutput(), "stale acceptance must not revive");
         service.other = null;
         var saved = provider.pattern.getOutputs()[0];
         provider.pattern.getOutputs()[0] = new GenericStack(saved.what(), saved.amount() - 1);
@@ -214,13 +429,282 @@ final class GraphAeAdapterTest {
         } finally {
             provider.pattern.getOutputs()[0] = saved;
         }
+        // A provider list is a rotating cursor. Its order changes whenever
+        // another consumer asks for capacity, without changing the network.
+        service.generation++;
+        adapter.services(service, energy);
+        service.routes = List.of(provider, oldOther);
+        provider.busy = false;
+        check(adapter.capacity(recipe, 1) == 1, "grant in a two-provider pool");
+        var pool = adapter.providerPool();
+        check(pool != null && pool != slot &&
+                adapter.push(recipe, 1, recipe.inputs()) == GraphJobRuntime.Outcome.ACCEPTED, "accepted in pool");
+        provider.busy = true;
+        service.routes = List.of(oldOther, provider);
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && adapter.retryOnOutput(),
+                "rotating the same providers lost the busy receipt");
+        check(adapter.capacity(equivalent, 1) == 0 && adapter.providerPool() == pool && adapter.retryOnOutput(),
+                "two bindings sharing the exact pool must share its release token");
+        var substitute = new TestProvider(provider.pattern);
+        substitute.busy = true;
+        for (var second : List.of(substitute, provider)) {
+            service.routes = List.of(provider, second);
+            check(adapter.capacity(equivalent, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
+                    "a partial overlap or duplicate identity inherited a pool release");
+        }
+        service.routes = List.of(oldOther, provider);
+        service.generation++;
+        adapter.services(service, energy);
+        check(adapter.capacity(recipe, 1) == 0 && adapter.providerPool() == null && !adapter.retryOnOutput(),
+                "new epoch inherited acceptance");
+        oldOther.busy = false;
+        check(adapter.capacity(recipe, 1) == 1 && adapter.providerPool() != null && adapter.providerPool() != pool,
+                "provider token reused after renewal");
         System.out.println("AE binding profile and provider retry checks passed " + profile);
+    }
+
+    private static void submissionBinding(GraphCpuHost host, TestService service, IEnergyService energy,
+                                          GraphRecipe<AEKey> recipe) throws Exception {
+        var original = service.provider.pattern;
+        var profileField = GtlExecutionAdapter.class.getDeclaredField("profile");
+        profileField.setAccessible(true);
+        String property = "gtlcore.cgse.profileBindings";
+        String before = System.setProperty(property, "true");
+        try {
+            var adapter = new GtlExecutionAdapter(host, null);
+            adapter.services(service, energy);
+            var profile = (BindingProfile) profileField.get(adapter);
+            check(adapter.resolve(recipe, original) == original && profile.fingerprints == 0,
+                    "the sole registered processing handle needs only the live execution contract");
+
+            // A cosmetic alias has the same processing contract but must not
+            // displace an exact registration when several providers compete.
+            var encoded = new ItemStack(Items.PAPER);
+            encoded.setTag(original.getDefinition().getTag().copy());
+            encoded.getOrCreateTag().putInt("cosmetic", 123);
+            var alias = new AEProcessingPattern(AEItemKey.of(encoded));
+            multiBinding(host, service, energy, recipe, original);
+            check(!PatternFingerprint.of(alias).equals(recipe.binding()), "alias did not change encoding");
+            service.registered = List.of(alias, original);
+            service.generation++;
+            adapter.services(service, energy);
+            check(adapter.resolve(recipe, alias) == original, "alias displaced exact registration");
+            service.registered = List.of(alias);
+            service.generation++;
+            adapter.services(service, energy);
+            check(adapter.resolve(recipe, original) == original,
+                    "a live provider must keep the exact handle during an index refresh");
+
+            service.routes = List.of(new TestProvider(alias));
+            service.generation++;
+            adapter.services(service, energy);
+            var previous = profile.fingerprints;
+            check(adapter.resolve(recipe, original) == alias && profile.fingerprints > previous,
+                    "a stale handle bypassed binding reconciliation");
+
+            var output = original.getOutputs()[0];
+            service.registered = List.of(original);
+            service.routes = null;
+            service.generation++;
+            adapter.services(service, energy);
+            try {
+                original.getOutputs()[0] = new GenericStack(output.what(), output.amount() - 1);
+                check(adapter.resolve(recipe, original) == null, "same handle concealed changed output");
+            } finally {
+                original.getOutputs()[0] = output;
+            }
+            var slot = recipe.slots().get(0);
+            var changed = new GraphRecipe<AEKey>("changed", recipe.binding(),
+                    List.of(new GraphRecipe.Slot<>(slot.key(), slot.amount() - 1, 0)), recipe.outputs());
+            check(adapter.resolve(changed, original) == null, "same handle concealed changed input");
+            check(adapter.resolve(recipe, original) == original, "restored contract was rejected");
+        } finally {
+            if (before == null) System.clearProperty(property);
+            else System.setProperty(property, before);
+        }
+    }
+
+    private static <T> T edge(Class<T> type, java.lang.reflect.InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type }, handler));
+    }
+
+    // No world or live grid is needed. Enter the CPU while an AE storage
+    // provider is still returning its withdrawal. Even the native entry
+    // must see the CPU as occupied throughout this interval.
+    private static void intakeCallbacks(TestService service, IEnergyService energy, GraphRecipe<AEKey> recipe,
+                                        IPatternDetails pattern, AEKey input, AEKey output) {
+        var stock = Map.of(input, 1000L);
+        var plan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe)))
+                .plan(output, 1000, stock, true, true, new PlanningBudget(0, 10000, () -> false));
+        var full = new AeGraphPlan(plan, Map.of(recipe.binding(), pattern), Set.of(), stock);
+        var cpu = edge(appeng.api.networking.crafting.ICraftingCPU.class, (p, m, args) -> switch (m.getName()) {
+            case "getAvailableStorage" -> Long.MAX_VALUE;
+            default -> throw new AssertionError(m);
+        });
+        for (boolean broken : List.of(false, true)) {
+            var orphan = new appeng.crafting.inv.ListCraftingInventory(key -> {});
+            long[] removed = { 0 }, dropped = { 0 };
+            Runnable[] callback = { null };
+            var inventory = edge(appeng.api.storage.MEStorage.class, (p, m, args) -> {
+                check(m.getName().equals("extract") && args[0].equals(input), "unexpected intake operation");
+                if (args[2] == Actionable.MODULATE) {
+                    removed[0] += (long) args[1];
+                    callback[0].run();
+                }
+                return args[1];
+            });
+            var storage = edge(IStorageService.class, (p, m, args) -> inventory);
+            var grid = edge(appeng.api.networking.IGrid.class, (p, m, args) -> switch (m.getName()) {
+                case "getStorageService" -> storage;
+                case "getCraftingService" -> service;
+                case "getEnergyService" -> energy;
+                default -> throw new AssertionError(m);
+            });
+            var host = edge(GraphCpuHost.class, (p, m, args) -> switch (m.getName()) {
+                case "cpu" -> cpu;
+                case "grid" -> grid;
+                case "active" -> true;
+                case "unboundedJobStorage" -> false;
+                case "orphanInventory" -> orphan;
+                case "captureBreakReceiver" -> (java.util.function.BiConsumer<AEKey, Long>) (key, count) -> {
+                    check(input.equals(key), "wrong drop");
+                    dropped[0] += count;
+                };
+                case "dirty", "requesting", "level" -> null;
+                default -> throw new AssertionError(m);
+            });
+            var owner = new GraphCpuController(host);
+            callback[0] = () -> {
+                check(owner.ownsTask() && !owner.submit(grid, full, null, null).successful(), "nested submission");
+                owner.cancel();
+                if (broken) owner.handoffCancelledInventory();
+            };
+            check(!owner.submit(grid, full, null, null).successful() && !owner.ownsTask(), "aborted intake retained");
+            check(removed[0] == 1000 && dropped[0] == (broken ? 1000 : 0) &&
+                    orphan.list.get(input) + dropped[0] == removed[0], "withdrawal not accounted exactly once");
+            if (!broken) continue;
+
+            // Replay a durable journal larger than normal admission capacity.
+            for (var backend : GraphJobRuntime.Backend.values()) {
+                var job = new GraphJobRuntime<>(plan, Map.of(), stock, Map.of(), backend);
+                var image = GraphJobCodec.write(job.snapshot());
+                image.put("link", appeng.crafting.execution.CraftingCpuHelper.generateLinkData(java.util.UUID.randomUUID(), true, false));
+                var parent = new CompoundTag();
+                parent.put(GraphJobCodec.NBT_KEY, image);
+                var controller = new GraphCpuController(host);
+                controller.read(parent);
+                for (int i = 0; i < 1024; i++) {
+                    check(controller.acceptOrDeferVirtualBridgeReturn(null, output, 1), "deferred ticket rejected early");
+                }
+                check(!controller.canAcceptVirtualBridgeReturn(input, 1001) &&
+                        !controller.acceptOrDeferVirtualBridgeReturn(null, input, 1001) &&
+                        controller.stored(input) == 0 && controller.waiting(input) == 1000, "rejected receipt consumed a prefix");
+                check(controller.forceAcceptOrDeferVirtualBridgeReturn(null, output, 1), "post-seal receipt lost");
+                var saved = new CompoundTag();
+                controller.write(saved);
+                var restored = new GraphCpuController(host);
+                restored.read(saved);
+                var again = new CompoundTag();
+                restored.write(again);
+                var tickets = again.getCompound(GraphJobCodec.NBT_KEY).getList("deferredVirtualReturns", 10);
+                check(tickets.size() == 1025 && tickets.equals(saved.getCompound(GraphJobCodec.NBT_KEY)
+                        .getList("deferredVirtualReturns", 10)), "load lost a committed virtual ticket");
+            }
+        }
+    }
+
+    private static void nestedContext(GraphCpuHost host, GraphRecipe<AEKey> recipe) {
+        check(!GraphDispatchContext.active(), "dispatch left a relay active");
+        var owner = new GraphCpuController(host);
+        var first = recipe.inputs();
+        var interruption = new RuntimeException("preflight");
+        GraphDispatchContext.call(() -> {
+            check(GraphDispatchContext.active() && GraphDispatchContext.selectedInputs() == null &&
+                    GraphDispatchContext.operations() == 1 && GraphDispatchContext.controller() == null,
+                    "relay activated with a spurious batch");
+            GraphDispatchContext.call(owner, first, 9, () -> {
+                try {
+                    GraphDispatchContext.call(() -> GraphDispatchContext.call(Map.of(), 3, () -> {
+                        check(GraphDispatchContext.selectedInputs().isEmpty() &&
+                                GraphDispatchContext.operations() == 3 && GraphDispatchContext.controller() == owner,
+                                "selected empty batch lost its source CPU");
+                        throw interruption;
+                    }));
+                    throw new AssertionError("preflight failure swallowed");
+                } catch (RuntimeException expected) {
+                    if (expected != interruption) throw expected;
+                }
+                check(GraphDispatchContext.active() && GraphDispatchContext.selectedInputs() == first &&
+                        GraphDispatchContext.operations() == 9 && GraphDispatchContext.controller() == owner,
+                        "relay failed to restore the outer selection");
+                return true;
+            });
+            check(GraphDispatchContext.active() && GraphDispatchContext.selectedInputs() == null &&
+                    GraphDispatchContext.controller() == null, "relay retained the inner selection");
+            return true;
+        });
+        check(!GraphDispatchContext.active() && GraphDispatchContext.selectedInputs() == null &&
+                GraphDispatchContext.controller() == null, "relay context survived the call");
+    }
+
+    private static void multiBinding(GraphCpuHost host, TestService service, IEnergyService energy,
+                                     GraphRecipe<AEKey> single, IPatternDetails pattern) throws Exception {
+        var encoded = new ItemStack(Items.PAPER);
+        var data = pattern.getDefinition().getTag().copy();
+        var first = pattern.getOutputs()[0];
+        AEKey side = AEItemKey.of(new ItemStack(Items.COAL));
+        var byproduct = new GenericStack(side, 2);
+        var items = new ListTag();
+        items.add(GenericStack.writeTag(first));
+        items.add(GenericStack.writeTag(byproduct));
+        data.put("out", items);
+        encoded.setTag(data);
+        var live = new AEProcessingPattern(AEItemKey.of(encoded));
+        var recipe = new GraphRecipe<AEKey>("multi", PatternFingerprint.of(live), single.slots(),
+                Map.of(first.what(), first.amount(), side, 2L));
+        var adapter = new GtlExecutionAdapter(host, null);
+        var profileField = GtlExecutionAdapter.class.getDeclaredField("profile");
+        profileField.setAccessible(true);
+        var profile = (BindingProfile) profileField.get(adapter);
+        service.registered = List.of(live);
+        try {
+            service.additional = Map.of(side, List.of());
+            adapter.services(service, energy);
+            check(adapter.resolve(recipe, live) == live && profile.fingerprints == 0, "multi-output cold path");
+            var outputs = live.getOutputs();
+            var previous = outputs[1];
+            try {
+                outputs[1] = new GenericStack(previous.what(), previous.amount() + 1);
+                check(adapter.resolve(recipe, live) == null, "accepted an altered byproduct");
+            } finally {
+                outputs[1] = previous;
+            }
+
+            // The first index may contain only an alias. The other one
+            // must still have a chance to supply the exact registration.
+            var copy = new ItemStack(Items.PAPER);
+            copy.setTag(data.copy());
+            copy.getOrCreateTag().putInt("cosmetic", 17);
+            var alias = new AEProcessingPattern(AEItemKey.of(copy));
+            var order = recipe.executionOutputs().keySet().iterator();
+            AEKey primary = order.next(), secondary = order.next();
+            service.additional = Map.of(primary, List.of(alias), secondary, List.of(live));
+            service.generation++;
+            adapter.services(service, energy);
+            check(adapter.resolve(recipe, alias) == live, "first sole index hid the exact pattern");
+        } finally {
+            service.registered = null;
+            service.additional = Map.of();
+        }
     }
 
     private static final class TestService extends CraftingService implements IMaxFastCraftingProviderVersion, GraphRequestTracker {
 
         final TestProvider provider;
         TestProvider other;
+        List<ICraftingProvider> routes;
+        List<IPatternDetails> registered;
+        Map<AEKey, List<IPatternDetails>> additional = Map.of();
         long generation;
         boolean requested;
 
@@ -241,7 +725,7 @@ final class GraphAeAdapterTest {
 
         @Override
         public Collection<IPatternDetails> getCraftingFor(AEKey key) {
-            return List.of(provider.pattern);
+            return additional.getOrDefault(key, registered == null ? List.of(provider.pattern) : registered);
         }
 
         @Override
@@ -251,6 +735,7 @@ final class GraphAeAdapterTest {
 
         @Override
         public Iterable<ICraftingProvider> getProviders(IPatternDetails pattern) {
+            if (routes != null) return routes;
             return other == null ? List.of(provider) : List.of(provider, other);
         }
     }
@@ -265,6 +750,7 @@ final class GraphAeAdapterTest {
         long room = Long.MAX_VALUE;
         long maxOperations = 5;
         KeyCounter[] received;
+        AEKey extra;
 
         TestProvider(IPatternDetails pattern) {
             this.pattern = pattern;
@@ -286,6 +772,7 @@ final class GraphAeAdapterTest {
             calls++;
             received = inputs;
             if (mutateOnReject) inputs[0].clear();
+            if (extra != null) inputs[0].add(extra, 1);
             return !reject;
         }
 

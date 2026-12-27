@@ -16,6 +16,7 @@ final class CountQuickSolve implements AutoCloseable {
     private final boolean factor;
     private final long matchingAllowance;
     private CountBounds bounds;
+    private BigInteger[] initialLower, initialUpper;
     private CountReduction reduction;
     private CountPartition partition;
     private CountComponents components;
@@ -102,6 +103,8 @@ final class CountQuickSolve implements AutoCloseable {
             return;
         }
         memory = bytes;
+        initialLower = lower.clone();
+        initialUpper = upper.clone();
         for (int i = 0; i < variables; i++) {
             this.rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
             if (upper[i] != null) this.rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
@@ -134,10 +137,11 @@ final class CountQuickSolve implements AutoCloseable {
         if (complete) return true;
         budget.check();
         if (phase == 0) {
-            if (bounds == null) bounds = new CountBounds(variables, rows, budget);
+            if (bounds == null) bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
             if (!bounds.step()) return false;
             if (bounds.blocked()) return finish(null, true);
-            reduction = new CountReduction(rows, bounds.lowerBounds(), bounds.upperBounds(), budget);
+            reduction = new CountReduction(rows, initialLower, initialUpper, budget);
+            initialLower = initialUpper = null;
             bounds.close();
             bounds = null;
             phase++;
@@ -395,6 +399,7 @@ final class CountQuickSolve implements AutoCloseable {
 
     @Override
     public void close() {
+        initialLower = initialUpper = null;
         if (structural != null) structural.close();
         structural = null;
         if (diophantine != null) diophantine.close();

@@ -25,7 +25,7 @@ final class QuantityPotential<K> implements AutoCloseable {
     private BigInteger[] objective, costs;
     private List<ExactLinearProgram.Constraint> rows;
     private List<Integer> rowIds;
-    private int[] columns, inverse;
+    private int[] columns, inverse, priorColumns;
     private CountNumericRelaxation.Result candidate;
     private Map<K, BigInteger> proposed, certificate = Map.of();
     private int phase, index, rounds, precision;
@@ -125,12 +125,22 @@ final class QuantityPotential<K> implements AutoCloseable {
                 if (rows.size() > 2048) return finish();
             }
             if (index < full.size()) return false;
+            rows = List.copyOf(rows);
+            if (priorColumns != null) {
+                // Selected columns only grow. The numeric session verifies
+                // every retained term and bound before using this mapping.
+                for (int i = 0; i < priorColumns.length; i++) {
+                    check();
+                    priorColumns[i] = inverse[priorColumns[i]];
+                }
+            }
             phase = 2;
         }
         if (phase == 2) {
             long remaining = allowance - work - charges.pending(budget, visit);
             if (remaining < 1024) return finish();
-            candidate = numerical.solve(columns.length, rows, costs, budget, Math.min(16_384, remaining));
+            candidate = numerical.solve(columns.length, rows, costs, budget, Math.min(16_384, remaining), priorColumns);
+            priorColumns = null;
             if (candidate == null) return numerical.pending() ? false : finish();
             precision = 0;
             phase = candidate.phaseOneInfeasible() ? 4 : 3;
@@ -170,7 +180,8 @@ final class QuantityPotential<K> implements AutoCloseable {
             });
             if (improving.isEmpty()) return finish();
             for (int i : improving.subList(0, Math.min(16, improving.size()))) selected.set(i);
-            numerical.close();
+            if (candidate.phaseOneInfeasible()) numerical.close();
+            else priorColumns = columns;
             candidate = null;
             rows = null;
             rowIds = null;
@@ -297,7 +308,7 @@ final class QuantityPotential<K> implements AutoCloseable {
         rows = null;
         rowIds = null;
         objective = costs = null;
-        columns = inverse = null;
+        columns = inverse = priorColumns = null;
         candidate = null;
         proposed = null;
         budget.release(memory);

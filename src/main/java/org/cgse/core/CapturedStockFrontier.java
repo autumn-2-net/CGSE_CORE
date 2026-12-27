@@ -133,7 +133,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private long seen, shared, individual, preferred;
     private long terminal, required, held, canMake, floor;
     private StockTransitions transitions;
-    private long delivery, beforeDelivery, suppliers;
+    private long delivery, beforeDelivery, suppliers, maximum;
     private boolean postpone, stagePayments;
     private int untilStable;
     // Indexed by each output field's high bit. A fixed (no choices)
@@ -147,6 +147,11 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private long toolCost;
     private boolean early, priceDebt, completeProjection, stockExhausted;
     boolean stockExhausted() { return stockExhausted; }
+
+    // A separate stock proof is already published. This local priority
+    // cannot certify stock, a specific invoice or its optimality.
+    private boolean rankRefill;
+    void afterStockProof() { rankRefill = built == 0; }
 
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final PlanningBudget budget;
@@ -513,6 +518,9 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             terminal = expand(high ^ canMake, high);
             required = payments[lanes.targetBit()];
             long due = lanes.target(lanes.goal) - lanes.target(lanes.initial);
+            if (rankRefill && completeProjection && priceDebt && required != 0 &&
+                    lanes.target(maximum) > 0 && due > lanes.target(maximum))
+                priceDeliveries(1 + (due - 1) / lanes.target(maximum));
             if (delivery > 0 && due > delivery && required != 0 && (seen & (1L << lanes.targetBit())) == 0) {
                 long bound = lanes.scale(required, 1 + (due - 1) / delivery);
                 if (bound > 0 && difference(lanes.initial, bound, high) < 0) {
@@ -569,6 +577,29 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                 new Delivery(lanes.initial, null, -1, BigInteger.ZERO, 0, floor,
                         lanes.covered(lanes.initial, beforeDelivery), 1));
         poll();
+    }
+
+    // Every target producer pays at least the common fixed inputs. A
+    // short intermediate also needs at least ceil(short / max output)
+    // supplier firings. Take minima over all suppliers and maxima over
+    // obligations: a co-product may cover several at once. Variable
+    // inputs and any key produced or returned in the walk are free.
+    // Unrepresentable payments simply leave the old priority in place.
+    private void priceDeliveries(long count) {
+        long total = lanes.scale(required, count);
+        if (total < 0) return;
+        long demand = total & terminal;
+        for (long set = canMake & ~atLeast(lanes.initial, total, high); set != 0; set &= set - 1) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            long end = Long.lowestOneBit(set);
+            long raw = payments[Long.numberOfTrailingZeros(end)] & terminal;
+            if (raw == 0) continue;
+            long due = lanes.read(total, end) - lanes.read(lanes.initial, end);
+            long bound = lanes.scale(raw, 1 + (due - 1) / lanes.read(maximum, end));
+            if (bound > 0) demand = lanes.maximum(demand, bound);
+        }
+        long balance = difference(lanes.initial, demand, high);
+        if (balance >= 0) floor = Math.max(floor, debt(balance));
     }
 
     private void priceProducer(Arc op) {
@@ -666,6 +697,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         long makes = high ^ atLeast(0, op.credit, high);
         shared |= makes;
         if (payments != null) {
+            if (rankRefill) maximum = lanes.maximum(maximum, op.credit);
             if (delivery >= 0 && lanes.target(op.credit) > 0) {
                 stagePayments |= !op.choices.isEmpty();
                 delivery = Long.bitCount(makes) == 1 ? Math.max(delivery, lanes.target(op.credit)) : -1;

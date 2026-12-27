@@ -32,7 +32,7 @@ public final class CountNeighborhoodReceiptTest {
         for(int i=0;i<extras;i++) for(int j=i+1;j<extras;j++) for(int k=j+1;k<extras;k++)
             rows.add(new ExactLinearProgram.Constraint(Map.of(i,ONE,j,ONE,k,ONE),ONE));
         var b = new PlanningBudget(0, 16*allowance, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
-        String paidWitness="variables="+(3*n)+"->"+(3*n)+"; trial=false; witness=true;";
+        String paidWitness="variables="+n+"->"+n+"; trial=false; witness=true;";
         try(var arm = new CountNeighborhood(rows,low,high,point,b).incumbent(incumbent,cost)) {
             long accepted = -1;
             boolean complete;
@@ -50,6 +50,8 @@ public final class CountNeighborhoodReceiptTest {
     }
     static void verify(Outcome o) {
         BigInteger[] x=o.witness();
+        if (!o.trace().contains("verified_incumbent_neighborhood; stage=3;"))
+            throw new AssertionError("incorrect acceptance stage " + o.trace());
         if(x==null) throw new AssertionError("lost improving witness: "+o);
         // The strict improvement is unique. No hidden supplementary material or cost rounding.
         for(int i=0;i<x.length;i++)

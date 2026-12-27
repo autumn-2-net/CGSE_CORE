@@ -142,24 +142,40 @@ final class CountReduction implements AutoCloseable {
                 if (hermite == null) hermite = new CountHermite(rows, lower.length, budget);
                 if (!hermite.step()) return false;
                 var extra = hermite.cuts();
-                if (contradictory(extra)) return contradiction();
+                boolean projected = hermite.projected();
+                boolean impossible = contradictory(extra) ||
+                        projected && !extra.isEmpty() && !hermite.intersect(lower, upper);
+                // The cut list is independent of the elimination workspace.
+                // Drop matrix storage before admitting the propagation queue.
+                hermite.close();
+                hermite = null;
+                hermiteDone = true;
+                if (impossible) return contradiction();
                 long bytes = 192L * extra.size() + 192L * extra.stream().mapToLong(r -> r.terms().size()).sum();
                 if (!extra.isEmpty() && budget.tryReserve(bytes)) {
                     memory += bytes;
                     rows.addAll(extra);
-                    finalBounds = new CountBounds(lower.length, rows, budget);
+                    if (!projected) finalBounds = CountBounds.propagateInto(lower, upper, rows, budget);
                 }
-                hermite.close();
-                hermite = null;
-                hermiteDone = true;
+                if (!projected && !extra.isEmpty() && (finalBounds == null || finalBounds.declined())) {
+                    // These unit cuts were verified before the optional
+                    // storage/propagation attempt. Keep their endpoints.
+                    for (var row : extra) {
+                        budget.check();
+                        if (row.terms().size() != 1) continue;
+                        var term = row.terms().entrySet().iterator().next();
+                        int i = term.getKey();
+                        if (term.getValue().equals(BigInteger.ONE))
+                            upper[i] = upper[i] == null ? row.upper() : upper[i].min(row.upper());
+                        else if (term.getValue().equals(BigInteger.ONE.negate()))
+                            lower[i] = lower[i].max(row.upper().negate());
+                        if (upper[i] != null && lower[i].compareTo(upper[i]) > 0) return contradiction();
+                    }
+                }
             }
             if (finalBounds != null) {
                 if (!finalBounds.step()) return false;
                 if (finalBounds.blocked()) return contradiction();
-                else {
-                    lower = finalBounds.lowerBounds();
-                    upper = finalBounds.upperBounds();
-                }
                 finalBounds.close();
                 finalBounds = null;
             }
@@ -676,12 +692,20 @@ final class CountReduction implements AutoCloseable {
         representatives = Arrays.stream(root).filter(id -> id >= 0).distinct().sorted().toArray();
         Map<Integer, Integer> ids = new HashMap<>();
         for (int i = 0; i < representatives.length; i++) ids.put(representatives[i], i);
-        rows = new ArrayList<>();
+        var screened = (known.size() > 1024 || strengthening && representatives.length > 96)
+                && known.size() <= 8192 ? new CountEqualityPairs.Compiled() : null;
+        rows = screened != null ? screened : new ArrayList<>();
         for (var row : known.values()) {
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            row.terms().forEach((key, value) -> terms.put(ids.get(key), value));
+            row.terms().forEach((key, value) -> {
+                Integer id = ids.get(key);
+                if (screened != null && terms.isEmpty() && row.terms().size() >= 2)
+                    screened.lead(id, row.terms().size(), value.signum());
+                terms.put(id, value);
+            });
             rows.add(new ExactLinearProgram.Constraint(terms, row.upper()));
         }
+        if (screened != null) screened.seal();
         lower = new BigInteger[representatives.length];
         upper = new BigInteger[representatives.length];
         // Surviving coordinates are original variables. Preserve their exact

@@ -807,7 +807,7 @@ public final class CapturedCatalog<K> {
             private boolean haveFingerprint;
             private final boolean previews = conditionalPreviews || !previewConfigured && captureComplete;
             private boolean stockRejected, stockUnresolved, forwardTried, supplying;
-            private boolean coldFlow, startupTried, advancing, relaxFirst;
+            private boolean coldFlow, startupTried, advancing, relaxFirst, paidRejected;
             // A verified preview owns its exact bindings until a fully
             // checked, stock-funded plan can replace it.
             private GraphPlan<K> savedPreview;
@@ -1007,12 +1007,15 @@ public final class CapturedCatalog<K> {
                         publication = new Publication<>(new Result<>(empty(GraphPlan.Result.INFEASIBLE), coverage), facts);
                         inventoryProof = true;
                         outcomes.publish(publication.result(), facts);
-                        // The zero-credit tier is closed, but the same frontier can
-                        // still find a small ignition bill. Resume it before trying
-                        // a second bill from the aggregate count model.
+                        // Keep the physical walk after an order rejection, including
+                        // a priced projection which failed to start. The published
+                        // stock proof lets this walk rank terminal payments over
+                        // the full order. It says nothing about the proposed bill.
                         budget.note("candidate_stock", "original shortage certified; opening credit");
-                        if (stockRejected) stage = Stage.FLOW;
-                        else endFlow();
+                        if (stockRejected || paidRejected) {
+                            counts.afterStockProof();
+                            stage = Stage.FLOW;
+                        } else endFlow();
                     }
                     case BALANCE -> {
                         if (!balance.step()) return;
@@ -1129,6 +1132,7 @@ public final class CapturedCatalog<K> {
             void reject(String cause) { reject(cause, false); }
 
             private void reject(String cause, boolean orderRejected) {
+                if (orderRejected && balance != null && !loans.isEmpty()) paidRejected = true;
                 int rejected = trial == null ? 0 : trial.size();
                 if (trial != null) {
                     peakBytes = Math.max(peakBytes, trial.bytes());
@@ -1291,6 +1295,7 @@ public final class CapturedCatalog<K> {
                     if (stage == Stage.SUPPORT) {
                         plan = checkedPreview(plan);
                         if (plan == null) { reject("unfunded_support"); return; }
+                        if (plan.feasible()) { finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL); return; }
                     }
                     if (graphMode == GraphMode.FULL && stateFamilies) {
                         beginRecovery(plan);
@@ -1308,12 +1313,17 @@ public final class CapturedCatalog<K> {
 
             // A producer absent from the selected support is not evidence of
             // a raw input. Keep physical startup and explicit reserve deficits,
-            // but never accept a loan of the order itself or of an external key.
-            private GraphPlan<K> checkedPreview(GraphPlan<K> plan) {
+            // but allow target credit only for a physically paid prefix or
+            // reserve when the selected word manufactures the full request.
+            private GraphPlan<K> checkedBill(GraphPlan<K> plan) {
                 // Physical funding and forbidden-key checks are mandatory for
                 // every debt. Source labels are optional and scoped to this
                 // support, so never pass through the trial's labels on refusal.
-                long bytes = 128L * plan.missingExact().size();
+                // A partial invoice cannot be handed off. Decline that
+                // optional pass before exhausting the stock proof's owner.
+                int debts = plan.missingExact().size();
+                if (debts == 0 || budget.remainingCompilationWork() < debts) return null;
+                long bytes = 128L * debts;
                 boolean explain = budget.tryReserve(bytes);
                 var sources = new LinkedHashMap<K, GraphPlan.MissingSource>();
                 boolean accepted = false;
@@ -1321,7 +1331,7 @@ public final class CapturedCatalog<K> {
                     for (var item : plan.missingExact().entrySet()) {
                         budget.compilationCheck();
                         K key = item.getKey();
-                        if (external.contains(key) || key.equals(target)) return null;
+                        if (external.contains(key) || key.equals(target) && !plan.targetAdvanceVerified()) return null;
                         var need = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
                         if (!need.subtract(PlanningInventory.exactAmount(stock, key)).equals(item.getValue())) return null;
                         if (explain) {
@@ -1338,25 +1348,36 @@ public final class CapturedCatalog<K> {
                         else budget.release(bytes);
                     }
                 }
-                var checked = plan.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
+                return plan.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
+            }
+
+            private GraphPlan<K> checkedPreview(GraphPlan<K> plan) {
+                var checked = checkedBill(plan);
                 if (plan.alternatives().isEmpty()) return checked;
                 var alternatives = new ArrayList<GraphPlan<K>>();
                 try {
                     for (var option : plan.alternatives()) {
+                        if (budget.remainingCompilationWork() == 0) break;
                         budget.compilationCheck();
                         var local = option.withAlternatives(List.of());
-                        if (!local.feasible()) local = checkedPreview(local);
-                        if (local != null) alternatives.add(local);
+                        if (!local.feasible()) local = checkedBill(local);
+                        if (local == null) continue;
+                        // The preferred loan may fail this support's contract
+                        // without invalidating an independently funded option.
+                        if (checked == null) {
+                            if (local.feasible()) return local;
+                            checked = local;
+                        } else alternatives.add(local);
                     }
                 } catch (RuntimeException failure) {
                     PlanRetention.checkSignal(failure);
                     // The primary has passed physical replay, original-stock
                     // reconciliation and the support loan checks. Only completed
                     // options may follow it through the normal startup guard.
-                    refillCandidate = checked.withAlternatives(alternatives);
+                    if (checked != null) refillCandidate = checked.withAlternatives(alternatives);
                     throw failure;
                 }
-                return checked.withAlternatives(alternatives);
+                return checked == null ? null : checked.withAlternatives(alternatives);
             }
 
             // This checkpoint comes after physical verification and the
@@ -1641,8 +1662,7 @@ public final class CapturedCatalog<K> {
             if (limitedHandoff || graphMode != GraphMode.FULL || !captureComplete || stateFamilies ||
                     budget.remainingWork() == 0 ||
                     plan.feasible() && (!preserve || plan.seeds().isEmpty()) ||
-                    !PlanRetention.usable(plan) && reason != GraphPlan.Result.UNKNOWN && reason != GraphPlan.Result.INFEASIBLE ||
-                    plan.missingExact().containsKey(target)) {
+                    !PlanRetention.usable(plan) && reason != GraphPlan.Result.UNKNOWN && reason != GraphPlan.Result.INFEASIBLE) {
                 finishUnchecked(plan, reason);
                 return;
             }

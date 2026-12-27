@@ -1138,7 +1138,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean verifyShortage() {
         if (!verifying.step()) return false;
         boolean net = verifying.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
-        if (net) best.markNetProductionVerified();
+        if (net) best.markNetProductionVerified(verifying);
         // A request for final stock can use an opening balance. That does
         // not establish net manufacture for a later forced request.
         if (net || !needsProductionProof(best)) {
@@ -2238,7 +2238,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         boolean productive = finalProductionProof.proved();
         var outcome = finalProductionProof.outcome();
         if (productive && finalVerification.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
-            subject.markNetProductionVerified();
+            subject.markNetProductionVerified(finalVerification);
         finalProductionProof.close(); finalProductionProof = null;
         finalVerification.close(); finalVerification = null;
         if (!finalPrimaryDone) {

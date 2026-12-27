@@ -68,10 +68,17 @@ final class CapturedCertification<K> implements AutoCloseable {
             var recipe = entries.get(index).recipe();
             return recipe.captureBounded() ? null : new CapturedBounds.Rule<>(recipe);
         });
-        live = plan;
         early = plan == null;
-        word = Word.from(plan);
-        bill = plan == null ? Map.of() : plan.missingExact();
+        bind(plan);
+    }
+
+    // A loan of the delivery key changes the stock coordinate fixed by
+    // both objectives. Keep its physical preview with the publisher, but
+    // give the proof search just the original-stock query, as on resume.
+    private void bind(GraphPlan<K> plan) {
+        bill = plan == null ? Map.of() : CapturedProof.refillBill(plan.missingExact(), order.target());
+        live = plan != null && (plan.feasible() || !bill.isEmpty()) ? plan : null;
+        word = Word.from(live);
     }
 
     // The caller has replayed this immutable certificate against an independent target.
@@ -130,9 +137,7 @@ final class CapturedCertification<K> implements AutoCloseable {
         paid = facts;
         claims.addAll(facts.claims());
         early = false;
-        live = verified;
-        word = Word.from(verified);
-        bill = verified.missingExact();
+        bind(verified);
         if (bill.isEmpty()) { phase = Phase.DONE; return; }
         keys = bill.keySet().iterator();
         phase = price.present() ? Phase.INVOICE : Phase.TYPES;
@@ -274,39 +279,68 @@ final class CapturedCertification<K> implements AutoCloseable {
         return covered.add(key);
     }
 
+    // When the full model does not fit, its partial index proves nothing.
+    // Reuse the base workspace to check all original gates with zero output.
+    // Never attach another word or infer objective bounds from a partial index.
+    private CapturedBounds<K>.Opening opening;
+
+    private boolean declineIndex() {
+        if (early || word != null || !bill.isEmpty() || !claims.isEmpty()) return true;
+        var zero = bounds.new Opening();
+        if (!zero.shortfall()) return true;
+        opening = zero;
+        at = 0;
+        return false;
+    }
+
     private boolean ordinaryStep() {
         switch (phase) {
             case READ -> {
-                if (rules.isEmpty()) {
+                if (opening == null && rules.isEmpty()) {
                     if (!reserve(1024 + 192L * (bill.size() + order.required().size() + (word == null ? 0L : word.seeds().size())))) return true;
                     for (K key : bill.keySet()) {
                         budget.check();
                         if (order.target().equals(key) || order.external().contains(key)) return true;
                     }
                 }
-                if (rules.size() < sourceSize) {
-                    var recipe = source.apply(rules.size());
+                int index = opening == null ? rules.size() : at;
+                if (index < sourceSize) {
+                    if (index < rules.size()) {
+                        if (!opening.blocked(rules.get(index))) return true;
+                        at++;
+                        break;
+                    }
+                    var recipe = source.apply(index);
                     if (recipe == null) return true;
-                    int size = CapturedRecipe.structuralSize(recipe.inputs(), recipe.outputs());
-                    if (!reserve(640 + 48L * size)) return true;
+                    if (opening == null && !reserve(640 + 48L * CapturedRecipe.structuralSize(
+                            recipe.inputs(), recipe.outputs()))) return declineIndex();
                     budget.check();
                     for (var input : recipe.inputs()) {
                         budget.check();
                         if (input.multiplier() <= 0) return true;
                         for (var c : input.candidates()) {
                             budget.check();
-                            if (c.stack().amount() <= 0 || c.reusable() && !c.configuration() ||
-                                    !admit(c.stack().what()) || c.remaining() != null && !admit(c.remaining())) return true;
+                            if (c.stack().amount() <= 0 || c.reusable() && !c.configuration()) return true;
+                            if (opening == null && (!admit(c.stack().what()) ||
+                                    c.remaining() != null && !admit(c.remaining()))) return declineIndex();
                         }
                     }
                     for (var output : recipe.outputs()) {
                         budget.check();
-                        if (output.amount() < 0 || !admit(output.what())) return true;
+                        if (output.amount() < 0) return true;
+                        if (opening == null && !admit(output.what())) return declineIndex();
                     }
-                rules.add(recipe);
+                    if (opening == null) rules.add(recipe);
+                    else {
+                        if (!opening.blocked(recipe)) return true;
+                        at++;
+                    }
                     break;
                 }
-                if (word != null && bill.isEmpty()) phase = seedsThen(Phase.DONE);
+                if (opening != null) {
+                    claims.add(ORIGINAL_INFEASIBLE);
+                    phase = Phase.DONE;
+                } else if (word != null && bill.isEmpty()) phase = seedsThen(Phase.DONE);
                 else if (!claims.contains(ORIGINAL_INFEASIBLE)) phase = Phase.STOCK;
                 else if (bill.isEmpty()) phase = Phase.DONE;
                 else {

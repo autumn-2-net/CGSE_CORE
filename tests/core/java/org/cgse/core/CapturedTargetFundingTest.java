@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -142,10 +143,16 @@ public final class CapturedTargetFundingTest {
         var c = account(WORK);
         try (var job = catalog.begin("T", 1, Map.of(), false, true, c).conditionalPreviews(true)) {
             var goal = job.proofTarget(WORK, MEMORY);
+            // Keep the unproved live prefix for the interruption, merge,
+            // mutation and continuation tests. A finished stock search now
+            // exports its refutation without assigning any refill objective.
+            while (job.latest().receipt() == null) require(!job.step(), "no preview prefix");
+            var first = job.latest().receipt();
             while (!job.step()) {}
             require(job.result().plan().refillOptimality() == null, job.result());
-            challenge(job.certificate(WORK, MEMORY), goal);
-            check(job.latest().receipt().certificate(WORK, MEMORY), goal, Set.of());
+            challenge(first.certificate(WORK, MEMORY), goal);
+            check(job.certificate(WORK, MEMORY), goal, STOCK);
+            check(job.latest().receipt().certificate(WORK, MEMORY), goal, STOCK);
         }
         require(c.reservedBytes() == 0, "Catalog work leaked");
     }
@@ -160,8 +167,9 @@ public final class CapturedTargetFundingTest {
             require(!p.feasible() && p.refillOptimality() == null, p);
             if (!force) {
                 require(p.missing().equals(Map.of("T", 1L)), p);
-                check(job.certificate(WORK, MEMORY), goal, Set.of());
-                check(job.latest().receipt().certificate(WORK, MEMORY), goal, Set.of());
+                Set<Claim> expected = mode == GraphMode.FULL ? STOCK : Set.of();
+                check(job.certificate(WORK, MEMORY), goal, expected);
+                check(job.latest().receipt().certificate(WORK, MEMORY), goal, expected);
             } else {
                 var r = verifyAgainst(job.certificate(WORK, MEMORY), goal, WORK, MEMORY);
                 require(r.execution() != VERIFIED && r.conditional() != VERIFIED, r);

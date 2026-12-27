@@ -125,7 +125,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 }
                 rows.add(new ExactLinearProgram.Constraint(produced, amount.subtract(BigInteger.ONE)));
                 for (int i = 0; i < high.length; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), high[i]));
-                propagating = new CountBounds(counts.size(), rows, budget);
+                propagating = CountBounds.propagateInto(low, high, rows, budget);
             } catch (RuntimeException | Error failure) {
                 close();
                 throw failure;
@@ -156,8 +156,6 @@ final class ForceCraftProof<K> implements AutoCloseable {
                     complete = proved = true;
                     return true;
                 }
-                low = propagating.lowerBounds();
-                high = propagating.upperBounds();
                 propagating.close();
                 propagating = null;
                 boolean added = false;
@@ -201,7 +199,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                         added = true;
                     }
                 }
-                if (added) propagating = new CountBounds(recipes.size(), rows, budget);
+                if (added) propagating = CountBounds.propagateInto(low, high, rows, budget);
                 else counterexample = new CountQuickSolve(rows, low, high, budget, false, false, 8192);
                 return false;
             }

@@ -34,23 +34,38 @@ public final class CountVectorNeighborhoodTest {
             check(Arrays.equals(solve(input, 127, null).counts, solve(input, 127, worker).counts),
                     "Owned LP/lattice lost across worker handoffs");
         } finally { worker.shutdownNow(); }
+        // Nine simultaneous coproduct balances compete for batches of varying size.
+        // The constructive schedule is only an oracle, never an input to the repair.
+        for (int seed = 0; seed < 2; seed++) {
+            var mix = model(seed, 72, 9, 10, 20);
+            check(valid(mix, mix.witness), "Mixed batch oracle");
+            var whole = solve(mix, 262144, null);
+            var sliced = solve(mix, 113, null);
+            check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts),
+                    "Variable batch range repair lost a mixed allocation");
+            check(whole.work == sliced.work, "Handoffs changed mixed repair work");
+        }
         translatedAllocation();
         boundaries(input);
         System.out.println("Vector neighborhoods: " + solved + "/12 planted bins; slicing, ownership and scope controls passed");
     }
 
     private static Model model(int seed, int n, int dimensions) {
+        return model(seed, n, dimensions, 3, 97);
+    }
+
+    private static Model model(int seed, int n, int dimensions, int maxBatch, int maxProduct) {
         var random = new Random(851901L + seed);
         var low = new BigInteger[n]; var high = new BigInteger[n]; var witness = new BigInteger[n];
         for (int i = 0; i < n; i++) {
-            int capacity = 1 + random.nextInt(3);
+            int capacity = 1 + random.nextInt(maxBatch);
             low[i] = BigInteger.valueOf(i % 5); high[i] = low[i].add(BigInteger.valueOf(capacity));
             witness[i] = low[i].add(BigInteger.valueOf(random.nextInt(capacity + 1)));
         }
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int d = 0; d < dimensions; d++) {
             var terms = new TreeMap<Integer, BigInteger>();
-            for (int i = 0; i < n; i++) terms.put(i, BigInteger.valueOf(1 + random.nextInt(97)));
+            for (int i = 0; i < n; i++) terms.put(i, BigInteger.valueOf(1 + random.nextInt(maxProduct)));
             BigInteger rhs = activity(terms, witness);
             rows.add(new ExactLinearProgram.Constraint(terms, rhs));
             var opposite = new TreeMap<Integer, BigInteger>(); terms.forEach((i, a) -> opposite.put(i, a.negate()));

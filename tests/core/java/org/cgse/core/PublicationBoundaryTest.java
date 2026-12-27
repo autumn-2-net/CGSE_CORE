@@ -112,11 +112,68 @@ public final class PublicationBoundaryTest {
         check(b.reservedBytes() == 0, "loan reservation");
     }
 
+    static CapturedRecipe.Input<String> port(String key) {
+        var candidate = new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(new String(key), 1), null, false);
+        return new CapturedRecipe.Input<>(1, List.of(candidate), CapturedRecipe.InputMode.INDIVISIBLE);
+    }
+
+    static void liveLoan(boolean cut, boolean mixed) {
+        // T -> 2T needs a starter even when it could pay that loan back.
+        var inputs = mixed ? List.of(port("T"), port("R")) : List.of(port("T"));
+        var recipe = new CapturedRecipe<>(inputs, List.of(new CapturedRecipe.Amount<>("T", 2)), true, false);
+        var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("grow", "g", recipe)));
+        var b = budget();
+        try (var w = catalog.begin(new String("T"), 1, Map.of(), Set.of(), Map.of("T", 1L), true, true, b)
+                .conditionalPreviews(true)) {
+            var target = w.proofTarget(WORK, MEMORY);
+            boolean done = false;
+            // The mixed preview can improve from R=2 to R=1 while the
+            // physical search is still live. Cut at the proof handoff.
+            while (!done && (w.latest().plan() == null ||
+                    w.latest().plan().result() != GraphPlan.Result.MISSING_INPUT)) done = w.step();
+            var issued = w.latest();
+            var bill = mixed ? Map.of("T", BigInteger.ONE, "R", BigInteger.ONE) : Map.of("T", BigInteger.ONE);
+            check(issued.plan().missingExact().equals(bill), "missing conditional word");
+            check(issued.receipt() != null, "missing loan receipt");
+            if (cut) {
+                check(!done && issued.receipt().claims().isEmpty(), "no interruptible stock query");
+                try {
+                    b.charge(b.remainingWork() + 1);
+                    throw new AssertionError("no cutoff");
+                } catch (PlanningBudget.Exhausted exhausted) {
+                    check(PlanRetention.sameWitness(issued.plan(), w.limited(exhausted).plan()), "lost loan");
+                }
+            } else {
+                while (!done) done = w.step();
+            }
+            var latest = w.latest();
+            check(latest.plan().missingExact().equals(bill) && latest.plan().refillOptimality() == null &&
+                    latest.plan().seedOptimality() == null, "target loan made optimal");
+            var expected = cut ? Set.<Claim>of() : Set.of(ORIGINAL_INFEASIBLE);
+            var proof = w.certificate(WORK, MEMORY);
+            var replay = verifyAgainst(proof, target, WORK, MEMORY);
+            check(replay.anchored() && replay.execution() == INCOMPLETE && replay.conditional() == VERIFIED &&
+                    replay.evidence() == VERIFIED && replay.checked().equals(expected), replay);
+            check(latest.receipt().claims().equals(expected), "proof not handed off");
+            var next = budget();
+            try (var more = new CapturedProofWork(target, proof, next, WORK, MEMORY)) {
+                if (cut) {
+                    while (!more.step()) {}
+                    check(verifyAgainst(more.latest(), target, WORK, MEMORY).checked().equals(Set.of(ORIGINAL_INFEASIBLE)),
+                            "no original stock proof on resume");
+                } else check(more.step() && more.latest() == proof && next.nodes() == 0, "reopened completed proof");
+            }
+            check(next.reservedBytes() == 0, "resumed loan reservation");
+        }
+        check(b.reservedBytes() == 0, "live loan reservation");
+    }
+
     public static void main(String[] args) {
         plan();
         for (boolean first : List.of(false, true)) for (boolean second : List.of(false, true)) {
             catalog(first, second);
             loan(first, second);
+            liveLoan(first, second);
         }
     }
 }

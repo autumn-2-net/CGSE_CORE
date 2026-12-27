@@ -24,7 +24,7 @@ final class CountBounds implements AutoCloseable {
     private long memory, work;
     private long allowance;
     private final long continuationLimit;
-    private boolean complete, blocked;
+    private boolean complete, blocked, declined;
     private boolean combined;
     private long propagated;
     private boolean tryRatios;
@@ -111,12 +111,12 @@ final class CountBounds implements AutoCloseable {
     }
 
     CountBounds(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget, int assumptionStart, Seed seed) {
-        this(variables, rows, budget, assumptionStart, seed, true);
+        this(variables, rows, budget, assumptionStart, seed, true, null, null);
     }
 
     /** Cheap necessary check; leave consequence generation to the full count search. */
     static CountBounds propagationOnly(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
-        return new CountBounds(variables, rows, budget, -1, null, false);
+        return new CountBounds(variables, rows, budget, -1, null, false, null, null);
     }
 
     /** Identical columns can be replaced by their sum. The representative
@@ -132,19 +132,28 @@ final class CountBounds implements AutoCloseable {
         return result;
     }
 
+    // These arrays are owned by the requesting node in this exact domain.
+    // Mutate only by sound intersections. A refused allocation leaves the
+    // endpoints intact, and an interrupted sweep keeps its completed work.
+    // Explanation and conflict learning always start with separate state.
+    static CountBounds propagateInto(BigInteger[] low, BigInteger[] high,
+                                     List<ExactLinearProgram.Constraint> rows, PlanningBudget budget) {
+        return new CountBounds(low.length, rows, budget, -1, null, true, low, high);
+    }
+
     private CountBounds(int variables, List<ExactLinearProgram.Constraint> rows, PlanningBudget budget,
-                        int assumptionStart, Seed seed, boolean combine) {
+                        int assumptionStart, Seed seed, boolean combine, BigInteger[] low, BigInteger[] high) {
         this.rows = new ArrayList<>(rows);
         originalRows = List.copyOf(rows);
         this.assumptionStart = assumptionStart;
         this.budget = budget;
         combined = !combine;
         explain = assumptionStart >= 0;
-        lower = new BigInteger[variables];
-        upper = new BigInteger[variables];
+        lower = low == null ? new BigInteger[variables] : low;
+        upper = high == null ? new BigInteger[variables] : high;
         lowerReasons = explain ? new BitSet[variables] : null;
         upperReasons = explain ? new BitSet[variables] : null;
-        Arrays.fill(lower, BigInteger.ZERO);
+        if (low == null) Arrays.fill(lower, BigInteger.ZERO);
         long bytes = 128L + 128L * variables + 64L * rows.size();
         long incidences = 0;
         for (var row : rows) incidences += row.terms().size();
@@ -156,6 +165,7 @@ final class CountBounds implements AutoCloseable {
         allowance = Math.min(262_144L, Math.max(50_000L, 64L * incidences));
         continuationLimit = Math.min(2_000_000L, Math.max(allowance, 512L * incidences));
         if (!budget.tryReserve(bytes)) {
+            declined = true;
             complete = true;
             return;
         }
@@ -660,7 +670,9 @@ final class CountBounds implements AutoCloseable {
             // Lower bounds are finite. Only this negative term has a
             // finite residual, so a second walk over the row is unnecessary.
             charge();
-            BigInteger next = lowerQuotient(rowLimit.subtract(finite), row.terms().get(unknown));
+            BigInteger slack = rowLimit.subtract(finite);
+            if (slack.signum() >= 0 && lower[unknown].signum() >= 0) return false;
+            BigInteger next = lowerQuotient(slack, row.terms().get(unknown));
             if (next.bitLength() > 2048) return finish(false);
             if (next.compareTo(lower[unknown]) > 0) {
                 if (explain) lowerReasons[unknown] = reason(id, unknown);
@@ -806,9 +818,11 @@ final class CountBounds implements AutoCloseable {
         return bound == null ? slack : addProduct(slack, coefficient, bound);
     }
 
-    /** A negative coefficient derives max(0, ceil(limit/coefficient)). */
+    /** For a negative coefficient the floor is ceil(limit / coefficient).
+     *  The caller intersects it with the current, possibly signed interval. */
     static BigInteger lowerQuotient(BigInteger limit, BigInteger coefficient) {
-        if (limit.signum() >= 0) return BigInteger.ZERO;
+        // For a nonpositive quotient, truncation toward zero is ceiling.
+        if (limit.signum() >= 0) return limit.divide(coefficient);
         if (limit.bitLength() <= 63 && coefficient.bitLength() <= 63) {
             long n = limit.longValue(), d = coefficient.longValue(), quotient = n / d;
             // MIN_VALUE / -1 is the only overflowing signed division. Keep
@@ -973,6 +987,8 @@ final class CountBounds implements AutoCloseable {
     boolean blocked() {
         return blocked;
     }
+
+    boolean declined() { return declined; }
 
     /** A candidate only; callers must check every row after a work cutoff. */
     BigInteger[] lowerBounds() {

@@ -184,10 +184,12 @@ final class CountJump implements AutoCloseable {
             return finish(retained ? "local_pause" : "work_limit");
         }
         charge();
+        // A move at a phase boundary may have satisfied the last row. Leave
+        // that point intact for the exact domain and original-row check below.
         // A retained arm's trajectory must not depend on its first scheduling
         // quantum. The original one-shot arm keeps its old quota split.
         if (!pairMode && values.length <= 128 && (!retained || compoundEligible) &&
-                initialized == rows.size() && work >= (retained ? 32_768 : pairAfter)) {
+                initialized == rows.size() && !violated.isEmpty() && work >= (retained ? 32_768 : pairAfter)) {
             // A second heuristic starts from the same domains. Its failures
             // have no bearing on any unvisited count or execution ordering.
             pairMode = true;

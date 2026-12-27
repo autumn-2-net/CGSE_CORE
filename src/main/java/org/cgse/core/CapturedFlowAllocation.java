@@ -198,6 +198,12 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         return !supplying && projected != null && frontier != null && search != null && search.infeasible();
     }
 
+    // The stock conflict suspended this very walk. Only the capture
+    // owner may resume it with an independently certified shortage.
+    void afterStockProof() {
+        frontier.afterStockProof();
+    }
+
     void preferRelaxation() { relaxFirst = true; }
     boolean relaxFirst() { return relaxFirst; }
 
@@ -339,7 +345,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             return false;
         // Try the cheap known co-product permutation first. Otherwise
         // separate once per stock vector, before blind column rotations.
-        if (orderRejected && mode == GraphMode.FULL && !supplying &&
+        if (orderRejected && mode == GraphMode.FULL && (!supplying || producedChoice && !gaps.isEmpty()) &&
                 refillCaps.isEmpty() && restricted == null &&
                 !feedbackChecked && !feedbackDeclined && !(pairing == 0 && sourcePairing) &&
                 budget.searchWork() - solveStart < solveAllowance) {
@@ -403,12 +409,23 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         if (!budget.tryReserve(bytes)) return false;
         try {
             var pass = new CapturedStartupFeedback<>(stock, external, counts, resources, budget);
+            if (supplying) pass.funded(supplies, gaps);
             for (var pattern : patterns) {
                 budget.check();
                 if (counts[pattern.variable].signum() > 0)
                     pass.add(pattern.variable, entries.get(pattern.entry).recipe(), pattern.slots, pattern.groups.keySet());
             }
             pass.separate();
+            if (supplying) {
+                // Keep the purchase columns fixed for this local rematch.
+                // Check the original rows and recompute actual debits before
+                // ordinary physical replay. Never learn a funded guard.
+                if (!repairSupply(pass)) return false;
+                resetRecovery();
+                pairing = 0;
+                prepareRestore();
+                return true;
+            }
             if (!pass.guards.isEmpty()) {
                 // The published proof format does not encode local activation
                 // lemmas. They never enter a proof journal or a supply model.

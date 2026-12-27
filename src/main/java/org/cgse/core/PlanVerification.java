@@ -42,7 +42,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     private final Output output;
     private Map<K, BigInteger> totals;
     private int phase;
-    private boolean checkingSeeds;
+    private boolean checkingSeeds, exactTarget;
 
     public PlanVerification(GraphPlan<K> plan, PlanningBudget budget) {
         this(plan, budget, null);
@@ -215,12 +215,14 @@ public final class PlanVerification<K> implements AutoCloseable {
             }
             BigInteger goal = BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L));
             BigInteger delta = summary.delta(key);
-            if (key.equals(plan.target())) {
+            boolean target = key.equals(plan.target());
+            if (target) {
                 goal = goal.add(BigInteger.valueOf(plan.amount()));
                 targetDelta = delta;
             }
             BigInteger required = summary.required(key).max(goal.subtract(delta));
             BigInteger initial = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
+            if (target) exactTarget = initial.equals(required);
             if (initial.compareTo(required) < 0) throw new IllegalArgumentException("Unfunded prefix: " + key);
         }
     }
@@ -251,6 +253,8 @@ public final class PlanVerification<K> implements AutoCloseable {
                 plan.seeds() == subject.seeds() && plan.initialExact() == subject.initialExact() &&
                 targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;
     }
+
+    boolean exactTarget() { return phase == 4 && exactTarget; }
 
     boolean verified(GraphPlan<K> subject) { return phase == 4 && plan == subject; }
 

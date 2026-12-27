@@ -119,6 +119,7 @@ final class CountCdcl implements AutoCloseable {
     private int[] conflict;
     private BigInteger[] counts;
     private int cursor, head, level, decisions, conflicts, restarts, nextRestart = 32, removed, minimized;
+    private int branchable;
     private int recursivelyMinimized;
     private long minimizationWork;
     private double increment = 1.0;
@@ -167,11 +168,14 @@ final class CountCdcl implements AutoCloseable {
             complete = true;
             return;
         }
-        for (int i = 0; i < lower.length; i++) if (!lower[i].equals(upper[i]) &&
-                (upper[i] == null || !upper[i].subtract(lower[i]).equals(BigInteger.ONE))) {
-                    complete = true;
-                    return;
-                }
+        for (int i = 0; i < lower.length; i++) {
+            if (lower[i].equals(upper[i])) continue;
+            if (upper[i] == null || !upper[i].subtract(lower[i]).equals(BigInteger.ONE)) {
+                complete = true;
+                return;
+            }
+            branchable++;
+        }
         // Includes all live lazy explanations, each containing at most n literals.
         long bytes = 2048 + 8L * lower.length * lower.length + 416L * lower.length + 160L * terms + 192L * rows.size();
         if (!budget.tryReserve(bytes)) {
@@ -277,7 +281,9 @@ final class CountCdcl implements AutoCloseable {
                 propagate(rows.get(row));
                 return false;
             }
-            if (conflicts >= nextRestart && level > 0) {
+            // A completed assignment goes to original-row validation even
+            // when its final implication lands on a restart boundary.
+            if (conflicts >= nextRestart && level > 0 && trail.size() < branchable) {
                 backtrack(0);
                 restarts++;
                 nextRestart = conflicts + 32 * luby(restarts + 1);

@@ -232,7 +232,8 @@ final class CountLpHint {
                     objective = r;
             }
             BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
+            // An unchanged column map can borrow the immutable original row.
+            var terms = free.size() == variables ? null : new ExactLinearProgram.RowBuilder();
             {
                 for (var term : row.terms().entrySet()) {
                     check();
@@ -241,14 +242,15 @@ final class CountLpHint {
                     // Both endpoints are mathematical integers, including nonzero offsets.
                     if (low[id].signum() != 0) bound = subtract(bound, multiply(coefficient, low[id]));
                     if (map[id] >= 0) {
-                        terms.put(map[id], coefficient);
+                        if (terms != null) terms.add(map[id], coefficient);
                         if (coefficient.signum() > 0) maximum = add(maximum, multiply(coefficient, high[id].subtract(low[id])));
                     }
                 }
             }
             // A row implied by this finite box cannot improve this LP point.
             if (bound.compareTo(maximum) >= 0) continue;
-            reduced.add(new ExactLinearProgram.Constraint(terms, bound));
+            if (terms != null) reduced.add(terms.build(bound));
+            else reduced.add(bound.equals(row.upper()) ? row : new ExactLinearProgram.Constraint(row.terms(), bound));
         }
         for (int i = 0; i < free.size(); i++) {
             check();

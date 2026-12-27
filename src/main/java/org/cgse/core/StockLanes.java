@@ -179,6 +179,10 @@ final class StockLanes<K> {
         return total;
     }
 
+    long read(long word, long end) {
+        return (word & ((end << 1) - 1)) >>> shift(end);
+    }
+
     private int shift(long end) {
         return Long.SIZE - Long.numberOfLeadingZeros(high & (end - 1));
     }
@@ -193,7 +197,7 @@ final class StockLanes<K> {
         for (long active = high ^ atLeast(0, word, high); active != 0; active &= active - 1) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             long end = Long.lowestOneBit(active);
-            total += (word & ((end << 1) - 1)) >>> shift(end);
+            total += read(word, end);
         }
         return total;
     }

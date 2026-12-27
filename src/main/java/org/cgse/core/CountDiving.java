@@ -65,7 +65,7 @@ final class CountDiving implements AutoCloseable {
                 if (term.getValue().signum() < 0) downLocks[term.getKey()]++;
                 else if (term.getValue().signum() > 0) upLocks[term.getKey()]++;
             }
-            push(lower, upper, point, 0);
+            push(lower.clone(), upper.clone(), point, 0);
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -94,7 +94,7 @@ final class CountDiving implements AutoCloseable {
                     if (upper[i] != null) problem.add(bound(i, upper[i], false));
                 }
                 nodeStart = work;
-                propagating = new CountBounds(lower.length, problem, budget);
+                propagating = CountBounds.propagateInto(lower, upper, problem, budget);
                 return false;
             }
             if (propagating != null) {
@@ -103,8 +103,6 @@ final class CountDiving implements AutoCloseable {
                     return false;
                 }
                 boolean blocked = propagating.blocked();
-                lower = propagating.lowerBounds();
-                upper = propagating.upperBounds();
                 propagating.close();
                 propagating = null;
                 if (blocked) {
@@ -209,7 +207,7 @@ final class CountDiving implements AutoCloseable {
     private void push(BigInteger[] low, BigInteger[] high, ExactRational[] value, int depth) {
         if (!budget.tryReserve(nodeBytes)) return;
         memory += nodeBytes;
-        pending.push(new Node(low.clone(), high.clone(), value, depth));
+        pending.push(new Node(low, high, value, depth));
     }
 
     private boolean acceptRounded(ExactRational[] value) {

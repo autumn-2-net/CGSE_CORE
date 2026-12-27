@@ -95,7 +95,22 @@ public final class CountCompletionServiceTest {
             set(vector, "work", vectorWork);
             set(allocation, "work", spent);
             budget.charge(budget.remainingWork() - 7);
-            check(search.allocationCompletionQuantum() == 7, "Shared request tail was enlarged");
+            // The shared quarter-request ceiling also applies to completion
+            // turns. Advertising a positive grant that resume() cannot open
+            // makes IntegerCountBranch requeue an unchanged frontier forever.
+            for (int remaining = 7; remaining >= 0; remaining--) {
+                long mark = budget.searchTicks();
+                long advertised = search.allocationCompletionQuantum();
+                check(advertised == (remaining >= 4 ? 1 : 0) && search.resumable(1) == (advertised > 0),
+                        "Unserviceable allocation grant with " + remaining + " work left");
+                if (advertised > 0) {
+                    search.resume(advertised);
+                    check(number(search, "until") - search.work() == advertised,
+                            "Actual and advertised completion grants differ");
+                }
+                check(budget.searchTicks() == mark, "Checking an existing frontier consumed solver work");
+                if (remaining > 0) budget.check();
+            }
         }
         check(budget.reservedBytes() == 0, "Observation controls leaked memory");
     }

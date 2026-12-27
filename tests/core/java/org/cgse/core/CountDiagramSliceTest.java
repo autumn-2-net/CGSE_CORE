@@ -1,0 +1,174 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static java.math.BigInteger.*;
+import static org.cgse.core.ExactLinearProgram.Constraint;
+
+/** A retained frontier must advance even when it receives one work unit.
+ *  Check setup, the final original-row replay and all intervening slices. */
+public final class CountDiagramSliceTest {
+    private record Box(List<Constraint> rows, BigInteger[] lo, BigInteger[] hi) {
+        boolean valid(BigInteger[] x) {
+            for (int i = 0; i < x.length; i++)
+                if (lo[i].compareTo(x[i]) > 0 || hi[i] != null && x[i].compareTo(hi[i]) > 0) return false;
+            for (var row : rows) {
+                BigInteger sum = ZERO;
+                for (var e : row.terms().entrySet()) sum = sum.add(e.getValue().multiply(x[e.getKey()]));
+                if (sum.compareTo(row.upper()) > 0) return false;
+            }
+            return true;
+        }
+
+        // Only the first 'active' columns can affect feasibility.
+        boolean oracle(int active) {
+            var x = lo.clone();
+            for (;;) {
+                if (valid(x)) return true;
+                int id = 0;
+                while (id < active && x[id].equals(hi[id])) {
+                    x[id] = lo[id];
+                    id++;
+                }
+                if (id == active) return false;
+                x[id] = x[id].add(ONE);
+            }
+        }
+    }
+
+    private static Box dense(int n, int m, boolean conflict) {
+        var lo = new BigInteger[n];
+        Arrays.fill(lo, ZERO);
+        var hi = lo.clone();
+        hi[0] = ONE;
+        var rows = new ArrayList<Constraint>();
+        var terms = new TreeMap<Integer, BigInteger>();
+        for (int k = 0; k < n; k++) terms.put(k, ONE);
+        for (int j = 0; j < m; j++) {
+            terms.put(n - 1, valueOf(j + 1));
+            rows.add(new Constraint(terms, ZERO));
+        }
+        if (conflict) rows.add(new Constraint(Map.of(0, ONE.negate()), ONE.negate()));
+        return new Box(rows, lo, hi);
+    }
+
+    private static Box mixed(int seed) {
+        var random = new Random(seed);
+        int n = 137;
+        var lo = new BigInteger[n];
+        var hi = new BigInteger[n];
+        for (int i = 0; i < n; i++) {
+            lo[i] = valueOf(random.nextInt(7) - 3);
+            if (i == 5) lo[i] = ONE.shiftLeft(90).negate();
+            hi[i] = i < 5 ? lo[i].add(TWO) : lo[i];
+        }
+        hi[n - 1] = null;
+        var rows = new ArrayList<Constraint>();
+        for (int r = 0; r < 12; r++) {
+            var terms = new TreeMap<Integer, BigInteger>();
+            var upper = valueOf(random.nextInt(4) - 1);
+            for (int i = 0; i < n - 1; i++) {
+                var a = valueOf(random.nextInt(7) - 3);
+                if (a.signum() == 0) continue;
+                terms.put(i, a);
+                upper = upper.add(a.multiply(i < 5 ? lo[i].add(ONE) : lo[i]));
+            }
+            rows.add(new Constraint(terms, upper));
+        }
+        Collections.shuffle(rows, random);
+        return new Box(rows, lo, hi);
+    }
+
+    private static void check(boolean pass, String why) {
+        if (!pass) throw new AssertionError(why);
+    }
+
+    private record Outcome(long local, long charged, long peak, List<BigInteger> answer,
+                           List<CountProof.Diagram> proofs) {}
+
+    private static Outcome solve(Box p, boolean feasible, int slice, ExecutorService worker) throws Exception {
+        var b = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(8 << 20);
+        b.proofJournal(journal);
+        long grant = slice == 0 ? 100_000 : 2048;
+        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b, grant).retained()) {
+            int calls = 0;
+            for (;;) {
+                long before = d.work();
+                boolean done;
+                do {
+                    check(++calls < 500_000, "stalled");
+                    done = worker != null && calls % 71 == 0 ? worker.submit(d::step).get() : d.step();
+                    check(d.work() - before <= grant, "overdrawn local deadline");
+                } while (!done);
+                if (!d.paused()) break;
+                check(!d.infeasible() && d.counts() == null && journal.diagrams().isEmpty(),
+                        "partial frontier became a result");
+                check(d.work() - before == grant, "no progress");
+                grant = slice > 0 ? slice : 1 + calls % 43;
+                d.resume(grant);
+            }
+            var counts = d.counts();
+            check((counts != null) == feasible && d.infeasible() != feasible, "wrong verdict");
+            if (feasible) {
+                check(p.valid(counts) && journal.diagrams().isEmpty(), "invalid witness");
+            } else {
+                check(journal.diagrams().size() == 1, "missing diagram");
+                var proof = journal.diagrams().get(0);
+                check(CountProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "invalid proof");
+                check(CountProof.verify(proof, 1) == CountProof.Verdict.INCOMPLETE, "over-budget proof");
+            }
+            return new Outcome(d.work(), b.searchWork(), b.peakBytes(),
+                    counts == null ? List.of() : List.copyOf(Arrays.asList(counts)), journal.diagrams());
+        } finally {
+            check(b.reservedBytes() == 0, "retained workspace");
+        }
+    }
+
+    private static void interrupt(Box p, boolean cancel) {
+        var stopped = new AtomicBoolean();
+        var b = new PlanningBudget(0, 2_000_000, 8L << 20, stopped::get, System::nanoTime);
+        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b, 2048).retained()) {
+            while (!d.step()) {}
+            check(d.paused(), "not suspended");
+            if (cancel) {
+                d.resume(1);
+                stopped.set(true);
+                try { d.step(); throw new AssertionError("cancel ignored"); }
+                catch (CancellationException expected) {}
+            }
+            check(d.counts() == null && !d.infeasible(), "stop became a decision");
+        } finally {
+            check(b.reservedBytes() == 0, "interrupted workspace");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            for (boolean conflict : new boolean[]{false, true}) {
+                for (var p : List.of(dense(24, 48, conflict), dense(192, 12, conflict))) {
+                    check(p.oracle(1) != conflict, "bad control");
+                    var full = solve(p, !conflict, 0, null);
+                    check(full.equals(solve(p, !conflict, 1, worker)), "single-unit resumption");
+                    check(full.equals(solve(p, !conflict, 31, null)), "fixed resumption");
+                    interrupt(p, conflict);
+                }
+            }
+            for (int i = 0; i < 40; i++) {
+                var p = mixed(21979 + i);
+                boolean feasible = p.oracle(5);
+                check(solve(p, feasible, 0, null).equals(solve(p, feasible, -1, worker)),
+                        "migration changed the result or account at " + i);
+            }
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+}

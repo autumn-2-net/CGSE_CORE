@@ -70,6 +70,8 @@ final class CountPackingCore implements CountContinuation {
         var structure = CountPackingStructure.create(view, domains, budget);
         if (structure == null) return null;
         try {
+            // This standalone entry has no portfolio to take the priced continuation.
+            if (structure.span != null) return null;
             var result = create(structure, budget, quantum, true);
             if (result != null) structure = null;
             return result;
@@ -83,7 +85,11 @@ final class CountPackingCore implements CountContinuation {
     private static CountPackingCore create(CountPackingStructure structure, PlanningBudget budget, long quantum, boolean ownsStructure) {
         if (budget.remainingWork() < 524288) return null;
         int n = structure.columns.length, m = structure.matrix.length;
-        long bytes = 8192L + 128L * structure.lower.length + 64L * (m + 3) * (n + m + 2);
+        // Shifted boxes stop after pricing. No literal enumeration,
+        // conflict tables or exact price cut are allocated for them.
+        long bytes = structure.span == null ?
+                8192L + 128L * structure.lower.length + 64L * (m + 3) * (n + m + 2) :
+                4096L + 80L * n + 64L * m + 8L * m * (n + m);
         if (!budget.tryReserve(bytes)) return null;
         long started = budget.threadTicks();
         try {
@@ -157,6 +163,7 @@ final class CountPackingCore implements CountContinuation {
                 return false;
             }
             if (ranked == null && !prepare()) return finish("point_declined");
+            if (structure.span != null) return finish("priced_box");
             if (center != null && search == null) return advanceCenter();
             if (search == null) beginCore();
             if (pending != Price.NONE && expandedAttempted && !scouting && !flexiblePending &&
@@ -182,7 +189,7 @@ final class CountPackingCore implements CountContinuation {
                 for (int i = 0; i < columns.length; i++) candidate[columns[i]] = seed[i] ? BigInteger.ONE : BigInteger.ZERO;
                 for (int i = 0; i < free.length; i++)
                     candidate[columns[free[i]]] = (assignment & (1L << i)) != 0 ? BigInteger.ONE : BigInteger.ZERO;
-                if (valid(candidate)) { counts = candidate; return finish("verified_candidate"); }
+                if (structure.accepts(candidate)) { counts = candidate; return finish("verified_candidate"); }
                 return finish("candidate_rejected");
             }
             if (scouting) {
@@ -258,7 +265,7 @@ final class CountPackingCore implements CountContinuation {
         var ordering = new ArrayList<Integer>();
         for (int i = 0; i < n; i++) {
             budget.check(); double x = lp.point[i];
-            if (!Double.isFinite(x) || x < -1e-6 || x > 1 + 1e-6) return false;
+            if (!Double.isFinite(x) || x < -1e-6 || x > 1 + 1e-6 || !Double.isFinite(lp.cost[i])) return false;
             seed[i] = x >= 0.5;
             if (x > 1e-6 && x < 1 - 1e-6) fractional++;
             ordering.add(i);
@@ -273,6 +280,9 @@ final class CountPackingCore implements CountContinuation {
             return compared != 0 ? compared : Integer.compare(structure.ranks[a], structure.ranks[b]);
         });
         ranked = ordering.stream().mapToInt(Integer::intValue).toArray();
+        // The normalized LP is reusable on integer boxes, the bit-set
+        // enumeration and its rounding heuristics require literal bits.
+        if (structure.span != null) return true;
         coreSize = Math.min(n, Math.max(16, fractional + 8));
         double[] prices = new double[matrix.length];
         for (int r = 0; r < prices.length; r++) prices[r] = lp.price(r);
@@ -697,15 +707,9 @@ final class CountPackingCore implements CountContinuation {
         corePreferred = preferred; compiledSize = coreSize;
     }
 
-    private boolean valid(BigInteger[] candidate) {
-        for (var row : rows) {
-            var sum = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check(); sum = sum.add(term.getValue().multiply(candidate[term.getKey()]));
-            }
-            if (sum.compareTo(row.upper()) > 0) return false;
-        }
-        return true;
+    CountPackingPopulation continuedPopulation() {
+        if (ownsStructure || !complete || ranked == null || counts != null) return null;
+        return CountPackingPopulation.create(structure, lp, ranked, budget);
     }
 
     private boolean finish(String reason) {

@@ -163,7 +163,36 @@ public final class JitAvailabilityTest {
         check(!retries.needsPower() && retries.due(16) < 0, "expired quote became another dispatch");
     }
 
+    private static void releaseThenPower(boolean shared, boolean tentative) {
+        var retries = new JitRetryQueue();
+        if (shared) {
+            Object pool = new Object();
+            retries.schedulePool(0, 0, DUE, pool, 1, false, false);
+            check(retries.poolReturned(88, pool, tentative) == 0, "missed shared release");
+        } else {
+            retries.schedule(0, 0, DUE, 88);
+            check(retries.returned(88) == 0, "missed individual receipt");
+        }
+        retries.selected(0, 1);
+        retries.waitPower(0, 1, DUE + 1, 5);
+        if (tentative) {
+            check(retries.retryPower(2) == 0 && retries.due(DUE) == 0, "speculative cooldown disappeared");
+        } else {
+            check(retries.retryPower(2) == 5 && retries.retryPower(2) == 0, "actual release suppressed power");
+            retries.powerAvailable(2);
+            check(retries.due(2) == 0 && retries.due(2) < 0, "restored power lost or duplicated");
+            retries.selected(0, 2);
+            retries.waitPower(0, 2, DUE + 2, 5);
+            check(retries.retryPower(3) == 0 && retries.due(DUE - 1) < 0 && retries.due(DUE) == 0,
+                    "false power signal moved original deadline");
+        }
+        check(retries.due(DUE + 2) < 0 && !retries.needsPower(), "stale power nomination");
+    }
+
     public static void main(String[] args) {
+        releaseThenPower(false, false);
+        releaseThenPower(true, false);
+        releaseThenPower(true, true);
         expiry();
         power();
         unavailable();

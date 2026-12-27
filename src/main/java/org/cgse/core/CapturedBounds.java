@@ -581,7 +581,7 @@ final class CapturedBounds<K> {
      */
     private final class Closure {
         final Map<K, BigInteger> produced = new HashMap<>();
-        final Links index = links();
+        Links index;
         final List<Gate> gates = new ArrayList<>();
         final Deque<Gate> queue = new ArrayDeque<>();
         // Each changed key fans out once per round even with many producers.
@@ -686,6 +686,7 @@ final class CapturedBounds<K> {
         }
 
         boolean impossible(boolean seeds) {
+            index = links();
             for (var rule : rules) {
                 tick.run();
                 gates.add(new Gate(rule));
@@ -752,12 +753,25 @@ final class CapturedBounds<K> {
 
     /** For support minimisation, give away every other legal purchase. */
     boolean blocked(Map<K, BigInteger> bill, K lowerOne, K onlyFinite) {
+        return stock(bill, lowerOne, onlyFinite).impossible(false);
+    }
+
+    private Closure stock(Map<K, BigInteger> bill, K lowerOne, K onlyFinite) {
         return new Closure(key -> {
             if (order.external.contains(key) ||
                     onlyFinite != null && !onlyFinite.equals(key) && !order.target.equals(key)) return null;
             BigInteger quantity = PlanningInventory.exactAmount(order.stock, key).add(bill.getOrDefault(key, ZERO));
             return key.equals(lowerOne) ? quantity.subtract(ONE) : quantity;
-        }).impossible(false);
+        });
+    }
+
+    // A zero firing vector is already closed if every gate has limit zero.
+    // Use the same stock, slot capacities and request checks as the full
+    // closure. No production or supplier index is needed for this first wave.
+    final class Opening {
+        private final Closure zero = stock(Map.of(), null, null);
+        boolean shortfall() { return zero.shortfall(false); }
+        boolean blocked(Rule<K> rule) { return ZERO.equals(zero.new Gate(rule).limit()); }
     }
 
     /**

@@ -239,6 +239,7 @@ final class CountLcg implements AutoCloseable {
     private final Watch[] watches;
     private Nogood pendingClause, lastPendingClause;
     private final List<CountConflict> learned = new ArrayList<>(), proofSteps = new ArrayList<>();
+    private static final int MAX_IMPORTED_CONFLICTS = 64;
     private final Set<CountConflict> imported = new LinkedHashSet<>();
     private final Set<ExactLinearProgram.Constraint> importedRows = new LinkedHashSet<>();
     private final List<CountLpLearning.Cut> sharedRows = new ArrayList<>();
@@ -599,20 +600,23 @@ final class CountLcg implements AutoCloseable {
                 return false;
             }
             observeDecision(false);
-            if (conflicts >= nextRestart && level > 0) {
-                backtrack(0);
-                if (rowPool != null) rowPool.restart(decisions, this::wakeRow);
-                restarts++;
-                nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
-                return false;
-            }
-            if (rowPool != null) {
+            // Propagation can finish a witness at a restart boundary.
+            // Validate the current point before undoing the trail.
+            boolean restart = conflicts >= nextRestart && level > 0;
+            if (!restart && rowPool != null) {
                 rowPool.maintain(decisions, this::invalidateRow, this::wakeRow);
                 if (!queue.isEmpty()) return false;
             }
             if (satisfies(low)) {
                 counts = low.clone();
                 return finish("verified_witness");
+            }
+            if (restart) {
+                backtrack(0);
+                if (rowPool != null) rowPool.restart(decisions, this::wakeRow);
+                restarts++;
+                nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
+                return false;
             }
             for (int i = lowFirstStart; i < lowFirstColumns; i++) {
                 charge();
@@ -641,6 +645,7 @@ final class CountLcg implements AutoCloseable {
                     integerRelaxation && integerLpSession.pending()) && relax())
                 return counts != null ? finish("verified_lp_rounding") : complete;
             finiteHint();
+            if (counts != null) return finish("verified_lp_rounding");
             CountLockBranch.Decision preferred = null;
             if (lockBranching) {
                 // A rounding dive can approach a witness without conflicts.
@@ -1028,7 +1033,19 @@ final class CountLcg implements AutoCloseable {
             }
             budget.note("finite_hint", "n=" + low.length + "; rows=" + rows.size() + "; point=" + (result != null && result.point != null) + "; work=" + budget.searchSince(before));
             if (result != null && result.point != null) {
-                long bytes = 64L + 8L * low.length;
+                long bytes = 64L + 88L * low.length;
+                if (budget.tryReserve(bytes)) {
+                    try {
+                        if (acceptRounding(result.point, null)) {
+                            memory += bytes;
+                            bytes = 0;
+                            return;
+                        }
+                    } finally {
+                        if (bytes != 0) budget.release(bytes);
+                    }
+                }
+                bytes = 64L + 8L * low.length;
                 if (budget.tryReserve(bytes)) {
                     memory += bytes;
                     finiteHint = result.point.clone();
@@ -1100,30 +1117,35 @@ final class CountLcg implements AutoCloseable {
                 enqueue(id);
                 return true;
             }
-            if (relaxationPoint != null) {
-                var rounded = new BigInteger[low.length];
-                boolean valid = true;
-                for (int i = 0; i < rounded.length; i++) {
-                    charge();
-                    if (integerRelaxation) {
-                        rounded[i] = result.integerPoint != null && result.integerPoint[i] != null ? result.integerPoint[i] : low[i];
-                    } else {
-                        if (!Double.isFinite(relaxationPoint[i])) valid = false;
-                        rounded[i] = Math.round(relaxationPoint[i]) <= 0 ? BigInteger.ZERO : BigInteger.ONE;
-                    }
-                    if (rounded[i].compareTo(rootLow[i]) < 0 || rootHigh[i] != null && rounded[i].compareTo(rootHigh[i]) > 0) valid = false;
-                }
-                if (valid && satisfies(rounded)) {
-                    counts = rounded;
-                    return true;
-                }
-            }
-            return false;
+            return relaxationPoint != null && acceptRounding(relaxationPoint, result.integerPoint);
         } finally {
             // Calls back into charge() already update workTicks; use the total
             // actual delta once rather than charging those nested calls twice.
             finishNested(mark);
         }
+    }
+
+    // Both a numerical hint and a learned relaxation can return a completed
+    // candidate. An old hint may span several visits: check current bounds
+    // and every row and imported exclusion before publishing the result.
+    private boolean acceptRounding(double[] point, BigInteger[] exact) {
+        var rounded = new BigInteger[low.length];
+        for (int i = 0; i < rounded.length; i++) {
+            charge();
+            if (integerRelaxation) {
+                rounded[i] = exact != null && exact[i] != null ? exact[i] : low[i];
+            } else {
+                if (!Double.isFinite(point[i])) return false;
+                long n = Math.round(point[i]);
+                rounded[i] = learnedRelaxation ? (n <= 0 ? BigInteger.ZERO : BigInteger.ONE) : BigInteger.valueOf(n);
+            }
+            BigInteger lo = learnedRelaxation ? rootLow[i] : low[i];
+            BigInteger hi = learnedRelaxation ? rootHigh[i] : high[i];
+            if (rounded[i].compareTo(lo) < 0 || hi != null && rounded[i].compareTo(hi) > 0) return false;
+        }
+        if (!satisfies(rounded)) return false;
+        counts = rounded;
+        return true;
     }
 
     private RowActivity activity(int rowId) {
@@ -2169,13 +2191,26 @@ final class CountLcg implements AutoCloseable {
         return List.copyOf(learned);
     }
 
+    boolean acceptsLiveBounds() {
+        return !retainProof && memory > 0 && !complete && imported.size() < MAX_IMPORTED_CONFLICTS;
+    }
+
+    /** A decision can disappear. Simplify against level zero only.
+     * Undo will wake the unary nogood just like other learned clauses. */
+    boolean learnBound(CountModelViews.Endpoint endpoint, CountFactCursor cursor) {
+        if (!acceptsLiveBounds() || budget.proofJournal() != null) return false;
+        Literal forced = new Literal(endpoint.variable(), endpoint.minimum(), endpoint.value());
+        if (rootTrue(forced)) return false;
+        return learn(new CountConflict(List.of(forced.opposite().row())), cursor);
+    }
+
     /** Import only a proved, scoped conjunction. Decision bounds must remain literal guards. */
     boolean learn(CountConflict value) {
         return learn(value, null);
     }
 
     boolean learn(CountConflict value, CountFactCursor cursor) {
-        if (complete && !paused || imported.size() >= 64 || imported.contains(value) || value.assumptions().size() > 16) return false;
+        if (complete && !paused || imported.size() >= MAX_IMPORTED_CONFLICTS || imported.contains(value) || value.assumptions().size() > 16) return false;
         List<Literal> literals = new ArrayList<>();
         for (var row : value.assumptions()) {
             charge();

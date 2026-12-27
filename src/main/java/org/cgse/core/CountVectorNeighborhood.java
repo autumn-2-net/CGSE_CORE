@@ -168,6 +168,12 @@ final class CountVectorNeighborhood implements CountContinuation {
         // never a change to the original domain.
         var random = new Random(731243L + (centered ? 1 - attempt : attempt == 2 ? 0 : attempt));
         for (int i = ranked.size(); i > 1; i--) { budget.check(); Collections.swap(ranked, i - 1, random.nextInt(i)); }
+        // Leave larger stock ranges available to repair spill between production lines.
+        // The first LP trial is unchanged. Its fractional slots stay mandatory in all trials.
+        if (centered || attempt > 0) ranked.sort(Comparator.comparingInt(i -> {
+            budget.check();
+            return -(upper[i].intValue() - lower[i].intValue());
+        }));
         if (!centered) ranked.sort(Comparator.comparingInt(i -> { budget.check(); return fractional(i) ? 0 : 1; }));
         long fractional = 0;
         for (int i : ranked) { budget.check(); if (!centered && fractional(i)) fractional++; }

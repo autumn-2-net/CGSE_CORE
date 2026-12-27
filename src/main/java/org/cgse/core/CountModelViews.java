@@ -437,6 +437,35 @@ final class CountModelViews implements AutoCloseable {
         return factVersion;
     }
 
+    /** Only stronger sides are published. Map a singleton exactly as for
+     * fresh domains, even with negative scales or nonintegral quotients. */
+    record Endpoint(int variable, boolean minimum, BigInteger value) {}
+    Endpoint changedBound(View view, int side) {
+        if (sharedLower == null) return null;
+        int i = side / 2;
+        boolean minimum = (side & 1) == 0;
+        BigInteger value = minimum ? sharedLower[i] : sharedUpper[i];
+        if (Objects.equals(value, minimum ? original.lower[i] : original.upper[i])) return null;
+        if (view.substitution == null) return new Endpoint(i, minimum, value);
+        var expression = view.substitution.coordinates().get(i);
+        if (expression.terms().size() != 1) return null;
+        var term = expression.terms().entrySet().iterator().next();
+        var scale = term.getValue();
+        if (scale.signum() == 0 || scale.bitLength() > 1024 || expression.constant().bitLength() > 1024) return null;
+        budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), expression.constant().bitLength()));
+        value = value.subtract(expression.constant());
+        if (scale.signum() < 0) {
+            scale = scale.negate();
+            value = value.negate();
+            minimum = !minimum;
+        }
+        if (!scale.equals(BigInteger.ONE)) {
+            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), scale.bitLength()));
+            value = minimum ? ceil(value, scale) : floor(value, scale);
+        }
+        return new Endpoint(term.getKey(), minimum, value);
+    }
+
     // Versions describe publication, not delivery. A replay can stop
     // between the two sides of one column. Unfinished readers own both
     // their offset and the version they are currently acknowledging.

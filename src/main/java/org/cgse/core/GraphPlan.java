@@ -21,7 +21,7 @@ public final class GraphPlan<K> {
     private final SeedOptimality seedOptimality;
     private final RefillOptimality refillOptimality;
     private volatile boolean netProductionVerified;
-    private volatile boolean netPrefixVerified;
+    private volatile boolean netPrefixVerified, targetAdvanceVerified;
     // This instance only. Never read from a save, inherited by a copy,
     // or inferred from the planner's net production or refill proofs.
     private volatile boolean fundingChecked;
@@ -203,6 +203,7 @@ public final class GraphPlan<K> {
         seedOptimality = proof; alternatives = original.alternatives;
         netProductionVerified = original.netProductionVerified;
         netPrefixVerified = original.netPrefixVerified;
+        targetAdvanceVerified = original.targetAdvanceVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
         shape = original.shape;
         executionDependencies = original.executionDependencies;
@@ -398,6 +399,7 @@ public final class GraphPlan<K> {
         boolean sameProgram = steps == original.steps && recipes == original.recipes && initial == original.initial;
         this.netProductionVerified = sameProgram && original.netProductionVerified;
         this.netPrefixVerified = sameProgram && original.netPrefixVerified;
+        this.targetAdvanceVerified = sameProgram && original.targetAdvanceVerified;
         if (steps == original.steps) {
             exactTimes = original.exactTimes;
             if (recipes == original.recipes) {
@@ -414,10 +416,31 @@ public final class GraphPlan<K> {
     // prefix, delivery and retained seed. It says nothing about whether
     // the current request can supply the initial stock or use these bindings.
     void retainNetPrefix(PlanVerification<K> replay) {
-        if (replay.provesNetPrefix(this)) netPrefixVerified = true;
+        if (replay.provesNetPrefix(this)) {
+            netPrefixVerified = true;
+            if (replay.exactTarget()) targetAdvanceVerified = true;
+        }
     }
 
     boolean netPrefixVerified() { return netPrefixVerified; }
+
+    // A target advance must equal max(prefix, final goal - gain). Mere
+    // feasibility tolerates surplus inventory and cannot authorize a debt.
+    boolean targetAdvanceVerified() { return targetAdvanceVerified; }
+
+    void markNetProductionVerified(PlanVerification<K> paid) {
+        if (!paid.provesNetPrefix(this)) return;
+        netProductionVerified = true;
+        if (paid.exactTarget()) targetAdvanceVerified = true;
+    }
+
+    void retainNetAssembly(AllocationSearch.Candidate<K> paid) {
+        // This assembly priced every input from the exact same summary.
+        if (paid.proposed != this || paid.witness != steps)
+            throw new IllegalArgumentException("Different physical assembly");
+        if (paid.summary.delta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
+            netProductionVerified = targetAdvanceVerified = true;
+    }
 
     void verifyFunding(boolean allowReuse) {
         if (allowReuse && fundingChecked) return;

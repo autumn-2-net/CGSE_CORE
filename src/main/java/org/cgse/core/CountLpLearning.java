@@ -347,7 +347,7 @@ final class CountLpLearning {
                     objective = r;
             }
             BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
+            var terms = new ExactLinearProgram.RowBuilder();
             if (structure == null) {
                 for (var term : row.terms().entrySet()) {
                     check();
@@ -358,7 +358,7 @@ final class CountLpLearning {
                     if (low[id].signum() != 0) bound = subtract(bound,
                             integerDomains ? multiply(coefficient, low[id]) : coefficient);
                     if (map[id] >= 0) {
-                        terms.put(map[id], coefficient);
+                        terms.add(map[id], coefficient);
                         if (coefficient.signum() > 0) maximum = add(maximum,
                                 integerDomains ? multiply(coefficient, subtract(high[id], low[id])) : coefficient);
                     }
@@ -370,7 +370,7 @@ final class CountLpLearning {
                     int id = structure.columns[p];
                     var coefficient = structure.coefficients[p];
                     if (low[id].signum() != 0) bound = subtract(bound, coefficient);
-                    if (map[id] >= 0) terms.put(map[id], coefficient);
+                    if (map[id] >= 0) terms.add(map[id], coefficient);
                     else if (coefficient.signum() > 0) maximum = subtract(maximum, coefficient);
                 }
             }
@@ -379,7 +379,7 @@ final class CountLpLearning {
             // Forcing fixed columns and trivial rows to remain changes the
             // numerical suggestions that guide the integer search.
             if (bound.compareTo(maximum) >= 0) continue;
-            reduced.add(new ExactLinearProgram.Constraint(terms, bound));
+            reduced.add(terms.build(bound));
             source.add(r);
         }
         int originals = reduced.size();

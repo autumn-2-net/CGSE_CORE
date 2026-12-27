@@ -202,33 +202,53 @@ public final class CountProof {
     public static Verdict verify(Diagram proof, long maximumWork) {
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         if (proof == null) return Verdict.INVALID;
-        int n = proof.variables, m = proof.axioms.size();
-        if (n < 0 || n > 128 || m > 512 || proof.lower.size() != n || proof.upper.size() != n ||
-                proof.order.size() != n || new HashSet<>(proof.order).size() != n || proof.layers.isEmpty() || proof.layers.size() > n + 1 ||
-                proof.layers.get(0).size() != 1)
+        int columns = proof.variables, m = proof.axioms.size();
+        if (columns < 0 || columns > 16384 || m > 512 || proof.lower.size() != columns || proof.upper.size() != columns ||
+                proof.order.size() != columns || proof.layers.isEmpty() || proof.layers.size() > 129 ||
+                proof.layers.size() > columns + 1 || proof.layers.get(0).size() != 1)
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
-            for (Row row : proof.axioms) if (!inspect(row, n, work)) return Verdict.INVALID;
+            // The order may end with coordinates absent from the proof's
+            // rows or fixed by the supplied box. Derive this fact afresh.
+            var used = new BitSet(columns);
+            for (Row row : proof.axioms) {
+                if (!inspect(row, columns, work)) return Verdict.INVALID;
+                for (int id : row.terms.keySet()) {
+                    tick(work);
+                    used.set(id);
+                }
+            }
             for (var layer : proof.layers) for (var state : layer) {
                 charge(work, 1L + state.size());
                 if (state.size() != m) return Verdict.INVALID;
             }
-            int[] width = new int[n];
-            for (int id = 0; id < n; id++) {
+            int[] width = new int[columns];
+            var seen = new BitSet(columns);
+            int n = proof.layers.size() - 1;
+            for (int at = 0; at < columns; at++) {
                 tick(work);
-                if (proof.order.get(id) < 0 || proof.order.get(id) >= n) return Verdict.INVALID;
+                int id = proof.order.get(at);
+                if (id < 0 || id >= columns || seen.get(id)) return Verdict.INVALID;
+                seen.set(id);
                 BigInteger span = proof.upper.get(id).subtract(proof.lower.get(id));
-                if (span.signum() < 0 || span.compareTo(BigInteger.valueOf(64)) > 0) return Verdict.INVALID;
+                if (span.signum() < 0) return Verdict.INVALID;
+                if (!used.get(id) || span.signum() == 0) continue;
+                if (span.compareTo(BigInteger.valueOf(64)) > 0) return Verdict.INVALID;
+                n = Math.max(n, at + 1);
                 width[id] = span.intValueExact();
             }
+            if (n > 128) return Verdict.INVALID;
             BigInteger[][] suffixMin = new BigInteger[n + 1][m];
             Arrays.fill(suffixMin[n], BigInteger.ZERO);
+            BigInteger[] maximum = new BigInteger[m];
+            Arrays.fill(maximum, BigInteger.ZERO);
             for (int k = n - 1; k >= 0; k--) for (int r = 0; r < m; r++) {
                 tick(work);
                 int id = proof.order.get(k);
                 BigInteger extent = proof.axioms.get(r).terms.getOrDefault(id, BigInteger.ZERO).multiply(BigInteger.valueOf(width[id]));
                 suffixMin[k][r] = suffixMin[k + 1][r].add(extent.min(BigInteger.ZERO));
+                if (extent.signum() > 0) maximum[r] = maximum[r].add(extent);
             }
             for (int r = 0; r < m; r++) {
                 Row row = proof.axioms.get(r);
@@ -241,6 +261,12 @@ public final class CountProof {
             }
             for (int k = 0; k + 1 < proof.layers.size(); k++) {
                 int id = proof.order.get(k);
+                // All edges of a layer have the same remaining domains.
+                for (int r = 0; r < m; r++) {
+                    tick(work);
+                    BigInteger a = proof.axioms.get(r).terms.get(id);
+                    if (a != null && a.signum() > 0) maximum[r] = maximum[r].subtract(a.multiply(BigInteger.valueOf(width[id])));
+                }
                 for (var state : proof.layers.get(k)) for (int value = 0; value <= width[id]; value++) {
                     List<BigInteger> successor = new ArrayList<>();
                     boolean blocked = false;
@@ -252,17 +278,7 @@ public final class CountProof {
                             blocked = true;
                             break;
                         }
-                        // Values beyond the maximum suffix activity impose no
-                        // restriction. Recompute it here, independently of the
-                        // solver's canonical-state construction.
-                        BigInteger maximum = BigInteger.ZERO;
-                        for (int j = k + 1; j < n; j++) {
-                            tick(work);
-                            int other = proof.order.get(j);
-                            BigInteger extent = proof.axioms.get(r).terms.getOrDefault(other, BigInteger.ZERO).multiply(BigInteger.valueOf(width[other]));
-                            maximum = maximum.add(extent.max(BigInteger.ZERO));
-                        }
-                        successor.add(capacity.min(maximum));
+                            successor.add(capacity.min(maximum[r]));
                     }
                     if (blocked) continue;
                     boolean covered = false;
@@ -1140,7 +1156,7 @@ public final class CountProof {
                     output.writeInt(length(diagrams.size(), 8192));
                     for (var proof : diagrams) {
                         output.writeUTF(proof.scope);
-                        output.writeInt(length(proof.variables, 128));
+                        output.writeInt(length(proof.variables, 16384));
                         rows(output, proof.axioms);
                         for (int id = 0; id < proof.variables; id++) {
                             integer(output, proof.lower.get(id));
@@ -1386,7 +1402,7 @@ public final class CountProof {
         }
 
         long diagram(Diagram value) {
-            require(value.variables >= 0 && value.variables <= 128 && value.order.size() == value.variables &&
+            require(value.variables >= 0 && value.variables <= 16384 && value.order.size() == value.variables &&
                     value.lower.size() == value.variables && value.upper.size() == value.variables);
             scan(value.layers.size(), 129);
             long result = sum(128, text(value.scope), rows(value.axioms), vector(value.lower), vector(value.upper),
@@ -2075,7 +2091,7 @@ public final class CountProof {
             }
             if (version >= 0x43475038) for (int n = items(input, 8192, 160); n > 0; n--) {
                 String scope = text(input);
-                int variables = length(input, 128);
+                int variables = length(input, 16384);
                 List<Row> axioms = rows(input);
                 List<BigInteger> low = new ArrayList<>(), high = new ArrayList<>();
                 List<Integer> order = new ArrayList<>();

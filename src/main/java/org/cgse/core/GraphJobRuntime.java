@@ -126,6 +126,23 @@ public final class GraphJobRuntime<K> {
         final ExecutionCounts<K> outputs = new ExecutionCounts<>();
         final ExecutionCounts<K> inputs = new ExecutionCounts<>();
         final Deque<K> streaming = new ArrayDeque<>();
+        IdentityHashMap<GraphRecipe<K>, Long> deniedSince;
+        long deniedAt = Long.MIN_VALUE;
+        long lastObservation = Long.MIN_VALUE, elapsed;
+        long lastTurn = Long.MIN_VALUE;
+        int previousStep = 1, quantum = 1;
+
+        void observe(long tick) {
+            long gap = tick - lastTurn;
+            if (gap == 0) return;
+            // Advance a rare retry by one owner update. With a four-tick
+            // service cadence both five and six round to the same wakeup.
+            // One delayed call need not mean that the service clock changed.
+            int step = gap > 0 && gap < PROVIDER_RETRY_TICKS ? (int) gap : 1;
+            quantum = step == previousStep ? step : 1;
+            previousStep = step;
+            lastTurn = tick;
+        }
     }
 
     private Pending<K> pendingWork = new Pending<>();
@@ -163,7 +180,6 @@ public final class GraphJobRuntime<K> {
     private String reason = "";
     private long remainingDelivery;
     private long dispatches, rejections, checks;
-    private long deniedSince = Long.MIN_VALUE;
     private long version;
 
     public GraphJobRuntime(GraphPlan<K> plan, Map<K, Long> initial, Map<K, Long> emitted) {
@@ -331,18 +347,38 @@ public final class GraphJobRuntime<K> {
 
     public Backend backend() { return backend; }
 
-    // Periodic service can miss the entire fixed-stride retry sequence.
-    // After an initial rotation, delay by one tick on square-numbered
-    // intervals. The constant-stride runs grow while changing phase,
-    // without polling faster. Only a transfer clears the local clock.
-    private long providerRetry(long tick) {
-        if (deniedSince == Long.MIN_VALUE || tick < deniedSince) deniedSince = tick;
+    // Preserve the owner's retry rhythm during contention. Start a new
+    // binding with a fresh clock and let other handoffs move its origin
+    // by at most one grid of stride x stride ordinary retry intervals.
+    // Thereafter the binding drifts through all residues independently,
+    // even while another branch keeps the CPU busy.
+    private long providerRetry(GraphRecipe<K> recipe, long tick) {
         int stride = PROVIDER_RETRY_TICKS;
-        long age = tick - deniedSince;
-        long phase = age / stride;
+        var work = pendingWork;
+        // A pause or missing controller ticks cannot stand for thousands
+        // of unsuccessful probes. Count at most one normal retry interval.
+        if (work.lastObservation != Long.MIN_VALUE && tick >= work.lastObservation) {
+            work.elapsed += Math.min(stride + 1L, tick - work.lastObservation);
+        } else {
+            work.elapsed = 0;
+            work.deniedAt = Long.MIN_VALUE;
+            work.deniedSince = null;
+        }
+        work.lastObservation = tick;
+        long now = work.elapsed;
+        if (work.deniedAt == Long.MIN_VALUE) work.deniedAt = now;
+        if (work.deniedSince == null) work.deniedSince = new IdentityHashMap<>();
+        var since = work.deniedSince.get(recipe);
+        if (since == null) {
+            work.deniedSince.put(recipe, now);
+            return tick + stride;
+        }
+        long phase = (now - since) / stride;
+        if (work.deniedAt > since)
+            phase = Math.max(phase - stride * stride, (now - work.deniedAt) / stride);
         if (phase <= stride) return tick + stride;
         long root = (long) Math.sqrt(phase);
-        return tick + stride + (root * root == phase ? 1 : 0);
+        return tick + stride + (root * root == phase ? work.quantum : 0);
     }
 
     private void retry(long tick) {
@@ -483,6 +519,9 @@ public final class GraphJobRuntime<K> {
         long skipped = jit != null ? jit.skipIdleTicks(tick, limit) : dag != null ? dag.idleTicks(tick, limit) : 0;
         if (skipped > 0) {
             adaptive.advanceIdle(tick + skipped, skipped);
+            // Replay the last gap of this run of consecutive eligible ticks.
+            if (skipped > 1) pendingWork.lastTurn = tick + skipped - 1;
+            pendingWork.observe(tick + skipped);
             checks += skipped; // one empty scheduler poll per owner tick
         }
         return skipped;
@@ -515,6 +554,8 @@ public final class GraphJobRuntime<K> {
             settleIfReady(adapter, 1);
             return 0;
         }
+        // A paused or zero-credit heartbeat cannot poll a provider.
+        pendingWork.observe(tick);
         long deadline = clock.getAsLong() + 2_000_000L;
         if (jit != null && intelligentScheduling()) {
             double demand = jit.retryPower(tick);
@@ -649,7 +690,7 @@ public final class GraphJobRuntime<K> {
             if (batch == 0) {
                 reason = "WAIT_PROVIDER_OR_ENERGY";
                 adaptive.blocked(recipe.id());
-                long due = providerRetry(tick);
+                long due = providerRetry(recipe, tick);
                 if (selection == null) retry(due);
                 else if (unpowered > 0 && Double.isFinite(unpowered)) selection.waitPower(due, unpowered);
                 else if (!probe) selection.providerBlocked(due, 0, false);
@@ -799,7 +840,8 @@ public final class GraphJobRuntime<K> {
                 preparedOutputs.apply(expected);
                 owned.restore(synchronousReturns);
                 dispatches++;
-                deniedSince = Long.MIN_VALUE;
+                pendingWork.deniedAt = Long.MIN_VALUE;
+                if (pendingWork.deniedSince != null) pendingWork.deniedSince.remove(recipe);
                 pushed++;
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : "";
             } else if (outcome == Outcome.IN_DOUBT) {
@@ -817,7 +859,7 @@ public final class GraphJobRuntime<K> {
                 owned.restore(escrow);
                 rejections++;
                 reason = needsStateReplan ? "STATE_RETURN_CHANGED" : outcome.name();
-                long due = providerRetry(tick);
+                long due = providerRetry(recipe, tick);
                 // A clean refusal of this grant need not block the other
                 // bindings on the pool. Let a real outstanding receipt
                 // advance this node alone, with the original alarm intact.
@@ -1086,7 +1128,9 @@ public final class GraphJobRuntime<K> {
             reason = "STATE_RETURN_CHANGED";
         }
         changed();
-        deniedSince = Long.MIN_VALUE;
+        // This receipt can release a provider but cannot restart the
+        // individual clock of a different blocked binding.
+        pendingWork.deniedAt = Long.MIN_VALUE;
         if (notices != null) notices.publish(returnObserver, key);
         if (jit != null && preparedInputs == null) {
             try {
@@ -1286,6 +1330,8 @@ public final class GraphJobRuntime<K> {
         pendingWork.runs.clear();
         pendingWork.inputs.clear();
         pendingWork.streaming.clear();
+        pendingWork.deniedSince = null;
+        pendingWork.deniedAt = Long.MIN_VALUE;
         state = State.CANCELLING;
         reason = "CANCELLED";
         changed();

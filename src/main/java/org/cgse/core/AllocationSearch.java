@@ -856,7 +856,7 @@ final class AllocationSearch<K> {
                         stage = 5;
                         return false;
                     }
-                    if (summary.delta(target).compareTo(BigInteger.valueOf(amount)) >= 0) proposed.markNetProductionVerified();
+                    proposed.retainNetAssembly(this);
                     plan = proposed;
                     return true;
                 }
