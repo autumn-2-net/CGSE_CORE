@@ -127,8 +127,9 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             if (path == null && nextPath()) return true;
             long remaining = allowance - work;
             if (remaining < 1024) return finish();
-            rowMemory = 128L + 16L * (original.size() + path.extra().size());
-            if (!budget.tryReserve(rowMemory)) { rowMemory = 0; return finish(); }
+            long bytes = 128L + 16L * (original.size() + path.extra().size());
+            if (!budget.tryReserve(bytes)) return finish();
+            rowMemory = bytes;
             rows = new ArrayList<>(original);
             rows.addAll(path.extra());
             projection = new CountDemandProjection(model.recipes.size(), rows, budget,
