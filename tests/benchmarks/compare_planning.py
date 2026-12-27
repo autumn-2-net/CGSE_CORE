@@ -59,7 +59,7 @@ def main():
     baseline = subprocess.check_output(['git', 'rev-parse', '--verify', args.baseline + '^{commit}'], cwd=ROOT, text=True).strip()
     candidate = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     harness_paths = [Path(__file__).resolve(), ROOT / 'tests/benchmarks/PlanningComparison.java',
-                     ROOT / 'tests/regression/java/GraphFixtureRegression.java', ROOT / 'tests/regression/run.py']
+                     ROOT / 'tests/shared/java/org/cgse/core/PrimitivePlanOracle.java', ROOT / 'tests/regression/run.py']
     candidate_fingerprint = fingerprint((ROOT / 'src/main/java').rglob('*.java'))
     harness_fingerprint = fingerprint(harness_paths)
     sources = {'baseline': output / ('source-' + baseline), 'candidate': ROOT}
@@ -82,7 +82,7 @@ def main():
             shutil.rmtree(classes)
         classes.mkdir(parents=True, exist_ok=True)
         paths = sorted((source / 'src/main/java').rglob('*.java')) + [
-            ROOT / 'tests/regression/java/GraphFixtureRegression.java',
+            ROOT / 'tests/shared/java/org/cgse/core/PrimitivePlanOracle.java',
             ROOT / 'tests/benchmarks/PlanningComparison.java']
         argfile = output / revision / 'sources.args'
         argfile.write_text('\n'.join('"' + p.as_posix() + '"' for p in paths), encoding='utf-8')

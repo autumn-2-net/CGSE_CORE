@@ -62,7 +62,7 @@ def main():
     java_dir = Path(args.java_home) / 'bin'
     ext = '.exe' if (java_dir / 'java.exe').exists() else ''
     harness = [ROOT / path for path in ['tests/benchmarks/java/LcgPropagationBenchmark.java',
-               'tests/regression/java/GraphFixtureRegression.java', 'tests/corpus/java/CountModelRegression.java',
+               'tests/shared/java/org/cgse/core/PrimitivePlanOracle.java', 'tests/corpus/java/CountModelRegression.java',
                'tests/corpus/java/CountModelReplay.java']]
     revision_sources = {'baseline': source, 'candidate': ROOT}
     sources_hash = fingerprint((ROOT / 'src/main/java').rglob('*.java'))

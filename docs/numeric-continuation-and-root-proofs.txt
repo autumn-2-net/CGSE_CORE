@@ -1,6 +1,11 @@
 Root proof aggregation and numeric continuations (2026-10-09)
 ============================================================
 
+This note describes the historical control flow. Modern root replay
+also binds the row set, mode and column order supplied independently
+by the caller. A closed selected count model has narrower scope than
+a complete physical order. See symbolic-proof-replay.txt.
+
 Root conclusions
 ----------------
 The stein27_inf finite recipe replay did not merely need a larger search budget.

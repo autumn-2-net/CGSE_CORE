@@ -76,6 +76,68 @@ class ArchiveValidationTest(unittest.TestCase):
         self.assertFalse(report["complete"])
         self.assertEqual("network.json", report["failed_entry"])
 
+    def test_plan_must_match_requested_resource(self):
+        self.entries["resources.jsonl"] = '{"id":"k0","snbt":"{}"}\n{"id":"k1","snbt":"{}"}'
+        self.entries["cgse-plan.json"]["target"] = "k1"
+        with self.assertRaisesRegex(AssertionError, "Plan target"):
+            self.validate()
+
+    def test_craft_less_is_the_only_short_delivery(self):
+        self.entries["cgse-plan.json"]["amount"] = "1"
+        with self.assertRaisesRegex(AssertionError, "Plan amount"):
+            self.validate()
+        self.entries["request.json"]["strategy"] = "CRAFT_LESS"
+        self.assertTrue(self.validate()["complete"])
+        self.entries["cgse-plan.json"]["amount"] = "0"
+        with self.assertRaisesRegex(AssertionError, "Plan amount"):
+            self.validate()
+
+    def test_complete_input_identity(self):
+        self.entries["cgse-input.json"]["amount"] = "42"
+        with self.assertRaisesRegex(AssertionError, "Compiled amount"):
+            self.validate()
+
+    def test_exact_fields_are_not_lossy(self):
+        for field in ("stock_exact", "available_exact"):
+            with self.subTest(field=field):
+                self.entries["cgse-input.json"][field] = {"k0": 9007199254740993}
+                with self.assertRaisesRegex(AssertionError, "Lossy quantity"):
+                    self.validate()
+                del self.entries["cgse-input.json"][field]
+
+    def test_batch_must_reference_recipe(self):
+        self.entries["cgse-plan.json"]["program"] = [{"id": 0, "kind": "batch", "recipe": "absent", "runs": "1"}]
+        with self.assertRaisesRegex(AssertionError, "Unknown batch"):
+            self.validate()
+
+    def test_program_cycle_and_object_sharing(self):
+        plan = self.entries["cgse-plan.json"]
+        plan["program"] = [{"id": 0, "kind": "sequence", "children": [1, 1, 2]},
+                           {"id": 1, "kind": "repeat", "times": str(2**63 - 1), "body": 2},
+                           {"id": 2, "kind": "sequence", "children": []}]
+        self.assertTrue(self.validate()["complete"])
+        plan["program"][2]["children"] = [0]
+        with self.assertRaisesRegex(AssertionError, "Cyclic program"):
+            self.validate()
+
+    def test_invalid_program_count(self):
+        plan = self.entries["cgse-plan.json"]
+        plan["program"].append({"id": 1, "kind": "repeat", "times": "0", "body": 0})
+        with self.assertRaisesRegex(AssertionError, "Unreachable program"):
+            self.validate()
+        plan["program_root"] = 1
+        self.assertTrue(self.validate()["complete"])
+        for count in ("-1", str(2**63)):
+            plan["program"][1]["times"] = count
+            with self.assertRaisesRegex(AssertionError, "Invalid program count"):
+                self.validate()
+
+    def test_host_result_and_selected_evidence_are_distinct(self):
+        self.entries["result.json"]["status"] = "ERROR"
+        result = self.validate()
+        self.assertEqual("ERROR", result["result"])
+        self.assertEqual("FEASIBLE", result["selected_result"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,7 +26,7 @@ def graph_boundaries():
         if hashlib.sha256(text.encode('utf-8')).hexdigest() != entry['fixture_sha256_lf']:
             raise ValueError('Graph boundary source changed: ' + entry['fixture'])
         case = json.loads(text)
-        if case['truth'] != entry['expected']:
+        if fixture_truth(case) != entry['expected']:
             raise ValueError('Graph boundary disagrees with the fixture oracle')
         for field in ('inputs', 'outputs'):
             for index, order in entry[field[:-1] + '_orders'].items():
@@ -37,6 +37,23 @@ def graph_boundaries():
         if not isinstance(entry['work'], int) or entry['work'] <= 0:
             raise ValueError('Invalid graph boundary work cap')
         yield case, entry['work']
+
+
+def fixture_truth(case):
+    """A status in a captured log is never a reference label."""
+    try:
+        details = json.loads(case.get('detail', '{}'))
+    except (ValueError, TypeError):
+        details = None  # Free-form solver diagnostics.
+    labels = [case[field] for field in ('truth', 'expected') if field in case]
+    if isinstance(details, dict) and 'truth' in details:
+        labels.append(details['truth'])
+    if any(label not in ('SAT', 'UNSAT', 'UNKNOWN') for label in labels):
+        raise ValueError('Invalid oracle for ' + case['name'])
+    claims = set(labels) - {'UNKNOWN'}
+    if len(claims) > 1:
+        raise ValueError('Conflicting oracles for ' + case['name'])
+    return next(iter(claims), 'UNKNOWN')
 
 
 def write_cases(path, cases):
@@ -57,13 +74,7 @@ def write_cases(path, cases):
             string(case['name'])
             string(case['target'])
             stream.write(struct.pack('>q', case['amount']))
-            truth = case.get('truth', 'UNKNOWN')
-            if truth not in ('SAT', 'UNSAT'):
-                try:
-                    truth = json.loads(case.get('detail', '{}')).get('truth', truth)
-                except (TypeError, ValueError):
-                    pass
-            string(truth)
+            string(fixture_truth(case))
             amounts(case['stock'])
             number(len(case['recipes']))
             for recipe in case['recipes']:
@@ -97,9 +108,12 @@ def main():
         return found
     sources = sorted((ROOT / 'src/main/java/org/cgse/core').glob('*.java'))
     sources += sorted((BASE / 'java').glob('*.java'))
+    sources.append(ROOT / 'tests/shared/java/org/cgse/core/PrimitivePlanOracle.java')
     argfile = out / 'sources.args'
     argfile.write_text('\n'.join('"' + f.as_posix() + '"' for f in sources), encoding='utf-8')
     subprocess.run([java('javac'), '--release', '17', '-encoding', 'UTF-8', '-d', str(classes), '@' + str(argfile)], check=True)
+    pending = []
+
     def run(name, arguments=()):
         with (out / (name + '-' + str(len(list(out.glob(name + '-*.log')))) + '.log')).open('w', encoding='utf-8') as log:
             completed = subprocess.run([java('java'), '-ea', '-Xmx2g', '-cp', str(classes),
@@ -108,6 +122,10 @@ def main():
         if completed.returncode:
             details = Path(log.name).read_text(encoding='utf-8')
             print(details)
+            if completed.returncode == 2 and name == 'GraphFixtureRegression':
+                pending.append(Path(log.name).name)
+                print(name + ': INCONCLUSIVE (' + pending[-1] + ')', flush=True)
+                return
             if os.environ.get('GITHUB_ACTIONS') == 'true':
                 tail = details[-6000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                 print('::error title=Graph regression failed::' + name + ': ' + tail)
@@ -140,6 +158,8 @@ def main():
         for source in sorted((BASE / 'java').glob('*.java')):
             if source.stem != 'GraphFixtureRegression':
                 run(source.stem)
+    if pending:
+        raise SystemExit(2)
 
 
 if __name__ == '__main__':

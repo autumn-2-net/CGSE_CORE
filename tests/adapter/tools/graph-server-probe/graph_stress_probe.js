@@ -59,9 +59,9 @@ ServerEvents.commandRegistry(event => {
                 function old(done) { stressPending.push({future: Probe.baseline(grid, level, source, target, amount), complete: value => { oldResult = value; done(); }}); }
                 function graph(done) { stressPending.push({future: Probe.graph(grid, level, source, target, amount), complete: value => { graphResult = value; done(); }}); }
                 function finish() {
-                    var valid = spec.length > 5 && spec[5] ? Probe.reportGraph(label, sample, amount, graphResult) :
-                        Probe.report(label, sample, amount, oldResult, graphResult);
-                    if (!valid) { console.info('[Graph Stress] case stopped after failure or inequality: ' + label); later(nextCase); return; }
+                    var valid = spec.length > 5 && spec[5] ? Probe.reportGraph(label, sample, target, amount, graphResult) :
+                        Probe.report(label, sample, target, amount, oldResult, graphResult);
+                    if (!valid) { console.info('[Graph Stress] case stopped after failure or invalid plan: ' + label); later(nextCase); return; }
                     if (++sample < samples) later(runSample); else later(nextCase);
                 }
                 // Serial A/B, alternating order. Tick delay between samples is excluded from each timer.
@@ -98,7 +98,7 @@ ServerEvents.commandRegistry(event => {
             }));
     });
     event.register(event.commands.literal('graphmemory128').requires(s=>s.hasPermission(4)).executes(ctx=>{
-        Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE.ae2GraphPlannerMemoryMiB=128;
+        Java.loadClass('org.gtlcore.gtlcore.config.ConfigHolder').INSTANCE.ae.ae2GraphPlannerMemoryMiB=128;
         console.info('[Graph Stress] isolated runtime memory budget=128 MiB; production default unchanged'); return 1;
     }));
 });

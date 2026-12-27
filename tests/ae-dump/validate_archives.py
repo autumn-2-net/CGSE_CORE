@@ -12,6 +12,53 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def validate_program(plan):
+    """CaptureRecord emits only reachable objects, retaining shared PlanStep identities."""
+    program = plan["program"]
+    size = len(program)
+    root = plan["program_root"]
+    require(type(root) is int and (0 <= root < size if size else root == -1), "Invalid program root")
+    recipes = {row["id"] for row in plan["recipes"]}
+    require(len(recipes) == len(plan["recipes"]), "Duplicate plan recipe")
+    edges = []
+    for index, node in enumerate(program):
+        require(type(node["id"]) is int and node["id"] == index, "Program index changed")
+        kind = node["kind"]
+        if kind in ("batch", "repeat"):
+            count = node["runs" if kind == "batch" else "times"]
+            require(isinstance(count, str) and re.fullmatch(r"[0-9]+", count) and
+                    int(count) < 2**63, "Invalid program count")
+        if kind == "batch":
+            require(node["recipe"] in recipes, "Unknown batch recipe")
+            children = ()
+        elif kind == "repeat":
+            children = (node["body"],)
+        elif kind == "sequence":
+            children = node["children"]
+            require(isinstance(children, list), "Expected sequence children")
+        else:
+            raise AssertionError("Unknown program node kind")
+        require(all(type(child) is int and 0 <= child < size for child in children), "Invalid program child")
+        edges.append(children)
+    # Iterative DFS, one iterator per active ancestor. Never unroll a repeat.
+    seen = bytearray(size)
+    if size:
+        seen[root] = 1
+        stack = [(root, iter(edges[root]))]
+        while stack:
+            index, children = stack[-1]
+            child = next(children, None)
+            if child is None:
+                seen[index] = 2
+                stack.pop()
+            elif seen[child] == 0:
+                seen[child] = 1
+                stack.append((child, iter(edges[child])))
+            else:
+                require(seen[child] != 1, "Cyclic program")
+        require(all(seen), "Unreachable program node")
+
+
 def validate_archive(path):
     path = Path(path)
     with zipfile.ZipFile(path) as archive:
@@ -69,7 +116,13 @@ def validate_archive(path):
                     key(candidate["remaining"])
         require(all("snbt" in row and "error" not in row for row in resources.values()), "Incomplete resource encoding")
         cgse = read("cgse-input.json")
-        for field in ["available", "stock", "forecast", "required_seeds"]:
+        if cgse.get("complete"):
+            if "target" in cgse:
+                require(cgse["target"] == request["target"], "Compiled target differs from request")
+            if "amount" in cgse:
+                amount(cgse["amount"])
+                require(int(cgse["amount"]) == int(request["amount"]), "Compiled amount differs from request")
+        for field in ["available", "available_exact", "stock", "stock_exact", "forecast", "required_seeds"]:
             if field in cgse:
                 stock(cgse[field])
         recipe_ids = {row["id"] for row in cgse.get("recipes", [])}
@@ -92,25 +145,22 @@ def validate_archive(path):
         if plan:
             amount(plan["amount"])
             key(plan["target"])
+            require(plan["target"] is not None and plan["target"] == request["target"],
+                    "Plan target differs from request")
+            selected, requested = int(plan["amount"]), int(request["amount"])
+            partial = request.get("strategy") == "CRAFT_LESS" and 0 < selected < requested
+            require(selected > 0 and (selected == requested or partial), "Plan amount differs from request")
             for field in ["initial", "missing", "seeds"]:
                 stock(plan[field])
             for row in plan["recipes"]:
                 recipe(row)
-            size = len(plan["program"])
-            require(plan["program_root"] == -1 if size == 0 else 0 <= plan["program_root"] < size,
-                    "Invalid program root")
-            for index, node in enumerate(plan["program"]):
-                require(node["id"] == index, "Program index changed")
-                if node["kind"] == "batch":
-                    amount(node["runs"])
-                elif node["kind"] == "repeat":
-                    amount(node["times"])
-                    require(0 <= node["body"] < size, "Invalid repeat body")
-                elif node["kind"] == "sequence":
-                    require(all(0 <= child < size for child in node["children"]), "Invalid sequence child")
-                else:
-                    raise AssertionError("Unknown program node kind")
+            validate_program(plan)
         return {"file": path.name, "complete": True, "engine": request["engine"],
+                "request_id": request.get("id"), "fallback": result.get("fallback"),
+                "selected_result": plan.get("result") if plan else None,
+                "selected_amount": plan.get("amount") if plan else None,
+                "missing_keys": len(plan["missing"]) if plan else None,
+                "root_work": (result.get("budget") or {}).get("work"),
                 "result": result["status"], "amount": request["amount"], "patterns": len(patterns),
                 "nodes": network["grid_size"], "cgse_recipes": len(recipe_ids), "resources": len(resources),
                 "capture_ms": int(network["capture_ns"]) / 1e6,

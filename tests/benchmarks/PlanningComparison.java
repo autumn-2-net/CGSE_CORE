@@ -25,15 +25,15 @@ public final class PlanningComparison {
     private static void run(String fixture, long millis, long work, long bytes, String mode, boolean report) throws Exception {
         try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of(fixture))))) {
             for (int remaining = input.readInt(); remaining > 0; remaining--) {
-                String name = GraphFixtureRegression.string(input), target = GraphFixtureRegression.string(input);
+                String name = PrimitivePlanOracle.string(input), target = PrimitivePlanOracle.string(input);
                 long amount = input.readLong();
-                String truth = GraphFixtureRegression.string(input);
-                var stock = GraphFixtureRegression.amounts(input);
+                String truth = PrimitivePlanOracle.string(input);
+                var stock = PrimitivePlanOracle.amounts(input);
                 List<GraphRecipe<String>> recipes = new ArrayList<>();
                 for (int n = input.readInt(); n > 0; n--) {
-                    String id = GraphFixtureRegression.string(input);
-                    var in = GraphFixtureRegression.amounts(input);
-                    var out = GraphFixtureRegression.amounts(input);
+                    String id = PrimitivePlanOracle.string(input);
+                    var in = PrimitivePlanOracle.amounts(input);
+                    var out = PrimitivePlanOracle.amounts(input);
                     recipes.add(new GraphRecipe<>(id, id, in.entrySet().stream()
                             .map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), out));
                 }
@@ -142,7 +142,7 @@ public final class PlanningComparison {
         if (!plan.feasible()) return;
         Map<String, GraphRecipe<String>> primitives = new LinkedHashMap<>();
         recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
-        var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());
+        var summary = PrimitivePlanOracle.summary(plan.steps(), primitives, new IdentityHashMap<>());
         for (var need : summary.need().entrySet()) {
             BigInteger available = BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L));
             if (available.compareTo(need.getValue()) < 0 || plan.initialExact().getOrDefault(need.getKey(), BigInteger.ZERO).compareTo(need.getValue()) < 0)

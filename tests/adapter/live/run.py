@@ -128,6 +128,38 @@ def stages():
     return commands
 
 
+def migration_archives(archives, capture_stage, auto_stage):
+    # Bind the ZIPs to these two requests, not just any dump with the same trigger.
+    capture = re.search(r'\[AEDUMP Migration\] CAPTURE PASS id=(\d+)(?:\.0+)? result=(\w+)', capture_stage)
+    auto = re.search(r'\[AEDUMP Migration\] AUTO PASS id=(\d+)(?:\.0+)? file=', auto_stage)
+    if not capture or not auto or int(capture[1]) >= int(auto[1]):
+        raise RuntimeError('Missing or unordered AEDUMP request ids')
+    expected = {capture[1]: ('manual', '100'), auto[1]: ('automatic', '1000000000000')}
+    triggers = []
+    for archive in archives:
+        with zipfile.ZipFile(archive) as contents:
+            request = json.loads(contents.read('request.json'))
+            record = json.loads(contents.read('result.json'))
+        trigger = record['trigger']
+        triggers.append(trigger)
+        order = request.get('id')
+        if order not in expected:
+            continue
+        spec = expected.pop(order)
+        if ((trigger, request.get('amount')) != spec or request.get('engine') != 'CGSE' or
+                request.get('strategy') != 'REPORT_MISSING_ITEMS' or request.get('replan') is not False or
+                request.get('target_registry_id') != 'minecraft:netherite_upgrade_smithing_template'):
+            raise RuntimeError('Archive differs from the migration fixture: ' + order)
+        if trigger == 'manual':
+            if record['status'] != capture[2] or record['status'] not in ('FEASIBLE', 'FEASIBLE_NOT_PROVEN_OPTIMAL'):
+                raise RuntimeError('Missing completed template order')
+        elif record['status'] != 'ERROR' or 'SEARCH_LIMIT' not in (record.get('exception') or ''):
+            raise RuntimeError('Missing budget-failure archive')
+    if expected:
+        raise RuntimeError('Missing archive for AEDUMP request(s): ' + ', '.join(expected))
+    return triggers
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True)
@@ -227,6 +259,7 @@ def main():
             result['pid'] = process.pid
             print('Isolated Forge server PID ' + str(process.pid), flush=True)
             sequence, stage, sent, offset, progress = stages(), -1, 0, 0, 0
+            probe_logs = {}
             failures = ['[Inventory Replan] FAIL', '[Graph Parallel] FAILED', '[Graph Parallel] command FAILED',
                         'Parallel production material balance changed', '[AEDUMP Migration] FAIL',
                         'Diagnostic hook failed', 'Mixin apply failed', 'InjectionError', 'InvalidMixinException']
@@ -248,7 +281,10 @@ def main():
                         raise RuntimeError('Stage timed out: ' + sequence[stage][0])
                 if ready:
                     if stage >= 0:
-                        result['checks'].append(sequence[stage][0])
+                        action = sequence[stage][0]
+                        if action in ('aedumpmigrationverify', 'aedumpmigrationlimit'):
+                            probe_logs[action] = content[offset:]
+                        result['checks'].append(action)
                     stage += 1
                     if stage == len(sequence):
                         result['native_checks_passed'] = True
@@ -288,14 +324,10 @@ def main():
         validation = subprocess.run([sys.executable, str(ROOT / 'tests/ae-dump/validate_archives.py'), str(archive_output), '--require-complete'],
                                     check=True, capture_output=True, text=True, encoding='utf-8')
         reports = json.loads(validation.stdout)
-        triggers = []
-        for archive in archives:
-            with zipfile.ZipFile(archive) as contents:
-                triggers.append(json.loads(contents.read('result.json'))['trigger'])
-        if not {'manual', 'automatic'} <= set(triggers):
-            raise RuntimeError('Both manual and automatic native AEDUMP archives are required')
+        triggers = migration_archives([archive_output / path.name for path in archives],
+                                      probe_logs['aedumpmigrationverify'], probe_logs['aedumpmigrationlimit'])
         result['archive_validation_passed'] = True
-        result['passed'] = True
+        result['passed'] = result['native_checks_passed'] and result['exit'] == 0
         result['archives'] = reports
         result['archive_triggers'] = triggers
     except BaseException as error:
@@ -306,6 +338,8 @@ def main():
     finally:
         (output / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         print(json.dumps(result), flush=True)
+    if not result['passed']:
+        raise RuntimeError('Server did not shut down successfully, exit=' + str(result['exit']))
 
 
 if __name__ == '__main__':

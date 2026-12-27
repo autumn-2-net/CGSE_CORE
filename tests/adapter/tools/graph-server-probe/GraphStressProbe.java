@@ -163,9 +163,9 @@ public final class GraphStressProbe {
         return graph(grid, level, source, key, Long.MAX_VALUE);
     }
 
-    public static boolean reportGraph(String label, int sample, long amount, Sample graph) {
-        report(label, sample, amount, new Sample(null, 0, 0, 0, 0, "NOT_RUN_VARIANT_CAPTURE_FIXTURE"), graph);
-        return graph.plan() != null && valid(graph.plan());
+    public static boolean reportGraph(String label, int sample, AEKey target, long amount, Sample graph) {
+        report(label, sample, target, amount, new Sample(null, 0, 0, 0, 0, "NOT_RUN_VARIANT_CAPTURE_FIXTURE"), graph);
+        return graph.plan() != null && valid(graph.plan(), target, amount);
     }
 
     public static CompletableFuture<Sample> baseline(IGrid grid, Level level, IActionSource source, AEKey key, long amount) {
@@ -202,7 +202,15 @@ public final class GraphStressProbe {
     public static CompletableFuture<Sample> graph(IGrid grid, Level level, IActionSource source, AEKey key, long amount) {
         var tickWindow = GraphCaptureTimingProbe.begin("GRAPH");
         long start = System.nanoTime();
-        var request = (GraphPlanningRequest) grid.getCraftingService().beginCraftingCalculation(level, () -> source, key, amount, CalculationStrategy.REPORT_MISSING_ITEMS);
+        GraphPlanningRequest request;
+        try {
+            request = (GraphPlanningRequest) grid.getCraftingService().beginCraftingCalculation(
+                    level, () -> source, key, amount, CalculationStrategy.REPORT_MISSING_ITEMS);
+        } catch (RuntimeException | StackOverflowError error) {
+            GraphCaptureTimingProbe.finish(tickWindow);
+            long elapsed = System.nanoTime() - start;
+            return CompletableFuture.completedFuture(new Sample(null, elapsed, elapsed, 0, 0, error.toString()));
+        }
         long setup = System.nanoTime()-start;
         CompletableFuture<Sample> result = request.handle((plan, error) -> {
             GraphCaptureTimingProbe.finish(tickWindow);
@@ -211,19 +219,22 @@ public final class GraphStressProbe {
                     snapshot, error == null ? "" : error.toString());
         });
         CompletableFuture.delayedExecutor(30, TimeUnit.SECONDS).execute(() -> {
+            // Completing the dependent future suppresses its handle callback on later cancellation.
+            // finish checks the identity, so an expired timer cannot close the next sample.
+            GraphCaptureTimingProbe.finish(tickWindow);
             if (result.complete(new Sample(null, System.nanoTime()-start, setup, 0, 0, "TIMEOUT_30S"))) request.cancel(true);
         });
         return result;
     }
 
-    public static boolean report(String label, int sample, long amount, Sample old, Sample graph) {
+    public static boolean report(String label, int sample, AEKey target, long amount, Sample old, Sample graph) {
         boolean comparable = old.plan() != null && graph.plan() != null;
         boolean materials = comparable && old.plan().finalOutput().equals(graph.plan().finalOutput()) &&
                 old.plan().simulation() == graph.plan().simulation() && equal(old.plan().usedItems(), graph.plan().usedItems()) &&
                 equal(old.plan().missingItems(), graph.plan().missingItems()) && equal(old.plan().emittedItems(), graph.plan().emittedItems());
         boolean counts = comparable && old.plan().patternTimes().equals(graph.plan().patternTimes());
         boolean bytes = comparable && old.plan().bytes() == graph.plan().bytes();
-        boolean oldValid = old.plan() != null && valid(old.plan()), graphValid = graph.plan() != null && valid(graph.plan());
+        boolean oldValid = old.plan() != null && valid(old.plan(), target, amount), graphValid = graph.plan() != null && valid(graph.plan(), target, amount);
         if(label.startsWith("chain") && graphValid) {
             int depth=Integer.parseInt(label.substring(5));
             long exact=Math.addExact(Math.multiplyExact(2L*depth+1,amount),8L*(depth+1));
@@ -245,7 +256,10 @@ public final class GraphStressProbe {
     }
 
     /** Independent fixture interpreter: recipes are installed in producer-before-consumer order. */
-    private static boolean valid(ICraftingPlan plan) {
+    private static boolean valid(ICraftingPlan plan, AEKey target, long amount) {
+        // A balanced receipt can still belong to a different order.
+        if (plan.finalOutput() == null || !target.equals(plan.finalOutput().what()) ||
+                plan.finalOutput().amount() != amount || amount <= 0) return false;
         if (plan.simulation() || !plan.missingItems().isEmpty() || !plan.emittedItems().isEmpty()) return false;
         KeyCounter held = new KeyCounter();
         for (var entry : plan.usedItems()) {
@@ -267,7 +281,7 @@ public final class GraphStressProbe {
             }
             for (var output : pattern.getOutputs()) held.add(output.what(), Math.multiplyExact(output.amount(), runs));
         }
-        return selected == plan.patternTimes().size() && held.get(plan.finalOutput().what()) >= plan.finalOutput().amount();
+        return selected == plan.patternTimes().size() && held.get(target) >= amount;
     }
 
     private static boolean equal(KeyCounter a, KeyCounter b) {

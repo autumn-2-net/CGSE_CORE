@@ -3,7 +3,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-import re
 import statistics
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -16,14 +15,26 @@ encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-si
 for line in raw.decode(encoding, errors="replace").splitlines():
     if "[Graph A/B]" not in line:
         continue
-    fields = {key: float(value) if "." in value else int(value)
-              for key, value in re.findall(r"(\w+)=(\d+(?:\.\d+)?)", line)}
+    # Java Double.toString chooses scientific notation for sub-microsecond samples.
+    items = [entry.split('=', 1) for entry in line.split('[Graph A/B]', 1)[1].split()]
+    fields = dict(items)
+    if len(fields) != len(items) or fields.pop('physical_inputs_and_recipe_counts', None) != 'equal':
+        raise ValueError('Duplicate field or missing A/B equality check')
+    for key in ('amount', 'baseline_bytes', 'graph_bytes'):
+        fields[key] = int(fields[key])
+    if fields['amount'] <= 0 or fields['baseline_bytes'] != fields['graph_bytes']:
+        raise ValueError('Invalid A/B amount or CPU capacity comparison')
+    for key in ('baseline_setup_ms', 'max_fast_ms', 'graph_wall_ms', 'graph_solver_ms'):
+        fields[key] = float(fields[key])
+        if not math.isfinite(fields[key]) or fields[key] < 0:
+            raise ValueError(f'Invalid {key}')
     label = "chain32" if "[chain32]" in line else "planks"
-    groups.setdefault(label, []).append(fields)
+    groups.setdefault((label, fields["amount"]), []).append(fields)
 result = {}
 if not groups:
     raise ValueError("No completed Graph A/B records in log")
-for label, rows in groups.items():
+for (name, amount), rows in groups.items():
+    label = name if sum(1 for shape, _ in groups if shape == name) == 1 else f"{name}@{amount}"
     warm = rows[1:]
     if not warm:
         raise ValueError(f"{label}: no warm samples")

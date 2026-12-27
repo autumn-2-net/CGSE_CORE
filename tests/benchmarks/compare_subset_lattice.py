@@ -80,7 +80,7 @@ def main():
     inputs = models(args.seeds, args.permutations, args.large, args.seed_start)
     helper.write_models(output / 'models.bin', inputs)
     (output / 'models.json').write_text(json.dumps(inputs), encoding='utf-8')
-    harness = [ROOT / path for path in ('tests/regression/java/GraphFixtureRegression.java',
+    harness = [ROOT / path for path in ('tests/shared/java/org/cgse/core/PrimitivePlanOracle.java',
                'tests/corpus/java/CountModelRegression.java', 'tests/corpus/java/CountModelReplay.java')]
     jdk = Path(args.java_home) / 'bin'
     extension = '.exe' if (jdk / 'java.exe').exists() else ''

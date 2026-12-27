@@ -3,6 +3,7 @@ from pathlib import Path
 import importlib.util
 import json
 import tempfile
+import zipfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('migration_live_runner', Path(__file__).with_name('run.py'))
@@ -56,6 +57,52 @@ class RollbackTest(unittest.TestCase):
                 changes.write(server / '..' / outside.name, b'changed')
             self.assertEqual(b'untouched', outside.read_bytes())
             self.assertFalse((output / 'restore.json').exists())
+
+class MigrationArchiveTest(unittest.TestCase):
+    capture = '[AEDUMP Migration] CAPTURE PASS id=7 result=FEASIBLE_NOT_PROVEN_OPTIMAL recipes=2'
+    limit = '[AEDUMP Migration] AUTO PASS id=9 file=example.zip'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.manual = self.archive('7', '100', 'manual', 'FEASIBLE_NOT_PROVEN_OPTIMAL')
+        self.auto = self.archive('9', '1000000000000', 'automatic', 'ERROR', 'wrapped SEARCH_LIMIT')
+
+    def archive(self, order, amount, trigger, status, error=None):
+        path = self.root / (order + '.zip')
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('request.json', json.dumps({'id': order, 'engine': 'CGSE', 'amount': amount,
+                             'strategy': 'REPORT_MISSING_ITEMS', 'replan': False,
+                             'target_registry_id': 'minecraft:netherite_upgrade_smithing_template'}))
+            archive.writestr('result.json', json.dumps({'status': status, 'trigger': trigger, 'exception': error}))
+        return path
+
+    def test_both_fixture_archive_ids(self):
+        unrelated = self.archive('8', '1', 'automatic', 'ERROR')
+        rows = runner.migration_archives([unrelated, self.manual, self.auto], self.capture, self.limit)
+        self.assertEqual(rows, ['automatic', 'manual', 'automatic'])
+        with self.assertRaisesRegex(RuntimeError, 'Missing archive'):
+            runner.migration_archives([unrelated, self.manual], self.capture, self.limit)
+
+    def test_wrong_request_and_wrong_limit_do_not_pass(self):
+        self.archive('9', '42', 'automatic', 'ERROR', 'SEARCH_LIMIT')
+        with self.assertRaisesRegex(RuntimeError, 'differs'):
+            runner.migration_archives([self.manual, self.auto], self.capture, self.limit)
+        self.archive('9', '1000000000000', 'automatic', 'ERROR', 'MEMORY_LIMIT')
+        with self.assertRaisesRegex(RuntimeError, 'budget-failure'):
+            runner.migration_archives([self.manual, self.auto], self.capture, self.limit)
+
+    def test_integral_js_number(self):
+        self.assertEqual(['manual', 'automatic'], runner.migration_archives(
+            [self.manual, self.auto], self.capture.replace('7 ', '7.0 '), self.limit.replace('9 ', '9.0 ')))
+        with self.assertRaises(RuntimeError):
+            runner.migration_archives([self.manual, self.auto], self.capture.replace('7 ', '7.1 '), self.limit)
+
+    def test_failed_template_plan(self):
+        self.archive('7', '100', 'manual', 'MISSING_INPUT')
+        with self.assertRaisesRegex(RuntimeError, 'template order'):
+            runner.migration_archives([self.manual, self.auto], self.capture, self.limit)
 
 
 if __name__ == '__main__':
