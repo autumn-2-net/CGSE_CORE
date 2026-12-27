@@ -2162,7 +2162,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return true;
         }
         if (limit == null && lpSearch != null && lpSearch.retained() &&
-                (preferLpResume || viewSearch == null || !viewSearch.resumable(262144))) {
+                (viewSearch == null || (preferLpResume && !viewSearch.owesCompletion(lpSearch.ordinaryService())) ||
+                        !viewSearch.resumable(262144))) {
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
             viewCandidateStage = AfterView.NONE;

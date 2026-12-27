@@ -126,6 +126,11 @@ final class CountViewSearch implements AutoCloseable {
             this.engine = engine;
         }
 
+        boolean inheritedService() {
+            return work < continuationCheckpoint &&
+                    specialist instanceof CountPackingPopulation population && population.seeded();
+        }
+
         boolean activeElimination() {
             return !done && scheduling.eligible && continuationLimit > work &&
                     (progress > continuationProgress || work - continuationCheckpoint < 262144) &&
@@ -1273,8 +1278,7 @@ final class CountViewSearch implements AutoCloseable {
                     !(search.specialist instanceof CountGroupedPartition || search.specialist instanceof CountVectorPartition ||
                             search.specialist instanceof CountRelaxationNeighborhood ||
                             search.specialist instanceof CountPackingCore || search.specialist instanceof CountPackingPopulation) ||
-                    search.progress == 0 && !(search.specialist instanceof CountPackingPopulation population &&
-                            population.seeded() && search.work < search.continuationCheckpoint)) continue;
+                    search.progress == 0 && !search.inheritedService()) continue;
             // Reachable sums or a usable LP point leave an owned candidate
             // frontier. Give it one bounded completion opportunity after all
             // mandatory first visits. Handoffs never replenish this ceiling.
@@ -1386,6 +1390,24 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     long packingService() { return packingService; }
+
+    // Compare one competing frontier with the mean paid service per live
+    // sampled arm. Closed predecessors still count in the total, so a new
+    // arm cannot erase earlier effort. Only an existing continuation may
+    // change turn order. Its allowance and the request limit stay fixed.
+    boolean owesCompletion(long otherService) {
+        if (otherService == 0 || policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
+        int served = 0;
+        boolean pending = false;
+        for (Search search : searches) {
+            if (search.done || !search.scheduling.eligible) continue;
+            if (search.work > 0) served++;
+            if (!pending) pending = search.engine == Engine.DIOPHANTINE ? search.activeElimination() :
+                    search.work < search.continuationLimit || search.inheritedService();
+        }
+        return pending && served != 0 && otherService > work / served;
+    }
+
     long work() { return work; }
 
     BigInteger[] counts() {

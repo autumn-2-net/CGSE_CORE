@@ -202,17 +202,21 @@ final class CountLpSearch implements AutoCloseable {
         }
     }
 
-    /** Extend a completed sample only while it is producing certified new cuts. */
-    boolean continueOnCuts() {
+    private long progressRemaining() {
         // The candidate scout has its own small request-wide cap. Its work is
         // charged globally and in every visit, but must not also consume the
         // productive LP frontier's separate preferential-search allowance.
-        long searchWork = work - proximityWork;
-        if (progressFinished || !retained() || searchWork >= progressLimit) return false;
+        return progressFinished ? 0 : progressLimit - (work - proximityWork);
+    }
+
+    /** Extend a completed sample only while it is producing certified new cuts. */
+    boolean continueOnCuts() {
+        long remaining = progressRemaining();
+        if (!retained() || remaining <= 0) return false;
         // Finish at most one bounded root neighborhood. This is retained work,
         // not a fresh grant on each resume or a claimed cut/proof improvement.
         if (proximity != null && !proximity.complete() || core != null && !core.complete()) {
-            resume(Math.min(262144, progressLimit - searchWork));
+            resume(Math.min(262144, remaining));
             return true;
         }
         long cuts = search.cutProgress();
@@ -225,9 +229,13 @@ final class CountLpSearch implements AutoCloseable {
             progressFinished = true;
             return false;
         }
-        resume(Math.min(262144, progressLimit - searchWork));
+        resume(Math.min(262144, remaining));
         return true;
     }
+
+    // Protect the initial sample and its cut-driven continuation. Only
+    // compare cumulative service when ordinary alternation has taken over.
+    long ordinaryService() { return progressRemaining() <= 0 ? work : 0; }
 
     boolean retained() {
         return !complete;
