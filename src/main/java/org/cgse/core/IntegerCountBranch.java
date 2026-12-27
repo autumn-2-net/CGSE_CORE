@@ -1151,8 +1151,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewStage = AfterView.YIELD;
             } else if (auxiliaryMode == 1) cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 131072, CountCdcl.Branching.LEARNING_RATE).retained();
             else if (auxiliaryMode >= 2) {
-                if (auxiliaryMode == 4 && !CountIntegerLpLearning.hasBoundedIntegerSupport(
-                        reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
+                int anchor = auxiliaryMode == 4 ? CountIntegerLpLearning.support(reduction.rows(),
+                    reduction.lower(), reduction.upper(), budget,
+                    Math.min(CountPortfolioPolicy.MAX_QUANTUM, Math.min(budget.remainingWork(),
+                            auxiliaryUntil - auxiliaryWork - charges.pending(budget, runStarted))) -
+                            CountIntegerLpLearning.MIN_VISIT) : -1;
+                if (auxiliaryMode == 4 && anchor < 0) {
                     state = State.UNRESOLVED;
                     return;
                 }
@@ -1165,7 +1169,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 // Preserve the ordinary LCG too: numerical phases complement
                 // its decision order, and cannot safely replace it.
                 if (auxiliaryMode == 4) {
-                    auxiliaryLcg.integerRelaxation();
+                    auxiliaryLcg.integerRelaxation(anchor);
                     if (auxiliaryLcg.learnedRelaxationEnabled())
                         budget.note("count_integer_lp_auxiliary", "bounded_integer_support; retained_root_witness; shared_request_budget");
                 }

@@ -324,6 +324,11 @@ final class CountLcg implements AutoCloseable {
     }
 
     CountLcg integerRelaxation() {
+        return integerRelaxation(-1);
+    }
+
+    CountLcg integerRelaxation(int focus) {
+        if (!learnedRelaxation) relaxationFocus = focus;
         try {
             return enableLearnedRelaxation(true);
         } catch (RuntimeException | Error failure) {
@@ -334,12 +339,12 @@ final class CountLcg implements AutoCloseable {
 
     private CountLcg enableLearnedRelaxation(boolean integers) {
         if (learnedRelaxation || !importedRows.isEmpty() || !cycleRows.isEmpty() || complete || low.length < 2 ||
-                low.length > (integers ? 8192 : 128) || rows.size() > (integers ? 32768 : 512)) return this;
+                !integers && !CountLpLearning.supports(low.length, rows.size())) return this;
         for (int i = 0; !integers && i < low.length; i++) {
             charge();
             if (!IntegerBounds.binary(low[i], high[i])) return this;
         }
-        long perCut = 256L + 128L * Math.min(128, low.length);
+        long perCut = 256L + 128L * Math.min(CountLpLearning.MAX_COLUMNS, low.length);
         int capacity = (int) Math.min(2048, Math.min(budget.availableBytes() / 16 / perCut,
                 budget.remainingWork() / Math.max(1, 8L * low.length)));
         if (capacity < 16) return this;
@@ -1104,7 +1109,7 @@ final class CountLcg implements AutoCloseable {
     /** A numerical result can only propose an exact row combination or a checked integer point. */
     private boolean relax() {
         long integerAllowance = Math.min(65536, Math.min(budget.remainingWork() / 8, Math.max(0, allowance - work)));
-        if (integerRelaxation && integerAllowance < 2048) return false;
+        if (integerRelaxation && integerAllowance < CountIntegerLpLearning.MIN_VISIT) return false;
         relaxationDecisions = decisions;
         relaxationConflicts = conflicts;
         long mark = nestedMark();

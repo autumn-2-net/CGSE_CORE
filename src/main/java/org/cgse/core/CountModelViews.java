@@ -65,7 +65,12 @@ final class CountModelViews implements AutoCloseable {
     private BigInteger[] sharedLower, sharedUpper;
     private long factVersion;
     private long[] updated;
-    private int fixedColumns;
+    private int fixedColumns, finiteGains;
+
+    /** A new finite upper bound can make an entire row admissible. */
+    int finiteGains() { return finiteGains; }
+
+    int viewCount() { return views.size(); }
 
     /** Newly fixed original coordinates. Intersections can only tighten. */
     int fixedColumns() { return fixedColumns; }
@@ -402,6 +407,7 @@ final class CountModelViews implements AutoCloseable {
             }
             if (tightenLow) sharedLower[i] = l;
             if (tightenHigh) sharedUpper[i] = h;
+            if (!CountLpLearning.bounded(oldLow, oldHigh) && CountLpLearning.bounded(sharedLower[i], sharedUpper[i])) finiteGains++;
             if (sharedLower[i].equals(sharedUpper[i])) fixedColumns++;
             // A cutoff on the next coordinate must not hide published facts
             // from resumed consumers following this version.

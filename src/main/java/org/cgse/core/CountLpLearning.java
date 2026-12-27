@@ -11,6 +11,19 @@ import java.util.*;
 
 /** Exact, globally valid row explanations suggested by a bounded numerical relaxation. */
 final class CountLpLearning {
+    // Capacity of one compact numerical kernel, independent of the
+    // dimensions of the model in which its rows were found.
+    static final int MAX_COLUMNS = 128, MAX_ROWS = 512, MAX_BITS = 1024;
+    static final long MIN_VISIT = 1024;
+
+    static boolean supports(int columns, int rows) {
+        return columns >= 2 && columns <= MAX_COLUMNS && rows <= MAX_ROWS;
+    }
+
+    static boolean bounded(BigInteger low, BigInteger high) {
+        return high != null && low.compareTo(high) <= 0 && low.bitLength() <= MAX_BITS && high.bitLength() <= MAX_BITS;
+    }
+
 
     record Cut(ExactLinearProgram.Constraint row, Map<Integer, BigInteger> parents, BigInteger divisor) {
         Cut {
@@ -81,8 +94,8 @@ final class CountLpLearning {
                     numerical.close();
                     clearProjection();
                 }
-                if (!integerDomains && lower.length >= 2 && lower.length <= 128 && upper.length == lower.length &&
-                        rows.size() <= 512 && maximumWork >= 1024) {
+                if (!integerDomains && supports(lower.length, rows.size()) &&
+                    upper.length == lower.length && maximumWork >= MIN_VISIT) {
                     if (structure != null && structure.matches(rows, lower.length, helper::check)) structureHits++;
                     else {
                         clearStructure();
@@ -276,7 +289,7 @@ final class CountLpLearning {
     private static Result solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                 PlanningBudget budget, long maximumWork, CountNumericRelaxation.Session numerical,
                                 CountLpStructure structure, boolean integerDomains, Session owner) {
-        if (lower.length < 2 || lower.length > 128 || upper.length != lower.length || rows.size() > 512 || maximumWork < 1024) return null;
+        if (!supports(lower.length, rows.size()) || upper.length != lower.length || maximumWork < MIN_VISIT) return null;
         long bytes = 0;
         try {
             var helper = new CountLpLearning(budget, Math.min(maximumWork, budget.remainingWork()));
@@ -285,11 +298,11 @@ final class CountLpLearning {
             if (structure == null) {
                 for (var row : rows) {
                     helper.check();
-                    if (row.upper().bitLength() > 1024) return null;
+                    if (row.upper().bitLength() > MAX_BITS) return null;
                     terms += row.terms().size();
                     for (var coefficient : row.terms().values()) {
                         helper.check();
-                        if (coefficient.bitLength() > 1024) return null;
+                        if (coefficient.bitLength() > MAX_BITS) return null;
                     }
                 }
             }
@@ -321,7 +334,7 @@ final class CountLpLearning {
         boolean unfixed = false;
         for (int i = 0; i < variables; i++) {
             check();
-            if (high[i] == null || low[i].compareTo(high[i]) > 0 || low[i].bitLength() > 1024 || high[i].bitLength() > 1024 ||
+            if (!bounded(low[i], high[i]) ||
                     !integerDomains && !IntegerBounds.binary(low[i], high[i]))
                 return null;
             unfixed |= !low[i].equals(high[i]);
@@ -590,7 +603,7 @@ final class CountLpLearning {
     }
 
     private BigInteger multiply(BigInteger a, BigInteger b) {
-        if (a.bitLength() + b.bitLength() > 1024) throw new Stop();
+        if (a.bitLength() + b.bitLength() > MAX_BITS) throw new Stop();
         integer(Math.max(a.bitLength(), b.bitLength()));
         return a.multiply(b);
     }

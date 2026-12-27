@@ -28,6 +28,7 @@ final class CountViewSearch implements AutoCloseable {
     private Search candidateSource;
     private boolean strideScoutAttempted;
     private boolean integerLpAttempted;
+    private int lpFinite = -1, lpViews;
     private boolean groupedPartitionAttempted;
     private boolean relaxationNeighborhoodAttempted;
     private boolean packingCoreAttempted;
@@ -86,6 +87,7 @@ final class CountViewSearch implements AutoCloseable {
         final CountPortfolioPolicy.Arm scheduling;
         final Engine engine;
         CountLcg solver;
+        int lpFocus = -1;
         CountCdcl cdcl;
         CountJump jump;
         CountContinuation specialist;
@@ -162,7 +164,7 @@ final class CountViewSearch implements AutoCloseable {
                     deliveredRoots = domains.version();
                     if (models.sharesCuts(view)) solver.shareRows();
                     if (engine == Engine.LOCKS) solver.lockBranching();
-                    if (engine == Engine.INTEGER_LP) solver.integerRelaxation();
+                    if (engine == Engine.INTEGER_LP) solver.integerRelaxation(lpFocus);
                 } else solver.resume(quantum);
                 if (budget.proofJournal() != null && models.boundVersion() > 0) {
                     if (importedBounds == null) importedBounds = new CountModelViews.BoundCursor();
@@ -505,25 +507,44 @@ final class CountViewSearch implements AutoCloseable {
     /** Do not displace cheap compilation or existing engines' initial visits with another LCG. */
     private boolean addIntegerLp() {
         if (integerLpAttempted || !models.compiledAlternatives()) return false;
-        integerLpAttempted = true;
+        int finite = budget.proofJournal() == null ? models.finiteGains() : 0;
+        if (lpViews == models.viewCount() && lpFinite == finite) return false;
         var candidates = new ArrayList<>(models.available());
+        lpViews = candidates.size();
+        lpFinite = finite;
         candidates.sort(Comparator.comparingLong(view -> view.shape().cost()));
-        for (var view : candidates) if (integerLp(view)) {
-            long limit = Math.min(16384, budget.remainingWork() / 32);
-            if (limit < 4096) return false;
+        long started = budget.threadTicks();
+        long limit = 0;
+        for (var view : candidates) {
+            var shape = view.shape();
+            if (shape.unfixed() == 0) continue;
+            long restoration = 2L * shape.variables() + shape.terms() + view.rows().size();
+            // Pay a single admission window for all representations, including
+            // scans and completion of unrepresented coordinates.
+            limit = Math.max(limit, policy.trial(budget.remainingWork(),
+                    4L * (shape.cost() + view.rows().size()) + restoration, restoration));
+            long room = limit - budget.workSince(started) - CountIntegerLpLearning.MIN_VISIT;
+            if (room <= 0 || models.boundVersion() > 0 && budget.proofJournal() == null &&
+                    room <= models.original().lower().length && models.sharesBounds(view)) continue;
             var domains = models.domains(view);
-            long started = budget.threadTicks();
+            int anchor = CountIntegerLpLearning.support(view.rows(), domains.lower(), domains.upper(), budget,
+                    limit - budget.workSince(started) - CountIntegerLpLearning.MIN_VISIT);
+            if (anchor < 0) continue;
+            integerLpAttempted = true;
             try (var probe = new CountIntegerLpLearning();
-                 var result = probe.solve(view.rows(), domains.lower(), domains.upper(), -1, budget, limit)) {
+                 var result = probe.solve(view.rows(), domains.lower(), domains.upper(), anchor, budget,
+                         limit - budget.workSince(started))) {
                 if (result == null) return false;
                 boolean added = false;
                 // An exact count witness is useful even when no new cut exists.
                 // Checking it consumes the scout's existing allowance, and the
                 // one-shot proposal cannot prove infeasibility or restart LCG.
                 if (policy.mode() != CountPortfolioPolicy.Mode.PROOF)
-                    added = retainLpProposal(view, domains, result.integerPoint, limit - (budget.workSince(started)));
+                    added = retainLpProposal(view, domains, result.integerPoint, limit - budget.workSince(started));
                 if (result.cut != null && !view.rows().contains(result.cut.row())) {
-                    addSearch(view, Engine.INTEGER_LP);
+                    var search = new Search(view, policy.add(shape.cost(), Engine.INTEGER_LP), Engine.INTEGER_LP);
+                    search.lpFocus = anchor;
+                    searches.add(search);
                     models.publishCuts(view, List.of(result.cut), 0, this);
                     budget.note("count_integer_lp_scout", "certified_cut; retained_arm; view=" + view.name());
                     added = true;
@@ -590,33 +611,6 @@ final class CountViewSearch implements AutoCloseable {
             budget.note("count_integer_lp_scout", "checked_point; candidate_only; view=" + view.name());
             return true;
         } finally { budget.release(bytes); }
-    }
-
-    /** One complementary arm, admitted by bounded row support rather than the whole LP matrix. */
-    private boolean integerLp(CountModelViews.View view) {
-        long start = budget.threadTicks(), limit = Math.min(16384, budget.remainingWork() / 64);
-        if (limit < 1024 || budget.remainingWork() < 65536) return false;
-        for (var row : view.rows()) {
-            if (row.terms().size() < 2 || row.terms().size() > 128) continue;
-            boolean bounded = row.upper().bitLength() <= 1024, integer = false, weighted = false;
-            for (var term : row.terms().entrySet()) {
-                if (budget.workSince(start) >= limit) return false;
-                budget.check();
-                int id = term.getKey();
-                var high = view.upper()[id];
-                var low = view.lower()[id];
-                if (high == null || high.bitLength() > 1024 || low.bitLength() > 1024 || term.getValue().bitLength() > 1024) {
-                    bounded = false;
-                    break;
-                }
-                if (!low.equals(high)) {
-                    integer |= high.compareTo(BigInteger.ONE) > 0 || low.signum() < 0;
-                    weighted |= term.getValue().abs().compareTo(BigInteger.ONE) > 0;
-                }
-            }
-            if (bounded && integer && weighted) return true;
-        }
-        return false;
     }
 
     /** Transfer an already-paid frontier, only in its unchanged reduced coordinate scope. */
@@ -1026,8 +1020,8 @@ final class CountViewSearch implements AutoCloseable {
         // Later work shares the usual fair policy; do not duplicate the walk
         // on every equivalent representation.
         if (searches.stream().anyMatch(search -> search.engine == Engine.JUMP)) return false;
-        var view = models.available().stream().filter(candidate -> candidate.shape().variables() <= 1024 &&
-                candidate.rows().size() <= 4096 && candidate.shape().terms() <= 65536)
+        var view = models.available().stream().filter(candidate -> CountJump.supportsSize(
+                candidate.shape().variables(), candidate.rows().size(), candidate.shape().terms()))
                 .min(Comparator.comparingLong(candidate -> candidate.shape().cost())).orElse(null);
         if (view == null) return false;
         Search search = new Search(view, policy.add(view.shape().cost(), Engine.JUMP), Engine.JUMP);

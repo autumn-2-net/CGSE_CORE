@@ -137,23 +137,45 @@ public final class IntegerLpPortfolioTest {
         var low = new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO};
         var high = new BigInteger[] {BigInteger.TEN, BigInteger.TEN};
         var budget = budget(1_000_000, 16L << 20);
-        check(CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), low, high, budget), "Finite support missed");
-        check(!CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), low,
-                new BigInteger[] {BigInteger.ONE, BigInteger.ONE}, budget), "Boolean portfolio changed");
-        check(!CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), low,
-                new BigInteger[] {null, BigInteger.TEN}, budget), "Infinite boundary was capped for admission");
-        check(!CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), low, low, budget), "Fixed row needs no LP");
-        check(!CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), low, high, budget(65535, 16L << 20)),
-                "Small request reserved a speculative LP arm");
+        check(CountIntegerLpLearning.support(List.of(row), low, high, budget, budget.remainingWork()) == 0, "Finite support missed");
+        check(CountIntegerLpLearning.support(List.of(row), low,
+                new BigInteger[] {BigInteger.ONE, BigInteger.ONE}, budget, budget.remainingWork()) < 0, "Boolean portfolio changed");
+        check(CountIntegerLpLearning.support(List.of(row), low,
+                new BigInteger[] {null, BigInteger.TEN}, budget, budget.remainingWork()) < 0, "Infinite boundary was capped for admission");
+        check(CountIntegerLpLearning.support(List.of(row), low, low, budget, budget.remainingWork()) < 0, "Fixed row needs no LP");
+
         var sparseLow = new BigInteger[1500];
         var sparseHigh = new BigInteger[1500];
         Arrays.fill(sparseLow, BigInteger.ZERO);
         sparseHigh[0] = sparseHigh[1] = BigInteger.TEN;
-        check(CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(row), sparseLow, sparseHigh, budget),
+        check(CountIntegerLpLearning.support(List.of(row), sparseLow, sparseHigh, budget, budget.remainingWork()) == 0,
                 "Unrelated unbounded columns excluded complete finite support");
         var unboundedRow = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1499, BigInteger.ONE), BigInteger.ONE);
-        check(!CountIntegerLpLearning.hasBoundedIntegerSupport(List.of(unboundedRow), sparseLow, sparseHigh, budget),
+        check(CountIntegerLpLearning.support(List.of(unboundedRow), sparseLow, sparseHigh, budget, budget.remainingWork()) < 0,
                 "An omitted row term was mistaken for zero");
+        var small = budget(65535, 16L << 20);
+        check(CountIntegerLpLearning.support(List.of(row), low, high, small, 0) < 0 && small.searchWork() == 0,
+                "A refused trial spent work");
+        check(CountIntegerLpLearning.support(List.of(row), low, high, small, 1) < 0 && small.searchWork() <= 1,
+                "A partial row was accepted or exceeded the grant");
+        check(CountIntegerLpLearning.support(List.of(row), low, high, small, 32) == 0 && small.searchWork() <= 33,
+                "A complete affordable row was excluded by the request size");
+        check(CountIntegerLpLearning.support(List.of(unboundedRow, row), sparseLow, sparseHigh, small, 32) == 1,
+                "Unbounded prefix hid an admissible row");
+        // Only the selected complete support determines numerical capacity.
+        // Unrelated columns may be unbounded, and unrelated rows need no visit.
+        var ambient = new BigInteger[10_000];
+        Arrays.fill(ambient, BigInteger.ZERO);
+        var limits = new BigInteger[ambient.length];
+        limits[0] = limits[1] = BigInteger.TEN;
+        var unrelated = Collections.nCopies(40_000, row);
+        check(CountIntegerLpLearning.support(unrelated, ambient, limits, small, 8) == 0,
+                "Ambient matrix size suppressed a finite local trial");
+        limits[0] = BigInteger.ONE.shiftLeft(CountLpLearning.MAX_BITS);
+        long initial = small.searchWork();
+        check(CountIntegerLpLearning.support(unrelated, ambient, limits, small, 8) < 0 &&
+                small.searchWork() - initial <= 8, "Overwide support exceeded the trial");
+        check(small.reservedBytes() == 0, "Read-only support retained workspace");
         check(budget.reservedBytes() == 0, "Admission retained workspace");
     }
 

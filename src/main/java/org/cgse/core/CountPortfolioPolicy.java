@@ -86,6 +86,21 @@ final class CountPortfolioPolicy {
         return arm;
     }
 
+    /** A cold trial competes with active service. Leave recovery and a
+     * fair share for the owner. Progress buys protected service; stalled
+     * contenders retain their queues but need not each block exploration.
+     * This is an estimate, never a deduction or a new work account. */
+    long trial(long remaining, long setup, long recovery) {
+        if (remaining <= recovery) return 0;
+        int claims = 2; // one primary and one trial
+        for (Arm arm : arms) if (arm.eligible && !arm.retired) {
+            Statistics state = statistics(arm, mode);
+            if (state.selections == 0 || state.idleSlices == 0) claims++;
+        }
+        long price = Math.max(MIN_QUANTUM, Math.min(MAX_QUANTUM, setup));
+        return Math.min(price, (remaining - recovery) / claims);
+    }
+
     Arm select() {
         return select(null);
     }
