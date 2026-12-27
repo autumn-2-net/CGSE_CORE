@@ -871,7 +871,7 @@ final class CountSchedule<K> implements AutoCloseable {
                 var stock = held.getOrDefault(delta.getKey(), BigInteger.ZERO);
                 var share = stock.multiply(remaining[recipe]).divide(consumption).max(BigInteger.ONE);
                 maximum = readyOrder == null || initialHeld.containsKey(delta.getKey()) ? maximum.min(share) :
-                        readyOrder.roundLimit(maximum, share, remaining[recipe], stock, consumption, delta.getValue());
+                        readyOrder.roundLimit(delta.getKey(), maximum, share, remaining[recipe], stock, consumption, delta.getValue());
             }
         }
         return maximum;

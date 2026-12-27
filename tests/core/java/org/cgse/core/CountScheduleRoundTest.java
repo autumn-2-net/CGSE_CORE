@@ -51,9 +51,15 @@ public final class CountScheduleRoundTest {
                 action("right", Map.of("R", 1L), port("Y", 1)),
                 action("first", Map.of("X", 1L), port("T", 1)),
                 action("second", Map.of("Y", 1L), port("T", 1)));
-        recover(actions, Map.of("X", 1L, "L", a - 1L, "R", (long) b),
-                Map.of("make", n, "left", n * a, "right", n * b, "first", n * a + tail, "second", n * b),
-                n * spare - tail, tail == 0 ? 3 : 512);
+        // On the next scan, raw registration order may spend the first
+        // receipt before the starter gets another chance to produce.
+        var order = new ArrayList<>(actions);
+        for (int i = 0; i < (tail == 0 ? order.size() : 1); i++) {
+            recover(order, Map.of("X", 1L, "L", a - 1L, "R", (long) b),
+                    Map.of("make", n, "left", n * a, "right", n * b, "first", n * a + tail, "second", n * b),
+                    n * spare - tail, tail == 0 ? 3 : 512);
+            Collections.rotate(order, 1);
+        }
     }
 
     private static void scarce(long n) {
@@ -83,6 +89,9 @@ public final class CountScheduleRoundTest {
         tight(79);
         funded(1_000_003, 6, 4, 4, 0);
         funded((1L << 41) + 1, 4, 7, 13, 0);
+        // After the first branch has paid eight, rounding the remaining
+        // amount up by the divisor alone underestimates the per-round need.
+        funded(3, 8, 2, 1, 0);
         funded(23, 4, 7, 13, 1);
     }
 }
