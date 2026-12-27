@@ -118,7 +118,16 @@ final class RefillOpening<K> implements AutoCloseable {
             } else if (loans.hasNext()) {
                 loan = loans.next();
                 K key = loan.getKey();
-                if (!entry.inputs().containsKey(key) || key.equals(original.target()) || external.contains(key)) return true;
+                if (key.equals(original.target()) || external.contains(key)) return true;
+                if (!entry.inputs().containsKey(key)) {
+                    // A startup loan on an upstream intermediate can be a
+                    // byproduct of this particular order of the cycle.
+                    // A single starter can serve repeated uses after returns.
+                    // The independent trial must actually realize that ordering.
+                    if (stock.getOrDefault(key, 0L) <= 0) return true;
+                    improved = true;
+                    continue;
+                }
                 gap = need = Math.max(0L, entry.inputs().get(key) - stock.getOrDefault(key, 0L));
                 producers = compiler.producers(key).iterator();
             } else {

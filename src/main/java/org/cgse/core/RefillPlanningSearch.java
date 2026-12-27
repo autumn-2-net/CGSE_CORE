@@ -24,7 +24,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private RefillPublication<K> replacement;
     private RefillOpening<K> opening;
     private long openingLimit;
-    private boolean tightened, competingSources;
+    private boolean tightened, competingSources, compareOpening;
 
     RefillPlanningSearch<K> retainTrades(boolean enabled) { retainTrades = enabled; return this; }
     private final GraphCompiler<K> compiler;
@@ -103,7 +103,17 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 result = replacement.result();
                 closeReplacement();
                 if (terminalTried) return finish();
-                if (tightened) return false;
+                if (tightened) {
+                    // A single production lot can also be unlocked by one
+                    // cheaper upstream loan. Keep the whole paid archive
+                    // while comparing that alternative once.
+                    if (compareOpening && result.missingExact().size() > 1 &&
+                            (!force || result.netProductionVerified()) && checkedOptions(result)) {
+                        compareOpening = false;
+                        startCanonical();
+                    }
+                    return false;
+                }
                 rescheduling = new RefillRescheduling<>(result, stock, external, force, ignoreTargetStock,
                         compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog(), excluded, budget)
                         .graphMode(compiler.mode());
@@ -442,8 +452,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         var options = compiler.producers(original.target());
         if (options.size() != 1) return false;
         var entry = options.get(0);
-        if (entry.executionOutputs().getOrDefault(original.target(), 0L) >= original.amount() ||
-                boundaryKeys.size() > entry.inputs().size() || excluded.contains(entry.id())) return false;
+        if (boundaryKeys.size() > entry.inputs().size() || excluded.contains(entry.id())) return false;
+        compareOpening = entry.executionOutputs().getOrDefault(original.target(), 0L) >= original.amount();
         openingLimit = service.work() + (allowance - service.work()) / 4;
         opening = new RefillOpening<>(compiler, original, entry, trialStock, external, requestedSeeds, excluded,
                 force, budget, competingSources);
@@ -484,8 +494,14 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
             if (!archived) return false;
             canonicalDeficits.close(); canonicalDeficits = null;
             if (proposal == null) return finish();
-            priorStart = checkedOptions.size();
-            importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
+            if (tightened) {
+                // Both opening and previous archive have already completed
+                // reprice() against this very inventory, catalog and order.
+                canonicalSelection = new RefillPreviewSelection<>(prior, proposal, budget, produced, stock);
+            } else {
+                priorStart = checkedOptions.size();
+                importPrior = new RefillWitnessCheck<>(compiler, trialStock, external, requestedSeeds, excluded, force, budget);
+            }
         }
         if (importPrior != null) {
             // Promotion can demote the primary into the alternative
@@ -536,6 +552,10 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 next.initialExact(), next.missingExact(), original.result(), budget.nodes())
                 .withMissingSourcesFrom(next).withAlternatives(next.alternatives());
         checkedOptions.clear();
+        if (tightened) {
+            checkedOptions.add(prior);
+            checkedOptions.addAll(prior.alternatives());
+        }
         if (!force || proposal.netProductionVerified()) {
             checkedOptions.add(proposal);
             approved = proposal;
@@ -545,8 +565,10 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         // each has its own receipt. Do not use that provisional union to
         // approve a new binding, a price change or a manufacturing proof.
         if (next.feasible() && approved == proposal) result = proposal;
-        else if (!next.feasible() && approved == proposal)
+        else if (!next.feasible() && approved == proposal) {
             result = RefillPublication.interrupted(prior, proposal, budget);
+            if (tightened) approved = result;
+        }
     }
 
     private void merge(GraphPlan<K> previous, GraphPlan<K> offer, GraphPlan<K> winner) {
