@@ -16,6 +16,7 @@ final class RefillPublication<K> implements AutoCloseable {
     private RefillFrontier<K> frontier;
     private RefillWitnessCheck<K> check;
     private boolean comparing;
+    private boolean terminalTrade;
     private boolean distinctBill, directDone;
     private RefillDirectCover<K> direct;
     private GraphPlan<K> preferred;
@@ -56,6 +57,13 @@ final class RefillPublication<K> implements AutoCloseable {
         return this;
     }
 
+    /** The joint price is already tight. Replay only complete raw-material
+     * alternatives, without launching another optimization. */
+    RefillPublication<K> terminalTrade() {
+        terminalTrade = true;
+        return this;
+    }
+
     boolean step() {
         if (direct != null && !directDone) {
             if (!direct.step()) return false;
@@ -80,7 +88,7 @@ final class RefillPublication<K> implements AutoCloseable {
             return false;
         }
         if (check != null) {
-            if (!check.step(next)) return false;
+            if (!check.step(next, terminalTrade)) return false;
             boolean accepted = check.accepted();
             check.reset();
             if (!accepted) {
@@ -88,11 +96,13 @@ final class RefillPublication<K> implements AutoCloseable {
                 pending.removeFirst();
                 return false;
             }
-            if (retained.missingExact().size() == 1 && !next.feasible() &&
+            if (!terminalTrade && retained.missingExact().size() == 1 && !next.feasible() &&
                     !next.missingExact().containsKey(retained.missingExact().keySet().iterator().next()))
                 distinctBill = true;
+            if (terminalTrade) next = MissingMaterialExpansion.terminalResult(next);
         }
-        frontier.offer(pending.removeFirst(), next == preferred, terminalSources);
+        pending.removeFirst();
+        frontier.offer(next, next == preferred, terminalSources);
         terminalSources = null;
         comparing = true;
         return false;

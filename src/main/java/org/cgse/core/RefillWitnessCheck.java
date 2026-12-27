@@ -52,6 +52,10 @@ final class RefillWitnessCheck<K> {
     }
 
     boolean step(GraphPlan<K> plan) {
+        return step(plan, false);
+    }
+
+    boolean step(GraphPlan<K> plan, boolean terminalOnly) {
         if (seeds == null) {
             seeds = mandatory.entrySet().iterator();
             initial = plan.initialExact().entrySet().iterator();
@@ -69,7 +73,10 @@ final class RefillWitnessCheck<K> {
                 var gap = external.contains(key) ? BigInteger.ZERO :
                         entry.getValue().subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
                 if (!gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) return true;
-                if (gap.signum() > 0) deficits++;
+                if (gap.signum() > 0) {
+                    if (terminalOnly && !compiler.producers(key).isEmpty()) return true;
+                    deficits++;
+                }
             } else if (deficits != plan.missingExact().size()) return true;
             else if (sources != null) {
                 if (!sources.hasNext()) return true;

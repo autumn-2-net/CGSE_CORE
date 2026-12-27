@@ -32,12 +32,18 @@ public final class CountLcgFiniteTest {
                 {MAX.subtract(BigInteger.valueOf(5)), MAX}, {MIN, BigInteger.ONE.negate()},
                 {BigInteger.ONE.negate(), MAX.subtract(BigInteger.ONE)}, {MIN, BigInteger.ZERO},
                 {MAX, MAX.add(BigInteger.TWO)}, {BigInteger.ONE.shiftLeft(130).negate(), BigInteger.ZERO},
-                {BigInteger.TWO, BigInteger.TWO}
+                {BigInteger.TWO, BigInteger.TWO}, {MIN, MAX},
+                {MIN, MIN.add(BigInteger.valueOf(64))}, {BigInteger.ZERO, BigInteger.ONE}
         };
         BigInteger[] coefficients = {BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE.negate(), BigInteger.TWO,
-                BigInteger.TWO.negate(), MAX, MAX.negate(), MIN, MAX.add(BigInteger.ONE), BigInteger.ONE.shiftLeft(129)};
+                BigInteger.TWO.negate(), MAX, MAX.negate(), MIN, MAX.add(BigInteger.ONE), BigInteger.ONE.shiftLeft(129),
+                BigInteger.ONE.shiftLeft(129).negate()};
         BigInteger[] residuals = {BigInteger.ZERO, BigInteger.ONE, BigInteger.TWO, MAX.subtract(BigInteger.ONE),
-                MAX, MAX.add(BigInteger.ONE), BigInteger.ONE.shiftLeft(131)};
+                MAX, MAX.add(BigInteger.ONE), BigInteger.ONE.shiftLeft(131),
+                // For |a| = 2^129 and width 64, one unit below the
+                // boundary still tightens. MIN..MAX uses an unsigned width.
+                BigInteger.ONE.shiftLeft(135).subtract(BigInteger.ONE), BigInteger.ONE.shiftLeft(135),
+                BigInteger.ONE.shiftLeft(193)};
         for (int box = 0; box < boxes.length; box++) for (BigInteger a : coefficients) for (BigInteger residual : residuals) {
             var low = new BigInteger[3];
             var high = new BigInteger[3];

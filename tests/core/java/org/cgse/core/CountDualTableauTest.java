@@ -21,7 +21,7 @@ public final class CountDualTableauTest {
         return Math.max(0, -c);
     }
 
-    private static void oracle(boolean observe, boolean propagate) {
+    private static void oracle(boolean observe, boolean propagate, boolean repeated) {
         var rng = new Random(623104);
         int recovered = 0, priced = 0, skipped = 0, rounded = 0;
         int fixed = 0, open = 0;
@@ -31,6 +31,12 @@ public final class CountDualTableauTest {
             for (var r : rows) {
                 for (int j = 0; j < n; j++) r[j] = rng.nextInt(11) - 5;
                 r[n] = rng.nextInt(19) - 12;
+            }
+            if (repeated) {
+                // One extra oracle pass with a common factor on the two
+                // purchase rows. The decision domains still include odd counts.
+                rows[0][n] *= 2;
+                rows[1][n] *= 2;
             }
             int best = Integer.MAX_VALUE;
             var least = new int[]{best, best};
@@ -46,6 +52,7 @@ public final class CountDualTableauTest {
 
             var b = budget();
             try (var t = new CountDualTableau(n + 2, b)) {
+                if (repeated) t.periodStock(TWO);
                 for (int k = 0; k < rows.length; k++) {
                     t.begin(valueOf(rows[k][n]));
                     for (int j = 0; j < n; j++) t.term(j, valueOf(rows[k][j]));
@@ -342,9 +349,10 @@ public final class CountDualTableauTest {
         sparseCycle(false);
         sparseCycle(true);
         wideAndCancellation();
-        oracle(false, false);
-        oracle(true, false);
-        oracle(true, true);
+        oracle(false, false, false);
+        oracle(true, false, false);
+        oracle(true, true, false);
+        oracle(true, true, true);
         System.out.println("CountDualTableauTest PASS");
     }
 }

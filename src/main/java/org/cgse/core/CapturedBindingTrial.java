@@ -20,7 +20,9 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     private final List<GraphRecipe<K>> recipes = new ArrayList<>();
     private final Map<String, BigInteger> counts = new LinkedHashMap<>();
     private final Map<Integer, List<BigInteger>> ordinals = new LinkedHashMap<>();
-    private List<PlanStep> ordered;
+    private List<PlanStep> ordered, period;
+    private int width;
+    private BigInteger copies;
     private CatalogIndex<K> indexing;
     private GraphDomainCompilation<K> domain;
     private boolean checked;
@@ -44,7 +46,18 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     List<GraphRecipe<K>> recipes() { return recipes; }
     Map<String, BigInteger> counts() { return counts; }
     void retainOrder() { ordered = new ArrayList<>(); }
-    PlanStep order() { return ordered == null ? null : new PlanStep.Sequence(ordered); }
+    PlanStep order() {
+        if (period != null) throw new IllegalStateException("Incomplete stock period");
+        return ordered == null ? null : new PlanStep.Sequence(ordered);
+    }
+
+    void beginPeriod(int width, BigInteger copies) {
+        if (period != null || ordered == null || width < 1) throw new IllegalStateException("Bad period");
+        reserve(224L + 16L * width);
+        this.width = width;
+        this.copies = copies;
+        period = new ArrayList<>(width);
+    }
 
     // A null count is a structural candidate for the ordinary physical
     // planner. Counted witnesses always contain strictly positive runs.
@@ -56,7 +69,15 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         String id = source.id() + "#" + ordinal;
         if (ordered != null) {
             reserve(128);
-            ordered.add(PlanStep.batch(id, runs));
+            if (period == null) ordered.add(PlanStep.batch(id, runs));
+            else {
+                if (!copies.equals(runs)) throw new IllegalStateException("Mismatched stock period");
+                period.add(new PlanStep.Batch(id, 1));
+                if (period.size() == width) {
+                    ordered.add(PlanStep.repeat(new PlanStep.Sequence(period), copies));
+                    period = null;
+                }
+            }
         }
         var existing = counts.putIfAbsent(id, runs == null ? BigInteger.ZERO : runs);
         if (existing != null) {
@@ -154,7 +175,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         domain = null;
         indexing = null;
         recipes.clear();
-        ordered = null;
+        ordered = period = null;
         counts.clear();
         ordinals.clear();
         budget.release(bytes);

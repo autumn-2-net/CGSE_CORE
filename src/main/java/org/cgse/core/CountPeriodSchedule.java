@@ -42,7 +42,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     private CountPeriodWindow<K> window;
     private long incidences, pendingPorts, programBytes;
     private String windowOnly;
-    private final boolean skipWindow;
+    private boolean skipWindow;
     private SummaryComputation<K> summary;
     private Iterator<Map.Entry<K, BigInteger>> requirements;
 
@@ -100,7 +100,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     }
 
     private boolean advance() {
-        if (phase == 1 && window != null) {
+        if (window != null) {
             if (!window.step()) return false;
             candidate = window.result();
             if (candidate != null) {
@@ -275,12 +275,18 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         return window != null;
     }
 
-    /** A stalled scan can try a whole repeated word without another SCC pass. */
-    boolean repeatedWindow() {
-        if (complete || !openWindow(BigInteger.TWO)) return false;
+    /** Try a word without a component search. The caller owns the suspended scan. */
+    boolean probeWindow(BigInteger minimumRepeat) {
+        if (complete || !openWindow(minimumRepeat)) return false;
         phase = 1;
-        windowOnly = "repeated_word_unavailable";
+        windowOnly = "word_unavailable";
         return true;
+    }
+
+    // Keep phase zero: an unsuccessful word falls through to the normal
+    // component analysis with the same local allowance and no second probe.
+    void beforeComponents() {
+        if (!complete && openWindow(BigInteger.ONE)) skipWindow = true;
     }
 
     boolean widening() { return window != null && window.widening(); }

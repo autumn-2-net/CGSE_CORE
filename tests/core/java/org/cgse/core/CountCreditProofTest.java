@@ -14,6 +14,7 @@ public final class CountCreditProofTest {
     private static int checks;
 
     public static void main(String[] args) {
+        projected();
         coupled();
         sources();
         dormantRoutes();
@@ -61,6 +62,70 @@ public final class CountCreditProofTest {
         row(rows, "A", 2, 2, 0, -2);
         row(rows, "B", 3, 0, 3, -3);
         return rows;
+    }
+
+    private static boolean tight(List<BalancedFlow.Material<String>> rows, Map<String, Long> stock,
+                                 int outstanding, BigInteger... counts) {
+        var b = budget(16L << 20, new AtomicBoolean());
+        boolean proved;
+        try (var p = CountCreditProof.withInventory(rows, 1, stock, ONE, ONE, counts, b)) {
+            p.tightSupport(new BitSet(), outstanding);
+            while (!p.done()) {
+                b.check();
+                p.advance();
+            }
+            proved = p.proved();
+        }
+        check(b.reservedBytes() == 0, "projection leak");
+        return proved;
+    }
+
+    private static void projected() {
+        // One raw buys one target. Every intermediate has a fractional
+        // price, and neither renaming columns nor reversing the order
+        // of substitutions changes the certificate.
+        for (int n : new int[]{2, 4, 11}) {
+            for (boolean reverse : new boolean[]{false, true}) {
+                for (boolean upper : new boolean[]{false, true}) {
+                    var rows = new ArrayList<BalancedFlow.Material<String>>();
+                    row(rows, "T").term(n - 1, ONE);
+                    row(rows, "R", -1).raw = true;
+                    row(rows, "S", -1).raw = true;
+                    for (int j = 1; j < n; j++) {
+                        int i = reverse ? n - j : j;
+                        var lot = ONE.shiftLeft(i * 16).add(ONE);
+                        var h = row(rows, "H" + i);
+                        h.term(i - 1, lot);
+                        h.term(i, lot.negate());
+                    }
+                    // K occurs with both signs in the merged constraint,
+                    // or is a coproduct that leaves only the lower endpoint.
+                    var key = row(rows, "K", upper ? -1 : 1);
+                    if (upper) key.term(n - 1, ONE);
+                    var counts = new BigInteger[n];
+                    Arrays.fill(counts, ONE);
+                    var opening = upper ? Map.of("K", 1L) : Map.<String, Long>of();
+                    check(tight(rows, opening, n >= 4 ? 2 : 1, counts), "project and lift");
+                    for (var m : rows) {
+                        var terms = new LinkedHashMap<>(m.terms);
+                        m.terms.clear();
+                        terms.forEach((i, a) -> m.term(n - 1 - i, a));
+                    }
+                    check(tight(rows, opening, n >= 4 ? 2 : 1, counts), "renumbered columns");
+                    // Initial intermediate stock can replace R entirely.
+                    // A chain link with stock must stay in the opening row.
+                    var funded = new HashMap<>(opening);
+                    funded.put("H1", 65537L);
+                    check(!tight(rows, funded, 1, counts), "priced prepaid intermediate");
+                    // An unused route may deliver the target without R.
+                    rows.get(0).term(n, ONE);
+                    rows.get(2).term(n, ONE.negate());
+                    var idle = Arrays.copyOf(counts, n + 1);
+                    idle[n] = ZERO;
+                    check(!tight(rows, opening, 1, idle), "ignored idle column");
+                }
+            }
+        }
     }
 
     private static void coupled() {

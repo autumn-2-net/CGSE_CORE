@@ -23,7 +23,11 @@ import java.util.Set;
  */
 final class CapturedFlowAllocation<K> implements AutoCloseable {
 
-    record Variant(int entry, BigInteger ordinal, BigInteger firings) {}
+    // Counts always include every repetition. A positive width starts a
+    // word of unit firings to repeat in order instead of batching by row.
+    record Variant(int entry, BigInteger ordinal, BigInteger firings, int width) {
+        Variant(int entry, BigInteger ordinal, BigInteger firings) { this(entry, ordinal, firings, 0); }
+    }
 
     private final List<CapturedCatalog.Entry<K>> entries;
     private final Map<K, List<Integer>> producers;
@@ -177,10 +181,6 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         if (solveAllowance - (budget.searchWork() - solveStart) > CountLcg.searchAllowance(budget)) return false;
         preferRelaxation();
         return true;
-    }
-
-    boolean tightOrderWindow() {
-        return solveAllowance - CountLcg.searchAllowance(budget) < CapturedFlowWitness.BASE_ORDER_WORK;
     }
 
     void openFrontier(Set<K> keys) { projected = keys; }

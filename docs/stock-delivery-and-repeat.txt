@@ -1,0 +1,170 @@
+Delaying pure deliveries in the small inventory search
+=====================================================
+
+Scope
+-----
+
+This is a local derivation for CapturedStockFrontier. It applies to
+the positive search over resolved, additive input choices that fit
+StockLanes. The external request, credit limits, search limits and the
+final checks are unchanged. The existing fixed-recipe walk uses its own
+opening priority. A scope rejection, an exhausted search or the failure
+of the construction below gives no full-model impossibility result.
+
+An example
+----------
+
+Start with 9 A, 3 R, 16 D and 21 raw. The request is 37 T.
+
+    R      -> A
+    13 A   -> 13 B
+    13 B   -> 13 C
+    13 C   -> 13 F
+    13 F   -> 14 A
+    raw    -> E
+    2 A + (D or E) -> T
+
+Consuming A immediately can prevent the first turn. With the stock
+alone the 13 A transition cannot fire and 12 A cannot pay 74 A.
+One R suffices. Make four A, run the four-step turn 61 times and spend
+16 D and 21 E on delivery. A search ordering by units of T alone can
+cover a large number of combinations of D, E and half-finished turns
+before finding this small bill.
+
+A necessary bound and an exchange argument
+------------------------------------------
+
+Write a firing as x -> x - c + p, enabled only if x >= c. Comparisons
+of inventories are componentwise. This rule debits the entire input
+before any receipt. All amounts below are in the exact units of the
+packed fields. Raw credit extends the initial inventory, and the final
+raw debit determines how much of that credit was actually spent.
+
+For this transformation every producer of the target must output only
+the target. No input, including an alternative, may consume it. If a
+delivery produces a useful coproduct or returns a starter, the following
+exchange can fail. If the target can itself start a feedback loop, the
+exchange can fail as well.
+
+Let D be the outstanding target, M the largest target output, and m
+the componentwise minimum of fixed input vectors of all deliveries.
+Variable slots have a lower bound of zero. Any word reaching the goal
+uses at least ceil(D / M) deliveries. All these deliveries can occur at
+the end. Postponing one leaves every resource needed by later work at
+least as available, and no later operation needs its output. Therefore
+some execution reaches a stock covering
+
+    b = ceil(D / M) * m
+
+before any delivery. The bound need not be attainable and it is never
+charged as a bill. The last multiplication uses checked per-field sums.
+If the bound cannot be represented, the ordinary search is unchanged.
+
+Start S at the support of b. Whenever an action can output any key in
+S, add every input key of that action to S, including every option of
+every slot. Iterate to closure. Call those actions suppliers. All
+supplier inputs lie in S and no other action produces anything in S.
+
+Take adjacent actions O followed by P, with P a supplier and O outside.
+P remains enabled before O, since O cannot increase S. After moving P
+first, O remains enabled outside S because P consumes no outside keys.
+Inside S the old execution paid c_O + c_P before any output in S, so O
+can still pay its inputs after P. Final stock is the same. Repeating the
+exchange gives a word with suppliers first. Its supplier prefix covers
+b. Until b is covered and before the first delivery, only suppliers need
+to run. Beyond that point the full action list is available again.
+
+The proof is for the physical transitions. Field overflow may prevent
+their representation. The existing coverage guard clears on a dropped
+transition. No failure in the packed walk proves the original order
+impossible. The closure advances one rule per operation. Its mask grows
+at most once per resource and a stable sweep terminates the computation.
+
+Remembering and repeating a paid segment
+----------------------------------------
+
+Among states of the same price and replay tier, prefer the largest paid
+coverage previously attained on the path, then current paid coverage.
+Before delivery the score is sum_i min(b_i, paid_i). A first delivery
+has passed the bound. The high point helps a cycle temporarily consume
+its starter. The score only orders the queue. It carries no exchange
+rate or proof semantics.
+
+Suppose a word W has been walked from an ancestor x to y and every
+component of g = y - x is nonnegative. By monotonicity, each prefix of
+W stays enabled if the starting inventory increases. Induction then
+enables k further copies from y, ending at y + k*g. The optional jump
+ends at the first useful demand threshold or field-capacity boundary.
+Its count is the minimum of the following finite values.
+
+    floor((field_max_i - y_i) / g_i)           for each g_i > 0
+    ceil((b_i - y_i) / g_i)                  for g_i > 0 and y_i < b_i
+
+Require at least one useful threshold and a positive count. The field
+bounds prevent cross-lane carry at the new boundary. Each unit state
+is retained when the jump is added. Negative gain in even one field
+forbids this repeat, including the case where one raw unit is needed
+on every turn. Exact validation replays the original witness and
+checks intermediate requirements independently of the packed search.
+
+A jump marks a new high point. Segments are disjoint except for a
+shared boundary. Backtracking emits the count for every member and
+marks the first member with the word length. CapturedBindingTrial
+reconstructs Repeat(Sequence(...), k + 1). Grouping all first actions
+then all second actions could double-spend the starter. The encoding
+is internal to the trial. Published plans and persisted jobs use the
+existing PlanStep representation.
+
+When to keep the delivery available
+-----------------------------------
+
+Delaying even an identical fixed payment can be expensive. For example,
+turning parts A, B, C, D and E into eight A before spending any of them
+can require exploring many distributions of the last two parts. A
+feasible order may be much easier to discover by delivering two A at
+a time. The following cheap test concerns only the search priority.
+
+Count a unit in each field's packed scale. Let V be the sum of the
+field values, including any credit already present in the initial
+state. Each enabled supplier pays at least V(fixed costs) plus the
+number of independent nonfree choice slots. Each such slot pays one
+or more whole field units. Ignoring more slots weakens the bound. If
+every supplier's V(receipts) is at most that amount, V cannot increase
+along a supply prefix. A repeat with componentwise nonnegative delta
+and at least one positive delta would increase V. Thus no such jump
+can occur in this prefix. This test needs neither a common material
+currency nor a search over combinations of inputs.
+
+Check while closing the supplier set, caching a nonexpanding supplier
+for the remaining sweeps. When all deliveries have the same fixed
+cost vector, no flexible slots and no possible jump by this test, keep
+the ordinary delivery queue. If the costs vary, early separation of
+the shared payment from the other choices can still help. A possible
+increase does not establish repeatability, and a failed increase test
+does not rule out a useful cycle, change a price or delete any action.
+StockLanes uses at most 63 bits across all fields. Their sum cannot
+exceed the packed word. The full-width case has no nontrivial walk.
+
+A last-debit cut is different from a cooperative pause. It rules out
+the proposed ending balances for the current rows. Once a symbolic
+order has entered its shared window, use that event to try the original
+count rows and compact inventory walk when the stock fits. The existing
+field check is a dispatch hint. The inventory walk still checks the
+actual domain and capacities, and verification sees the original
+recipe bindings. No cut is treated as a proof about the whole order.
+Cut counts at suspension and elapsed wall time are not the trigger.
+
+Verification
+------------
+
+StockDeliveryTest exercises the example with input and recipe
+permutations, scaled units, zero to two missing units, both backends,
+in-flight save and restore and literal per-firing ledger replay.
+It also tests the coproduct and target-feedback counterexamples and
+independent field arithmetic. NextStartupFeedbackTest, StockLaneTest,
+CapturedStockCreditTest and NextStockFrontierTest cover the existing
+small-budget, alternative-input and interruption contracts.
+
+The packed model has a finite field width. Large catalogs, unsupported
+inputs, and demands that do not fit use the existing other strategies.
+The construction does not promise minimum refill on general networks.

@@ -30,7 +30,7 @@ import static org.cgse.core.StockLanes.*;
 final class CapturedStockFrontier<K> implements AutoCloseable {
     // The physical predecessor never changes. Only after a state has
     // been polled may we enqueue it again at its next unvisited price.
-    private static final class State implements Comparable<State> {
+    private static class State implements Comparable<State> {
         final long stock, rank;
         final State parent;
         final int entry;
@@ -47,11 +47,34 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             this.price = price;
         }
 
+        long progress() { return 0; }
+        long covered() { return 0; }
+
         @Override public int compareTo(State other) {
             int c = Long.compare(price, other.price);
             if (c == 0) c = Boolean.compare(replay, other.replay);
+            // Spending a starter can be necessary to increase it.
+            if (c == 0) c = Long.compare(other.progress(), progress());
+            if (c == 0) c = Long.compare(other.covered(), covered());
             return c == 0 ? Long.compare(other.rank, rank) : c;
         }
+    }
+
+    /** Only the projected sink search retains a productive ancestor. */
+    private static final class Delivery extends State {
+        final Delivery crest;
+        final long covered, repeats;
+
+        Delivery(long stock, Delivery parent, int entry, BigInteger ordinal, long rank, long price,
+                 long covered, long repeats) {
+            super(stock, parent, entry, ordinal, rank, price);
+            this.covered = covered;
+            this.repeats = repeats;
+            crest = parent != null && parent.progress() >= covered ? parent.crest : this;
+        }
+
+        @Override long progress() { return crest.covered; }
+        @Override long covered() { return covered; }
     }
 
     private static final class Options {
@@ -64,10 +87,11 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private static final class Arc {
         final int entry;
         final List<Options> choices = new ArrayList<>();
-        long cost, credit, radixBits;
+        long cost, credit, radixBits, uses;
         long terms, tuples = 1;
         long floor, minimum, pool;
         int independent;
+        boolean nonexpanding;
 
         Arc(int entry) { this.entry = entry; }
 
@@ -96,6 +120,9 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private boolean scout;
     private long seen, shared, individual, preferred;
     private long terminal, required, held, canMake, floor;
+    private long delivery, beforeDelivery, suppliers;
+    private boolean postpone, stagePayments;
+    private int untilStable;
     // Indexed by each output field's high bit. A fixed (no choices)
     // search has no use for the input exchange and reservation index.
     private static final long FIELD_BYTES = 544; // header and 63 long fields
@@ -115,7 +142,9 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private Map<Long, BigInteger> current = new LinkedHashMap<>(), next = new LinkedHashMap<>();
     private Iterator<Map.Entry<Long, BigInteger>> remaining;
     private Map.Entry<Long, BigInteger> source;
-    private State state, winning, paidGoal;
+    private State state, winning, paidGoal, periodStart;
+    private int periodEnd;
+    private BigInteger copies;
 
     private List<Arc> program = new ArrayList<>();
     private final List<GraphRecipe<K>> fixed;
@@ -231,7 +260,16 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     private void assemble() {
         if (winning.parent != null) {
-            path.add(new CapturedFlowAllocation.Variant(winning.entry, winning.ordinal, BigInteger.ONE));
+            // Trace backwards once, marking the head of a repeated word.
+            if (winning instanceof Delivery step && step.repeats > 1) {
+                periodStart = ((Delivery) step.parent).crest;
+                periodEnd = path.size();
+                copies = BigInteger.valueOf(step.repeats);
+            }
+            int width = winning.parent == periodStart ? path.size() - periodEnd + 1 : 0;
+            path.add(new CapturedFlowAllocation.Variant(winning.entry, winning.ordinal,
+                    periodStart == null ? BigInteger.ONE : copies, width));
+            if (width > 0) periodStart = null;
             pathBytes += 160 + ordinalBytes;
             winning = winning.parent;
         } else if (reversed < path.size() / 2) {
@@ -273,6 +311,8 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         }
         // Only one slot ever touches a private key. Its payment remains
         // possible whichever earlier options this firing has chosen.
+        postpone = beforeDelivery != 0 && lanes.target(state.stock) == lanes.target(lanes.initial) &&
+                difference(state.stock, beforeDelivery, high) < 0;
         preferred = (atLeast(lanes.spendable(state.stock), individual, high) & seen & ~shared)
                 | Long.MIN_VALUE;
         rule = 0;
@@ -280,6 +320,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     private void start(Arc op) {
         if (state.replay && !op.wide()) return;
+        if (postpone && (suppliers & ~atLeast(0, op.credit, high)) == 0) return;
         long rest = difference(state.stock, op.cost, high);
         if (rest < 0) return;
         if (op.choices.isEmpty()) {
@@ -329,9 +370,19 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             }
             return;
         }
-        if (lower == null && payments != null) {
+        if (lower == null && payments != null && untilStable == 0) {
             terminal = expand(high ^ canMake, high);
             required = payments[lanes.targetBit()];
+            long due = lanes.target(lanes.goal) - lanes.target(lanes.initial);
+            if (delivery > 0 && due > delivery && required != 0 && (seen & (1L << lanes.targetBit())) == 0) {
+                long bound = lanes.scale(required, 1 + (due - 1) / delivery);
+                if (bound > 0 && difference(lanes.initial, bound, high) < 0) {
+                    beforeDelivery = bound;
+                    stagePayments |= required != focus;
+                    suppliers = high ^ atLeast(0, required, high);
+                    untilStable = program.size();
+                }
+            }
             if (completeProjection && program.size() == entries.size() && budget.tryReserve(FIELD_BYTES)) {
                 memory += FIELD_BYTES;
                 mandatory = (1L << lanes.targetBit()) | (canMake & ~atLeast(lanes.initial, required, high));
@@ -346,10 +397,37 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             }
             for (long value : lower) if (value < Long.MAX_VALUE) floor = Math.max(floor, value);
             lower = null;
+            rule = 0;
             budget.release(FIELD_BYTES);
             memory -= FIELD_BYTES;
         }
-        queue.add(new State(lanes.initial, null, -1, BigInteger.ZERO, 0, floor));
+        // A pure sink commutes to the end. Close its mandatory inputs
+        // backwards over every supplier and every slot alternative.
+        // Outside actions cannot increase these stocks, inside suppliers
+        // never consume outside stocks. Move the suppliers first until
+        // the minimum fixed costs for all deliveries are present.
+        if (untilStable > 0) {
+            var op = program.get(rule++);
+            if (rule == program.size()) rule = 0;
+            if ((suppliers & ~atLeast(0, op.credit, high)) != 0) {
+                // With a single fixed payment and no supplier able to
+                // increase total packed units, no useful nonnegative
+                // repeat is possible. Leave deliveries in the queue.
+                if (!stagePayments && !op.nonexpanding) {
+                    op.nonexpanding = lanes.units(op.credit) <= lanes.units(op.cost) + op.independent;
+                    stagePayments = !op.nonexpanding;
+                }
+                if ((op.uses & ~suppliers) != 0) {
+                    suppliers |= op.uses;
+                    untilStable = program.size();
+                }
+            }
+            if (--untilStable > 0) return;
+            if (!stagePayments) beforeDelivery = 0;
+        }
+        queue.add(beforeDelivery == 0 ? new State(lanes.initial, null, -1, BigInteger.ZERO, 0, floor) :
+                new Delivery(lanes.initial, null, -1, BigInteger.ZERO, 0, floor,
+                        lanes.covered(lanes.initial, beforeDelivery), 1));
         poll();
     }
 
@@ -412,6 +490,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             individual |= price;
             shared |= seen & mark;
             seen |= mark;
+            arc.uses |= mark;
         } else if (completeProjection && !lanes.unavailable(item.what(), amount)) return unsupported();
         return price;
     }
@@ -425,6 +504,10 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         long makes = high ^ atLeast(0, op.credit, high);
         shared |= makes;
         if (payments != null) {
+            if (delivery >= 0 && lanes.target(op.credit) > 0) {
+                stagePayments |= !op.choices.isEmpty();
+                delivery = Long.bitCount(makes) == 1 ? Math.max(delivery, lanes.target(op.credit)) : -1;
+            }
             for (long set = makes; set != 0; set &= set - 1) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 int i = Long.numberOfTrailingZeros(set);
@@ -606,16 +689,43 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             completeProjection = false;
             return;
         }
-        if (!visited.contains(balance) && reserve(320L + ordinalBytes)) {
+        if (!visited.contains(balance) && reserve(stateBytes())) {
             visited.add(balance);
             long score = priority(balance);
             if (opening != null) score = opening.rank(score, state.stock, arc.cost, arc.credit, balance, coverage);
-            var child = new State(balance, state, arc.entry, ordinal, score, future(balance));
+            State child;
+            if (state instanceof Delivery previous) {
+                long covered = lanes.target(balance) > lanes.target(lanes.initial) ?
+                        Long.MAX_VALUE : lanes.covered(balance, beforeDelivery);
+                var next = new Delivery(balance, previous, arc.entry, ordinal, score, future(balance), covered, 1);
+                if (postpone && next.crest == next) repeatImprovement(previous, next);
+                child = next;
+            } else child = new State(balance, state, arc.entry, ordinal, score, future(balance));
             if (difference(balance, lanes.goal, high) >= 0) {
                 if (child.price <= state.price) accept(child);
                 else if (paidGoal == null || child.price < paidGoal.price) paidGoal = child;
             } else queue.add(child);
         }
+    }
+
+    private long stateBytes() { return (beforeDelivery == 0 ? 320L : 352L) + ordinalBytes; }
+
+    // The path after the previous high point has already paid all
+    // debits in order. If it leaves every stock no lower, induction
+    // permits another copy. Keep the unit child as a separate option.
+    private void repeatImprovement(Delivery previous, Delivery child) {
+        long gain = difference(child.stock, previous.crest.stock, high);
+        if (gain <= 0) return;
+        long extra = lanes.extraCopies(child.stock, gain, beforeDelivery);
+        if (extra == 0) return;
+        long after = child.stock + gain * extra;
+        if (visited.contains(after)) return;
+        long bytes = stateBytes();
+        if (!budget.tryReserve(bytes)) return;
+        memory += bytes;
+        visited.add(after);
+        queue.add(new Delivery(after, previous, child.entry, child.ordinal, priority(after), future(after),
+                lanes.covered(after, beforeDelivery), 1 + extra));
     }
 
     private void accept(State goal) {
@@ -650,7 +760,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         arc = null;
         queue = null;
         visited = null;
-        state = winning = paidGoal = null;
+        state = winning = paidGoal = periodStart = null;
         current = next = null;
         source = null;
         remaining = null;

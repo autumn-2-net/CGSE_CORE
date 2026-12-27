@@ -212,7 +212,29 @@ public final class CapturedStockCreditTest {
         }
     }
 
+    private static void spendBeforeAccumulating() {
+        // Eight A are needed in total. A supplier can spend A itself.
+        // The stock walk must be able to deliver pairs before all eight
+        // are available at once, even after a failed balance proposal.
+        var recipes = rules("T A A", "DE U B", "A U", "BE B CD", "BC D EU", "D D", "DE E CA",
+                "CD D UD", "AC C C", "D E", "CD A A", "D A", "CE A C");
+        var b = budget(26_123);
+        try (var work = new CapturedCatalog<>(recipes).begin("T", 4, counts("AABEEEUUUU"), false, true, b)
+                .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
+            while (!work.step()) {}
+            var plan = work.result().plan();
+            check(plan.feasible() && plan.missingExact().isEmpty(), plan.result());
+            PlanVerifier.verifyRuntimeInventory(plan);
+        }
+        check(b.reservedBytes() == 0, "stock workspace");
+        // Exhaustive replay from ABCCCDDE reaches 687 states and no
+        // fourth T. With one U, pay AA three times and UE once.
+        preview("ABCCCDDE", 4, 26_123, "BE U UC", "B D", "BC C C", "T A A", "A U", "CD B E",
+                "A D", "A E", "BE B CD", "BD D AB", "BC D EU", "T U ED");
+    }
+
     public static void main(String[] args) {
+        spendBeforeAccumulating();
         lookahead();
         incomplete();
         exchange();
@@ -223,7 +245,8 @@ public final class CapturedStockCreditTest {
                 "CC U C", "BB V B", "A U", "AC CC", "CD V D", "DD A D", "CD CC", "BC CC", "D D C CV");
         // Add one U. Twice U -> A, V -> B, C+V+B -> EEC,
         // three E -> three A, then six A -> three T.
-        preview("VVECUA", 3, 40_000, "A U", "EEC CA BV B", "C BV", "B VA", "TD DD A",
-                "A ED", "EAC EA E EV", "DDC D A U", "BE D C", "EB C B", "D D", "T AA", "DEA D EA C");
+        for (int work : new int[]{32_768, 40_000, 42_001})
+            preview("VVECUA", 3, work, "A U", "EEC CA BV B", "C BV", "B VA", "TD DD A",
+                    "A ED", "EAC EA E EV", "DDC D A U", "BE D C", "EB C B", "D D", "T AA", "DEA D EA C");
     }
 }

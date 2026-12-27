@@ -1,0 +1,201 @@
+From integer counts to an executable stock plan
+================================================
+
+This note derives the ordering and inventory rules used by the CGSE NEXT
+implementation. The examples and normalizations are local to CGSE. The
+underlying determinant, divisibility, potential and graph arguments are
+standard mathematical tools. The heuristics below make no completeness
+claim.
+
+A. Three different questions
+----------------------------
+
+For a fixed physical binding j write a_j for its gross debit, b_j for its
+receipt and g_j = b_j - a_j. All components are nonnegative integers except
+the signed changes g. An external input is omitted from the finite balance.
+Let x be the starting stock and h the requested terminal marking.
+
+  * Count balance asks for nonnegative integral n satisfying
+        x + sum_j n_j g_j >= h.
+  * Order recovery has to pay the full a_j BEFORE each b_j is available.
+  * A refill proposes additional initial stock. A verified sequence after
+    paying it certifies sufficiency. Necessity requires a separate argument.
+
+These differ even with just one transition. A -> A + T has the correct
+net effect for T but cannot start without A. Once armed, one A suffices
+for arbitrarily many firings. Preserve gross debits and receipts in the
+order check. Independent plan validation remains mandatory, including slot
+bindings, returned objects, integer counts, the target and any final stock
+constraints. Special batch semantics still belong to the physical verifier.
+
+B. Pairing two deficits without expanding slot combinations
+-----------------------------------------------------------
+
+CountPairedDemand starts with a suffix whose minimum initial marking is H.
+For q >= 1 copies of transition j prepended to the suffix, the new minimum
+is the componentwise maximum
+
+    max( a_j + (q - 1) max(0, -g_j),  H - q g_j ).
+
+The first term pays every start of the prepended batch. The second pays
+the suffix after all q receipts. For q = 0 keep H unchanged. The formula
+keeps a returned catalyst visible and works with both net signs.
+
+Where two open rows have nonnegative supply columns A, B, C and an exact
+deficit D, look for x A + y B + t C = D. Swap or rebase the pair so that
+d = det(A,B) is positive. Taking determinants with B and A gives
+
+    d x = det(D,B) - t det(C,B)
+    d y = det(A,D) - t det(A,C).
+
+CountPairLots intersects the two linear divisibility conditions on t.
+For u t = q modulo d, let m = gcd(u,d). The congruence requires m | q.
+When it holds, divide by m and solve modulo d/m, including the case of
+modulus one. Substituting the first progression into the second handles
+noncoprime moduli. Intersect with t >= 1 and both right hand sides >= d
+for a fully positive support. The resulting progression can be sampled at
+its endpoints without stepping over a possibly enormous integer interval.
+
+For example A=(2,0), B=(0,3), C=(1,1), D=(14,18). Positive solutions require
+t even and divisible by three. Both t=6 and t=12 fit. They leave (x,y)
+equal to (4,4) and (1,2). A third row or a prefix debit can distinguish
+them. The endpoints do not solve arbitrary higher-dimensional models.
+Singletons, pairs, shifted supports and rotations of a chosen support
+are separate candidates. Refusal of a support says nothing about other
+counts or other bindings. No Cartesian product of the recipe slots is
+needed to compute these endpoints.
+
+C. Ordering the acyclic ends of a count update
+----------------------------------------------
+
+CountTailOrder indexes the row incidences once. For a uniquely supplied
+row, link each consumer to its producer. A column that still depends on
+another column cannot peel yet. Rows with a choice of supplier pin their
+shared support. Remove sinks, updating the waiting consumers. Process the
+peeled columns in reverse removal order so that all the affected consumers
+are known when a producer's count changes. Account for every co-product
+before lowering a count. For example, one firing that supplies A and B
+may cover two separate branches. Adding the two local batch requirements
+would double count that firing. The unpeeled core retains the coupled
+problem. The order is shared by projection, trimming and bill improvement.
+It gives no lower bound on alternative routes.
+
+D. Checking a terminal price
+----------------------------
+
+For one raw r, choose a nonnegative price vector p with p_r > 0. Every
+allowed bound column must satisfy p . g_j <= 0. Thus every feasible plan
+obeys p . h <= p . x + p . purchases. When all other purchasable inputs
+have zero price, the required purchase of r is at least
+
+    ceil((p . h - p . x) / p_r).
+
+CountCreditProof can seek a certificate for a proposed raw quantity d by
+fixing p_r = 1 and adding the inequality
+
+    p . (x + d e_r - h) <= 0.
+
+The prepaid terms matter. Dropping the value of stocked intermediates from
+the right hand side while retaining it in recipe values can overprice the
+bill. A cheaper trial fixes zero values for the other inventory and scales
+the goal and raw prices to clear denominators. Tight active rows and zero
+prices on surplus rows guide the search. Final signs are checked with
+exact arithmetic on all columns, including unused alternatives. A precision
+limit, an incomplete domain or a failed price search cannot prove a
+shortage. A lower bound on one component is not an optimality certificate
+for an entire bill.
+
+E. Proposing a useful multiplicity
+---------------------------------
+
+CountPeriodScale fixes the target and independently checked raw credits.
+Let d divide the target and each raw's available quantity. Write the full
+balance as G n + b >= 0, where b includes opening stock, fixed purchases
+and target debits with their original signs. Instead of trying divisors
+one at a time, seek a block x and a size k with
+
+    d G x + k b >= 0,       k = 1 + stride z.
+
+If d is odd, every divisor is odd and stride can be two. Otherwise use
+one. Dividing a row by gcd(d, |b_i|) is exact. A returned k is useful only
+if it divides d. With n = (d/k) x the original inequalities follow by
+division by k. Nothing here authorizes rounding the opening stock upward
+or multiplying the initial catalyst stock along with the block. The order
+may still need a startup prefix or a larger word.
+
+F. Recovering the order
+-----------------------
+
+CountSchedule tries real stock from the front and the exact final marking
+from the back. To peel j at the back, require b_j before adding a_j. If
+the reverse state is y, the predecessor is y - b_j + a_j >= a_j. Reverse
+the recorded suffix before validating. The reverse sweep can aggregate
+a whole affordable batch. A greedy dead end has no proof value.
+
+CountPeriodWindow can construct a word from both ends. If d is the gcd
+of positive fixed counts, the primitive length is sum(n)/d. Once the gcd
+of a scanned prefix is one, extending it can never make the gcd larger.
+A request for repeated copies can decline immediately. A complete word
+can also decline once the running length exceeds the representable window.
+
+For d=1 a single compact word can still be useful. Always expanding it
+prematurely can interrupt a good batch sweep. Let L be the sum of all
+fixed counts, I and O the total input and output port counts of active
+recipes, R their number and K the number of indexed materials.
+
+  * L <= min(I,O) permits an early whole-word probe at the existing
+    coupling or stalled-scan opportunity. Recording one step per copy
+    fits the scale of scanning either direction.
+  * L <= I + O + R + K also permits a whole word once the ready scan
+    can make no payment. Repeated passes with real payments can continue.
+  * Longer words wait for the ordinary batch and repair attempts. If a
+    probe was deferred, try it before rebuilding the component analysis.
+
+These are cost comparisons, never acceptance thresholds. No budget is
+added. A probe keeps the suspended order. A failed late word proceeds
+within the same component-search allowance. The FULL-only guard stays in
+place. The ACYCLIC domain never invokes this cycle machinery.
+
+For a directional level scan, grant each activated transition all its
+positive net receipts for every copy and ignore every loss. By induction
+over any legal word, the relaxed marking dominates the corresponding
+prefix. A transition absent from the closed level queue therefore cannot
+fire in that word. The reverse statement follows by swapping gross inputs
+and outputs at the exact final marking. CountPeriodWindow can stop its
+single-word attempt here, before trying combinations of unrelated choices.
+No negative result escapes this probe. In particular an isolated repeated
+block can have fewer starting resources than a longer legal sequence.
+Do not apply a narrow block's failure to the full order.
+
+When the second sweep of a repeated word reaches the complete relaxation
+but stalls with more unfinished actions, spacing the prefix may help.
+Compare next completion fractions (placed_i + 1) / total_i by cross multiplication,
+using the reverse level as a secondary order. This rank changes only which
+ready action is attempted. Exact debits, batch limits and final checks
+remain in effect.
+
+For a reverse step, let I be its distinct internal input keys and O
+its output keys. Undoing the step must first fund O, then returns I.
+In the two-ended pass only, if remaining fractions, collision counts
+and |I| all tie, prefer a smaller |O minus I|. This counts distinct
+balances debited without a same-step refund in reverse. It is just
+|I union O| - |I|, so the two port array lengths suffice. Reusable
+keys in the intersection do not count as pure debits. Their gross
+availability is still required. An equal number of keys says nothing
+about their units, scarcity or subsequent uses. This is an ordering
+heuristic, never a dominance proof. Applying it on the forward side
+or in the separate one-ended passes also displaced valid orders in
+the counterexamples. There is no additional pass or new allowance.
+
+G. Reproducible checks
+----------------------
+
+The core tests CountPairLotsTest, CountSweepRepairTest, CountTailOrderTest,
+CountPeriodScaleTest, CountPeriodWindowTest and CountPeriodBoundaryTest
+exercise the above mechanisms. In the five-action primitive example the
+word a,b,e,b,d,d,a,c,d is an independent witness. Without e, the initial
+12 D cannot pay the 13 D debit of c. Permuting the recipe registry does
+not change the physical evidence. The unseeded return test includes two
+other live choices, so testing only whether something can start would
+miss the blocker. The stock-delivery-and-repeat note covers the separate
+small-state treatment of pure delivery actions.

@@ -738,18 +738,8 @@ final class CountBounds implements AutoCloseable {
 
     CountRatioForest.Proposal proposal() { return proposal; }
 
-    /** No saturation: promote the entire operation if the product or sum overflows. */
     static BigInteger addProduct(BigInteger sum, BigInteger coefficient, BigInteger bound) {
-        if (coefficient.signum() == 0 || bound.signum() == 0) return sum;
-        if (bound.equals(BigInteger.ONE)) return sum.add(coefficient);
-        if (coefficient.equals(BigInteger.ONE)) return sum.add(bound);
-        if (sum.bitLength() <= 63 && coefficient.bitLength() <= 63 && bound.bitLength() <= 63) {
-            long a = coefficient.longValue(), b = bound.longValue(), s = sum.longValue();
-            long product = a * b, result = s + product;
-            if (Math.multiplyHigh(a, b) == product >> 63 && ((s ^ result) & (product ^ result)) >= 0)
-                return BigInteger.valueOf(result);
-        }
-        return sum.add(coefficient.multiply(bound));
+        return ExactAmounts.addProduct(sum, coefficient, bound);
     }
 
     /**

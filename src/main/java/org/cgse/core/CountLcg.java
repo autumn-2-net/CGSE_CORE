@@ -1336,6 +1336,18 @@ final class CountLcg implements AutoCloseable {
         tighten(new Literal(variable, false, maximum), why);
     }
 
+    private static boolean covers(BigInteger room, BigInteger coefficient, BigInteger lo, BigInteger hi) {
+        if (lo.equals(hi)) return true;
+        if (lo.bitLength() <= 63 && hi.bitLength() <= 63) {
+            // The distance fits *unsigned* long, including MIN..MAX.
+            // width <= 2^bits and |a| <= 2^bitLength(a), even for a < 0.
+            long width = hi.longValue() - lo.longValue();
+            int bits = Long.SIZE - Long.numberOfLeadingZeros(width - 1);
+            if (room.bitLength() - bits > coefficient.bitLength()) return true;
+        }
+        return room.compareTo(coefficient.abs().multiply(hi.subtract(lo))) >= 0;
+    }
+
     private void propagate(int rowId) {
         var row = rows.get(rowId);
         RowActivity cached = activity(rowId);
@@ -1400,10 +1412,8 @@ final class CountLcg implements AutoCloseable {
                 // a * (floor(r/a) + 1) - r - 1 = a - 1 - (r mod a).
                 slack = BigInteger.valueOf(magnitude - 1 - available % magnitude);
             } else {
+                if (infinities == 0 && last != null && covers(residual, a, first, last)) continue;
                 BigInteger magnitude = a.abs();
-                if (infinities == 0 && last != null &&
-                        (first.equals(last) || residual.compareTo(magnitude.multiply(last.subtract(first))) >= 0))
-                    continue;
                 BigInteger distance = floor(residual, magnitude);
                 value = a.signum() > 0 ? first.add(distance) : last == null ? distance.negate() : last.subtract(distance);
                 if (infinities != 0 && value.compareTo(first) <= 0) continue;

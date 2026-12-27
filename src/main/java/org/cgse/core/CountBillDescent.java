@@ -25,6 +25,14 @@ final class CountBillDescent<K> implements AutoCloseable {
     private final BigInteger amount;
     private final IntFunction<String> pattern;
     private int sweep;
+    private boolean tried;
+    private CountTailOrder tail;
+
+    private int supplier(int row) {
+        var producers = suppliers[row];
+        if (producers == null) return CountTailOrder.TERMINAL;
+        return producers.next == null ? producers.recipe : CountTailOrder.SHARED;
+    }
     private final BitSet pending = new BitSet();
     private final int size;
     private final Map<String, Integer> active = new HashMap<>();
@@ -81,7 +89,8 @@ final class CountBillDescent<K> implements AutoCloseable {
             if (wake != null) {
                 var candidate = wake;
                 wake = wake.next;
-                if (slack[arc.row].compareTo(candidate.unit) >= 0 && count[candidate.recipe].signum() > 0)
+                if (slack[arc.row].compareTo(candidate.unit) >= 0 && count[candidate.recipe].signum() > 0 &&
+                        (tail == null || !tail.deferred(candidate.recipe)))
                     enqueue(candidate.recipe);
                 if (wake == null) arc = arc.next;
                 continue;
@@ -209,8 +218,31 @@ final class CountBillDescent<K> implements AutoCloseable {
     // grow when a downstream consumer is reduced, so wake those producers.
     private void trim() {
         if (variable < 0) {
-            if (pending.isEmpty()) { sweep = 0; phase = Phase.REPAIR; return; }
-            variable = take();
+            if (tail != null && tail.preparing()) return;
+            if (!tried && reductions >= order.length && !pending.isEmpty() && budget.nextEnabled()) {
+                tried = true;
+                long bytes = CountTailOrder.bytes(size, materials.size());
+                if (budget.tryReserve(bytes)) {
+                    memory += bytes;
+                    tail = new CountTailOrder(size, materials.size(), this::supplier,
+                        i -> materials.get(i).terms.keySet());
+                    return;
+                }
+            }
+            if (!pending.isEmpty()) {
+                int v = take();
+                if (tail != null && tail.deferred(v)) return;
+                variable = v;
+            } else if (tail != null && tail.pending()) {
+                int v = tail.nextColumn();
+                if (count[v].signum() == 0) return;
+                variable = v;
+            } else {
+                sweep = 0;
+                phase = Phase.REPAIR;
+                if (tail != null) tail.rewind();
+                return;
+            }
             arc = inputs[variable];
             steps = count[variable];
         } else if (arc == null) {
@@ -219,7 +251,7 @@ final class CountBillDescent<K> implements AutoCloseable {
         } else if (arc.unit.signum() > 0 && slack[arc.row].compareTo(arc.unit) < 0) {
             variable = -1;
         } else {
-            if (arc.unit.signum() > 0) steps = steps.min(slack[arc.row].divide(arc.unit));
+            if (arc.unit.signum() > 0) steps = steps.min(CheckedAmounts.quotient(slack[arc.row], arc.unit));
             arc = arc.next;
         }
     }
@@ -230,11 +262,16 @@ final class CountBillDescent<K> implements AutoCloseable {
     private void repair() {
         if (variable < 0) {
             if (index < materials.size()) {
-                if (slack[index].signum() < 0 && !materials.get(index).raw) enqueue(index);
+                if (slack[index].signum() < 0 && !materials.get(index).raw) request(index);
                 index++;
                 return;
             }
             if (pending.isEmpty()) {
+                if (tail != null && tail.pending()) {
+                    int r = tail.nextRow();
+                    if (r >= 0 && slack[r].signum() < 0) enqueue(r);
+                    return;
+                }
                 budget.note("stock_descent", "swaps=" + moved + "; releases=" + reductions + "; repairs=" + repairs);
                 phase = Phase.DONE;
                 return;
@@ -247,7 +284,7 @@ final class CountBillDescent<K> implements AutoCloseable {
         if (offer == null) { phase = Phase.FAIL; return; }
         variable = offer.recipe;
         var n = offer.unit;
-        steps = slack[other].negate().add(n).subtract(BigInteger.ONE).divide(n);
+        steps = CheckedAmounts.ceilDiv(slack[other].negate(), n);
         if (suppliers[other].next != null) steps = steps.min(limit[variable].subtract(count[variable]));
         offer = offer.next;
         if (steps.signum() > 0) {
@@ -271,7 +308,7 @@ final class CountBillDescent<K> implements AutoCloseable {
             slack[key] = CountBounds.addProduct(slack[key], arc.unit, delta);
             if (arc.unit.signum() < 0) {
                 if (phase == Phase.REDUCE) wake = suppliers[key];
-                if (phase == Phase.FUND && slack[key].signum() < 0 && !materials.get(key).raw) enqueue(key);
+                if (phase == Phase.FUND && slack[key].signum() < 0 && !materials.get(key).raw) request(key);
             }
             if (wake == null) arc = arc.next;
             return;
@@ -283,6 +320,10 @@ final class CountBillDescent<K> implements AutoCloseable {
             case FUND -> { variable = slack[other].signum() >= 0 ? -1 : other; phase = Phase.REPAIR; }
             default -> throw new IllegalStateException("Unexpected phase " + phase);
         }
+    }
+
+    private void request(int key) {
+        if (tail == null || !tail.deferred(supplier(key))) enqueue(key);
     }
 
     private void enqueue(int key) {

@@ -41,11 +41,14 @@ public final class CountPeriodWindowTest {
         check(period(recipes, TWO, Map.of("A", Long.MAX_VALUE, "fuel", 2L), Set.of()) == null, "overflow");
         budgetChecks(recipes);
         disputedStock();
+        primitiveWord();
         recovery();
         delayedEnablers();
         contestedOpenings();
         coupledSpans();
         paidOpening();
+        competingReturns();
+        suffixReceipts();
         fuzz();
         System.out.println("CountPeriodWindowTest passed " + checked + " checks");
     }
@@ -114,6 +117,51 @@ public final class CountPeriodWindowTest {
     // Reduced from shuffled, physically executed orders. Only counts
     // and ports are passed to the window. The original order is used by
     // the independent inventory replay and does not influence placement.
+    // The vector (2,2,1,3,1) has no common repeat. One paid word is
+    // a,b,e,b,d,d,a,c,d. In particular c cannot start on the initial D.
+    private static void primitiveWord() {
+        var rules = new ArrayList<>(List.of(
+                recipe("a", Map.of("A", 2L, "C", 4L, "D", 2L, "E", 3L), Map.of("T", 2L, "C", 1L)),
+                recipe("b", Map.of("B", 2L, "D", 3L, "E", 4L), Map.of("B", 1L, "C", 2L)),
+                recipe("c", Map.of("D", 13L, "E", 2L), Map.of("T", 1L, "D", 12L)),
+                recipe("d", Map.of("B", 1L, "C", 3L, "D", 2L), Map.of("A", 2L, "C", 3L, "E", 4L)),
+                recipe("e", Map.of("B", 1L), Map.of("B", 4L, "C", 2L, "D", 15L))));
+        var stock = Map.of("A", 2L, "B", 2L, "C", 4L, "D", 12L, "E", 11L);
+        var expected = Map.of("a", TWO, "b", TWO, "c", ONE, "d", valueOf(3), "e", ONE);
+        var random = new Random(418533);
+        for (int i = 0; i < 24; i++) {
+            var amounts = rules.stream().map(r -> expected.get(r.id())).toArray(BigInteger[]::new);
+            var b = budget(new AtomicBoolean());
+            try (var model = CountScheduleInput.fixed(rules, Map.of("T", valueOf(5)), stock, Set.of(), b);
+                 var work = CountSchedule.forFlow(model, amounts, b, false)) {
+                while (!work.step()) b.check();
+                check(work.result() == CountSchedule.Result.WITNESS, "lost the primitive word");
+                CountPeriodBoundaryTest.replay(work.witness(), rules, stock, expected);
+                check(b.searchWork() <= 512, "repeated ordering effort " + b.searchWork());
+            }
+            check(b.reservedBytes() == 0, "primitive word leak");
+            Collections.shuffle(rules, random);
+        }
+        // An extra returned catalyst cannot start from zero. The probe must
+        // leave the full search in charge of the remaining alternatives.
+        var competing = List.of(
+                recipe("left", Map.of("A", 1L), Map.of("B", 1L)),
+                recipe("undoLeft", Map.of("B", 1L), Map.of("A", 1L)),
+                recipe("right", Map.of("A", 1L), Map.of("C", 1L)),
+                recipe("undoRight", Map.of("C", 1L), Map.of("A", 1L)),
+                recipe("tool", Map.of("K", 1L), Map.of("K", 1L)));
+        var counts = new BigInteger[]{ONE, ONE, ONE, ONE, ONE};
+        var b = budget(new AtomicBoolean());
+        try (var model = CountScheduleInput.fixed(competing, Map.of(), Map.of("A", 1L), Set.of(), b);
+             var probe = new CountPeriodSchedule<>(model, counts, b)) {
+            check(probe.probeWindow(ONE), "primitive probe was skipped");
+            while (!probe.step()) b.check();
+            check(probe.witness() == null && b.diagnostics().contains("blocked_endpoint"),
+                    "did not detect absent starter " + b.diagnostics());
+        }
+        check(b.reservedBytes() == 0, "endpoint leak");
+    }
+
     private static void recovery() {
         // Paying from both ends can strand the two return loops.
         // A suffix-led ordering recovers the full 13-firing period.
@@ -201,8 +249,45 @@ public final class CountPeriodWindowTest {
         check(b.reservedBytes() == 0, "opening leak");
     }
 
+    // Finishing one tier at a time can spend the G needed to
+    // release D. The independent word below pays both startup costs.
+    private static void competingReturns() {
+        blockWithin(512, List.of(
+                recipe("open", Map.of("E", 2L), Map.of("A", 1L, "F", 1L, "G", 7L)),
+                recipe("recover", Map.of("A", 3L, "D", 1L), Map.of("E", 1L)),
+                recipe("use", Map.of("D", 1L, "F", 1L, "G", 1L), Map.of("A", 1L)),
+                recipe("ship", Map.of("E", 2L, "G", 1L), Map.of("A", 1L, "D", 4L, "E", 2L, "T", 1L))),
+                Map.of("E", 2L, "G", 42L, "F", 35L, "A", 1L), 7,
+                3, 2, 3, 2, 1, 0, 1, 2, 3, 3, 2, 1, 2, 3, 3, 1, 2, 3);
+    }
+
+    // With both end sweeps stuck, committing the two-output suffix
+    // first can take a receipt needed by the prefix. The order below
+    // pays all five turns and stays out of the search input.
+    private static void suffixReceipts() {
+        block(List.of(
+                recipe("a", Map.of("A", 4L), Map.of("H", 1L, "D", 1L)),
+                recipe("b", Map.of("D", 3L), Map.of("E", 1L, "B", 2L)),
+                recipe("c", Map.of("I", 1L), Map.of("G", 1L, "D", 8L)),
+                recipe("d", Map.of("B", 2L, "C", 1L), Map.of("A", 11L)),
+                recipe("e", Map.of("F", 1L), Map.of("B", 4L)),
+                recipe("f", Map.of("E", 1L, "A", 3L), Map.of("T", 1L)),
+                recipe("g", Map.of("C", 2L, "G", 14L, "A", 2L), Map.of("F", 2L)),
+                recipe("h", Map.of("F", 2L, "J", 4L, "A", 1L), Map.of("C", 3L, "I", 6L)),
+                recipe("i", Map.of("D", 6L), Map.of("K", 1L, "J", 1L)),
+                recipe("j", Map.of("K", 4L, "B", 1L), Map.of("D", 3L)),
+                recipe("k", Map.of("B", 2L), Map.of("C", 1L))),
+                Map.of("A", 25L, "B", 9L, "C", 1L, "D", 23L, "E", 10L, "F", 6L, "G", 55L),
+                5, 0, 3, 8, 8, 8, 8, 9, 1, 5, 5, 5, 7, 2, 2, 2, 10, 10, 6, 4);
+    }
+
     private static void block(List<GraphRecipe<String>> rules, Map<String, Long> stock, int repetitions,
                               int... order) {
+        blockWithin(Long.MAX_VALUE, rules, stock, repetitions, order);
+    }
+
+    private static void blockWithin(long maxWork, List<GraphRecipe<String>> rules, Map<String, Long> stock,
+                                    int repetitions, int... order) {
         var expected = new LinkedHashMap<String, BigInteger>();
         var witness = new ArrayList<PlanStep>();
         for (int i : order) {
@@ -223,6 +308,7 @@ public final class CountPeriodWindowTest {
                 check(work != null, "window refused reduced block");
                 while (!work.step()) b.check();
                 check(work.result() != null, "lost reduced block " + shuffled);
+                check(b.searchWork() <= maxWork, "recovery cost " + b.searchWork() + " for " + shuffled);
                 CountPeriodBoundaryTest.replay(work.result(), shuffled, stock, expected);
             }
             check(b.reservedBytes() == 0, "recovery leak");
@@ -241,7 +327,7 @@ public final class CountPeriodWindowTest {
         Arrays.fill(counts, count);
         try (var model = CountScheduleInput.fixed(recipes, Map.of("T", count), stock, external, b);
              var work = new CountPeriodSchedule<>(model, counts, b)) {
-            check(work.repeatedWindow(), "window admission");
+            check(work.probeWindow(TWO), "window admission");
             while (!work.step()) {}
             return work.witness();
         } finally {
@@ -256,11 +342,11 @@ public final class CountPeriodWindowTest {
         try (var model = CountScheduleInput.fixed(recipes, Map.of("T", TWO), Map.of("A", 2L, "fuel", 2L), Set.of(), b)) {
             model.graphMode = GraphMode.ACYCLIC;
             try (var work = new CountPeriodSchedule<>(model, counts, b)) {
-                check(!work.repeatedWindow(), "cycle ordering in the acyclic domain");
+                check(!work.probeWindow(TWO), "cycle ordering in the acyclic domain");
             }
             model.graphMode = GraphMode.FULL;
             try (var work = new CountPeriodSchedule<>(model, counts, b)) {
-                check(work.repeatedWindow(), "cancel test setup");
+                check(work.probeWindow(TWO), "cancel test setup");
                 check(!work.step(), "not sliced");
                 cancel.set(true);
                 while (!work.step()) {}
@@ -392,7 +478,7 @@ public final class CountPeriodWindowTest {
             var ordered = recipes.stream().map(r -> counts.get(r.id())).toArray(BigInteger[]::new);
             try (var model = CountScheduleInput.fixed(recipes, Map.of(), stock, Set.of(), b);
                  var work = new CountPeriodSchedule<>(model, ordered, b)) {
-                check(work.repeatedWindow(), "bounded trace declined before search");
+                check(work.probeWindow(TWO), "bounded trace declined before search");
                 while (!work.step()) {}
                 if (work.witness() != null) {
                     CountPeriodBoundaryTest.replay(work.witness(), recipes, stock, counts);

@@ -8,6 +8,7 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 
 import static java.math.BigInteger.*;
+import static org.cgse.core.CountStockReachability.Deferral.*;
 import static org.cgse.core.CountPeriodPipelineTest.recipe;
 
 public final class CountLotExchangeTest {
@@ -218,9 +219,9 @@ public final class CountLotExchangeTest {
             var pool = add(rows, "D", -1, 1, -1, 1, 1);
             pool.fundedRow = n > 0;
             try (var reach = new CountStockReachability<>(rows, 5, Map.of("D", (long) n), b)) {
-                check(!reach.denseExchange(ONE), "used partial index");
+                check(reach.deferral(ONE, true) == NONE, "used partial index");
                 while (!reach.step()) {}
-                check(reach.denseExchange(ONE) == (n > 0), "wrong exchange domain");
+                check(reach.deferral(ONE, false) == (n > 0 ? WORKING : NONE), "wrong exchange domain");
             }
         }
         check(b.reservedBytes() == 0, "density leak");
@@ -228,7 +229,7 @@ public final class CountLotExchangeTest {
 
     private static void aggregatePools() {
         var b = budget();
-        for (int pools : new int[]{1, 2}) {
+        for (int pools : new int[]{1, 2}) for (long heldLots : new long[]{13, 49}) {
             var rows = new ArrayList<BalancedFlow.Material<String>>();
             add(rows, "T", 0, 0, 0, 0, 4);
             add(rows, "P", 3, -1, -1, -1);
@@ -238,12 +239,20 @@ public final class CountLotExchangeTest {
             var prepaid = add(rows, "X", 0, 0, 0, 0, 0, 7, -7);
             prepaid.fundedRow = true;
             prepaid.observeLot(7);
-            var held = Map.of("D", 2L, "E", 2L, "X", 13L);
+            var held = Map.of("D", 2L, "E", 2L, "X", heldLots);
             try (var reach = new CountStockReachability<>(rows, 7, held, b)) {
                 while (!reach.step()) {}
-                check(!reach.denseExchange(valueOf(4)), "prepaid branch already covers the order");
-                check(reach.denseExchange(valueOf(5)) == (pools == 2), "aggregate pool pressure");
-                check(reach.denseExchange(valueOf(28)), "long order with recurring pool");
+                if (heldLots == 49) {
+                    check(reach.deferral(valueOf(28), true) == (pools == 2 ? RECURRING_POOLS : NONE), "paid recurring pool");
+                    check(reach.deferral(valueOf(28), false) == NONE, "private inventory");
+                    continue;
+                }
+                check(reach.deferral(valueOf(4), false) == NONE, "prepaid branch already covers the order");
+                check(reach.deferral(valueOf(5), false) == (pools == 2 ? WORKING : NONE), "aggregate pool pressure");
+                check(reach.deferral(valueOf(28), false) == WORKING, "long order with recurring pool");
+                check(reach.deferral(valueOf(4), true) == (pools == 2 ? POOLS : NONE), "prepaid pool");
+                check(reach.deferral(valueOf(5), true) == (pools == 2 ? WORKING : POOLS), "private credit");
+                check(reach.deferral(valueOf(28), true) == WORKING, "long unbacked pool");
                 check(prepaid.workingStock(held), "one reusable lot and a partial remainder");
                 check(!prepaid.workingStock(Map.of("X", 6L)), "partial working lot");
                 check(!prepaid.workingStock(Map.of("X", 14L)), "prepaid multiple lots");

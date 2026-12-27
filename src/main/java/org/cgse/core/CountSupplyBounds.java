@@ -244,7 +244,7 @@ final class CountSupplyBounds implements AutoCloseable {
             boolean mixed = producer[r] == -2;
             if (mixed || edge.term().signum() > 0) {
                 var old = demand[r];
-                var next = old.add(increment.multiply(edge.term()));
+                var next = CountBounds.addProduct(old, edge.term(), increment);
                 if (!account(old, next)) { finish(); return; }
                 demand[r] = next;
                 if (mixed) {
@@ -258,11 +258,11 @@ final class CountSupplyBounds implements AutoCloseable {
             edge = edge.next();
             return;
         }
-        // Once a mandatory supplier fires again the queue can contain a
-        // whole downstream chain per firing. With competing routes, let
-        // the ordinary projection run first unless a raw deficit is proven.
+        // A second visit to a mandatory supplier can replay its entire
+        // input chain. Coalesce demands even if unrelated rows still have
+        // alternatives. Those rows remain choices in the projection.
         if (!orderTried && closure == null && !queue.isEmpty() && allowance - work > 4L * rows.size() &&
-                (!multipleSources && repeating || blocked && inactive >= 2L * rows.size())) {
+                (repeating || blocked && inactive >= 2L * rows.size())) {
             orderTried = true;
             if (reserve(1024L + 192L * rows.size() + 8L * columns.length)) {
                 phase = Phase.ORDER;

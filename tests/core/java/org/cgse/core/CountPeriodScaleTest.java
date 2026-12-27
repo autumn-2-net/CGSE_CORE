@@ -23,6 +23,11 @@ public final class CountPeriodScaleTest {
                 checkScale(p, q, q * 1_000_003L, missing, true);
             }
         }
+        for (int d : new int[]{5, 7}) {
+            interchangeable(2, d, false);
+            interchangeable(8, d, true);
+        }
+        slope();
         rejectNondivisor();
         resumeAfterPhysicalRejection();
         cancelAndRelease();
@@ -70,6 +75,68 @@ public final class CountPeriodScaleTest {
         // Two shares make one block, but the request has nine shares.
         return new CountPeriodScale<>(List.of(target, item, ore), 2, Map.of("R", 27L), valueOf(9),
                 Map.of(), Map.of("ship", valueOf(9), "pack", valueOf(14)), List.of(), b);
+    }
+
+    // Each part can be made in either of two lot sizes. Total raw stock
+    // permits exactly one batch per part and finished unit in the block.
+    private static void interchangeable(int parts, int shares, boolean dense) {
+        var b = budget(new AtomicBoolean());
+        var rows = new ArrayList<BalancedFlow.Material<String>>();
+        var target = new BalancedFlow.Material<>("T");
+        target.index = 0;
+        target.term(0, ONE);
+        rows.add(target);
+        var raw = new BalancedFlow.Material<>("R");
+        raw.raw = true;
+        for (int i = 0; i < parts; i++) {
+            var part = new BalancedFlow.Material<>("P" + i);
+            part.index = rows.size();
+            part.term(0, ONE.negate());
+            part.term(2 * i + 1, TWO);
+            part.term(2 * i + 2, valueOf(3));
+            raw.term(2 * i + 1, ONE.negate());
+            raw.term(2 * i + 2, ONE.negate());
+            rows.add(part);
+        }
+        raw.index = rows.size();
+        rows.add(raw);
+        int columns = 1 + 2 * parts;
+        var demand = valueOf(shares);
+        try (var original = new CountDualTableau(columns, b);
+                var scale = new CountPeriodScale<>(rows, columns, Map.of("R", (long) shares * parts),
+                        demand, Map.of(), Map.of(), List.of(), b, original)) {
+            while (!scale.step()) b.check();
+            check(scale.found() && scale.count(0).equals(demand), "delivery " + b.diagnostics());
+            for (int i = 1; i < columns; i += 2) {
+                var left = scale.count(i);
+                var right = scale.count(i + 1);
+                check(left.signum() >= 0 && right.signum() >= 0 && left.add(right).equals(demand), "raw");
+            }
+            check(b.diagnostics().contains("retaining block column") == dense, b.diagnostics());
+        }
+        check(b.reservedBytes() == 0, "block leak");
+    }
+
+    private static void slope() {
+        // Check every admissible k, even those not dividing d. The
+        // projected opening must have exactly the same lot capacity.
+        for (int d = 2; d <= 48; d++) {
+            var shares = valueOf(d);
+            int repeat = (d & 1) == 0 ? 2 : 3;
+            for (var g : List.of(ONE, valueOf(72), valueOf(Long.MAX_VALUE))) {
+                for (int r = 0; r < d; r++) {
+                    var b = g.multiply(shares.shiftLeft(140).add(valueOf(r)));
+                    var a = CountPeriodScale.blockSlope(b, g, shares);
+                    check((a != null) == (r > 0 && d - r <= repeat), "slope band");
+                    if (a == null) continue;
+                    for (int k = 1; k <= d / repeat; k++) {
+                        var direct = b.multiply(valueOf(k)).divide(shares.multiply(g));
+                        var bound = a.multiply(valueOf(k)).subtract(g).divide(g);
+                        check(direct.equals(bound), "whole lot projection");
+                    }
+                }
+            }
+        }
     }
 
     private static void rejectNondivisor() {

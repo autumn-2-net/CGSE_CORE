@@ -129,14 +129,19 @@ final class CountPeriodWindow<K> implements AutoCloseable {
     static <K> CountPeriodWindow<K> create(CountScheduleInput<K> model, BigInteger[] counts,
                                            long incidences, int maxLength, BigInteger minimumRepeat, PlanningBudget budget) {
         BigInteger divisor = BigInteger.ZERO, sum = BigInteger.ZERO;
+        BigInteger limit = BigInteger.valueOf(maxLength);
         for (var count : counts) if (count.signum() > 0) {
             budget.check();
-            divisor = divisor.gcd(count);
+            // A gcd can only decrease by divisibility. Once it is one
+            // neither a common repeat nor a shorter word can appear.
+            if (!divisor.equals(BigInteger.ONE)) divisor = divisor.gcd(count);
             sum = sum.add(count);
+            if (divisor.equals(BigInteger.ONE) &&
+                    (minimumRepeat.compareTo(BigInteger.ONE) > 0 || sum.compareTo(limit) > 0)) return null;
         }
         if (divisor.signum() == 0 || divisor.compareTo(minimumRepeat) < 0) return null;
         var period = sum.divide(divisor);
-        if (period.compareTo(BigInteger.valueOf(maxLength)) > 0) return null;
+        if (period.compareTo(limit) > 0) return null;
         long bytes = 1536L + 144L * counts.length + 344L * incidences + 128L * period.intValue();
         if (!budget.tryReserve(bytes)) return null;
         try {
@@ -218,6 +223,15 @@ final class CountPeriodWindow<K> implements AutoCloseable {
                 layers = new Layers();
             }
             if (layers.advance()) return false;
+            // The level queue grants every positive net receipt and ignores
+            // losses. If even that relaxation misses an active transition, no
+            // reordering of this single word can enable it. Decline this probe
+            // only. A narrow repeated word need not have the full resources.
+            if (repetitions.equals(BigInteger.ONE) && layers.last < layers.seen) {
+                budget.note("count_schedule_window", "blocked_endpoint=" + order +
+                        "; reached=" + layers.last + "/" + layers.seen);
+                return true;
+            }
             var side = order == Order.LATE ? back : front;
             fire(side, choose(side), 1);
             return false;
@@ -281,7 +295,8 @@ final class CountPeriodWindow<K> implements AutoCloseable {
      */
     private final class Layers {
         final int[] level = new int[left.length], queue = new int[left.length];
-        int index, first, last, seen;
+        int index, first, last, seen, lateUnfinished;
+        boolean byCompletion;
 
         boolean advance() {
             boolean reverse = order == Order.EARLY;
@@ -345,6 +360,16 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             // choice. Give other ready actions a chance to release stock.
             if (i == side.postpone) continue;
             if (best == side.postpone) { best = i; continue; }
+            if (layers != null && layers.byCompletion) {
+                // Compare virtual completion (already placed + 1) / total
+                // in exact arithmetic. Both products fit in a signed long.
+                long a = (side.placed[i] + 1L) * total[best];
+                long b = (side.placed[best] + 1L) * total[i];
+                if (a != b) {
+                    if (a < b) best = i;
+                    continue;
+                }
+            }
             if (layers != null && layers.level[i] != layers.level[best]) {
                 if (layers.level[i] > layers.level[best]) best = i;
                 continue;
@@ -352,8 +377,14 @@ final class CountPeriodWindow<K> implements AutoCloseable {
             long ratio = (long) left[i] * total[best] - (long) left[best] * total[i];
             if (local)
                 ratio += (long) side.placed[best] * total[i] - (long) side.placed[i] * total[best];
-            if (ratio > 0 || ratio == 0 && (side.conflicts[i] < side.conflicts[best] ||
-                    side.conflicts[i] == side.conflicts[best] && side.degree[i] > side.degree[best])) best = i;
+            if (ratio == 0) ratio = Integer.compare(side.conflicts[best], side.conflicts[i]);
+            if (ratio == 0) ratio = Integer.compare(side.degree[i], side.degree[best]);
+            // At the suffix, equal input degrees leave only output-only
+            // keys to compare. Prefer committing fewer such balances;
+            // the competing prefix can still use the other receipts.
+            if (ratio == 0 && side.reverse && order == Order.BALANCED)
+                ratio = Integer.compare(ports[best].length, ports[i].length);
+            if (ratio > 0) best = i;
         }
         if (!protectsReturns(side, best)) {
             for (int i = side.ready.nextSetBit(0); i >= 0; i = side.ready.nextSetBit(i + 1)) {
@@ -393,8 +424,19 @@ final class CountPeriodWindow<K> implements AutoCloseable {
     }
 
     private boolean nextDirection() {
-        if (layers.seen > 0 && layers.last == layers.seen) relaxedOpenings++;
+        boolean reachable = layers.seen > 0 && layers.last == layers.seen;
+        // If reversing direction left more recipes unfinished despite
+        // reaching every layer, try spacing starts across the period.
+        // Reuse the reverse levels for ties. This is still a forward
+        // simulation with the original debits, stock and work allowance.
+        if (order == Order.EARLY && reachable && !layers.byCompletion &&
+                unfinished > layers.lateUnfinished && !repetitions.equals(BigInteger.ONE)) {
+            layers.byCompletion = true;
+            return restart(1);
+        }
+        if (reachable) relaxedOpenings++;
         if (order == Order.LATE) {
+            layers.lateUnfinished = unfinished;
             order = Order.EARLY;
             layers.seen = layers.index = layers.first = layers.last = 0;
         } else releaseLayers();

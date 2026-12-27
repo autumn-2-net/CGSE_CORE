@@ -263,6 +263,11 @@ final class CountDemandProjection implements AutoCloseable {
                 case 5 -> {
                     if (sweep != null) {
                         if (sweep.step()) { validation = 0; phase = 6; }
+                    } else if (tail != null && tail.preparing()) {
+                        return false;
+                    } else if (queued.isEmpty() && tail != null && tail.pending()) {
+                        int row = tail.nextRow();
+                        if (row >= 0) repair(row);
                     } else if (queued.isEmpty()) {
                         validation = 0;
                         phase = 6;
@@ -273,7 +278,19 @@ final class CountDemandProjection implements AutoCloseable {
                             memory += bytes;
                             sweep = new ForcedSweep();
                         }
-                    } else repair(repairOrder == null ? pop() : repairOrder.next());
+                    } else if (repairOrder != null && !tailTried && updates >= variables && budget.nextEnabled()) {
+                        tailTried = true;
+                        long bytes = CountTailOrder.bytes(variables, original.size());
+                        if (budget.tryReserve(bytes)) {
+                            memory += bytes;
+                            tail = new CountTailOrder(variables, original.size(),
+                                    i -> supplier[i] < 0 ? CountTailOrder.SHARED : supplier[i],
+                                    i -> original.get(i).terms().keySet());
+                        }
+                    } else {
+                        int row = repairOrder == null ? pop() : repairOrder.next();
+                        if (!defer(row)) repair(row);
+                    }
                 }
                 case 6 -> {
                     if (validation < original.size()) {
@@ -1024,14 +1041,14 @@ final class CountDemandProjection implements AutoCloseable {
         for (var t : terms.entrySet()) {
             hit(); BigInteger a = scaled(t.getValue(), denominator); bounded(a);
             integers.put(freeIndex[t.getKey()], a);
-            if (!common.equals(BigInteger.ONE)) common = common.gcd(a.abs());
+            if (!common.equals(BigInteger.ONE)) common = CheckedAmounts.gcd(common, a);
         }
         BigInteger b = scaled(bound, denominator);
         if (common.signum() == 0) throw new Limit();
         BigInteger divisor = common;
         if (!divisor.equals(BigInteger.ONE)) {
-            integers.replaceAll((k, v) -> v.divide(divisor));
-            b = floor(b, common);
+            integers.replaceAll((k, v) -> CheckedAmounts.quotient(v, divisor));
+            b = CheckedAmounts.floorDiv(b, common);
         }
         bounded(b);
         BigInteger old = projected.get(integers);
@@ -1058,7 +1075,12 @@ final class CountDemandProjection implements AutoCloseable {
         BigInteger denominator = BigInteger.ONE;
         for (var value : sum.values()) { hit(); denominator = lcm(denominator, value.denominator()); }
         costs = new BigInteger[free.size()]; Arrays.fill(costs, BigInteger.ZERO);
-        for (var t : sum.entrySet()) { hit(); costs[freeIndex[t.getKey()]] = t.getValue().numerator().multiply(denominator.divide(t.getValue().denominator())); bounded(costs[freeIndex[t.getKey()]]); }
+        for (var t : sum.entrySet()) {
+            hit();
+            int index = freeIndex[t.getKey()];
+            costs[index] = scaled(t.getValue(), denominator);
+            bounded(costs[index]);
+        }
         budget.note("count_demand_projection", "compiled; variables=" + variables + "; projected=" + free.size() + "; rows=" + reduced.size());
     }
 
@@ -1158,6 +1180,8 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private void restoreFloor() {
+        // The rows and canonical producers do not change with the seed.
+        if (tail != null) tail.rewind();
         counts = floorSeed;
         floorSeed = null;
         repairOrder = null;
@@ -1260,6 +1284,11 @@ final class CountDemandProjection implements AutoCloseable {
             return rowAt[index];
         }
     }
+
+    private CountTailOrder tail;
+    private boolean tailTried;
+
+    private boolean defer(int row) { return tail != null && tail.deferred(supplier[row]); }
 
     private RepairOrder repairOrder;
     private ForcedSweep sweep;
@@ -1421,7 +1450,7 @@ final class CountDemandProjection implements AutoCloseable {
             hit(); debts[e.row()] = CountBounds.addProduct(debts[e.row()], e.coefficient(), runs);
             if (debts[e.row()].signum() > 0) {
                 if (feedbackCost != null && e.coefficient().signum() > 0) feedbackCost.raised(e.row(), row, updates);
-                enqueue(e.row());
+                if (!defer(e.row())) enqueue(e.row());
             }
         }
     }
@@ -1438,18 +1467,21 @@ final class CountDemandProjection implements AutoCloseable {
     private void divide(Map<Integer, ExactRational> row, ExactRational divisor) {
         for (var t : row.entrySet()) { hit(); t.setValue(t.getValue().divide(divisor)); }
     }
-    private static BigInteger floor(BigInteger value, BigInteger positive) {
-        var parts = value.divideAndRemainder(positive);
-        return value.signum() < 0 && parts[1].signum() != 0 ? parts[0].subtract(BigInteger.ONE) : parts[0];
-    }
     private static BigInteger scaled(ExactRational value, BigInteger denominator) {
         var d = value.denominator();
         if (d.equals(denominator)) return value.numerator();
-        return value.numerator().multiply(d.equals(BigInteger.ONE) ? denominator : denominator.divide(d));
+        var factor = CheckedAmounts.quotient(denominator, d);
+        return value.numerator().equals(BigInteger.ONE) ? factor : value.numerator().multiply(factor);
     }
 
     private static BigInteger lcm(BigInteger a, BigInteger b) {
-        BigInteger next = a.equals(b) || b.equals(BigInteger.ONE) ? a : a.equals(BigInteger.ONE) ? b : a.divide(a.gcd(b)).multiply(b);
+        BigInteger next;
+        if (a.equals(b) || b.equals(BigInteger.ONE)) next = a;
+        else if (a.equals(BigInteger.ONE)) next = b;
+        else {
+            var gcd = CheckedAmounts.gcd(a, b);
+            next = gcd.equals(b) ? a : gcd.equals(a) ? b : CheckedAmounts.quotient(a, gcd).multiply(b);
+        }
         bounded(next); return next;
     }
     private static void bounded(BigInteger value) { if (value.bitLength() > 1024) throw new Limit(); }
@@ -1501,6 +1533,7 @@ final class CountDemandProjection implements AutoCloseable {
         neutralRows.clear(); budget.release(neutralMemory); neutralMemory = 0;
         free.clear(); reduced = null; costs = null; canonical = pivot = freeIndex = null;
         feedback = null;
+        tail = null;
         repairOrder = null;
         feedbackCost = null;
         sweep = null;

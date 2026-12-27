@@ -1,0 +1,361 @@
+One-sided pivots in physical count search
+=========================================
+
+Scope
+-----
+
+BalancedFlow constructs count proposals. A recipe count is a nonnegative
+integer. A material row has signed net outputs a, stock S and demand d.
+The necessary condition for its balance is a.x >= d - S. It says nothing
+about whether a catalyst is present when a particular batch starts.
+
+The sparse pass tries a face of this model by binding selected balances.
+An unsuccessful face can only reject that proposal. Affine elimination of
+actual equations remains separate. The count model still checks every
+original material, and ordering and physical verification still follow.
+
+A deferred bound
+----------------
+
+Consider the last free count x in a one-sided row a*x >= b. For positive
+a and b, division with a nonzero remainder means that a*x = b is impossible.
+The feasible lower bound is ceil(b/a). Fixing x there is also premature:
+4*x >= 6 and x = 6 require more than the smallest two runs.
+
+Retire this row from pivot selection, retaining its column incidence. A
+later pivot can substitute into the row. The ordinary sparse elimination
+uses a positive row multiplier, preserving its direction. After substitution
+a constant residual must be nonpositive. A row returns to the queue only
+after a substitution, and each substitution eliminates a column. If the
+column stays free, the caller's check on the original balances is decisive.
+Exact rows never take this path. With a negative coefficient and positive
+b there is no nonnegative count for the current choice of pivots.
+
+The first sparse pass retains its pivot order. When using prepaid
+intermediates in the second pass, try unilateral singleton demands before
+unilateral caps of the same priority. For example x >= 4 and -x >= -6
+can now offer both 6 and 4 to recovery, without branching on every possible
+count. The latter can leave two units for another consumer. Neither
+endpoint is guaranteed to be the one required by a full solution.
+
+A prepaid split
+---------------
+
+After substituting fixed counts, suppose the remaining optional target
+has positive residual b, stock S >= b and only free debits -c_i, c_i > 0.
+Keeping all S would require -sum(c_i*x_i) = b. Instead, try spending S,
+which gives sum(c_i*x_i) = S - b. For S = 21, b = 2 and lots of 3 and 13,
+two lots of 3 and one lot of 13 pay the remainder exactly. Reuse the unit
+split or integer batch cover, retaining its work and memory accounting.
+There may be other valid partial payments even when this split fails.
+
+Implementation and checks
+-------------------------
+
+The singleton fast path does not scan alternative pivot columns or push
+a history record to remove it immediately. It handles one row per step.
+The exact affine path, where a fixed variable still needs its equation
+during lifting, keeps that record. CountSurplusPivotTest exercises single
+operation slices, strict equations, interleaved demands up to 192 bits,
+contradictions, the two stock choices and budget release.
+
+Retrying a demand and handing off a live basis
+---------------------------------------------
+
+Committing to a floor can also be too restrictive. With y <= 6, y >= 4,
+z >= y and y + z >= 12, a sequence of tight lower bounds can first choose
+y = z = 4 and fail. An earlier cap gives y = z = 6. Track one bit along
+sparse substitutions when a positive mandatory demand is made tight on
+the stock pass. If a nonzero substitution closes a row carrying that bit
+with a positive residual, the same stock problem can retry in the original
+row order. Only the demand-first pass marks choices. There is no cycle
+of retries, new solver, Cartesian product or separate budget. The bit
+identifies a dependency, not a minimal explanation of failure. Neither
+the absence nor the presence of this bit is used for pruning.
+
+A cooperative pause used to snapshot whether physical cuts already existed.
+Moving a cheap row across the pause could then discard a nearly finished
+basis simply because that cut was now considered a repeated failure.
+The physical cuts now use the normal shared symbolic search allowance.
+We removed the extra exit based on cut count at the pause. A stalled
+projection still reserves work for count search. This removes one source
+of sensitivity to scheduling boundaries without guaranteeing monotonicity
+across budgets. The order-wide search, compilation and memory limits
+remain in force throughout.
+
+When the stock split cannot spend its allocation
+------------------------------------------------
+
+Suppose all still-unfixed terms in an optional raw stock row are debits
+of one unit. After the incidence constraints cap each share, the split
+can leave some of that stock unused. This is a signal that the candidate
+may have tightened a surplus balance to equality too early. It is not a
+request for more stock. With a free credit as well as debits, the residual
+can instead come from the chosen direction of payment. Do not use that
+mixed-sign residual as the same signal.
+
+Pass the signal into the existing demand-first stock attempt. For each
+two-variable homogeneous inequality a*x + b*y >= 0, the equal-count ray
+(x,y) = (t,t) has spare capacity for t > 0 exactly when a + b > 0.
+In that case, try other mandatory rows first. The row stays indexed and
+we reevaluate it on substitution. If only a positive multiple of one
+nonnegative count remains and the right hand side is zero, the inequality
+imposes no further restriction. Retire it without setting that count to
+zero. For example, 2*x >= y, y >= x and x+y = 2*n have the solution
+x=y=n, while forcing both inequalities to equality would force n=0.
+
+The ordering decision uses a constant number of terms. It does not assert
+that any two counts must be equal. The first attempt, exact affine
+equations, model checks, schedule recovery and acceptance criteria are
+unchanged. No new search or allowance is created. CountSurplusPivotTest
+covers the split signal and checks the same two rows both as inequalities
+and as strict equalities, one operation at a time.
+
+When a prepaid row competes with two raw consumers
+--------------------------------------------------
+
+In the stock proposal, retaining an intermediate buffer can set a single
+count x = b/a even when using some of the buffer would also be legal.
+Inspect this proposal only if b equals that buffer and b/a is a positive
+integer. An incident optional raw target c*x + d*y = B, c,d,B > 0,
+cannot also be met at this x unless
+
+    B - c*x >= 0    and    (B - c*x) mod d = 0.
+
+If B = 0, the nonnegative counts must both be zero to meet the raw
+target. Spend the buffer on x and substitute zero. Leaving x for later
+could give the only unconstrained column the pivot and overdraw the
+same raw stock again. For positive B on a conflict put the singleton
+back and pivot the pair now. This keeps the other raw consumer in the
+decision. The pair removes a column before selection resumes, so these
+swaps cannot cycle. One incidence is tested
+per step. Both equalities are preferences. A raw target may have unused
+inventory and retaining a buffer may be unnecessary. Failure never cuts
+a count from the original model.
+
+Eliminating a price in an inventory certificate
+----------------------------------------------
+
+CountCreditProof tests a proposed purchase by fixing that raw price to
+one. Other raw purchases can be free. Nonnegative material prices p must
+make every recipe's net output value nonpositive, including all unused
+routes. Initial stock plus the proposed purchase must have value at
+most that of the target. Any cheaper raw purchase then has strictly
+less value than the target, so it cannot suffice. This is a lower bound.
+A matching bill still needs independent physical verification.
+
+Consider a price t absent from the inventory inequality. Suppose it
+occurs exactly twice in the net recipe columns, with coefficients a and
+-a, a > 0. After fixing the known prices, its two constraints are
+
+    a*t + u <= 0,   -a*t + v <= 0,   t >= 0.
+
+Eliminating t gives u + v <= 0 and u <= 0. A signed endpoint works
+without adding the second inequality in either of two cases.
+
+* If all unknown terms of u are nonpositive and its constant is <= 0,
+  set t = -u/a. The positive occurrence is the leaf.
+* If all unknown terms of v are nonnegative and its constant is >= 0,
+  set t = v/a. The negative occurrence is the leaf.
+
+The sum is exact in each case. A stocked intermediate, a residual
+target, unequal coefficients and a third occurrence are not eligible.
+An edge is directed from each eligible leaf to its other row. A leaf
+can be attached once. Start from rows with no outgoing choice, absorb
+their predecessors, then do the same in still-unvisited components.
+Greedily merging in material order can consume a one-sided link's only
+leaf before that link is considered. In a chain with a coproduct this
+can force an extra row and lose a certificate at the width check.
+
+Each group is a tree. Every removed price occurs only on the edge to
+its parent and contributes zero to the sum. Terms of other prices may
+coincide and must be added, including cancellations. Restore in reverse
+attachment order. At that point all child prices are known, so only
+the edge to the parent is unknown in the leaf's original inequality.
+Use its signed endpoint, then recheck the original constraints and
+inventory row with exact rational arithmetic. A cycle not covered by
+tree edges keeps its remaining prices in the tableau. The traversal
+does not assert a minimum number of remaining rows.
+
+Track the number of residual inequalities during propagation and
+adjust it on each merge. Compare the aggregate width of the remaining
+price systems with the joint stock problem before allocating a tableau.
+This moves the existing cost decision ahead of any partial build. It
+does not add search credit. Each arc and term is visited incrementally.
+If width, memory or precision rules stop the check, the bound remains
+unproved. No physical recipe is removed or fused for dispatch.
+
+These are derivations for this implementation of balance proposals
+and dual certificates. They use elementary integer divisibility and
+linear inequality projection. CountSurplusPivotTest and
+CountCreditProofTest exercise both mechanisms independently.
+
+Charging inventory to a repeated block
+----------------------------------------
+
+Let d be the number of equal shares and k the number served by one
+integer block. The repeat count must be at least two. For odd d it must
+be at least three. Write m for this lower bound. The existing search
+restricts k <= floor(d/m) and checks k divides d before use.
+
+Consider an internal material with opening b > 0 and gross lot gcd g.
+Each block changes its count by a multiple of g. The usable opening
+in lots is floor(b*k/(d*g)). When b = q*d*g - h with 0 < h <= m*g,
+
+    0 < h*k/(d*g) <= 1,
+    floor(b*k/(d*g)) = q*k - 1.
+
+Thus in base units the opening is exactly g*(q*k - 1) on this domain.
+For k = 1 + stride*z, the constant is (q-1)*g and the slope is
+stride*q*g. This removes a fractional direction from the relaxation.
+No assumption about the eventual divisor is needed for that identity.
+
+This shortcut only applies to intermediate lot balances. Keep the
+existing rows for purchases, target, per-push charges and synthetic
+slot tokens. The fixed unit block already uses exact integral division.
+A block is a count proposal. Divisibility, expanded balances and
+physical ordering still have to pass. CountPeriodScaleTest checks
+both parity cases, whole-lot boundaries and wide integers.
+
+Choosing a basis for the same integer block
+--------------------------------------------
+
+When the bounds above imply z = 0, a material row with signed opening
+b and integer change A x can be represented in either form
+
+    A x + floor(b / d) >= 0
+    d A x + b (1 + stride z) >= 0,   0 <= z <= 0.
+
+For integer x, multiply the first inequality by d and use the
+Euclidean remainder of b, also for b < 0. The discarded fraction is
+strictly less than one. The second form can divide by the common gcd
+or use the exact lot formula above. They agree on integer feasibility,
+but partial pivots, rounding and tie breaking can differ. In particular
+the relaxation of the second row need not be as tight as the first.
+
+CountPeriodScale starts a unit-block trial from a fractional stock
+solution with the first form. At the first feasible LP basis let f
+be the number of fractional basic count variables. The dual algorithm
+separates at most a pair before reoptimizing. If the number of possible
+unordered pairs f (f - 1) / 2 exceeds the number of count columns, try
+the other representation once before more cuts. This uses the existing
+repair signal. Its initial f^2 > columns condition is already implied.
+This comparison estimates the risk of repeated separation. It neither
+counts required pivots nor proves that either form will be faster.
+
+Release the first dictionary before building the second. Replay the
+row list incrementally under the same work and memory accounting,
+preserving the original stock credits. There is no restart of the
+parent search, second budget or transfer of negative conclusions.
+A nonintegral or unaffordable trial gives no evidence of infeasibility.
+The repeated counts still need the ordinary expansion and physical
+execution checks. CountPeriodScaleTest exercises both choices and
+checks the resulting stock and storage release.
+
+A related pivot choice arises on a repeated order with a paid
+alternative and a single debit. For a nonnegative integer point
+
+    g x + sum(a_i y_i) - c w >= r,   g, a_i, c, r > 0
+
+implies
+
+    x + sum(ceil(a_i / g) y_i) >= ceil(r / g).
+
+Dropping the debit and rounding positive coefficients upward can
+only increase the left side after division by g. Even when g divides
+r and there is no tightening of the relaxation, pivoting on this
+cover can keep that one consumer out of the supply pivot. Retain the
+original constraint. No variable is removed or fixed by this choice.
+CountDualTableauTest checks paid rows against bounded enumeration.
+
+Selecting the next deficient row
+--------------------------------
+
+A periodic projection has a paid objective for block size. A restored
+shared pool can also have a tentative joint bill needing certificates.
+For the latter, capture the signal before clearing the relaxed solution.
+In both situations use the existing supply ranking after the objective
+becomes positive. Prefer rows with fewer positive columns, including
+purchase columns, then shorter rows. This is only an order for pivots.
+The ratio test, the work limit and all feasibility checks are unchanged.
+A tentative cost or a cut from an omitted pool is never transferred
+to the rebuilt model.
+
+Paying for the first net gain after contraction
+-----------------------------------------------
+
+A fixed recipe can consume a private intermediate made from its
+own output. For example, 3 A -> 2 B and 6 B -> 10 A create one A
+per round. Stock balance alone allows three A to pay for a round.
+With no B, nine A have to be available before the first return.
+A direct, cheaper delivery or a second cycle changes this bound.
+
+Scope. This extra pricing pass is for single-output fixed columns,
+without direct refunds, in NEXT's balance proposal for a forced target
+that is never consumed. The pass needs alternatives and priced inputs.
+An input referring back to a row already reached during discovery is
+a cheap reason to try folding. This can also occur without a cycle.
+No cuts depend on that ordering test. Rows skipped for per-dispatch
+inputs and raw materials are not charged by this pass.
+
+Fold only the usual empty private links. In any executable prefix, if
+P is the sole producer of the intermediate and C consumes k integral
+lots, the counts obey n(P) >= k n(C). Each extra P can only spend the
+other materials. Replacing the inequality by equality recursively gives
+an upper bound on each remaining balance, even in a prefix in which
+some intermediate is still waiting for its consumer. Retain one root
+in a closed chain. Reconstruct counts before physical scheduling.
+
+Fix one uncontracted non-target material with starting quantity S
+rounded down to the common lot unit. Its unspendable residue never
+affects a firing. Let d[j] denote the signed coefficient of root j
+after folding. When d[j] > 0, the only positive contribution is the
+root's gross output g[j]. Its predecessors must pay
+
+    h[j] = g[j] - d[j]  >= 0.
+
+For any threshold H > S let F be the total positive folded gain from
+roots with h[j] < H, using their proposed counts. Consider the first
+firing with d[j] > 0 and h[j] >= H. Immediately after it, the material
+balance is at least g[j], since this firing has no direct refund. The
+prefix bound above is at most S + F + d[j]. Thus S + F >= H. This
+argument does not need the firings of a chain to be consecutive.
+It permits a cheaper cycle to fund a more expensive one.
+
+If there is no such firing, S + F must instead pay for delivery. Let
+Q be the requested count rounded up to the gcd of target yields, Y
+the largest yield, and W the least positive folded cost of a target
+batch in this material. Skip rows with no such cost. A bypass produces
+the target without spending this material. If B bypass batches fire,
+
+    S + F + W B >= D,   D = W ceil(Q / Y).
+
+When every target batch costs something, additionally take the maximum
+of D and the least ceil(Q c[j] / y[j]) over all costs and yields.
+This follows by pricing every unit of output at the lowest unit cost.
+The formulas allow overproduction and mixtures of target recipes.
+
+Let L = D - S and u = min(H,D) - S. Skip nonpositive u. The two cases
+above imply a single row
+
+    F + (W u / L) B >= u.
+
+Indeed, the first case has F >= u. In the second, scale the delivery
+bound by u/L <= 1, then use F >= 0. Insert the row in exact integers
+by cancelling the gcd and clearing denominators. Omit the bypass term
+when no bypass exists. If D <= H, larger H have the same right hand
+side and only add nonnegative terms to F.
+
+Use the smallest and largest distinct h above stock. These bound the
+number of new rows by two per priced material. Scanning intermediate
+thresholds can strengthen the relaxation, but may produce a quadratic
+number of coefficients even without bypasses. Reuse the folded sparse
+supports, visiting one incidence per step. Actual bypass coefficients
+still cost space when many targets avoid many materials. The tableau
+charges its ordinary row and coefficient budget. Failure to construct
+or solve it is not an infeasibility proof. A solution still needs the
+original integer counts, scheduling and independent inventory replay.
+
+CountStockFoldingTest covers the 3:2 / 6:10 chain, cheaper direct
+delivery, alternative starting prices, mixed bypasses, pre-existing
+intermediates, reversed registration and wide arithmetic.

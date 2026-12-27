@@ -47,6 +47,7 @@ final class BalanceTrial<K> implements AutoCloseable {
      * Long-running order recovery can yield once it has spent half as much
      * work as finding these counts. Its exact continuation stays live. */
     boolean checking() {
+        if (paired != null) return assembly != null;
         return values != null && (schedule == null || assembly != null || schedule.checkingOrder() ||
                 activeWork - scheduleStart < scheduleStart / 2);
     }
@@ -62,6 +63,8 @@ final class BalanceTrial<K> implements AutoCloseable {
     boolean stockSearchUseful() { return flow.stockSearchUseful(); }
 
     GraphPlan<K> result() { return proposal; }
+
+    boolean tight() { return paired == null || paired.tight(); }
 
     void improve(GraphPlan<K> plan, Map<K, Long> required) {
         this.required = required;
@@ -81,11 +84,17 @@ final class BalanceTrial<K> implements AutoCloseable {
     }
 
     private CountReverseSchedule<K> reverse;
+    private CountPairedDemand<K> paired;
 
     private void assemble(PlanStep word) {
         assembly = new AllocationSearch.Candidate<>(word, recipes, target, amount, stock,
                 required, external, preserve, true, true, budget, started, GraphMode.FULL)
                 .startupCatalog(compiler.verificationCatalog(), Set.of());
+    }
+
+    private void beginSchedule(long before) {
+        scheduleStart = activeWork + (budget.threadSearchWork() - before);
+        allowance = budget.remainingWork() / 8;
     }
 
     private boolean advance(long before) {
@@ -102,9 +111,19 @@ final class BalanceTrial<K> implements AutoCloseable {
         if (assembly != null) {
             if (!assembly.step()) return false;
             var plan = assembly.plan;
-            if (plan != null && (incumbent == null ? plan.missingExact().equals(flow.gaps()) :
+            var expected = paired == null ? flow.gaps() : paired.gaps();
+            if (plan != null && (incumbent == null ? plan.missingExact().equals(expected) :
                     improves(plan.missingExact()))) proposal = plan;
-            return proposal != null || finishOrder();
+            return proposal != null || paired != null || finishOrder();
+        }
+        if (paired != null) {
+            if (activeWork - scheduleStart >= allowance) return true;
+            budget.check();
+            if (!paired.step()) return false;
+            if (paired.witness() == null) return true;
+            paired.bindings(recipes);
+            assemble(paired.witness());
+            return false;
         }
         if (schedule != null) {
             if (!schedule.step()) return activeWork - scheduleStart +
@@ -115,7 +134,14 @@ final class BalanceTrial<K> implements AutoCloseable {
         }
         if (values == null) {
             if (!flow.step()) return false;
-            if (!flow.success() || incumbent != null && !improves(flow.gaps())) return true;
+            if (!flow.success()) {
+                // The count search had no point to schedule. Use its unused
+                // ordering phase for a constructive suffix instead.
+                beginSchedule(before);
+                paired = allowance > 0 ? flow.paired() : null;
+                return paired == null;
+            }
+            if (incumbent != null && !improves(flow.gaps())) return true;
             int size = flow.active().size();
             if (!reserve(512L + 192L * size)) return true;
             values = new BigInteger[size];
@@ -141,8 +167,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         model = CountScheduleInput.fixed(flow.active(), Map.of(target, BigInteger.valueOf(amount)), available, external, budget);
         if (model == null) return true;
         model.graphMode = GraphMode.FULL;
-        scheduleStart = activeWork + (budget.threadSearchWork() - before);
-        allowance = budget.remainingWork() / 8;
+        beginSchedule(before);
         if (flow.reversing()) {
             reverse = new CountReverseSchedule<>(model, values, budget, allowance);
             return false;
@@ -185,6 +210,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (paired != null) paired.close();
         if (reverse != null) reverse.close();
         if (assembly != null) assembly.close();
         if (schedule != null) schedule.close();

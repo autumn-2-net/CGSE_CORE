@@ -63,7 +63,40 @@ public final class DualModeRefillTest {
         }
     }
 
+    // Interrupt every yield, including the old route's physical replay. Once
+    // the one-unit bill exists, collecting options must never invalidate it.
+    private static void interruptArchive(boolean reverse) {
+        var stock = Map.of("B", 5L, "C", 3L);
+        var alternative = reverse ? Map.of("C", 3L) : Map.of("B", 2L);
+        boolean minimum = false;
+        for (int cut = 1; ; cut++) {
+            var budget = budget(true);
+            var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes(4, 3, 2, reverse)), "P", 1,
+                    stock, Set.of(), Map.of(), false, true, budget, GraphMode.FULL);
+            boolean complete = false;
+            try {
+                for (int n = 0; n < cut && !complete; n++) complete = work.step();
+                var plan = complete ? work.result() : work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                if (plan.feasible()) throw new AssertionError("nine units cannot come from eight");
+                if (!plan.missingExact().isEmpty()) replay(plan, stock);
+                boolean unit = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE);
+                if (minimum && !unit) throw new AssertionError("lost primary during replay at " + cut);
+                minimum |= unit;
+                for (var option : plan.alternatives()) {
+                    replay(option, stock);
+                    if (!option.missing().equals(alternative)) throw new AssertionError("incorrect source trade");
+                }
+                if (complete && (!unit || plan.alternatives().size() != 1))
+                    throw new AssertionError("missing primary or alternative");
+            } finally { work.close(); }
+            if (budget.reservedBytes() != 0) throw new AssertionError("interrupted publication leak");
+            if (complete) return;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        interruptArchive(false);
+        interruptArchive(true);
         for (boolean next : List.of(false, true)) {
             for (var mode : GraphMode.values()) for (var policy : List.of(CatalystPolicy.MINIMAL, CatalystPolicy.STOCK)) {
                 if (mode == GraphMode.ACYCLIC && policy != CatalystPolicy.MINIMAL) continue;

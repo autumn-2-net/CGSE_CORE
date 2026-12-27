@@ -7,6 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 import static java.math.BigInteger.*;
+import static org.cgse.core.CountStockReachability.Deferral;
 
 /**
  * A positive count proposal for coupled co-products. Ask whether internal
@@ -79,6 +80,8 @@ final class BalancedFlow<K> implements AutoCloseable {
             return held.subtract(held.mod(valueOf(unit)));
         }
 
+        BigInteger lotUnit() { return valueOf(Math.max(1L, unit)); }
+
         boolean pool() { return fundedRow && source == -2 && drain == -2; }
 
         // A single gross lot shared by a producer and a consumer can be
@@ -129,7 +132,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final long allowance;
     private CapturedFlowAllocation<K> sharedSearch;
-    private boolean paused, resumedTableau, checkRepeatedTrap;
+    private boolean paused, resumedTableau;
     private final Set<Object> admitted = new HashSet<>();
     private final List<Action<K>> actions = new ArrayList<>();
     private final Map<K, Material<K>> materials = new HashMap<>();
@@ -154,7 +157,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private Phase phase = Phase.DISCOVER;
     private long memory, work;
     private int at, producer, columns, slot, choice, output;
-    private boolean coupled, success;
+    private boolean coupled, success, backEdge;
     private Action<K> action;
     private Material<K> token;
     private Iterator<Map.Entry<K, Long>> inputs, outputs;
@@ -163,7 +166,10 @@ final class BalancedFlow<K> implements AutoCloseable {
     private CountDualTableau tableau;
     private CountLotExchange<K> exchange;
     private BitSet pricingSupport;
-    private boolean split, join, pricingExchange, exchanged, exchangeTried, deferredPools;
+    private boolean split, join, pricingExchange, exchanged, exchangeTried;
+    private Deferral deferral = Deferral.NONE;
+    private boolean unpricedStock, disputedBill;
+    private BitSet leftovers;
     private CountPeriodScale<K> scale;
     private static final long SCALE_BYTES = 768;
     private boolean periodTried;
@@ -192,6 +198,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private Price price;
     private boolean needsCertificate;
     private CountCreditProof<K> certificate;
+    private Material<K> verifying;
 
     BalancedFlow(GraphCompiler<K> compiler, List<CapturedCatalog.Entry<K>> entries, Map<K, List<Integer>> producers,
                  K target, long amount, Map<K, Long> stock, Set<K> external, boolean preview, PlanningBudget budget) {
@@ -247,11 +254,6 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (tableau.unsettledBasis()) {
                 owner.preferRelaxation();
                 phase = Phase.DONE;
-            } else {
-                // Multiple cuts in one separation can resolve a whole
-                // component. Only a new failed start after resuming
-                // qualifies as a repeated stall.
-                checkRepeatedTrap = cuts > 0 && owner.tightOrderWindow();
             }
         }
     }
@@ -294,6 +296,16 @@ final class BalancedFlow<K> implements AutoCloseable {
                 previous.bindings.size() != variants.size()) return false;
         budget.charge(elements());
         return previous.bindings.equals(variants) && previous.gaps.equals(gaps) && previous.quotas.equals(projected);
+    }
+
+    private boolean relaxingStock() { return deferral != Deferral.NONE; }
+
+    private boolean defer(Material<K> m) {
+        return switch (deferral) {
+            case NONE -> false;
+            case POOLS, RECURRING_POOLS -> m.pool();
+            case WORKING -> m.workingStock(stock);
+        };
     }
 
     private boolean periodic() {
@@ -362,7 +374,7 @@ final class BalancedFlow<K> implements AutoCloseable {
 
     private void startExchange() {
         success = false;
-        exchange = new CountLotExchange<>(order, choices, stock, amount, gaps, point, budget, deferredPools);
+        exchange = new CountLotExchange<>(order, choices, stock, amount, gaps, point, budget, relaxingStock());
         if (pricingExchange) exchange.alignPeriod(!tableau.periodPending());
         else exchange.previousSupport(pricingSupport);
         phase = Phase.EXCHANGE;
@@ -377,13 +389,23 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (!debts.hasNext()) { startRecovery(); return false; }
             var debt = debts.next();
             var m = materials.get(debt.getKey());
-            if (tableau.fixedCredit(m.purchase) == null)
+            if (tableau.fixedCredit(m.purchase) == null) {
+                verifying = m;
                 certificate = new CountCreditProof<>(order, m.index, stock, amount, debt.getValue(), point, budget);
+            }
             return false;
         }
         boolean solving = certificate.solving();
         if (!certificate.done()) certificate.advance();
         if (certificate.done()) {
+            // Keep the cheap terminal-only proof first. A lifted lot may
+            // also have spent intermediate stock that carries value.
+            if (!certificate.proved() && leftovers != null && verifying != null) {
+                certificate.close();
+                certificate = priceWithStock(verifying, gaps.size());
+                verifying = null;
+                return solving;
+            }
             if (!certificate.proved()) phase = Phase.DONE;
             certificate.close();
             certificate = null;
@@ -391,7 +413,18 @@ final class BalancedFlow<K> implements AutoCloseable {
         return solving;
     }
 
+    private CountCreditProof<K> priceWithStock(Material<K> m, int outstanding) {
+        var check = CountCreditProof.withInventory(order, m.index, stock, amount, gaps.get(m.key), point, budget);
+        check.tightSupport(leftovers, outstanding);
+        return check;
+    }
+
     private boolean resumePricing() {
+        // A tentative joint bill on the relaxed pools can couple several
+        // scarce inputs. Restore those rows in supply order as for a
+        // recurring order. Only reuse the ordering signal, never the bill.
+        boolean bySupply = deferral == Deferral.RECURRING_POOLS ||
+                deferral == Deferral.POOLS && needsCertificate && gaps.size() > 1;
         if (certificate != null) { certificate.close(); certificate = null; }
         needsCertificate = false;
         pricingExchange = exchanged = false;
@@ -399,12 +432,13 @@ final class BalancedFlow<K> implements AutoCloseable {
         point = null;
         gaps.clear();
         phase = Phase.SIMPLEX;
-        if (deferredPools) {
+        if (relaxingStock()) {
             // No bound, cut or stock id from the relaxed dictionary is
             // a constraint on this next attempt. Rebuild from the same
             // folded rows, including all the omitted material pools.
-            deferredPools = false;
+            deferral = Deferral.NONE;
             rebuildStock();
+            if (bySupply) tableau.rankBySupply();
         } else if (!tableau.periodPending()) beginScale();
         return true;
     }
@@ -417,6 +451,18 @@ final class BalancedFlow<K> implements AutoCloseable {
         phase = Phase.RESCALE;
         success = false;
         return true;
+    }
+
+    // Reuse the signed balances checked below. Credit is always proved
+    // against the exact opening, including partial lots, not rounded stock.
+    private void trackSurplus() {
+        if (leftovers == null) {
+            long bytes = 64L + (order.size() + 7L) / 8;
+            if (budget.tryReserve(bytes)) {
+                memory += bytes;
+                leftovers = new BitSet(order.size());
+            }
+        } else leftovers.clear();
     }
 
     private void resetPoint() {
@@ -472,16 +518,23 @@ final class BalancedFlow<K> implements AutoCloseable {
         int width = StockLanes.width(materials.size());
         if (!gaps.isEmpty() || actions.isEmpty() || width == 0) return false;
         var goal = materials.get(target);
-        if (goal == null || amount.divide(valueOf(Math.max(1L, goal.unit))).bitLength() > width) return false;
+        if (goal == null || amount.divide(goal.lotUnit()).bitLength() > width) return false;
         for (var row : materials.values()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             if (!external.contains(row.key) && PlanningInventory.exactAmount(stock, row.key)
-                    .divide(valueOf(Math.max(1L, row.unit))).bitLength() > width) return false;
+                    .divide(row.lotUnit()).bitLength() > width) return false;
         }
         return true;
     }
 
     boolean hasAlternatives() { return alternatives; }
+
+    private boolean tryPaired;
+
+    CountPairedDemand<K> paired() {
+        return tryPaired ? new CountPairedDemand<>(order, materials, i -> actions.get(i).recipe,
+                columns, stock, amount, preview, budget) : null;
+    }
 
     boolean step() {
         long start = budget.threadSearchWork();
@@ -522,12 +575,14 @@ final class BalancedFlow<K> implements AutoCloseable {
                         if (!balance.step()) return false;
                         point = balance.point();
                         if (point == null) { allowSurplus(); break; }
+                        if (balance.usedReserve() && preview) trackSurplus();
                         at = 0;
                         phase = Phase.CHECK;
                     }
                     case REACHABLE -> {
                         if (!closure.step()) return false;
-                        deferredPools = periodic() && budget.proofJournal() == null && closure.denseExchange(amount);
+                        if (periodic() && budget.proofJournal() == null)
+                            deferral = closure.deferral(amount, !unpricedStock);
                         closure.close();
                         closure = null;
                         projection = new CountLotProjection<>(order, columns, stock, budget);
@@ -628,6 +683,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                             exchanged = true;
                             resetPoint();
                             point = proposal;
+                            if (needsCertificate && unpricedStock) trackSurplus();
                             phase = Phase.CHECK;
                         }
                     }
@@ -691,14 +747,17 @@ final class BalancedFlow<K> implements AutoCloseable {
                                 if (point == null) unpack();
                                 else finishCheck();
                             } else {
-                                if (checkRepeatedTrap && !resumedTableau) {
+                                gaps.clear();
+                                // No last debit can realize this point. With a compact
+                                // inventory, leave the shared window to the original
+                                // rows and stock walk before another projected pivot.
+                                if (sharedSearch != null && stockSearchUseful()) {
                                     sharedSearch.preferRelaxation();
                                     phase = Phase.DONE;
                                     break;
                                 }
                                 tableau.requireTraps(trap.cuts());
                                 cuts += trap.cuts().size();
-                                gaps.clear();
                                 stockReduced = false;
                                 phase = Phase.SIMPLEX;
                             }
@@ -731,7 +790,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 resumeSeparation();
                 return false;
             }
-            if (phase == Phase.DONE && !success && (pricingExchange || deferredPools && tableau != null)) {
+            if (phase == Phase.DONE && !success && (pricingExchange || relaxingStock() && tableau != null)) {
                 if (exchange != null) { exchange.close(); exchange = null; }
                 resumePricing();
                 return false;
@@ -903,6 +962,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             // Configuration stacks pay once per dispatch. Reusable
             // stacks can also be needed separately from consumable lots.
             m.observeLot(compiler != null && action.recipe.configurationInputs().containsKey(key) ? 1 : n);
+            if (compiler != null && m.index <= at) backEdge = true;
             term(m, column, valueOf(n).negate());
             // A consumed configuration can pay for an entire dispatch.
             // Keep its conservative quantity in the proposed plan but
@@ -1046,10 +1106,15 @@ final class BalancedFlow<K> implements AutoCloseable {
             // boundary. Prefer using up prepaid transfers between two
             // columns, preserving buffers at branches. Neither choice is
             // a bound. Check all original inequalities before recovery.
-            boolean flexible = spendStock && acceptsSurplus(m) && m.available(stock).signum() > 0;
+            var held = m.raw || spendStock && acceptsSurplus(m) ? m.available(stock) : ZERO;
+            boolean flexible = !m.raw && held.signum() > 0;
             boolean spend = m.raw || flexible && m.terms.size() == 2;
-            var rhs = spend ? m.available(stock).negate() : at == 0 ? amount : ZERO;
-            if (!balance.begin(m.raw || flexible, rhs, acceptsSurplus(m))) { phase = Phase.DONE; return; }
+            var rhs = spend ? held.negate() : at == 0 ? amount : ZERO;
+            if (!balance.begin(m.raw || flexible, rhs, acceptsSurplus(m),
+                    flexible && !spend ? held : null)) {
+                phase = Phase.DONE;
+                return;
+            }
             terms = m.terms.entrySet().iterator();
         }
         if (terms.hasNext()) {
@@ -1073,7 +1138,17 @@ final class BalancedFlow<K> implements AutoCloseable {
     }
 
     private void allowSurplus() {
-        boolean retry = balance != null && !spendStock && compiler == null && probeClosed() && budget.nextEnabled();
+        boolean unspent = balance != null && balance.unspentStock();
+        boolean retry = balance != null && compiler == null && probeClosed() && budget.nextEnabled() &&
+                (!spendStock || phase == Phase.SOLVE && balance.demandConflict());
+        // A candidate bill failed to establish a necessary purchase.
+        // When looking for a zero-cost basis in a repeating order,
+        // avoid adding already satisfied rounding rows to the dictionary.
+        if (price != null && periodic()) disputedBill = true;
+        // When even the sparse stock solution failed ordinary pricing,
+        // keep stock rows available for the joint purchase objective.
+        unpricedStock = price != null && spendStock && balance != null && !balance.usedReserve();
+        leftovers = null;
         if (balance != null) { balance.close(); balance = null; }
         if (price != null) {
             price.close();
@@ -1089,16 +1164,30 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (retry) {
             // Ownership depends only on the unchanged column order. Use
             // the same sparse solver before introducing purchase variables.
-            spendStock = surplusRows = true;
             balance = new CountBalance(columns, budget);
+            // First try covering the demands. A conflict propagated from
+            // that choice can retry in original order on the same ledger.
+            // Only the first stock pass can mark a demand conflict.
+            if (!spendStock) balance.preferFloors(unspent);
+            spendStock = surplusRows = true;
             phase = Phase.ROW;
             return;
         }
         owner = null;
         if (columns > Integer.MAX_VALUE - purchases) { phase = Phase.DONE; return; }
+        // At this point discovery is complete. A reverse stock proposal needs
+        // concrete physical columns, not unbound capture slots or purchases.
+        tryPaired = compiler != null && purchaseDomain == null && budget.nextEnabled() &&
+                coupled && alternatives && !probeClosed();
         if (coupled) {
             closure = new CountStockReachability<>(order, columns, stock, budget);
             phase = Phase.REACHABLE;
+        } else if (compiler != null && budget.nextEnabled() && purchaseDomain == null && backEdge &&
+                purchases > 0 && alternatives && returned == null) {
+            // Single-output conversions can hide an opening payment even
+            // when no individual recipe returns one of its own inputs.
+            folding = new CountStockFolding<>(order, columns, stock, budget);
+            phase = Phase.FOLD;
         } else startStock();
     }
 
@@ -1115,6 +1204,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         at = 0;
         terms = null;
         tableau = new CountDualTableau(columns + purchases, budget);
+        if (disputedBill) tableau.periodStock(amount);
         if (compiler != null && purchases > 0) tableau.observePricedFill();
         if (compiler != null && purchaseDomain == null && projection == null && !repairTried && budget.nextEnabled())
             tableau.observeRepair();
@@ -1122,7 +1212,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         nextPurchase = columns;
         commonInput = -1;
         phase = Phase.STOCK;
-        if (returns == null && returned != null && folding != null && !deferredPools && budget.tryReserve(640)) {
+        if (returns == null && returned != null && folding != null && !relaxingStock() && budget.tryReserve(640)) {
             memory += 640;
             returns = new CountReturnCurve<>(order, returned, stock, columns, budget);
             phase = Phase.RETURNS;
@@ -1131,9 +1221,13 @@ final class BalancedFlow<K> implements AutoCloseable {
 
     private void stockRow() {
         if (at == order.size()) {
+            if (!coupled && folding != null && !folding.opening(tableau, amount)) {
+                if (folding.failed()) phase = Phase.DONE;
+                return;
+            }
             if (choices.isEmpty() && !restarted)
-                tableau.preferWidth(incumbent == null && !deferredPools && budget.nextEnabled());
-            if (split && join) tableau.observeExchange(deferredPools);
+                tableau.preferWidth(incumbent == null && !relaxingStock() && budget.nextEnabled());
+            if (split && join) tableau.observeExchange(relaxingStock());
             phase = Phase.SIMPLEX;
             return;
         }
@@ -1148,7 +1242,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         // This drops inequalities, so a fixed purchase is still a lower
         // bound. Even an integral point must go through the full exchange
         // and the original material and physical checks before use.
-        if (m.perPush || m.projected || deferredPools && m.workingStock(stock)) { at++; return; }
+        if (m.perPush || m.projected || defer(m)) { at++; return; }
         if (terms == null) {
             var rhs = at == 0 ? amount.negate() : m.key == null ? ZERO : m.available(stock);
             if (at > 0 && m.key != null && !m.raw && folding != null) {
@@ -1329,7 +1423,13 @@ final class BalancedFlow<K> implements AutoCloseable {
                 paidLoss.merge(m.refund(t.getKey()), change.negate(), BigInteger::add);
             }
             value = value.add(change);
-        } else if (repair != null && !repair.repaired) {
+            return;
+        }
+        if (leftovers != null && (balance != null || needsCertificate) && at > 0 &&
+                !m.raw && !m.perPush && m.key != null && restored == null) {
+            if (value.add(PlanningInventory.exactAmount(stock, m.key)).signum() > 0) leftovers.set(at);
+        }
+        if (repair != null && !repair.repaired) {
             repair.seed(m, at == 0 ? value : value.add(m.available(stock)));
             terms = null;
             at++;
@@ -1600,8 +1700,10 @@ final class BalancedFlow<K> implements AutoCloseable {
                 at = updates >= order.size() ? -1 : dirty.length() - 1;
                 if (at < 0) {
                     if (probeClosed()) {
-                        proof = new CountCreditProof<>(order, materials.get(raw).index, stock, amount, gaps.get(raw),
-                                point, budget);
+                        var m = materials.get(raw);
+                        proof = leftovers == null
+                                ? new CountCreditProof<>(order, m.index, stock, amount, gaps.get(raw), point, budget)
+                                : priceWithStock(m, gaps.size() - epoch + 1);
                     } else allowSurplus();
                     return;
                 }

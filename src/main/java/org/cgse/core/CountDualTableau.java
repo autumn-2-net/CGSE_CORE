@@ -286,11 +286,20 @@ final class CountDualTableau implements AutoCloseable {
         return coefficient.signum() == 0 || insert(row, variable, coefficient);
     }
 
+    // Projected price inequalities may contain the same variable in
+    // several source rows. Ordinary tableau input stays duplicate-free.
+    boolean priceTerm(int variable, BigInteger coefficient) {
+        if (!rational || phase != Phase.BUILD) return false;
+        var old = row.lookup(variable);
+        return term(variable, old == null ? coefficient : coefficient.add(remove(old)));
+    }
+
     boolean minimize(int variable) {
         return phase == Phase.BUILD && insert(cost, variable, ONE);
     }
 
     boolean purchase(int variable) {
+        if (!stockFactor.equals(ONE)) stockFactor = gcd(stockFactor, row.rhs);
         incident.get(variable).credit = true;
         return minimize(variable) && term(variable, ONE);
     }
@@ -380,11 +389,12 @@ final class CountDualTableau implements AutoCloseable {
         // Snapshot the key before insertion. Reading a live cost from
         // the comparator would invalidate the ordering after a pivot.
         // While the dual bill is zero, count producers separately from
-        // original purchase columns. Once positive, prioritize short rows.
+        // original purchase columns. Once positive, prefer short rows
+        // unless restoring the common pools of a recurring order.
         // Every coefficient still participates in the exact ratio test.
-        r.rank = cost.rhs.signum() == 0
-                ? importance(r.positive - r.paidGains, r.size)
-                : importance(r.size, r.positive);
+        if (cost.rhs.signum() == 0) r.rank = importance(r.positive - r.paidGains, r.size);
+        else if (includePurchases) r.rank = importance(r.positive, r.size);
+        else r.rank = importance(r.size, r.positive);
         negative.add(r);
     }
 
@@ -682,6 +692,17 @@ final class CountDualTableau implements AutoCloseable {
     // an unfinished basis to a caller expecting an exact answer.
     void observePricedFill() { pricedSupport = 0; }
 
+    private boolean includePurchases;
+    // A common factor of the request and the opening purchase rows
+    // hints at repeated demand. It does not restrict recipe counts.
+    private BigInteger stockFactor = ONE;
+
+    void periodStock(BigInteger target) { stockFactor = target; }
+
+    // After restoring shared stock rows, a purchase is also a positive
+    // direction. Prioritize rows with the fewest ways to cover a deficit.
+    void rankBySupply() { includePurchases = true; }
+
     private long spentOnBill, cutStart = -1;
     private boolean tryExchange;
 
@@ -744,6 +765,12 @@ final class CountDualTableau implements AutoCloseable {
 
     void observeRepair() { repairRequested = true; }
     boolean atRepair() { return atRepair; }
+
+    boolean denseRepair() {
+        long pending = fractional.size();
+        return atRepair && pending * (pending - 1) / 2 > variables;
+    }
+
     boolean fractional(int variable) {
         var r = basis.get(variable);
         return r != null && r.fraction != null;
@@ -824,7 +851,10 @@ final class CountDualTableau implements AutoCloseable {
     private void track(Row r) {
         if (r.basic < 0 || goal >= 0) return;
         if (r.rhs.signum() < 0) enqueue(r);
-        else if (r.basic < variables && !r.divisor.equals(ONE)) {
+        // Price and separation problems accept fractional witnesses.
+        // Their denominators must not fill the integer cut queue or
+        // change pivot ties as if a cut were pending.
+        else if (!rational && r.basic < variables && !r.divisor.equals(ONE)) {
             var residue = r.rhs.remainder(r.divisor);
             if (residue.signum() != 0) {
                 r.fraction = residue.min(r.divisor.subtract(residue));
@@ -996,6 +1026,13 @@ final class CountDualTableau implements AutoCloseable {
         if (price.signum() != 0 || cost.rhs.signum() > 0 ||
                 observeExchange && includeIntegral && !fractional.isEmpty()) return false;
         if (!arithmetic(Math.max(pivot.rhs.bitLength(), gain.bitLength()))) return true;
+        // If gain divides the deficit, rounding up the other positive
+        // coefficients and dropping negative ones only weakens the LP
+        // row. Usually skip this slack in the periodic retry. Keep a
+        // single debit separate: the cover can pivot on supply without
+        // linking that consumer to the rest of the basis immediately.
+        if (pivot.positive != 1 && pivot.size - pivot.positive != 1 && !stockFactor.equals(ONE) &&
+                (gain.equals(ONE) || pivot.rhs.remainder(gain).signum() == 0)) return false;
         // One translation per row per basis. Repeatedly tightening a
         // feedback loop without changing basis need not converge.
         pivot.strengthenedAt = pivots;

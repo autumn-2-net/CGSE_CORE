@@ -853,6 +853,7 @@ public final class CapturedCatalog<K> {
                             var v = selected.get(at++);
                             var state = active.get(v.entry());
                             if (state == null) { reject("outside_capture"); return; }
+                            if (v.width() != 0) trial.beginPeriod(v.width(), v.firings());
                             add(state, v.ordinal(), v.firings());
                         } else {
                             long fingerprint = trial.fingerprint();

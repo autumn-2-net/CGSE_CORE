@@ -46,6 +46,8 @@ final class CountSchedule<K> implements AutoCloseable {
     private CountPeriodSchedule<K> period;
     private boolean periodTried;
     private boolean probedWindow, placedWindow, probing, pausedWindow;
+    private enum SingleWord { EARLY, BLOCKED, AFTER_REPAIR }
+    private SingleWord singleWord;
     private CountBoundedSchedule<K> bounded;
     private CountChainSchedule<K> chains;
     private boolean chainsTried;
@@ -74,13 +76,16 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean preferredOnly;
     private long deferred, witnessBytes;
     private boolean declinedPause;
+    private static final int PASS_LIMIT = 512;
     private int preferredPassLimit = 8;
+    private ReverseRepair reverseRepair;
 
     private enum WitnessSource {
         RECURRENCE,
         PERIOD,
         WINDOW,
         GREEDY,
+        REVERSE_REPAIR,
         EXACT,
         BOUNDED,
         CHAINS
@@ -115,11 +120,17 @@ final class CountSchedule<K> implements AutoCloseable {
             this.balancedFirst = balancedFirst;
             fired = budget.nextEnabled() && model.graphMode == GraphMode.FULL ? new BitSet() : null;
             original = counts.clone();
-            long incidences = 0;
+            long incidences = 0, inputs = 0, actions = 0, copies = 0;
             for (int i = 0; i < original.length; i++) {
                 if (original[i].signum() == 0) continue;
                 var rule = model.recipes.get(i);
                 incidences += rule.inputs().size() + (long) rule.outputs().size();
+                if (fired != null) {
+                    actions++;
+                    inputs += rule.inputs().size();
+                    // A count wider than int cannot be a materialized window.
+                    copies += original[i].bitLength() > 31 ? Integer.MAX_VALUE : original[i].intValue();
+                }
                 if (original[i].compareTo(BigInteger.ONE) > 0 && rule.inputs().size() == 1 &&
                         rule.outputs().size() == 1) {
                     var need = rule.inputs().entrySet().iterator().next();
@@ -128,6 +139,15 @@ final class CountSchedule<K> implements AutoCloseable {
             }
             // Ordered flow recovery may finish in the whole-period scan.
             // Ordinary greedy summaries are not live until that scan yields.
+            // A primitive count vector can still have a short physical word.
+            // Compare its length to a scan of either side, then to a scan of
+            // the whole incidence graph. Keep the cheap batch order first for
+            // longer words. These estimates affect ordering only.
+            if (fired != null) {
+                if (copies <= Math.min(inputs, incidences - inputs)) singleWord = SingleWord.EARLY;
+                else if (copies <= actions + incidences + model.keys.size()) singleWord = SingleWord.BLOCKED;
+                else singleWord = SingleWord.AFTER_REPAIR;
+            }
             deferred = 640L * incidences + 128L * model.keys.size();
             long bytes = 4096 + 512L * model.recipes.size();
             if (!ordered || fired == null || hasActivationLoop || original.length < 3) {
@@ -250,7 +270,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private static <K> CountSchedule<K> ordered(CountScheduleInput<K> model, BigInteger[] counts,
                                                 int[] components, PlanningBudget budget, int passLimit,
                                                 boolean balanced, CountScheduleTopology<K> topology) {
-        if (passLimit < 1 || passLimit > 512) throw new IllegalArgumentException("Invalid scan limit");
+        if (passLimit < 1 || passLimit > PASS_LIMIT) throw new IllegalArgumentException("Invalid scan limit");
         long bytes = 64L * counts.length;
         if (!budget.tryReserve(bytes)) return new CountSchedule<>(model, counts, budget, true);
         try {
@@ -298,6 +318,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean stepMeasured() {
         budget.check();
         if (result != null) return true;
+        if (reverseRepair != null) return reverseRepair.step();
         if (period != null && !pausedWindow) {
             if (word != null && period.checkingOrder()) {
                 word.close();
@@ -531,12 +552,20 @@ final class CountSchedule<K> implements AutoCloseable {
             }
             if (wordApplied) return nextAttempt();
             if (readyOrder != null && !preferredOnly) {
-                if (probeWindow()) return false;
+                if (probeWindow(SingleWord.BLOCKED)) return false;
                 return nextAttempt();
             }
             if (!guiding && !repairTried && prepareRepairOrder()) {
                 repairingOrder = true;
                 reset();
+                if (fired != null && !preferredOnly && !batchSensitive && !rejectedWitness) {
+                    long bytes = 512L + 48L * original.length + 320L * model.keys.size();
+                    if (budget.tryReserve(bytes)) {
+                        memory += bytes;
+                        programMemory += bytes;
+                        reverseRepair = new ReverseRepair();
+                    }
+                }
                 return false;
             }
             return nextAttempt();
@@ -602,7 +631,7 @@ final class CountSchedule<K> implements AutoCloseable {
             witnessSource = WitnessSource.GREEDY;
             return finish(Result.WITNESS);
         }
-        if (++passes >= (repairingOrder || guiding ? preferredPassLimit : 512)) return nextAttempt();
+        if (++passes >= (repairingOrder || guiding ? preferredPassLimit : PASS_LIMIT)) return nextAttempt();
         if (stalled && !wordApplied) {
             stalledOrder = true;
             probeWindow();
@@ -612,15 +641,22 @@ final class CountSchedule<K> implements AutoCloseable {
 
     // Suspend rather than reset the scan. On a failed probe both the
     // current marking and the complete ordinary search remain available.
-    private boolean probeWindow() {
+    private boolean probeWindow() { return probeWindow(SingleWord.EARLY); }
+
+    private boolean probeWindow(SingleWord opportunity) {
         if (pausedWindow) {
             pausedWindow = false;
             return true;
         }
-        if (probedWindow || periodTried || fired == null || preferredOnly || original.length < 3) return false;
+        if (placedWindow || periodTried || fired == null || preferredOnly || original.length < 3) return false;
+        // A pass that still paid a batch may be a long productive scan.
+        // Only an empty ready pass promotes the BLOCKED class.
+        boolean whole = singleWord == SingleWord.EARLY || singleWord == opportunity;
+        if (probedWindow && !whole) return false;
         probedWindow = true;
+        if (whole) singleWord = null;
         period = new CountPeriodSchedule<>(model, original, budget);
-        if (!period.repeatedWindow()) {
+        if (!period.probeWindow(whole ? BigInteger.ONE : BigInteger.TWO)) {
             period.close();
             period = null;
             return false;
@@ -647,6 +683,14 @@ final class CountSchedule<K> implements AutoCloseable {
     /** Given a paid first run, later runs need only cover the net loss. */
     static BigInteger batchLimit(BigInteger maximum, BigInteger stock, BigInteger required, BigInteger change) {
         if (change.signum() >= 0 || maximum.compareTo(BigInteger.ONE) <= 0) return maximum;
+        // Callers have checked stock >= required. A positive first debit
+        // leaves room for the final +1, even at Long.MAX_VALUE.
+        if (required.signum() > 0 && stock.bitLength() <= 63 && change.bitLength() <= 63) {
+            long spent = -change.longValue();
+            if (spent <= 0) return BigInteger.ONE; // abs(Long.MIN_VALUE) exceeds this stock
+            long count = 1L + (stock.longValue() - required.longValue()) / spent;
+            return maximum.bitLength() <= 63 && maximum.longValue() <= count ? maximum : BigInteger.valueOf(count);
+        }
         return maximum.min(stock.subtract(required).divide(change.negate()).add(BigInteger.ONE));
     }
 
@@ -720,11 +764,12 @@ final class CountSchedule<K> implements AutoCloseable {
     private void apply(SequenceSummary<K> summary, BigInteger copies, int recipe) {
         for (var delta : summary.delta().entrySet()) if (!model.external.contains(delta.getKey())) {
             budget.check();
-            BigInteger change = delta.getValue().multiply(copies);
-            held.merge(delta.getKey(), change, BigInteger::add);
-            if (recipe >= 0 && change.signum() < 0 && !obligations.isEmpty()) {
-                var amounts = obligations.get(delta.getKey());
-                if (amounts != null) amounts.merge(shareGroup(recipe), change, BigInteger::add);
+            var key = delta.getKey();
+            var unit = delta.getValue();
+            held.put(key, ExactAmounts.addProduct(held.getOrDefault(key, BigInteger.ZERO), unit, copies));
+            if (recipe >= 0 && unit.signum() < 0 && !obligations.isEmpty()) {
+                var amounts = obligations.get(key);
+                if (amounts != null) amounts.merge(shareGroup(recipe), unit.multiply(copies), BigInteger::add);
             }
             if (readyOrder != null && delta.getValue().signum() > 0) readyOrder.changed(delta.getKey());
         }
@@ -844,6 +889,7 @@ final class CountSchedule<K> implements AutoCloseable {
             if (budget.nextEnabled() && hasReturns && blockedEndpoint(true)) return finish(Result.DEAD);
             periodTried = true;
             period = new CountPeriodSchedule<>(model, original, budget, placedWindow);
+            if (probedWindow && !placedWindow && singleWord != null) period.beforeComponents();
             return false;
         }
         if (!guidedTried && !smallMultiset()) {
@@ -904,6 +950,121 @@ final class CountSchedule<K> implements AutoCloseable {
         pending.add(new State(counts, new BitSet(), null, -1));
         exact = true;
         return false;
+    }
+
+    /**
+     * A forward prefix can spend a shared input on the wrong branch. Try
+     * the other end of the same fixed multiset before the forward repair.
+     * For a firing with input a, output b and gain g, its inverse requires
+     * b and adds -g. Thus a legal reverse word starting at stock + sum(g*n)
+     * runs forward from the original stock in reverse order. No counts or
+     * bindings are changed. Only the forward proposal goes to verification.
+     */
+    private final class ReverseRepair {
+        private final Map<K, BigInteger> outstanding = new HashMap<>();
+        private final Integer[] order = new Integer[original.length];
+        private int active, kept, last, previousLength;
+        private boolean initialized;
+
+        boolean step() {
+            if (!initialized) {
+                if (cursor < original.length) {
+                    int i = cursor++;
+                    if (original[i].signum() > 0) {
+                        order[active++] = i;
+                        move(i, original[i]);
+                    }
+                    return false;
+                }
+                for (var value : held.values()) {
+                    budget.check();
+                    if (value.signum() < 0) return decline();
+                }
+                // Settle smaller lots first, leaving the larger producers
+                // available to absorb variation in later reverse passes.
+                Arrays.sort(order, 0, active, (i, j) -> {
+                    budget.check();
+                    return original[i].compareTo(original[j]);
+                });
+                initialized = true;
+                cursor = 0;
+            }
+            if (cursor == active) {
+                if (kept == 0) {
+                    reverseRepair = null;
+                    Collections.reverse(program);
+                    witness = new PlanStep.Sequence(program);
+                    witnessSource = WitnessSource.REVERSE_REPAIR;
+                    budget.note("count_schedule_repair", "reverse_sweep_witness");
+                    return finish(Result.WITNESS);
+                }
+                if (last == program.size() || ++passes >= PASS_LIMIT) return decline();
+                // Do not unroll a stationary word. Leave it to the existing
+                // forward / period machinery, which can represent repeats.
+                int length = program.size() - last;
+                if (kept == active && length == previousLength && repeated(length)) return decline();
+                previousLength = length;
+                last = program.size();
+                active = kept;
+                cursor = kept = 0;
+            }
+            int i = order[cursor++];
+            var runs = available(i);
+            if (runs.signum() > 0) {
+                if (!reserveProgram(runs)) return decline();
+                move(i, runs.negate());
+                remaining[i] = remaining[i].subtract(runs);
+                program.add(PlanStep.batch(model.recipes.get(i).id(), runs));
+            }
+            if (remaining[i].signum() > 0) order[kept++] = i;
+            return false;
+        }
+
+        private boolean repeated(int length) {
+            for (int i = last; i < program.size(); i++) {
+                budget.check();
+                if (!program.get(i).equals(program.get(i - length))) return false;
+            }
+            return true;
+        }
+
+        private BigInteger available(int i) {
+            var runs = remaining[i];
+            for (var port : model.recipes.get(i).outputs().entrySet()) {
+                budget.check();
+                var key = port.getKey();
+                if (model.external.contains(key)) continue;
+                var stock = held.getOrDefault(key, BigInteger.ZERO);
+                var debit = BigInteger.valueOf(port.getValue());
+                if (stock.compareTo(debit) < 0) return BigInteger.ZERO;
+                var gain = summaries.get(i).delta(key);
+                if (gain.signum() <= 0 || runs.equals(BigInteger.ONE)) continue;
+                runs = batchLimit(runs, stock, debit, gain.negate());
+                // Divide contested stock in proportion to the pending net gains.
+                var total = outstanding.get(key);
+                if (stock.compareTo(total) < 0)
+                    runs = runs.min(stock.multiply(remaining[i]).divide(total).max(BigInteger.ONE));
+            }
+            return runs;
+        }
+
+        private void move(int i, BigInteger count) {
+            for (var item : summaries.get(i).delta().entrySet()) {
+                budget.check();
+                var key = item.getKey();
+                var gain = item.getValue();
+                if (model.external.contains(key) || gain.signum() == 0) continue;
+                held.put(key, ExactAmounts.addProduct(held.getOrDefault(key, BigInteger.ZERO), gain, count));
+                if (gain.signum() > 0)
+                    outstanding.put(key, ExactAmounts.addProduct(outstanding.getOrDefault(key, BigInteger.ZERO), gain, count));
+            }
+        }
+
+        private boolean decline() {
+            reverseRepair = null;
+            reset();
+            return false;
+        }
     }
 
     private boolean prepareRepairOrder() {
@@ -1215,7 +1376,7 @@ final class CountSchedule<K> implements AutoCloseable {
         witness = null;
         budget.note("count_schedule_order", "assembly_rejected; same_counts_alternative_order");
         switch (witnessSource) {
-            case RECURRENCE, PERIOD -> reset();
+            case RECURRENCE, PERIOD, REVERSE_REPAIR -> reset();
             case WINDOW -> {
                 // The whole-period proposal preempted either a ready
                 // scan or a component search. Preserve its alternatives.
@@ -1322,6 +1483,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        reverseRepair = null;
         if (topology != null) { topology.close(); topology = null; }
         if (period != null) { period.close(); period = null; }
         if (readyOrder != null) { readyOrder.close(); readyOrder = null; }

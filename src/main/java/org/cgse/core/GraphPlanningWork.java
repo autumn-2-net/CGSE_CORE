@@ -113,6 +113,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long refillDeficitMemory;
     private MissingMaterialExpansion<K> positiveRefill, positiveRefillRetained;
     private GraphPlan<K> positiveRefillVerified, refillChoice;
+    private GraphPlan<K> displacedSource;
     private RefillPublication<K> refillPublication;
     private boolean positiveRefillTried;
     private long positiveRefillStarted, positiveRefillAllowance;
@@ -1148,7 +1149,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     independentSupply = true;
                 }
                 if (tight) terminalMinimum = proposal;
-                else if (tightTransfer) returnMinimum = proposal;
+                else if (tightTransfer) {
+                    returnMinimum = proposal;
+                    // A minimum joint purchase can use more of a particular
+                    // input. Keep the original route for a separate replay.
+                    if (candidate != null && !candidate.missingExact().isEmpty()) displacedSource = candidate;
+                }
                 candidate = proposal;
                 if (missingPreview) verified = productionVerified = proposal;
                 beginMissingPreview();
@@ -1209,6 +1215,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // A failed balance with alternative producers can still have a
         // complete split at the integer price. An unpriced alternative
         // here must not preempt the ordinary preview portfolio.
+        boolean tight = balance.tight();
         boolean split = plan == null && !supplyTried && budget.nextEnabled() && balance.hasAlternatives();
         tryStockFirst = plan == null && phase == 31 && budget.nextEnabled() && !allocationAttempted &&
                 balance.stockSearchUseful();
@@ -1225,8 +1232,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             beginVerifiedProposal(plan, PlanningBudget.CandidateOrigin.ALLOCATION);
             phase = 4;
         } else {
-            budget.note("quantity", "balanced batches meet terminal price bounds");
-            candidate = terminalMinimum = plan;
+            budget.note("quantity", tight ? "balanced batches meet terminal price bounds" :
+                    "positive terminal price bound; verified conditional schedule");
+            candidate = plan;
+            if (tight) terminalMinimum = plan;
             quantityBlocked = true;
             beginMissingPreview();
         }
@@ -1541,12 +1550,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillPublication == null) {
             if (!verifyFinalProduction()) return false;
             if (result.feasible() || result.missingExact().isEmpty()) return true;
-            // Without a competing publication the producing search already
-            // checked the archive. Optional boundary metadata can finish at
-            // the last work unit and must not schedule a second pass.
-            if (refillChoice == null || result == refillChoice || result == positiveRefillVerified) return true;
-            refillPublication = new RefillPublication<>(refillChoice, result, budget).preferTerminal(compiler)
-                    .recheck(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget));
+            if (refillChoice != null && result != refillChoice && result != positiveRefillVerified)
+                refillPublication = new RefillPublication<>(refillChoice, result, budget).preferTerminal(compiler);
+            else if (displacedSource != null && result.alternatives().isEmpty())
+                refillPublication = new RefillPublication<>(result, displacedSource, budget).terminalTrade();
+            else return true;
+            refillPublication.recheck(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget));
         }
         boolean complete = refillPublication.step();
         // An individual comparison publishes atomically. A limit may harvest
@@ -1559,6 +1568,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void closeRefillPublication() {
+        displacedSource = null;
         if (refillPublication != null) refillPublication.close();
         refillPublication = null;
     }
