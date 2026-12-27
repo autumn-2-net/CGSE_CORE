@@ -54,6 +54,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private final Map<Integer, ExactLinearProgram.Constraint> oldStartupRows = new LinkedHashMap<>();
     private long startupMemory;
     private CountDemandAllocation startupAllocation;
+    private CountDemandProjection startupRepair;
     private CountRefinedProjection<K> startupProjection;
     private BigInteger[] startupCounts;
     private boolean startupStructured, startupProjected, startupReverse;
@@ -106,6 +107,16 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 }
                 if (!tryingLower && completeStartup()) return false;
                 return nextAttempt();
+            }
+            if (startupRepair != null) {
+                if (!startupRepair.step()) return false;
+                var adjusted = startupRepair.result();
+                startupRepair.close();
+                startupRepair = null;
+                if (adjusted == null) return nextAttempt();
+                counts = adjusted;
+                scheduleVerifiedCounts();
+                return false;
             }
             if (trimming != null) {
                 if (!trimming.step()) return false;
@@ -292,6 +303,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private boolean nextAttempt() {
         if (candidate != null) candidate.close(); candidate = null;
         if (schedule != null) schedule.close(); schedule = null;
+        // The retained untrimmed alternative belongs to the original goals.
+        restoreStartup();
         if (untrimmed != null) {
             // A tight balance often loses forward ordering slack. Try the
             // final marking first, then restore the original counts before
@@ -310,7 +323,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
             budget.note("count_demand_lower", "physical_candidate_rejected; resume_original_projection");
             return beginProjection();
         }
-        restoreStartup();
         if (projectedCounts && !reverseTried) {
             reverseTried = true;
             reverse = new CountReverseSchedule<>(model, counts, budget, Math.min(1_048_576, allowance - work));
@@ -353,10 +365,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
      * choices. Tighten only this local proposal and continue its exact count
      * propagation; a failed repair restores the original model and portfolio. */
     private boolean completeStartup() {
-        if (compiler.mode() != GraphMode.FULL || structuralOnly || startupSeeds != null || candidate.startupLoans.isEmpty() ||
-                allowance - work < 32768) return false;
+        if (compiler.mode() != GraphMode.FULL || startupSeeds != null || candidate.startupLoans.isEmpty() ||
+                (structuralOnly && (physicalSupply == null || existingBill != null)) || allowance - work < 32768)
+            return false;
         long bytes = 256L + 16L * counts.length + 192L * (seeds.size() + candidate.startupLoans.size());
-        if (!budget.tryReserve(bytes)) return false;
+        if (structuralOnly ? !budget.tryReserveSpare(bytes) : !budget.tryReserve(bytes)) return false;
         startupMemory = bytes;
         startupSeeds = new LinkedHashMap<>(seeds);
         for (var loan : candidate.startupLoans.entrySet()) {
@@ -389,9 +402,18 @@ final class CountDemandSearch<K> implements AutoCloseable {
         candidate.close(); candidate = null;
         if (schedule != null) { schedule.close(); schedule = null; }
         startupAllocation = allocation; allocation = null;
-        startupCounts = counts; counts = counts.clone();
+        startupCounts = counts;
         startupStructured = structuredSchedule; startupProjected = projectedCounts; startupReverse = reverseTried;
         structuredSchedule = projectedCounts = reverseTried = false;
+        if (structuralOnly) {
+            // A terminal proposal has no incidence allocator. Increase the
+            // checked point under its own goals, never weaken physical debits.
+            startupRepair = new CountDemandProjection(counts.length, model.constraints, budget,
+                    (allowance - work) / 8).repairFrom(counts);
+            budget.note("count_startup", "terminal_counts; loans=" + oldStartupRows.size());
+            return true;
+        }
+        counts = counts.clone();
         pending.clear(); queued.clear();
         for (int i = 0; i < model.constraints.size(); i++) {
             var row = model.constraints.get(i);
@@ -409,6 +431,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     private void restoreStartup() {
         if (startupSeeds == null) return;
+        if (startupRepair != null) startupRepair.close();
+        startupRepair = null;
         oldStartupRows.forEach((row, constraint) -> model.constraints.set(row, constraint));
         oldStartupGoals.forEach((key, goal) -> {
             if (goal == null) model.goals.remove(key); else model.goals.put(key, goal);
