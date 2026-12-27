@@ -284,6 +284,7 @@ final class CountViewSearch implements AutoCloseable {
         SEPARATOR,
         MITM,
         GROUPED_PARTITION,
+        PRICED_TABLE,
         RELAXATION_NEIGHBORHOOD,
         PACKING_CORE,
         POPULATION,
@@ -333,6 +334,34 @@ final class CountViewSearch implements AutoCloseable {
         return true;
     }
 
+    /** A bounded first visit, retaining the same frontier on a quiet batch. */
+    boolean startPricedTable() {
+        var view = models.original();
+        var shape = view.shape();
+        if (!searches.isEmpty() || !shape.pricedTables() ||
+                policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
+        long remaining = budget.remainingWork();
+        long audit = shape.terms() + 2L * shape.variables() + view.rows().size();
+        long trial = policy.trial(remaining, shape.cost() + audit, audit);
+        if (trial <= 0) return false;
+        // Keep the same residual share as the equality-message frontier,
+        // and also fund restoration and a competing initial visit.
+        long allowance = remaining - Math.max(remaining / 8, audit + trial);
+        if (allowance < trial) return false;
+        var domains = models.domains(view);
+        var frontier = CountCarrierProjection.create(view.rows(), domains.lower(), domains.upper(), budget,
+                trial);
+        if (frontier == null) return false;
+        var search = new Search(view, policy.add(shape.cost(), Engine.PRICED_TABLE), Engine.PRICED_TABLE);
+        search.specialist = frontier;
+        searches.add(search);
+        policy.selected(search.scheduling);
+        search.batchPending = true;
+        active = search;
+        until = saturatedAdd(work, allowance);
+        return true;
+    }
+
     // An advertised completion must fit the same grant that resume() can
     // actually open. Otherwise the owner can requeue an unchanged view
     // forever with the last few work units still unspent.
@@ -358,7 +387,7 @@ final class CountViewSearch implements AutoCloseable {
         models.resumeInitialBounds(until - work);
         // An adopted specialist must not suppress the proving engines' first
         // visit. Once those exist, do not rescan domains at every handoff.
-        for (var view : models.available()) if (searches.stream().noneMatch(search -> search.view == view && search.engine == Engine.LCG)) {
+        for (var view : models.available()) if (unprepared(view)) {
             boolean binary = binary(view);
             if (budget.proofJournal() == null && view.shape().resourceRow() >= 0 &&
                     view == models.original())
@@ -833,6 +862,10 @@ final class CountViewSearch implements AutoCloseable {
             }
             budget.note("count_view", active.view.name() + "; engine=" + active.engine.name().toLowerCase(Locale.ROOT) + "; slices=" + policy.selections(active.scheduling) + "; progress=" + gained + "; witness=" + (counts != null) +
                     "; proven_infeasible=" + infeasible + "; retained=" + !active.done);
+            // The startup call precedes ordinary presolve. A quiet batch
+            // hands control back to the owner, retaining the exact frontier.
+            if (active.engine == Engine.PRICED_TABLE && searches.size() == 1)
+                return active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0;
             // Let complementary arithmetic/source strategies run when every
             // live representation has stalled. A later resume keeps the exact
             // queues and clauses; this handoff is neither failure nor closure.
@@ -1361,11 +1394,16 @@ final class CountViewSearch implements AutoCloseable {
         return searches.stream().anyMatch(Search::activeElimination);
     }
 
+    /** Completing an early optional arm does not consume the primary visit. */
+    private boolean unprepared(CountModelViews.View view) {
+        return searches.stream().noneMatch(search -> search.view == view && search.engine == Engine.LCG);
+    }
+
     boolean retained() {
         // Exact arms may all have declined during the same memory shortage.
         // Only advertise the deferred scout once its next reservation fits.
         return packingCanRetry() || retryEquality(false) || searches.stream().anyMatch(search -> !search.done && search.scheduling.eligible) ||
-                models.available().stream().anyMatch(view -> searches.stream().noneMatch(search -> search.view == view));
+                models.available().stream().anyMatch(this::unprepared);
     }
 
     @Override

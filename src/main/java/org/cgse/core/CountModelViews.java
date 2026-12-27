@@ -30,11 +30,11 @@ final class CountModelViews implements AutoCloseable {
     }
 
     record Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation, int resourceRow,
-                 boolean singleResource, boolean weightedPair, boolean messageRows, int zeroCornerViolations) {
+                 boolean singleResource, boolean weightedPair, boolean messageRows, int zeroCornerViolations, boolean pricedTables) {
 
         Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation,
               int resourceRow, boolean singleResource) {
-            this(variables, terms, coefficientBits, unfixed, vectorAllocation, resourceRow, singleResource, true, true, 0);
+            this(variables, terms, coefficientBits, unfixed, vectorAllocation, resourceRow, singleResource, true, true, 0, false);
         }
 
         Shape(int variables, long terms, int coefficientBits, int unfixed) {
@@ -780,7 +780,7 @@ final class CountModelViews implements AutoCloseable {
     }
 
     private static Shape shape(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, PlanningBudget budget) {
-        long terms = 0, unitTerms = 0;
+        long terms = 0, unitTerms = 0, demand = 0, supply = 0;
         int bits = 1, unfixed = 0, possibleGroups = 0;
         int index = 0, resourceRow = -1, widest = 0, unitRows = 0, weightedRows = 0;
         int weightedSizes = 0, violations = 0;
@@ -814,6 +814,10 @@ final class CountModelViews implements AutoCloseable {
             // The message compiler checks all rows, including singletons.
             messageRows &= size > 0 && size <= CountMessageSearch.MAX_TERMS;
             uniformRows &= signs != 3;
+            if (freeTerms >= 2) {
+                if (signs == 1) supply += freeTerms;
+                if (signs == 2) demand += freeTerms;
+            }
             if (signs == 1 && equal && freeTerms >= 2 && freeTerms <= 8) possibleGroups++;
             if (unit && freeTerms >= 2) {
                 unitRows++;
@@ -837,8 +841,12 @@ final class CountModelViews implements AutoCloseable {
         // to cover its variables. A small unrelated incidence subgraph
         // gives a weak relaxation of a dense packing problem.
         boolean price = unitRows >= 2 && unitTerms >= widest && (long) widest * widest > terms;
+        // A priority signal only. Prefer the flow engine on ordinary
+        // unit networks. A table needs signed groups and a plausible
+        // cover of the unfixed coordinates.
+        boolean priced = demand != 0 && supply != 0 && demand + supply >= unfixed && weightedRows > 0;
         return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 4 && unfixed >= 8,
-                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations);
+                price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations, priced);
     }
 
     @Override

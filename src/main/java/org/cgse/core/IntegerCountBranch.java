@@ -106,7 +106,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // A candidate temporarily lends the continuation to the physical scheduler.
     // Rejection returns to exactly the same caller as a view yielding no point.
     enum AfterView {
-        NONE, REDUCE, CONGRUENCE, DIAGRAM, YIELD, PORTFOLIO, GROUPS,
+        NONE, PREPARE, REDUCE, CONGRUENCE, DIAGRAM, YIELD, PORTFOLIO, GROUPS,
         BOOLEAN, RESUME_LP, PACKING, MATCH, LINEAR
     }
     AfterView viewStage = AfterView.NONE, viewCandidateStage = AfterView.NONE;
@@ -1524,13 +1524,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch = new CountViewSearch(modelViews, budget);
                 viewSearch.mode(portfolioMode);
                 viewSearch.commonWork(commonCompilationWork);
-                if (viewSearch.startResourceFlow()) {
-                    viewStage = AfterView.REDUCE;
-                } else if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
-                    viewSearch.resume(32768);
-                    viewStage = AfterView.REDUCE;
-                }
+                if (viewSearch.startResourceFlow()) viewStage = AfterView.REDUCE;
+                else if (!proofTask && !candidateOnly && viewSearch.startPricedTable()) viewStage = AfterView.PREPARE;
+                else prepareDirect();
             }
+        }
+    }
+
+    // A declined trial or rejected physical schedule still owes the
+    // direct view its first visit. Keep its prepared state on resumption.
+    private void prepareDirect() {
+        if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
+            viewSearch.resume(CountPortfolioPolicy.MAX_QUANTUM);
+            viewStage = AfterView.REDUCE;
         }
     }
 
@@ -2515,6 +2521,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             case RESUME_LP -> lpActive = true; // Its next slice was already granted.
             case MATCH -> beginMatchingScout();
             case LINEAR -> beginLinear();
+            case PREPARE -> prepareDirect();
             case REDUCE, PACKING -> { } // The owning stack is still on the branch.
         }
     }
