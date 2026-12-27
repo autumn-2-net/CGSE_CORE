@@ -53,6 +53,8 @@ final class CapturedBounds<K> {
         boolean present() { return !keys.isEmpty() || gross.signum() != 0 || !activation.isEmpty(); }
     }
 
+    record LotCut<K>(Price<K> price, BigInteger gap, Map<K, BigInteger> loss) {}
+
     /** The immutable, order-scoped part of a live publication. */
     record Facts<K>(Set<CapturedProof.Claim> claims, List<Price<K>> prices,
                     List<CapturedProof.Projection<K>> projections) {
@@ -138,6 +140,10 @@ final class CapturedBounds<K> {
      * Omit consumption of configuration inputs (a push may group runs).
      */
     boolean admits(Price<K> price, Rule<K> rule) {
+        return admits(price, rule, null);
+    }
+
+    boolean admits(Price<K> price, Rule<K> rule, Units.Lots lots) {
         tick.run();
         BigInteger balance = ZERO;
         List<CapturedRecipe.Candidate<K>> priced = null;
@@ -148,17 +154,12 @@ final class CapturedBounds<K> {
                 minimum = null;
                 for (var item : priced) {
                     tick.run();
-                    K key = item.stack().what();
-                    BigInteger cost = item.configuration() ? ZERO :
-                            price.of(key).multiply(BigInteger.valueOf(item.stack().amount()));
-                    if (item.remaining() != null) cost = cost.subtract(output(price, rule, item.remaining()));
-                    // Include even a logical self return in the gross upper bound.
-                    if (item.reusable() && key.equals(order.target))
-                        cost = cost.subtract(price.gross.multiply(BigInteger.valueOf(item.stack().amount())));
+                    var cost = payment(price, rule, item);
                     minimum = minimum == null ? cost : minimum.min(cost);
                 }
             }
             if (minimum == null) return true; // no binding
+            if (lots != null) lots.add(price, rule, input, minimum);
             balance = balance.add(minimum.multiply(BigInteger.valueOf(input.multiplier())));
             integer.accept(balance);
         }
@@ -168,6 +169,16 @@ final class CapturedBounds<K> {
             integer.accept(balance);
         }
         return balance.signum() >= 0;
+    }
+
+    private BigInteger payment(Price<K> price, Rule<K> rule, CapturedRecipe.Candidate<K> c) {
+        BigInteger debit = c.configuration() ? ZERO :
+                price.of(c.stack().what()).multiply(BigInteger.valueOf(c.stack().amount()));
+        if (c.remaining() != null) debit = debit.subtract(output(price, rule, c.remaining()));
+        // Include even a logical self return in the gross upper bound.
+        if (c.reusable() && c.stack().what().equals(order.target))
+            debit = debit.subtract(price.gross.multiply(BigInteger.valueOf(c.stack().amount())));
+        return debit;
     }
 
     private BigInteger output(Price<K> price, Rule<K> rule, K key) {
@@ -263,6 +274,74 @@ final class CapturedBounds<K> {
         BigInteger unusable(K key, BigInteger extra) {
             var unit = raw.get(key);
             return unit == null || unit.equals(ONE) ? ZERO : extra.subtract(order.demand(key)).mod(unit);
+        }
+
+        // A raw supplier either pays only minimum-cost alternatives,
+        // hence a multiple of their gcd, or pays at least one strict
+        // reduced cost. Each slot contributes at most one such debit per
+        // independent choice. Charge that waste once per disjoint raw key.
+        private final class Lot {
+            BigInteger unit = ZERO, penalty;
+        }
+
+        final class Lots {
+            private final Map<K, Lot> lots = new LinkedHashMap<>();
+
+            private void add(Price<K> price, Rule<K> rule, CapturedRecipe.Input<K> slot, BigInteger minimum) {
+                var copies = rule.mixed(slot) ? ONE : BigInteger.valueOf(slot.multiplier());
+                for (var c : slot.candidates()) {
+                    tick.run();
+                    var key = c.stack().what();
+                    if (!raw.containsKey(key) || price.of(key).signum() == 0) continue;
+                    var lot = lots.computeIfAbsent(key, ignored -> new Lot());
+                    var loss = payment(price, rule, c).subtract(minimum).multiply(copies);
+                    integer.accept(loss);
+                    if (loss.signum() > 0) lot.penalty = lot.penalty == null ? loss : lot.penalty.min(loss);
+                    else lot.unit = lot.unit.gcd(BigInteger.valueOf(c.stack().amount()).multiply(copies));
+                }
+            }
+
+            LotCut<K> finish(Price<K> price, BigInteger base) {
+                var adjustment = new HashMap<K, BigInteger>();
+                var deficit = base;
+                for (var e : lots.entrySet()) {
+                    tick.run();
+                    var lot = e.getValue();
+                    var k = e.getKey();
+                    if (lot.penalty == null || lot.unit.equals(raw.get(k))) continue;
+                    var net = order.demand(k).negate();
+                    if (net.signum() <= 0) continue;
+                    var residue = lot.unit.signum() == 0 ? net : net.mod(lot.unit);
+                    var bonus = residue.subtract(net.mod(raw.get(k))).multiply(price.of(k)).min(lot.penalty);
+                    if (bonus.signum() > 0) {
+                        integer.accept(bonus);
+                        deficit = deficit.add(bonus);
+                        integer.accept(deficit);
+                        adjustment.put(k, bonus);
+                    }
+                }
+                return new LotCut<>(price, deficit, adjustment);
+            }
+        }
+
+        // Let every top-up of a corrected supplier buy away its entire
+        // extra waste allowance. Removing the last item restores it.
+        BigInteger excess(LotCut<K> cut, Map<K, BigInteger> bill) {
+            var total = excess(cut.price, cut.gap, bill);
+            for (var e : cut.loss.entrySet()) {
+                tick.run();
+                if (bill.containsKey(e.getKey())) {
+                    total = total.add(e.getValue());
+                    integer.accept(total);
+                }
+            }
+            return total;
+        }
+
+        BigInteger marginal(LotCut<K> cut, K k, Map<K, BigInteger> bill) {
+            var v = marginal(cut.price, k, bill);
+            if (!ONE.equals(bill.get(k)) || cut.loss.isEmpty()) return v;
+            return v.add(cut.loss.getOrDefault(k, ZERO));
         }
 
         BigInteger gap(Price<K> price) {

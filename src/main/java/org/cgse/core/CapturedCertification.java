@@ -53,9 +53,10 @@ final class CapturedCertification<K> implements AutoCloseable {
     // forget keys justified by a different price on the same invoice.
     private final Set<K> needed = new HashSet<>(), tight = new HashSet<>();
     private final Set<K> triedType = new HashSet<>(), triedUnit = new HashSet<>();
-    private record Margin<K>(CapturedBounds.Price<K> price, BigInteger excess) {}
+    private record Margin<K>(CapturedBounds.LotCut<K> cut, BigInteger excess) {}
     private final List<Margin<K>> margins = new ArrayList<>();
-    private BigInteger gap;
+    private CapturedBounds.LotCut<K> cut;
+    private CapturedBounds<K>.Units.Lots lots;
     private CapturedBounds<K>.Units units;
     private boolean direct, triedDirect, triedSupport, residual, propagated, pricedStacks, quoted;
     private CapturedWordPrice<K> quote;
@@ -306,8 +307,8 @@ final class CapturedCertification<K> implements AutoCloseable {
         var covered = support ? needed : tight;
         if (covered.contains(key)) return true;
         for (var m : margins) {
-            if (support ? bounds.forces(m.price(), key) :
-                    units.marginal(m.price(), key, bill).compareTo(m.excess()) > 0)
+            if (support ? bounds.forces(m.cut().price(), key) :
+                    units.marginal(m.cut(), key, bill).compareTo(m.excess()) > 0)
                 return covered.add(key);
         }
         if (!(support ? triedType : triedUnit).add(key)) return false;
@@ -529,6 +530,15 @@ final class CapturedCertification<K> implements AutoCloseable {
                     quote = null;
                     if (price.present() && !checked.contains(price)) {
                         direct = true;
+                        var gap = units.gap(price);
+                        if (gap.signum() <= 0) {
+                            long bytes = 1024L + 1024L * units.rawKeys().size();
+                            if (!budget.tryReserveSpare(bytes)) return declinePrice();
+                            memory += bytes;
+                            pendingPriceBytes += bytes;
+                            lots = units.new Lots();
+                        }
+                        cut = new CapturedBounds.LotCut<>(price, gap, Map.of());
                         phase = Phase.CHECK;
                         break;
                     }
@@ -556,11 +566,16 @@ final class CapturedCertification<K> implements AutoCloseable {
             }
             case CHECK -> {
                 if (at < rules.size()) {
-                    if (!bounds.admits(price, rules.get(at++))) return declinePrice();
+                    if (!bounds.admits(price, rules.get(at), lots)) return declinePrice();
+                    at++;
                     break;
                 }
-                gap = units.gap(price);
-                if (gap.signum() <= 0) return declinePrice();
+                if (cut == null) cut = new CapturedBounds.LotCut<>(price, units.gap(price), Map.of());
+                if (lots != null) {
+                    cut = lots.finish(price, cut.gap());
+                    lots = null;
+                }
+                if (cut.gap().signum() <= 0) return declinePrice();
                 // This cut already separates the original stock. Publish it
                 // before even inspecting a possibly very large invoice.
                 if (!checked.contains(price)) checked.add(price);
@@ -569,9 +584,10 @@ final class CapturedCertification<K> implements AutoCloseable {
                 phase = bill.isEmpty() ? Phase.DONE : Phase.INVOICE;
             }
             case INVOICE -> {
-                var excess = units.excess(price, gap, bill);
+                var excess = units.excess(cut, bill);
                 if (excess.signum() < 0) throw new PlanChannel.Conflict();
-                margins.add(new Margin<>(price, excess));
+                margins.add(new Margin<>(cut, excess));
+                cut = null;
                 if (bill.size() > 1 && !claims.contains(REFILL_TYPES) && units.supportFloor(price) >= bill.size())
                     claims.add(REFILL_TYPES);
                 keys = bill.keySet().iterator();
@@ -598,6 +614,8 @@ final class CapturedCertification<K> implements AutoCloseable {
     }
 
     private boolean declinePrice() {
+        cut = null;
+        lots = null;
         if (!direct) return true;
         releasePendingPrice();
         direct = false;

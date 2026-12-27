@@ -846,17 +846,19 @@ public final class CapturedProof {
                 var price = valuation.price();
                 if (units == null) units = bounds.new Units();
                 var gap = units.gap(price);
-                require(gap.signum() > 0);
-                for (var rule : all) require(bounds.admits(price, rule));
+                var lots = gap.signum() <= 0 ? units.new Lots() : null;
+                for (var rule : all) require(bounds.admits(price, rule, lots));
+                var cut = lots == null ? new CapturedBounds.LotCut<>(price, gap, Map.of()) : lots.finish(price, gap);
+                require(cut.gap().signum() > 0);
                 checked.add(Claim.ORIGINAL_INFEASIBLE);
                 if (claims.contains(Claim.REFILL_TYPES) && bill.size() > 1 && supportFloor < bill.size())
                     supportFloor = Math.max(supportFloor, units.supportFloor(price));
-                var excess = units.excess(price, gap, bill);
+                var excess = units.excess(cut, bill);
                 require(bill.isEmpty() || excess.signum() >= 0);
                 for (int key : bill.keySet()) {
                     guard.work(); guard.keep(128);
                     if (bounds.forces(price, key)) needed.add(key);
-                    if (units.marginal(price, key, bill).compareTo(excess) > 0) tight.add(key);
+                    if (units.marginal(cut, key, bill).compareTo(excess) > 0) tight.add(key);
                 }
             }
             if (claims.contains(Claim.ORIGINAL_INFEASIBLE)) {

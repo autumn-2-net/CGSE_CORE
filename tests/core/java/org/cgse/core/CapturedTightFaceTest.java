@@ -16,7 +16,7 @@ public final class CapturedTightFaceTest {
     public static void main(String[] args) {
         // Every unit is consumed. The tight divisible flow may split one firing,
         // but there is a whole-copy assignment without any external materials.
-        check(false, 130031, 0, new long[]{
+        check(130031, -1, new long[]{
                 2198382, 0, 5457264, 0, 3530961, 1560372, 1040248, 141120, 218684, 1224920, 0, 0, 0
         }, new int[][]{
                 {9, 16, 7415, 10, 36, 0, 6, 9, 0, 4, 28, 122616},
@@ -29,17 +29,39 @@ public final class CapturedTightFaceTest {
         });
 
         // The normalized capacity 46 of key 0 cannot all be spent in multiples
-        // of 15. Keep the previous small paid plan within the same budget.
-        // The witness pays one. Eight is the prior quality bound, not an optimum.
-        check(true, 11, 8, new long[]{417, 2059, 728, 184, 150, 1530, 728}, new int[][]{
+        // of 15. At least one item is needed even allowing more expensive
+        // alternatives. The certificate must replay this on the full domain.
+        check(11, 1, new long[]{417, 2059, 728, 184, 150, 1530, 728}, new int[][]{
                 {3, 32, 2, 2, 56, 1, 5, 60, 6, 6, 56, 2},
                 {1, 150, 8, 5, 226, 0, 0, 135, 3},
                 {1, 150, 5, 5, 225, 3, 3, 120, 1, 4, 150, 1, 2, 210, 1},
                 {3, 90, 0, 2, 154, 3, 5, 165, 3, 6, 154, 4, 0, 109, 0, 1, 110, 1}
         });
+
+        // Only key 5 has a partial tight lot. One off-face choice uses
+        // that residue and allows the whole order to run from stock.
+        check(6, -1, new long[]{128, 120, 846, 21, 484, 113, 196}, new int[][]{
+                {0, 64, 1, 4, 88, 1, 3, 24, 0, 5, 48, 2, 1, 120, 1, 6, 56, 1},
+                {5, 17, 1, 2, 36, 1, 0, 16, 0, 6, 14, 2, 4, 22, 2, 3, 6, 0, 1, 30, 0},
+                {4, 33, 3, 3, 9, 0, 6, 21, 3},
+                {0, 64, 1, 6, 56, 0, 3, 24, 0, 4, 88, 2, 2, 144, 3},
+                {6, 49, 1, 1, 105, 0, 0, 56, 0, 4, 77, 1, 5, 54, 0, 3, 21, 1, 2, 126, 3}
+        });
+
+        // A stock probe with no usable shift must leave the previous
+        // paid matcher enough service to return its one-unit receipt.
+        check(17, 3, new long[]{124, 211, 1105, 607, 520, 1952, 1926}, new int[][]{
+                {6, 72, 4, 5, 64, 1, 1, 60, 3, 2, 52, 2, 3, 32, 3, 0, 4, 2, 4, 40, 2},
+                {5, 128, 2, 2, 104, 3, 6, 144, 3, 1, 136, 0, 4, 80, 2, 0, 8, 2, 3, 64, 5},
+                {5, 144, 5, 0, 9, 6, 6, 162, 6},
+                {0, 7, 4, 2, 91, 5, 4, 70, 4, 1, 112, 0, 6, 126, 1, 5, 112, 3},
+                {2, 78, 3, 1, 110, 0, 0, 6, 3, 4, 73, 0, 6, 108, 1, 5, 96, 6, 3, 48, 4}
+        });
     }
 
-    private static void check(boolean common, int amount, int maximum, long[] stock, int[][] slots) {
+    private static void check(int amount, int paidKey, long[] stock, int[][] slots) {
+        boolean common = paidKey >= 0;
+        int maximum = common ? 1 : 0;
         // Each triple is a key, price and a witness count. Only key and price
         // enter the recipe, in their supplied order.
         int target = stock.length;
@@ -60,7 +82,7 @@ public final class CapturedTightFaceTest {
             inputs.add(new Input<>(1, choices, InputMode.INDIVISIBLE));
         }
         for (int i = 0; i < target; i++) {
-            long required = common && i == 1 ? 1 : 0;
+            long required = i == paidKey ? 1 : 0;
             if (Math.max(0, -left[i]) != required) throw new AssertionError("Invalid supply witness");
         }
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>(target, 1)), false, false);
@@ -93,6 +115,9 @@ public final class CapturedTightFaceTest {
                     replay.coverage() != CountProof.Verdict.VERIFIED || status != CountProof.Verdict.VERIFIED ||
                     !bill.isEmpty() && replay.evidence() != CountProof.Verdict.VERIFIED)
                 throw new AssertionError("Unverifiable evidence " + replay);
+            if (common && !replay.checked().containsAll(List.of(CapturedProof.Claim.ORIGINAL_INFEASIBLE,
+                    CapturedProof.Claim.REFILL_TYPES, CapturedProof.Claim.REFILL_PARETO)))
+                throw new AssertionError("Unconfirmed paid bound " + replay);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked matching state");
     }
