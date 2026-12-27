@@ -706,7 +706,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // cheapest bill, a resumable bounded equality search.
         private void normalized(boolean beforeFlow) {
             var remaining = allowance - (budget.nodes() - started);
-            boolean tighten = !beforeFlow && budget.proofJournal() == null && commonUnit &&
+            boolean tighten = !beforeFlow && commonUnit &&
                     added.equals(lower) && spare.signum() == 0 && remaining > 8L * edges + 1024;
             boolean propose = beforeFlow || !tried;
             if ((!tighten && !propose) || remaining < edges) return;
@@ -776,7 +776,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             long remaining = allowance - (budget.nodes() - started);
             if (remaining < 1024) return false;
-            solver = new CountLcg(constraints, low, high, budget, remaining);
+            solver = CountLcg.proposal(constraints, low, high, budget, remaining, false);
             solver.guide(guide);
             return true;
         }
@@ -1058,7 +1058,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             constraints.add(new ExactLinearProgram.Constraint(e.getValue(), available.get(e.getKey())));
         }
         if (refill > 0) constraints.add(new ExactLinearProgram.Constraint(bill, limit));
-        solver = new CountLcg(constraints, low, high, budget, allowance - (budget.nodes() - started));
+        solver = CountLcg.proposal(constraints, low, high, budget, allowance - (budget.nodes() - started), false);
     }
 
     // Real prices for general inventory limits, normalized row weights for

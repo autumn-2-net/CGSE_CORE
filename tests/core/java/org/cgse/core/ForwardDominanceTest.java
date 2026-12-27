@@ -122,7 +122,7 @@ public final class ForwardDominanceTest {
                 new ExecutionProof.Certificate("test", proof.kind(), initial, goal, in, List.of(vector(2, 0, 1, 0), out.get(1)), proof.states(), Set.of()),
                 new ExecutionProof.Certificate("test", proof.kind(), initial, other, in, out, proof.states(), Set.of())))
             check(ExecutionProof.verify(invalid, 10_000) == CountProof.Verdict.INVALID, "changed inventory/producer/goal accepted by old cover");
-        var check = new ExecutionProof.ForwardCheck(proof);
+        var check = new ExecutionProof.Replay(proof);
         while (!check.step(1, unused -> {})) {}
         check(check.result() == CountProof.Verdict.VERIFIED, "one-work grants lost closure progress");
         var journal = new CountProof.Journal(1L << 20); journal.add(proof);

@@ -712,7 +712,7 @@ final class CountSchedule<K> implements AutoCloseable {
         if (probedWindow && !whole) return false;
         probedWindow = true;
         if (whole) singleWord = null;
-        period = CountPeriodSchedule.window(model, original, budget);
+        period = new CountPeriodSchedule<>(model, original, budget, false);
         if (!period.probeWindow(whole ? BigInteger.ONE : BigInteger.TWO)) {
             period.close();
             period = null;

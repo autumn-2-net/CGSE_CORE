@@ -28,6 +28,8 @@ public final class CapturedBoundsOracleTest {
 
     public static void main(String[] args) {
         directed();
+        finiteReturn();
+        simultaneousFeedback();
         wide();
         var random = new Random(SEED);
         for (sample = 0; sample < 128; sample++) {
@@ -56,6 +58,39 @@ public final class CapturedBoundsOracleTest {
         check(bindings > 0 && prices > 0 && separators > 0 && paid > 0 && checkedSeeds > 0, "empty oracle");
         System.out.println("CapturedBoundsOracleTest samples=" + sample + " bindings=" + bindings +
                 " prices=" + prices + " separators=" + separators + " funded=" + paid + " seedChecks=" + checkedSeeds);
+    }
+
+    // One physical unit of C gives two outputs (one container). Even
+    // freely supplying the configuration cannot make it produce three.
+    private static void finiteReturn() {
+        var rule = new Rule<>(List.of(new Input<>(1, List.of(item(C, 1, T)), LEGACY),
+                new Input<>(3, List.of(new Candidate<>(new Amount<>(B, 1), null, true)), INDIVISIBLE)),
+                List.of(new Amount<>(T, 1)), false);
+        for (int c = 1; c <= 2; c++) {
+            var order = new Order<>(T, 3, Map.of(T, 3L, C, (long) c), Set.<Integer>of(), Map.<Integer, Long>of(), true);
+            var stock = new int[]{3, 0, 0, c};
+            check(kernel(List.of(rule), order).blocked(Map.of(), null, C) == (c == 1), "finite closure");
+            check(possible(order, enumerate(rule), stock, Set.of(A, B), false) == (c == 2), "finite returns");
+        }
+    }
+
+    // With four A, the returned C permits at most one 3A+C -> 2B+C.
+    // Even with competition relaxed, b <= floor((4+2+b)/3) settles at
+    // b=2. Reading a partial sum used to widen to infinity in one order.
+    private static void simultaneousFeedback() {
+        var a = item(A, 1, null);
+        var b = item(B, 1, null);
+        var c = item(C, 1, C);
+        var finish = makes(new Input<>(6, List.of(b), INDIVISIBLE), T, 1);
+        var cycle = makes(new Input<>(3, List.of(a, b), MIXED), B, 1);
+        var feed = new Rule<>(List.of(new Input<>(3, List.of(a), MIXED), new Input<>(1, List.of(c), MIXED)),
+                List.of(new Amount<>(B, 2)), false);
+        for (var rules : List.of(List.of(finish, cycle, feed), List.of(feed, cycle, finish))) {
+            var order = new Order<>(T, 1, Map.of(A, 4L, C, 1L), Set.<Integer>of(), Map.<Integer, Long>of(), true);
+            var model = kernel(rules, order);
+            check(model.blocked(Map.of(), null, null), "read partial feedback wave");
+            check(!model.blocked(Map.of(A, valueOf(5)), null, null), "three feeds then finish");
+        }
     }
 
     private static Rule<Integer> randomRule(Random random, boolean target) {
@@ -170,15 +205,21 @@ public final class CapturedBoundsOracleTest {
         }
 
         smallerSupport(kernel, other, q, all, protectedKeys, caps);
+        var projection = new CapturedCountProjection<>(q, ignored -> {});
+        rules.forEach(projection::add);
+        projection.seal();
+        projection.index();
         boolean[] reduced = new boolean[N];
-        boolean stockWord = purchase(kernel, other, q, all, Map.of(), null, null);
-        boolean fundedWord = purchase(kernel, other, q, all, bill, null, null);
+        boolean stockWord = purchase(kernel, other, projection, q, all, Map.of(), null, null);
+        boolean fundedWord = purchase(kernel, other, projection, q, all, bill, null, null);
         for (int k : bill.keySet()) {
-            reduced[k] = purchase(kernel, other, q, all, bill, k, null);
-            purchase(kernel, other, q, all, bill, k, k);
-            purchase(kernel, other, q, all, Map.of(), null, k);
+            reduced[k] = purchase(kernel, other, projection, q, all, bill, k, null);
+            purchase(kernel, other, projection, q, all, bill, k, k);
+            purchase(kernel, other, projection, q, all, Map.of(), null, k);
         }
 
+        var units = kernel.new Units();
+        int minimum = units.distinctRawDeficits();
         // Every nonnegative price vector with coordinates in {0,1,2}, including gross production.
         for (int code = 0; code < 243; code++) {
             int v = code;
@@ -192,7 +233,7 @@ public final class CapturedBoundsOracleTest {
                 weights.put(k, valueOf(unit[k]));
             }
             int gross = v;
-            if (!legal || gross > 0 && (!q.force() || q.external().contains(T))) continue;
+            if (!legal || gross > 0 && !q.force()) continue;
             var price = new Price<>(weights, valueOf(gross));
             long gap = gross * q.amount(), credit = 0;
             for (int k = 0; k < N; k++) {
@@ -230,6 +271,7 @@ public final class CapturedBoundsOracleTest {
                 valid &= admitted;
             }
             prices++;
+            if (valid && units.gap(price).signum() > 0) minimum = Math.max(minimum, units.supportFloor(price));
             if (valid && gap > 0) {
                 separators++;
                 check(!stockWord, "price rejects a feasible stock word");
@@ -238,9 +280,23 @@ public final class CapturedBoundsOracleTest {
                     check(!reduced[k] || credit - unit[k] >= gap, "price rejects a smaller executable bill");
             }
         }
+        // Independently grant every smaller set of paid keys unlimited
+        // supply, including intermediate purchases the solver did not try.
+        if (minimum > 0) for (int mask = 0; mask < 1 << N; mask++) {
+            if ((mask & 1 << T) != 0 || Integer.bitCount(mask) >= minimum) continue;
+            var supplied = new HashSet<>(q.external());
+            int[] available = new int[N];
+            for (int k = 0; k < N; k++) {
+                available[k] = Math.toIntExact(q.stock().getOrDefault(k, 0L));
+                if ((mask & 1 << k) != 0) supplied.add(k);
+            }
+            var probe = new Order<>(T, q.amount(), q.stock(), supplied, q.required(), q.force());
+            check(!executable(probe, all, available, available[T], 2), "smaller bill support " + mask + "/" + minimum);
+        }
     }
 
-    private static boolean purchase(CapturedBounds<Integer> kernel, CapturedBounds<Integer> other, Order<Integer> q,
+    private static boolean purchase(CapturedBounds<Integer> kernel, CapturedBounds<Integer> other,
+                                    CapturedCountProjection<Integer> projection, Order<Integer> q,
                                     List<Push> all, Map<Integer, BigInteger> bill, Integer lower, Integer only) {
         var free = new HashSet<>(q.external());
         int[] stock = new int[N];
@@ -252,8 +308,17 @@ public final class CapturedBoundsOracleTest {
         boolean blocked = kernel.blocked(bill, lower, only);
         check(blocked == other.blocked(bill, lower, only), "order changed stock closure");
         if (blocked) check(!possible(q, all, stock, free, false), "refuted by an enabled concrete binding");
+        var instance = new Order<>(T, q.amount(), q.stock(), free, q.required(), q.force());
+        boolean solved = executable(instance, all, stock, stock[T], 2);
+        var trace = new ArrayList<Integer>();
+        var test = projection.new Check(bill, lower, only);
+        while (!test.step()) if (test.tightening) trace.add(test.rowIndex);
+        if (test.blocked) {
+            check(!solved, "integer refutation contradicts an executable word");
+            trace.add(test.rowIndex);
+            check(projection.new Check(bill, lower, only).verifies(trace), "integer trace not replayable");
+        }
         if (only != null) return false;
-        boolean solved = executable(q, all, stock, stock[T], 2);
         if (solved) {
             paid++;
             check(!blocked, "an executable word was declared unreachable");
@@ -320,10 +385,47 @@ public final class CapturedBoundsOracleTest {
                 }
             }
         } while (changed);
-        if (q.force() && !q.external().contains(T) && !produced[T]) return false;
+        // Emission may fund an input but it never fires a producer. The
+        // independent word enumerator below also requires physical gain.
+        if (q.force() && !produced[T]) return false;
         if (!seeds) for (int k = 0; k < N; k++)
             if (!produced[k] && !free.contains(k) &&
                     stock[k] < q.required().getOrDefault(k, 0L) + (k == T ? q.amount() : 0)) return false;
+        // Enabling one firing does not imply an unlimited output. Refine
+        // this necessary condition by exact backwards coverability in a
+        // relaxation independent of the slot closure. A counted push can
+        // be unrolled into unit firings if its once-only settings are
+        // treated as read arcs. They are held throughout the push. Keeping
+        // them afterwards gives the oracle extra resources, never fewer.
+        int[] goal = new int[N + 1], initial = Arrays.copyOf(stock, N + 1);
+        if (q.force()) goal[N] = Math.toIntExact(q.amount());
+        if (!seeds) for (int k = 0; k < N; k++) if (!free.contains(k))
+            goal[k] = Math.toIntExact(q.required().getOrDefault(k, 0L) + (k == T ? q.amount() : 0));
+        var minimal = new ArrayList<int[]>();
+        var todo = new ArrayDeque<int[]>();
+        minimal.add(goal);
+        todo.add(goal);
+        while (!todo.isEmpty()) {
+            var need = todo.removeFirst();
+            if (covers(initial, need)) return true;
+            next: for (var p : all) {
+                int[] before = new int[N + 1];
+                before[N] = Math.max(0, need[N] - p.out[T]);
+                for (int k = 0; k < N; k++) if (!free.contains(k)) {
+                    int out = p.out[k] + p.fixed[k] + p.read[k];
+                    before[k] = Math.addExact(p.need(k, 1), Math.max(0, need[k] - out));
+                }
+                for (var old : minimal) if (covers(before, old)) continue next;
+                minimal.removeIf(old -> covers(old, before));
+                minimal.add(before);
+                todo.addLast(before);
+            }
+        }
+        return false;
+    }
+
+    private static boolean covers(int[] available, int[] demand) {
+        for (int k = 0; k < demand.length; k++) if (available[k] < demand[k]) return false;
         return true;
     }
 

@@ -20,6 +20,7 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     GraphRecipeCatalog(List<GraphRecipe<K>> recipes) { this.recipes = List.copyOf(recipes); }
     @Override public GraphRecipe<K> get(int index) { return recipes.get(index); }
     @Override public int size() { return recipes.size(); }
+    List<GraphRecipe<K>> fixedRecipes() { return recipes; }
 
     /** Attach exactly once, before the owning compiler is published. */
     void producerIndex(Map<K, List<GraphRecipe<K>>> index) {

@@ -14,13 +14,26 @@ import static org.cgse.core.CapturedProof.Claim.*;
  * can be committed independently of more expensive or interrupted rounds.
  */
 final class CapturedCertification<K> implements AutoCloseable {
-    private enum Phase { READ, STOCK, TYPES, UNITS, SEEDS, SEED_UNITS, PRICE, CHECK, DONE }
+    private enum Phase { READ, STOCK, TYPES, UNITS, SEEDS, SEED_UNITS, PRICE, CHECK, INVOICE, DONE }
+
+    // Only facts observable on a checked physical word can shape a proof.
+    // Archived words have the same data and need no compiler or continuation.
+    private record Word<K>(Map<K, BigInteger> initial, Map<K, Long> seeds, boolean preserve,
+                           Map<String, GraphRecipe<K>> recipes) {
+        static <K> Word<K> from(GraphPlan<K> plan) {
+            return PlanRetention.usable(plan)
+                    ? new Word<>(plan.initialExact(), plan.seeds(), plan.preserveSeeds(), plan.recipes()) : null;
+        }
+    }
 
     private final CapturedBounds.Order<K> order;
-    private GraphPlan<K> plan;
+    private GraphPlan<K> live;
+    private Word<K> word;
+    private boolean early;
     private Map<K, BigInteger> bill;
     private final PlanningBudget budget;
-    private final List<CapturedCatalog.Entry<K>> entries;
+    private final int sourceSize;
+    private final java.util.function.IntFunction<CapturedBounds.Rule<K>> source;
     private final List<CapturedBounds.Rule<K>> rules = new ArrayList<>();
     private final CapturedBounds<K> bounds;
     private final EnumSet<CapturedProof.Claim> claims = EnumSet.noneOf(CapturedProof.Claim.class);
@@ -29,23 +42,71 @@ final class CapturedCertification<K> implements AutoCloseable {
     private CapturedPriceSearch<K> separation;
     private Set<K> protectedKeys;
     private Iterator<K> keys;
+    private Iterator<CapturedBounds.Price<K>> priorPrices;
     private Phase phase = Phase.READ;
+    private Phase afterSeeds;
+    private boolean checkedStartup;
     // A stronger quantity bound need not imply a previously certified
     // support bound. Never replace a cut that another obligation used.
     private final List<CapturedBounds.Price<K>> checked = new ArrayList<>();
-    private BigInteger excess;
+    // Each bound is independent. Replacing the latest price must not
+    // forget keys justified by a different price on the same invoice.
+    private final Set<K> needed = new HashSet<>(), tight = new HashSet<>();
+    private final Set<K> triedType = new HashSet<>(), triedUnit = new HashSet<>();
+    private record Margin<K>(CapturedBounds.Price<K> price, BigInteger excess) {}
+    private final List<Margin<K>> margins = new ArrayList<>();
+    private BigInteger gap;
     private CapturedBounds<K>.Units units;
-    private boolean direct, triedDirect, triedSupport, propagated;
+    private boolean direct, triedDirect, triedSupport, residual, propagated;
     private final Set<K> materials = new HashSet<>();
     private long memory, references;
     private int at;
 
     CapturedCertification(List<CapturedCatalog.Entry<K>> entries, CapturedBounds.Order<K> order,
                           GraphPlan<K> plan, PlanningBudget budget) {
-        this.entries = entries;
+        this(order, budget, entries.size(), index -> {
+            var recipe = entries.get(index).recipe();
+            return recipe.captureBounded() ? null : new CapturedBounds.Rule<>(recipe);
+        });
+        live = plan;
+        early = plan == null;
+        word = Word.from(plan);
+        bill = plan == null ? Map.of() : plan.missingExact();
+    }
+
+    // The caller has replayed this immutable certificate against an independent target.
+    static CapturedCertification<Integer> resume(CapturedProof.Admission input, PlanningBudget budget) {
+        var base = input.proof();
+        var req = base.request();
+        var patterns = base.snapshot().patterns();
+        var order = new CapturedBounds.Order<>(req.target(), req.amount(), req.stock(), req.external(),
+                req.requiredSeeds(), req.forceCraft());
+        var continuation = new CapturedCertification<>(order, budget, patterns.size(), i -> {
+            var pattern = patterns.get(i);
+            return pattern.complete() ? new CapturedBounds.Rule<>(pattern.inputs(), pattern.outputs(), pattern.external()) : null;
+        });
+        var prior = base.evidence();
+        var witness = base.witness() != null ? base.witness() : prior.conditional();
+        if (witness != null)
+            continuation.word = new Word<>(witness.initial(), witness.seeds(), req.preserve(), witness.recipes());
+        continuation.checkedStartup = input.accounted();
+        continuation.bill = prior.bill();
+        continuation.claims.addAll(prior.claims());
+        // Admission has already checked all inequalities. A bound can
+        // separate a whole set of purchases without forcing a single key.
+        // Defer this optional inference to the continuation's own budget.
+        if (prior.bill().size() > 1 && !prior.valuations().isEmpty() && !prior.claims().contains(REFILL_TYPES))
+            continuation.priorPrices = prior.valuations().stream().map(CapturedProof.Valuation::price).iterator();
+        continuation.needed.addAll(input.needed());
+        continuation.tight.addAll(input.tight());
+        return continuation;
+    }
+
+    private CapturedCertification(CapturedBounds.Order<K> order, PlanningBudget budget, int sourceSize,
+                                  java.util.function.IntFunction<CapturedBounds.Rule<K>> source) {
+        this.source = source;
+        this.sourceSize = sourceSize;
         this.order = order;
-        this.plan = plan;
-        this.bill = plan == null ? Map.of() : plan.missingExact();
         this.budget = budget;
         bounds = new CapturedBounds<>(rules, order, budget::check, n -> {
             if (n.bitLength() > Long.SIZE) budget.charge((n.bitLength() - 1L) / Long.SIZE);
@@ -54,22 +115,24 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     CapturedBounds.Facts<K> paid() { return paid; }
 
+    Set<K> startupKeys() {
+        return checkedStartup && protectedKeys != null && bounds.requiredSeedsCovered(word.seeds()) ? protectedKeys : null;
+    }
+
     // A checked original-stock cut precedes the bill. Its slope can certify
     // quantities on the later physical word without repeating compilation.
     void attach(GraphPlan<K> verified, CapturedBounds.Facts<K> facts) {
-        if (plan != null || !paid.has(ORIGINAL_INFEASIBLE) || verified.feasible())
+        if (!early || !paid.has(ORIGINAL_INFEASIBLE) || verified.feasible())
             throw new PlanChannel.Conflict();
         paid = facts;
         claims.addAll(facts.claims());
-        plan = verified;
+        early = false;
+        live = verified;
+        word = Word.from(verified);
         bill = verified.missingExact();
         if (bill.isEmpty()) { phase = Phase.DONE; return; }
         keys = bill.keySet().iterator();
-        if (price.present()) {
-            excess = units.excess(price, units.gap(price), bill);
-            if (excess.signum() < 0) throw new PlanChannel.Conflict();
-        }
-        phase = Phase.TYPES;
+        phase = price.present() ? Phase.INVOICE : Phase.TYPES;
     }
 
     private boolean reserve(long bytes) {
@@ -87,23 +150,143 @@ final class CapturedCertification<K> implements AutoCloseable {
         return true;
     }
 
+    // Share only the primary word whose prefix was inspected. An archive
+    // substitution or a different bill cannot inherit this evidence.
+    void startup(GraphPlan<K> accounted) {
+        checkedStartup = PlanRetention.sameWitness(accounted, live);
+    }
+
+    // Even an attached word whose quantity bounds follow from an earlier
+    // inventory separator can have independent seed obligations.
+    private Phase seedsThen(Phase next) {
+        if (afterSeeds != null || word == null || !word.preserve() ||
+                claims.contains(SEED_TYPES) && claims.contains(SEED_PARETO)) return next;
+        afterSeeds = next;
+        return Phase.SEEDS;
+    }
+
+    private CapturedCountProjection<K> counts;
+    private CapturedCountProjection<K>.Check question;
+    private CapturedProof.Claim checking;
+    private K subject;
+    private final List<Integer> derivation = new ArrayList<>();
+    private final List<CapturedProof.Projection<K>> proved = new ArrayList<>();
+    private boolean projecting, rowReserved;
+
     boolean step() {
+        if (projecting) return countStep();
+        if (!ordinaryStep()) return false;
+        // Spend no search quota on this relaxation while the stock frontier
+        // still needs it. A funded word closes the stock question directly.
+        if (early || phase == Phase.READ || rules.size() != sourceSize ||
+                word != null && bill.isEmpty() || claims.contains(ORIGINAL_INFEASIBLE) &&
+                (bill.isEmpty() || claims.containsAll(List.of(REFILL_TYPES, REFILL_PARETO)))) return true;
+        // Return the current receipt before the next optional workspace
+        // reservation. That reservation can observe a deadline or a cancellation.
+        projecting = true;
+        return false;
+    }
+
+    private boolean countStep() {
+        if (counts == null) {
+            if (!reserve(1024)) return true;
+            counts = new CapturedCountProjection<>(order, budget::charge, this::reserve, true);
+            at = 0;
+        }
+        if (at < rules.size()) return !counts.add(rules.get(at++));
+        if (checking == null) {
+            counts.seal();
+            counts.index();
+            if (claims.contains(ORIGINAL_INFEASIBLE)) return nextChallenge();
+            checking = ORIGINAL_INFEASIBLE;
+            question = counts.new Check(Map.of(), null, null);
+            return false;
+        }
+        if (question == null) {
+            subject = keys.next();
+            boolean support = checking == REFILL_TYPES;
+            if (!covers(subject, support)) {
+                question = support ? counts.new Check(Map.of(), null, subject) : counts.new Check(bill, subject, null);
+            } else if ((support ? needed : tight).size() == bill.size()) {
+                claims.add(checking);
+                publish();
+                return nextChallenge();
+            }
+            return false;
+        }
+        // Do not discover a contradiction and then ask for space to keep it.
+        if (!rowReserved && !reserve(64)) return true;
+        rowReserved = true;
+        boolean finished = question.step();
+        if (question.blocked || question.tightening) {
+            rowReserved = false;
+            derivation.add(question.rowIndex);
+        }
+        if (!finished) return false;
+        boolean blocked = question.blocked;
+        question = null;
+        if (blocked) {
+            proved.add(new CapturedProof.Projection<>(checking, subject, derivation, counts.pooled()));
+            derivation.clear();
+            if (checking != ORIGINAL_INFEASIBLE) {
+                var covered = checking == REFILL_TYPES ? needed : tight;
+                covered.add(subject);
+                if (covered.size() < bill.size()) return false;
+            }
+            claims.add(checking);
+            publish();
+        } else {
+            if (checking != REFILL_TYPES) return true;
+            // No global support claim. Keep all previously published cuts,
+            // but never attach a partial support derivation to a unit claim.
+            proved.subList(paid.projections().size(), proved.size()).clear();
+            derivation.clear();
+        }
+        return nextChallenge();
+    }
+
+    private boolean nextChallenge() {
+        if (bill.isEmpty() || checking == REFILL_PARETO) return true;
+        if (checking != REFILL_TYPES && !claims.contains(REFILL_TYPES)) checking = REFILL_TYPES;
+        else if (!claims.contains(REFILL_PARETO)) checking = REFILL_PARETO;
+        else return true;
+        keys = bill.keySet().iterator();
+        return false;
+    }
+
+    // A price, a first-use bound and an integer projection may justify
+    // different entries of the same invoice. After the first gap, resume
+    // from the untested keys. A failed stock closure stays failed for this
+    // key, but a later price can still cover it.
+    private boolean covers(K key, boolean support) {
+        var covered = support ? needed : tight;
+        if (covered.contains(key)) return true;
+        for (var m : margins) {
+            if (support ? bounds.forces(m.price(), key) :
+                    units.marginal(m.price(), key, bill).compareTo(m.excess()) > 0)
+                return covered.add(key);
+        }
+        if (!(support ? triedType : triedUnit).add(key)) return false;
+        if (!(support ? bounds.blocked(Map.of(), null, key) : bounds.blocked(bill, key, null))) return false;
+        return covered.add(key);
+    }
+
+    private boolean ordinaryStep() {
         switch (phase) {
             case READ -> {
                 if (rules.isEmpty()) {
-                    if (!reserve(1024 + 192L * (bill.size() + order.required().size() + (plan == null ? 0L : plan.seeds().size())))) return true;
+                    if (!reserve(1024 + 192L * (bill.size() + order.required().size() + (word == null ? 0L : word.seeds().size())))) return true;
                     for (K key : bill.keySet()) {
                         budget.check();
                         if (order.target().equals(key) || order.external().contains(key)) return true;
                     }
                 }
-                if (rules.size() < entries.size()) {
-                    var recipe = entries.get(rules.size()).recipe();
-                    if (!reserve(640 + 48L * recipe.structuralSize())) return true;
+                if (rules.size() < sourceSize) {
+                    var recipe = source.apply(rules.size());
+                    if (recipe == null) return true;
+                    int size = CapturedRecipe.structuralSize(recipe.inputs(), recipe.outputs());
+                    if (!reserve(640 + 48L * size)) return true;
                     budget.check();
-                    // The portable grammar deliberately excludes dynamic keys
-                    // and malformed or host-truncated lists.
-                    if (recipe.captureBounded()) return true;
                     for (var input : recipe.inputs()) {
                         budget.check();
                         if (input.multiplier() <= 0) return true;
@@ -117,11 +300,18 @@ final class CapturedCertification<K> implements AutoCloseable {
                         budget.check();
                         if (output.amount() < 0 || !admit(output.what())) return true;
                     }
-                    references += recipe.structuralSize();
-                    rules.add(new CapturedBounds.Rule<>(recipe));
+                    references += size;
+                    rules.add(recipe);
                     break;
                 }
-                phase = plan != null && plan.feasible() ? Phase.SEEDS : Phase.STOCK;
+                if (word != null && bill.isEmpty()) phase = seedsThen(Phase.DONE);
+                else if (!claims.contains(ORIGINAL_INFEASIBLE)) phase = Phase.STOCK;
+                else if (bill.isEmpty()) phase = Phase.DONE;
+                else {
+                    keys = bill.keySet().iterator();
+                    phase = !claims.contains(REFILL_TYPES) ? Phase.TYPES :
+                            !claims.contains(REFILL_PARETO) ? Phase.UNITS : seedsThen(Phase.DONE);
+                }
             }
             case STOCK -> {
                 if (bounds.blocked(Map.of(), null, null)) {
@@ -131,68 +321,79 @@ final class CapturedCertification<K> implements AutoCloseable {
                         keys = bill.keySet().iterator();
                         phase = Phase.TYPES;
                     }
-                } else phase = Phase.SEEDS;
+                } else phase = seedsThen(Phase.PRICE);
             }
             case TYPES -> {
                 if (bill.size() > 1 && !triedSupport) {
                     triedSupport = true;
                     if (units == null) units = bounds.new Units();
-                    if (units.distinctRawDeficits() >= bill.size()) {
+                    int minimum = units.distinctRawDeficits();
+                    if (minimum >= bill.size()) {
+                        claims.add(REFILL_TYPES);
+                        phase = Phase.UNITS;
+                    }
+                    if (minimum + 1 != bill.size()) priorPrices = null;
+                    break;
+                }
+                if (priorPrices != null && priorPrices.hasNext()) {
+                    if (units.supportFloor(priorPrices.next()) >= bill.size()) {
                         claims.add(REFILL_TYPES);
                         phase = Phase.UNITS;
                     }
                     break;
                 }
-                if (bill.size() == 1 || !keys.hasNext()) {
-                    claims.add(REFILL_TYPES);
-                    keys = bill.keySet().iterator();
-                    phase = Phase.UNITS;
-                } else {
-                    K key = keys.next();
-                    if (!bounds.forces(price, key) && !bounds.blocked(Map.of(), null, key)) {
+                if (bill.size() > 1 && keys.hasNext()) {
+                    if (!covers(keys.next(), true)) {
                         keys = bill.keySet().iterator();
                         phase = Phase.UNITS;
+                        break;
                     }
+                    if (needed.size() < bill.size()) break;
                 }
+                claims.add(REFILL_TYPES);
+                keys = bill.keySet().iterator();
+                phase = Phase.UNITS;
             }
             case UNITS -> {
-                if (!keys.hasNext()) {
-                    claims.add(REFILL_PARETO);
-                    phase = price.present() ? Phase.DONE : Phase.SEEDS;
-                } else {
-                    K key = keys.next();
-                    if ((excess == null || units.marginal(price, key, bill).compareTo(excess) <= 0)
-                            && !bounds.blocked(bill, key, null)) {
-                        if (direct) {
-                            direct = false;
-                            at = 0;
-                            phase = Phase.PRICE;
-                        } else phase = price.present() ? Phase.DONE : Phase.SEEDS;
+                if (keys.hasNext()) {
+                    if (!covers(keys.next(), false)) {
+                        phase = seedsThen(price.present() && !direct ? Phase.DONE : Phase.PRICE);
+                        direct = false;
+                        at = 0;
+                        break;
                     }
+                    if (tight.size() < bill.size()) break;
                 }
+                claims.add(REFILL_PARETO);
+                phase = seedsThen(Phase.DONE);
             }
             case SEEDS -> {
-                phase = Phase.PRICE;
-                if (plan != null && plan.preserveSeeds() && PlanRetention.usable(plan) && returnsCovered()) {
+                phase = afterSeeds;
+                if (checkedStartup || returnsCovered()) {
                     protectedKeys = bounds.catalysts();
-                    if (!bounds.coversSeeds(protectedKeys, plan.seeds(), plan.initialExact())) break;
-                    if (bounds.smallerSupportBlocked(protectedKeys, plan.seeds())) claims.add(SEED_TYPES);
-                    keys = plan.seeds().keySet().iterator();
+                    // Checked startup already counted every nondecreasing
+                    // prefix loan. Extra parallel funding is not a seed.
+                    if (!(checkedStartup ? bounds.requiredSeedsCovered(word.seeds()) :
+                            bounds.coversSeeds(protectedKeys, word.seeds(), word.initial()))) break;
+                    if (bounds.smallerSupportBlocked(protectedKeys, word.seeds())) claims.add(SEED_TYPES);
+                    keys = word.seeds().keySet().iterator();
                     phase = Phase.SEED_UNITS;
                 }
             }
             case SEED_UNITS -> {
-                if (!keys.hasNext()) {
-                    claims.add(SEED_PARETO);
-                    phase = Phase.PRICE;
-                } else {
+                if (keys.hasNext()) {
                     K key = keys.next();
-                    if (plan.seeds().get(key) > order.required().getOrDefault(key, 0L)
-                            && !bounds.needsSeed(protectedKeys, plan.seeds(), key, null)) phase = Phase.PRICE;
+                    if (word.seeds().get(key) > order.required().getOrDefault(key, 0L)
+                            && !bounds.needsSeed(protectedKeys, word.seeds(), key, null)) {
+                        phase = afterSeeds;
+                        break;
+                    }
+                    if (keys.hasNext()) break;
                 }
+                claims.add(SEED_PARETO);
+                phase = afterSeeds;
             }
             case PRICE -> {
-                if (plan != null && plan.feasible() || claims.contains(REFILL_PARETO)) return true;
                 if (!triedDirect) {
                     triedDirect = true;
                     if (units == null) units = bounds.new Units();
@@ -203,9 +404,19 @@ final class CapturedCertification<K> implements AutoCloseable {
                         break;
                     }
                 }
-                if (!propagated && entries.size() > 1) {
+                if (!residual && triedSupport && !claims.contains(REFILL_TYPES) &&
+                        units.distinctRawDeficits() == bill.size() - 1) {
+                    residual = true;
+                    price = units.propagate(true);
+                    if (price.present() && !checked.contains(price)) {
+                        direct = true;
+                        phase = Phase.CHECK;
+                        break;
+                    }
+                }
+                if (!propagated && sourceSize > 1) {
                     propagated = true;
-                    price = units.propagate(bill);
+                    price = units.propagate();
                     if (price.present() && !checked.contains(price)) {
                         direct = true;
                         phase = Phase.CHECK;
@@ -214,7 +425,7 @@ final class CapturedCertification<K> implements AutoCloseable {
                 }
                 // Before any physical receipt run only the incidence passes.
                 // An LP must not take over the stock frontier's opportunity.
-                if (plan == null) return true;
+                if (early) return true;
                 if (separation == null) {
                     if (!reserve(1536L * references)) return true;
                     separation = new CapturedPriceSearch<>(rules, order, bill, !claims.contains(ORIGINAL_INFEASIBLE), budget, bounds.activation());
@@ -231,22 +442,34 @@ final class CapturedCertification<K> implements AutoCloseable {
                     if (!bounds.admits(price, rules.get(at++))) return declinePrice();
                     break;
                 }
-                var gap = units.gap(price);
+                gap = units.gap(price);
                 if (gap.signum() <= 0) return declinePrice();
-                excess = units.excess(price, gap, bill);
-                if (!bill.isEmpty() && excess.signum() < 0) throw new PlanChannel.Conflict();
-                checked.add(price);
+                // This cut already separates the original stock. Publish it
+                // before even inspecting a possibly very large invoice.
+                if (!checked.contains(price)) checked.add(price);
                 claims.add(ORIGINAL_INFEASIBLE);
+                phase = bill.isEmpty() ? Phase.DONE : Phase.INVOICE;
+            }
+            case INVOICE -> {
+                var excess = units.excess(price, gap, bill);
+                if (excess.signum() < 0) throw new PlanChannel.Conflict();
+                margins.add(new Margin<>(price, excess));
+                if (bill.size() > 1 && !claims.contains(REFILL_TYPES) && units.supportFloor(price) >= bill.size())
+                    claims.add(REFILL_TYPES);
                 keys = bill.keySet().iterator();
-                phase = bill.isEmpty() ? Phase.DONE : claims.contains(REFILL_TYPES) ? Phase.UNITS : Phase.TYPES;
+                phase = claims.contains(REFILL_TYPES) ? Phase.UNITS : Phase.TYPES;
             }
             case DONE -> { return true; }
         }
-        if (claims.size() != paid.claims().size()) {
-            paid = new CapturedBounds.Facts<>(claims, checked).funded(bill);
+        publish();
+        return phase == Phase.DONE;
+    }
+
+    private void publish() {
+        if (claims.size() != paid.claims().size() || checked.size() != paid.prices().size()) {
+            paid = new CapturedBounds.Facts<>(claims, checked, proved).funded(bill);
             claims.addAll(paid.claims());
         }
-        return phase == Phase.DONE;
     }
 
     private boolean declinePrice() {
@@ -262,10 +485,10 @@ final class CapturedCertification<K> implements AutoCloseable {
     // returned input from the chosen word. Its initial amount upper-bounds
     // the prefix need. Decline the seed claim if that test is inconclusive.
     private boolean returnsCovered() {
-        for (var recipe : plan.recipes().values()) for (K key : recipe.outputs().keySet()) {
+        for (var recipe : word.recipes().values()) for (K key : recipe.outputs().keySet()) {
             budget.check();
-            if (!order.external().contains(key) && plan.initialExact().getOrDefault(key, BigInteger.ZERO)
-                    .compareTo(BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L))) > 0) return false;
+            if (!order.external().contains(key) && word.initial().getOrDefault(key, BigInteger.ZERO)
+                    .compareTo(BigInteger.valueOf(word.seeds().getOrDefault(key, 0L))) > 0) return false;
         }
         return true;
     }

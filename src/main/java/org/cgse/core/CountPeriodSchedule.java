@@ -53,21 +53,13 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     }
 
     CountPeriodSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget, boolean skipWindow) {
-        this(model, counts, budget, skipWindow, 4096);
-    }
-
-    // A word-only probe indexes active recipes and their multiplicities.
-    // It never starts component/beam search and needs no such reservation.
-    static <K> CountPeriodSchedule<K> window(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
-        return new CountPeriodSchedule<>(model, counts, budget, false, 2L * counts.length);
-    }
-
-    private CountPeriodSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
-                                boolean skipWindow, long admission) {
         this.model = model; this.counts = counts; this.budget = budget;
         this.skipWindow = skipWindow;
         allowance = Math.min(20_000_000, budget.remainingWork() / 4);
-        if (model.graphMode != GraphMode.FULL || counts.length > 1024 || allowance < admission) {
+        // Both entries first index the same active multiplicities. A small
+        // connected component can close in much less than a whole beam.
+        // Later phases already yield against the actual work of this state.
+        if (model.graphMode != GraphMode.FULL || counts.length > 1024 || allowance < 2L * counts.length) {
             complete = true; return;
         }
         long ports = 0;
@@ -80,7 +72,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         // A repeated-window probe owns a separate port index. Admit
         // our SCC/summary workspace once the proposal releases its own.
         pendingPorts = 512L * ports;
-        long initial = 4096L + 256L * counts.length + (512L * ports - pendingPorts);
+        long initial = 4096L + 256L * counts.length;
         if (ports > MAX_PORTS || !reserve(initial)) {
             complete = true; return;
         }

@@ -77,8 +77,8 @@ final class CountAffineLattice implements AutoCloseable {
         this.upper = upper;
         this.budget = budget;
         this.lowerFirst = lowerFirst;
-        allowance = Math.min(maximumWork, Math.min(131_072, budget.remainingWork() / 32));
-        if (lower.length > 128 || rows.size() > 512 || allowance < 1024) complete = true;
+        allowance = CountContinuation.firstGrant(Math.min(131_072, budget.remainingWork() / 32), maximumWork, 1024);
+        if (lower.length > 128 || rows.size() > 512 || allowance <= 0) complete = true;
         for (int i = 0; i < lower.length; i++)
             if (upper[i] == null || lower[i].compareTo(upper[i]) > 0) complete = true;
     }
@@ -91,7 +91,10 @@ final class CountAffineLattice implements AutoCloseable {
             return complete = true;
         }
         try {
-            charge();
+            // The projection/enumeration owns its work. Forwarding a
+            // child yield must not cost a search step or shift its next
+            // deadline when the owner is resumed with smaller grants.
+            if (phase != 4) charge();
             if (phase == 0) {
                 prepare();
             } else if (phase == 1) {
@@ -632,7 +635,7 @@ final class CountAffineLattice implements AutoCloseable {
         long started = budget.threadTicks();
         try {
             kernel = new CountKernelSearch(rows, lower, upper, repairPoint, basis, mu, norms, budget,
-                    retaining ? Math.max(2048, allowance - work) : allowance - work);
+                    retaining ? Math.max(1, allowance - work) : allowance - work);
             if (interiorKernel) kernel.tryInterior();
             if (retaining) kernel.retained();
         } finally { work += charges.add(budget, started); }

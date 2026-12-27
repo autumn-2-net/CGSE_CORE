@@ -44,27 +44,38 @@ public final class ApiSymbolicReceiptTest {
     }
     static void test(String mode) {
         var clock=new Clock(mode);
-        var budget=new PlanningBudget(1,4_000_000,4_000_000,8192,64L<<20,()->false,clock,true);
+        var budget=new PlanningBudget(1,4_000_000,4_000_000,8192,64L<<20,()->false,clock);
         clock.budget=budget;
         boolean saved=mode.endsWith("Saved"), bill=mode.endsWith("Bill");
         var reusable=new Input<>(1,List.of(new Candidate<>(new Amount<>("D",1),null,true,false)));
-        var catalog=new CapturedCatalog<>(saved ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
+        boolean direct=mode.endsWith("Direct");
+        long amount=saved ? 2L : 1L;
+        var catalog=new CapturedCatalog<>(saved ? CapturedSavedBillHandoffTest.turnover(false) : direct ? List.of(row("P",slot("A","B"),reusable),row("Q",slot("Z","Y"))) :
                 List.of(row("P",slot("A","B"))));
-        Map<String,Long> stock=saved ? Map.of("A",1L,"D",1L) : bill ? Map.of() : Map.of("B",1L);
+        Map<String,Long> stock=saved ? Map.of("A",1L,"D",1L,"T",2L) : direct ? Map.of("A",1L,"D",1L) : bill ? Map.of() : Map.of("B",1L);
         try {
-            var answer=catalog.plan("T",1,stock,false,true,budget);
+            var answer=catalog.plan("T",amount,stock,false,true,budget);
             if (!clock.fired) throw new AssertionError("did not pass requested boundary");
             if (mode.startsWith("fatal") || mode.startsWith("cancel")) throw new AssertionError("dropped interruption");
             var plan=answer.plan();
-            if (answer.coverage().complete() || !plan.target().equals("T") || plan.amount()!=1 ||
-                    !plan.initialExact().equals(PlanVerifier.initialExact(plan.steps(),plan.recipes(),"T",1,plan.seeds())))
+            if (answer.coverage().complete() || !plan.target().equals("T") || plan.amount()!=amount ||
+                    !plan.initialExact().equals(PlanVerifier.initialExact(plan.steps(),plan.recipes(),"T",amount,plan.seeds())))
                 throw new AssertionError("scope or physical replay mismatch "+plan.result());
             if (plan.feasible()) {
-                if (bill || !saved && !plan.initialExact().equals(Map.of("B",BigInteger.ONE))) throw new AssertionError("incorrect stock");
+                if (bill || direct && !plan.initial().equals(stock) || saved && !plan.patternTimes().equals(Map.of("P#0", 1L)) ||
+                        !direct && !saved && !plan.initialExact().equals(Map.of("B",BigInteger.ONE))) throw new AssertionError("incorrect stock");
                 PlanVerifier.verify(plan);
-            } else if (!plan.conditionalPreview() || plan.missingExact().isEmpty() ||
-                    !bill && !saved || bill && !(plan.missingExact().equals(Map.of("A",BigInteger.ONE)) ||
+            } else {
+                PlanVerifier.verify(plan.fundedForVerification());
+                boolean complete=bill && mode.startsWith("control");
+                if (complete ? plan.result()!=GraphPlan.Result.MISSING_INPUT ||
+                        !new GraphPlan.RefillOptimality(true,true).equals(plan.refillOptimality()) :
+                        !plan.conditionalPreview()) throw new AssertionError("incorrect proof scope "+plan.result());
+                if (plan.missingExact().isEmpty() || saved && !(plan.missing().equals(Map.of("Z",1L)) ||
+                        plan.missing().equals(Map.of("Y",1L))) ||
+                        !bill && !saved || bill && !(plan.missingExact().equals(Map.of("A",BigInteger.ONE)) ||
                     plan.missingExact().equals(Map.of("B",BigInteger.ONE)))) throw new AssertionError("lost paid witness "+plan.result());
+            }
         } catch (RuntimeException | AssertionError error) {
             Throwable cause=error;
             while (cause instanceof CompletionException && cause.getCause()!=null) cause=cause.getCause();
@@ -78,6 +89,6 @@ public final class ApiSymbolicReceiptTest {
     }
 
     public static void main(String[] args) {
-        for (var mode:args.length==0?"control controlBill controlSaved deadline deadlineBill deadlineSaved cancel fatal fault faultRow faultBill faultRowBill limitBill faultSaved".split(" "):args) test(mode);
+        for (var mode:args.length==0?"control controlDirect faultDirect deadlineDirect controlBill controlSaved deadline deadlineBill deadlineSaved cancel fatal fault faultRow faultBill faultRowBill limitBill faultSaved".split(" "):args) test(mode);
     }
 }

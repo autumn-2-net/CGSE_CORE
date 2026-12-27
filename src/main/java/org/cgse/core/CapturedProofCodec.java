@@ -16,8 +16,12 @@ final class CapturedProofCodec {
     private static final int MODE_MAGIC = 0x43474432; // CGD2 adds explicit input modes
     private static final int STOCK_MAGIC = 0x43474433; // CGD3 retains exact physical stock
     private static final int PRICE_MAGIC = 0x43474434; // CGD4 adds scope, conditional execution and bounds
-    private static final int MAGIC = 0x43474435; // CGD5 adds first-use inequalities
+    private static final int ACTIVATION_MAGIC = 0x43474435; // CGD5 adds first-use inequalities
+    private static final int FIXED_MAGIC = 0x43474436; // CGD6 preserves physical slot coordinates
     private static final int MAX_INTEGER_BYTES = 65_536;
+    private static final int POOLED_MAGIC = 0x43474438; // CGD8 per-derivation row layout
+    private static final int PROJECTED_MAGIC = 0x43474437; // CGD7 sparse count implications
+    private static final int ENVELOPE_MAGIC = 0x43474439; // CGD9 inductive demand covers
     private int resources;
     private TextInput strings;
     private final CapturedProof.Guard guard = new CapturedProof.Guard(20_000_000, 128L << 20);
@@ -43,8 +47,15 @@ final class CapturedProofCodec {
 
     private void encode(DataOutputStream out, CapturedProof.Certificate proof) throws IOException {
         var extra = proof.evidence();
-        boolean startup = extra != null && extra.valuations().stream().anyMatch(p -> !p.activation().isEmpty());
-        out.writeInt(extra == null ? STOCK_MAGIC : startup ? MAGIC : PRICE_MAGIC);
+        boolean fixed = !proof.snapshot().patterns().isEmpty() && proof.snapshot().patterns().get(0).fixedSlots() != null;
+        boolean enclosed = extra != null && !extra.envelopes().isEmpty();
+        boolean projected = enclosed || extra != null && !extra.projections().isEmpty();
+        boolean pooled = enclosed || projected && extra.projections().stream().anyMatch(CapturedProof.Projection::pooled);
+        boolean startup = projected || fixed || extra != null && extra.valuations().stream().anyMatch(p -> !p.activation().isEmpty());
+        if (fixed && extra == null) throw new IOException("Missing fixed model scope");
+        out.writeInt(enclosed ? ENVELOPE_MAGIC : pooled ? POOLED_MAGIC : projected ? PROJECTED_MAGIC :
+                fixed ? FIXED_MAGIC : extra == null ? STOCK_MAGIC : startup ? ACTIVATION_MAGIC : PRICE_MAGIC);
+        if (projected) out.writeBoolean(fixed);
         resources = resourceCount(proof.snapshot().resources());
         out.writeInt(resources); out.writeBoolean(proof.snapshot().complete());
         count(out, proof.snapshot().patterns().size(), 256);
@@ -53,8 +64,12 @@ final class CapturedProofCodec {
             text(out, pattern.id()); text(out, pattern.binding());
             if (!ids.add(pattern.id())) throw new IOException("Duplicate pattern");
             out.writeBoolean(pattern.external()); out.writeBoolean(pattern.complete());
+            if (fixed != (pattern.fixedSlots() != null) || fixed && pattern.fixedSlots().size() != pattern.inputs().size())
+                throw new IOException("Invalid fixed binding layout");
             count(out, pattern.inputs().size(), 128);
+            int position = 0;
             for (var input : pattern.inputs()) {
+                if (fixed) out.writeInt(pattern.fixedSlots().get(position++));
                 out.writeLong(positive(input.multiplier())); out.writeByte(input.mode().ordinal());
                 count(out, input.candidates().size(), 192);
                 for (var candidate : input.candidates()) {
@@ -99,15 +114,35 @@ final class CapturedProofCodec {
             if (witness != null && extra.conditional() != null || extra.bill().isEmpty() != (extra.conditional() == null))
                 throw new IOException("Ambiguous witness funding");
             out.writeBoolean(extra.mode() == GraphMode.FULL);
-            int bits = 0;
-            for (var claim : extra.claims()) bits |= 1 << claim.ordinal();
-            out.writeInt(bits);
+            claims(out, extra.claims());
             exact(out, extra.bill());
             count(out, extra.valuations().size(), 128);
             for (var price : extra.valuations()) {
                 exact(out, price.prices());
                 integer(out, price.gross());
                 if (startup) exact(out, price.activation());
+            }
+            if (projected) {
+                count(out, extra.projections().size(), 128);
+                for (var cut : extra.projections()) {
+                    if (pooled) out.writeBoolean(cut.pooled());
+                    out.writeByte(cut.claim().ordinal());
+                    out.writeInt(cut.key() == null ? -1 : key(cut.key()));
+                    count(out, cut.rows().size(), 32);
+                    for (int id : cut.rows()) out.writeInt(id);
+                }
+            }
+            if (enclosed) {
+                count(out, extra.envelopes().size(), 128);
+                for (var envelope : extra.envelopes()) {
+                    claims(out, envelope.claims());
+                    count(out, envelope.basis().size(), 192);
+                    for (var d : envelope.basis()) {
+                        out.writeInt(d.stage());
+                        exact(out, d.amounts());
+                        integer(out, d.gross());
+                    }
+                }
             }
             if (extra.conditional() != null) witness = extra.conditional();
         }
@@ -142,7 +177,10 @@ final class CapturedProofCodec {
 
     private CapturedProof.Certificate decode(DataInputStream in) throws IOException {
         int format = in.readInt();
-        boolean scoped = format == MAGIC || format == PRICE_MAGIC;
+        boolean enclosed = format == ENVELOPE_MAGIC;
+        boolean projected = enclosed || format == PROJECTED_MAGIC || format == POOLED_MAGIC;
+        boolean fixed = projected ? flag(in) : format == FIXED_MAGIC;
+        boolean scoped = projected || fixed || format == ACTIVATION_MAGIC || format == PRICE_MAGIC;
         if (!scoped && format != STOCK_MAGIC && format != MODE_MAGIC && format != LEGACY_MAGIC)
             throw new IOException("Unknown captured proof format");
         resources = resourceCount(in.readInt()); boolean complete = flag(in);
@@ -152,7 +190,9 @@ final class CapturedProofCodec {
             String id = text(in), binding = text(in); boolean external = flag(in), captured = flag(in);
             if (!ids.add(id)) throw new IOException("Duplicate pattern");
             var inputs = new ArrayList<CapturedRecipe.Input<Integer>>();
+            List<Integer> slots = fixed ? new ArrayList<>() : null;
             for (int m = count(in, 128); m > 0; m--) {
+                if (fixed) slots.add(in.readInt());
                 long multiplier = positive(in.readLong());
                 int mode = format == LEGACY_MAGIC ? CapturedRecipe.InputMode.LEGACY.ordinal() : in.readUnsignedByte();
                 if (mode >= CapturedRecipe.InputMode.values().length) throw new IOException("Unknown captured input mode");
@@ -169,7 +209,7 @@ final class CapturedProofCodec {
             var outputs = new ArrayList<CapturedRecipe.Amount<Integer>>();
             for (int m = count(in, 64); m > 0; m--)
                 outputs.add(new CapturedRecipe.Amount<>(key(in.readInt()), nonnegative(in.readLong())));
-            patterns.add(new CapturedProof.Pattern(id, binding, inputs, outputs, external, captured));
+            patterns.add(new CapturedProof.Pattern(id, binding, inputs, outputs, external, captured, slots));
         }
         int target = key(in.readInt()); long amount = positive(in.readLong());
         var stock = scoped || format == STOCK_MAGIC ? PlanningInventory.exactSnapshot(exact(in)) : amounts(in);
@@ -195,17 +235,30 @@ final class CapturedProofCodec {
         GraphMode mode = null;
         Map<Integer, BigInteger> bill = Map.of();
         var valuations = new ArrayList<CapturedProof.Valuation>();
+        var projections = new ArrayList<CapturedProof.Projection<Integer>>();
+        var envelopes = new ArrayList<CapturedProof.Envelope>();
         if (scoped) {
             mode = flag(in) ? GraphMode.FULL : GraphMode.ACYCLIC;
-            int bits = in.readInt();
-            for (var claim : CapturedProof.Claim.values()) {
-                int bit = 1 << claim.ordinal();
-                if ((bits & bit) != 0) { claims.add(claim); bits &= ~bit; }
-            }
-            if (bits != 0) throw new IOException("Unknown obligation");
+            claims = claims(in);
             bill = exact(in);
             for (int n = count(in, 128); n > 0; n--)
-                valuations.add(new CapturedProof.Valuation(exact(in), integer(in), format == MAGIC ? exact(in) : Map.of()));
+                valuations.add(new CapturedProof.Valuation(exact(in), integer(in), projected || fixed || format == ACTIVATION_MAGIC ? exact(in) : Map.of()));
+            if (projected) for (int n = count(in, 128); n > 0; n--) {
+                boolean pooled = (enclosed || format == POOLED_MAGIC) && flag(in);
+                int tag = in.readUnsignedByte();
+                if (tag >= CapturedProof.Claim.values().length) throw new IOException("Unknown projected claim");
+                int k = in.readInt();
+                var rows = new ArrayList<Integer>();
+                for (int m = count(in, 32); m > 0; m--) rows.add(in.readInt());
+                projections.add(new CapturedProof.Projection<>(CapturedProof.Claim.values()[tag], k == -1 ? null : key(k), rows, pooled));
+            }
+            if (enclosed) for (int n = count(in, 128); n > 0; n--) {
+                var obligations = claims(in);
+                var basis = new ArrayList<CapturedProof.Demand>();
+                for (int m = count(in, 192); m > 0; m--)
+                    basis.add(new CapturedProof.Demand(in.readInt(), exact(in), integer(in)));
+                envelopes.add(new CapturedProof.Envelope(obligations, basis));
+            }
         }
         CapturedProof.Witness witness = null;
         if (flag(in)) {
@@ -233,9 +286,26 @@ final class CapturedProofCodec {
         }
         if (!bill.isEmpty() && witness == null) throw new IOException("Unbacked bill");
         var extra = scoped ? new CapturedProof.Evidence(mode, bill.isEmpty() ? null : witness,
-                bill, claims, valuations) : null;
+                bill, claims, valuations, projections, envelopes) : null;
         return new CapturedProof.Certificate(new CapturedProof.Snapshot(resources, patterns, complete), request,
                 new CapturedCatalog.Coverage(revision, domains, covered), bill.isEmpty() ? witness : null, extra);
+    }
+
+    private static void claims(DataOutputStream out, Set<CapturedProof.Claim> claims) throws IOException {
+        int bits = 0;
+        for (var claim : claims) bits |= 1 << claim.ordinal();
+        out.writeInt(bits);
+    }
+
+    private static EnumSet<CapturedProof.Claim> claims(DataInputStream in) throws IOException {
+        var result = EnumSet.noneOf(CapturedProof.Claim.class);
+        int bits = in.readInt();
+        for (var claim : CapturedProof.Claim.values()) {
+            int bit = 1 << claim.ordinal();
+            if ((bits & bit) != 0) { result.add(claim); bits &= ~bit; }
+        }
+        if (bits != 0) throw new IOException("Unknown obligation");
+        return result;
     }
 
     private Map<Integer, BigInteger> exact(DataInputStream in) throws IOException {

@@ -53,11 +53,13 @@ public final class QuantityBoundaryTest {
                 if(owner.step()) throw new AssertionError("fixture missed region");
             }
             if(owner.step()) throw new AssertionError("fixture missed quantity");
-            // In addition to cap, one coordinator turn per scan/seed/activation.
-            long grant=cap+recipes.size()+2-(shortByOne?1:0);
+            // The parent dispatches work. Only the quantity steps spend
+            // search units. A proof must land on the very last paid step.
+            long grant=cap-(shortByOne?1:0);
             if(!m.startsWith("control")) b.charge(LARGE-b.searchWork()-grant);
             while(!owner.step()) {}
             var p=owner.result();
+            if(b.remainingWork()!=0) throw new AssertionError("missed exact boundary");
             if(shortByOne) {
                 if(p.result()!=GraphPlan.Result.SEARCH_LIMIT || owner.originalProofComplete())
                     throw new AssertionError("unpaid bound");

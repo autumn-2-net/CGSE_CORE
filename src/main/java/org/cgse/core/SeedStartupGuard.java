@@ -550,13 +550,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     }
 
     private BigInteger finalStock(K key) {
-        BigInteger goal = BigInteger.valueOf(retained.getOrDefault(key, 0L));
-        if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
-        // A preview's stated material funding is real for this conditional
-        // check. An executable candidate still has to pass stock validation.
-        BigInteger initial = PlanningInventory.exactAmount(stock, key).max(summary.required(key)).max(goal.subtract(summary.delta(key)));
-        BigInteger result = initial.add(summary.delta(key));
-        if (key.equals(target)) result = result.subtract(BigInteger.valueOf(amount));
+        BigInteger result = summary.remaining(key, target, amount, stock, retained);
         return result.max(BigInteger.valueOf(lost.getOrDefault(key, 0L)));
     }
 

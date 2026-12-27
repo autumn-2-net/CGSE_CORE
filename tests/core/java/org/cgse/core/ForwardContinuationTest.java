@@ -115,20 +115,20 @@ public final class ForwardContinuationTest {
                 proof(initial, goal, inputs, outputs, List.of(initial)),
                 proof(initial, goal, inputs, outputs, List.of(other)),
                 proof(initial, goal, inputs, List.of(goal, initial), proof.states()))) {
-            var check = new ExecutionProof.ForwardCheck(value);
+            var check = new ExecutionProof.Replay(value);
             int steps = 0;
             while (!check.step(1, unused -> {})) check(++steps < 1000, "one-unit proof grant stalled");
             check((check.result() == CountProof.Verdict.VERIFIED) == rawClosure(value), "incremental proof differs from raw replay");
         }
         var invalid = proof(initial, goal, inputs, List.of(List.of(BigInteger.valueOf(-1)), initial), proof.states());
-        var check = new ExecutionProof.ForwardCheck(invalid);
+        var check = new ExecutionProof.Replay(invalid);
         while (!check.step(3, unused -> {})) {}
         check(check.result() == CountProof.Verdict.INVALID, "malformed/negative vector accepted");
         check(ExecutionProof.verify(proof, 1) == CountProof.Verdict.INCOMPLETE, "incomplete replay became a proof");
         var unknownKind = new ExecutionProof.Certificate("test", null, initial, goal, inputs, outputs, List.of(), Set.of());
         check(ExecutionProof.verify(unknownKind, 1000) == CountProof.Verdict.INVALID, "missing certificate kind accepted");
         var budget = budget();
-        check = new ExecutionProof.ForwardCheck(proof);
+        check = new ExecutionProof.Replay(proof);
         check.step(7, budget::charge);
         budget.cancel();
         try { check.step(7, budget::charge); throw new AssertionError("checker ignored cancellation"); }
@@ -161,7 +161,7 @@ public final class ForwardContinuationTest {
         for (var value : List.of(good, proof(a, goal, inputs, outputs, List.of(a)),
                 proof(a, goal, inputs, changed, List.of(a, b)),
                 proof(a, a, inputs, outputs, List.of(a, b)))) {
-            var check = new ExecutionProof.ForwardCheck(value);
+            var check = new ExecutionProof.Replay(value);
             int work = 0;
             while (!check.step(1, unused -> {})) check(++work < 20_000, "sparse proof stalled");
             check((check.result() == CountProof.Verdict.VERIFIED) == rawClosure(value), "sparse/dense proof mismatch");

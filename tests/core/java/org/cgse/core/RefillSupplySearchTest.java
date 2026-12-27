@@ -201,7 +201,10 @@ public final class RefillSupplySearchTest {
             check(expansion.productionVerifiedResult(accepted), "Completed cyclic improvement lost physical production certificate");
             b.charge(b.remainingWork());
             while (!work.step()) {}
-            check(work.result() == accepted, "Parent limit lost a verified cyclic improvement");
+            // Publication may stamp the final counters. It must retain the very
+            // same word, binding, support, deficit and production certificate.
+            check(PlanRetention.sameWitness(work.result(), accepted) && work.result().result() == accepted.result() &&
+                    work.result().netProductionVerified(), "Parent limit lost a verified cyclic improvement");
             RefillWordPruningTest.literalVerify(work.result(), stock, Set.of());
         } finally { work.close(); }
         check(b.reservedBytes() == 0, "Parent publication lifecycle");

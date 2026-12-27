@@ -22,15 +22,25 @@ public final class RequestTerminalFailureTest {
             var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1L)),
                     Map.of("part", 1L));
             budget = new PlanningBudget(0, recovery ? 1 : 1_000_000, recovery ? 1 : 1_000_000,
-                    0, 64L << 20, () -> false, System::nanoTime, !mode.startsWith("bill"));
+                    0, 64L << 20, () -> false, System::nanoTime);
             request = new RequestPlanningWork<>(new GraphCompiler<>(List.of(recipe)), "part", 1,
                     Map.of(), Set.of(), null, true, false, "DEFAULT", CatalystPolicy.MINIMAL,
                     true, false, budget, () -> false, ignored -> {});
         }
         @Override public boolean advance(PlanningScheduler.Slice slice) {
             if (proof) {
-                if (request.advance(slice)) throw new AssertionError("no proof checkpoint");
-                if (!budget.diagnostics().contains("order_proven_infeasible;")) return false;
+                boolean done = request.advance(slice);
+                var event = request.latest();
+                // The original proof can be committed before the independently
+                // checked bill. Cut on the event under test, not a log line.
+                if (mode.startsWith("bill")) {
+                    if (!event.originalInfeasible() || event.plan() == null) {
+                        if (done) throw new AssertionError("missing bill checkpoint");
+                        return false;
+                    }
+                } else if (done || event.plan() != null) {
+                    throw new AssertionError("no proof-only checkpoint");
+                } else if (!event.originalInfeasible()) return false;
             }
             var stop = new PlanningBudget.Exhausted(mode.startsWith("queue") ?
                     PlanningBudget.Limit.QUEUE_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT, "first");

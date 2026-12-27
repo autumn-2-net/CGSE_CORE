@@ -94,6 +94,15 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
         return owned(need, change, maximum);
     }
 
+    /** What can restart after delivery, including untouched stock. A
+     * conditional program can borrow its prefix and its declared final
+     * reserves. Overstating its withdrawal cannot create an extra starter. */
+    BigInteger remaining(K key, K target, long amount, Map<K, Long> stock, Map<K, Long> retained) {
+        var finalAmount = PlanningInventory.exactAmount(stock, key).max(required(key)).add(delta(key));
+        if (key.equals(target)) finalAmount = finalAmount.subtract(BigInteger.valueOf(amount));
+        return finalAmount.max(BigInteger.valueOf(retained.getOrDefault(key, 0L)));
+    }
+
     public BigInteger required(K key) {
         return required.getOrDefault(key, BigInteger.ZERO);
     }

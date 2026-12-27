@@ -16,10 +16,19 @@ package org.cgse.core;
  *
  * <p>This is not a completion or a reservation. Cancellation, a stale snapshot
  * and submission checks still apply. A caller holding a snapshot also keeps
- * that plan alive.
+ * that plan alive. In a finite captured model, {@code receipt} retains
+ * the immutable inputs needed to replay the word. {@code originalReceipt}
+ * is available when an independently replayable shortage proof covers the
+ * requested amount. With craft-less these can describe different quantities.
+ * Both are optional. Neither holds a continuation or a budget.
  */
 public record PlanningSnapshot<K>(long revision, long requestedAmount, GraphPlan<K> plan,
-                                  boolean originalInfeasible) {
+                                  boolean originalInfeasible, CapturedProof.Receipt<K> receipt,
+                                  CapturedProof.Receipt<K> originalReceipt) {
+    public PlanningSnapshot(long revision, long requestedAmount, GraphPlan<K> plan, boolean originalInfeasible) {
+        this(revision, requestedAmount, plan, originalInfeasible, null, null);
+    }
+
 
     /**
      * Read-only view shared by synchronous and scheduled operations. The

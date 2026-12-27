@@ -60,8 +60,12 @@ public final class CapturedStockHandoffTest {
                 while (!work.step()) {}
                 var plan = work.result().plan();
                 if (plan.feasible() != gap.isEmpty() || !gap.equals(plan.missing()) ||
-                        !gap.isEmpty() && !plan.conditionalPreview())
+                        !gap.isEmpty() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.MISSING_INPUT)
                     throw new AssertionError(limit + " expected " + gap + " got " + plan.result() + plan.missing());
+                var evidence = NextBindingSessionTest.replay(work, GraphMode.FULL);
+                boolean proven = evidence.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
+                if (proven != work.originalProofComplete() || proven != (plan.result() == GraphPlan.Result.MISSING_INPUT))
+                    throw new AssertionError("unverified shortage " + evidence);
                 var funded = gap.isEmpty() ? plan : new GraphPlan<>("T", amount, false, plan.steps(), plan.recipes(),
                         plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
                 PlanVerifier.verify(funded);

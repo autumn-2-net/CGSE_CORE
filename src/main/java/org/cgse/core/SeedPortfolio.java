@@ -31,6 +31,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     private K terminalProbe;
     private boolean multipleTerminals, probeTried;
     private boolean rescheduleTried;
+    private Iterator<GraphRecipe<K>> direct;
 
     SeedPortfolio(GraphCompiler<K> compiler, GraphPlan<K> plan, Map<K, Long> stock, Map<K, Long> mandatory,
                   Set<K> external, Set<String> excluded, boolean force, PlanningBudget budget) {
@@ -124,7 +125,12 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (assembling != null) {
             if (!assembling.step()) return false;
             var p = assembling.plan;
-            if (p != null && (p.feasible() && !best.feasible() || dominates(p, best) || terminalReplacement(p))) {
+            if (direct != null) {
+                if (p != null && assembling.terminalDeficits() && assembling.checkedBill(p, compiler, stock, external) &&
+                        p.missingExact().equals(best.missingExact())) {
+                    staging = RefillFrontier.trade(best, MissingMaterialExpansion.terminalResult(p), budget);
+                }
+            } else if (p != null && (p.feasible() && !best.feasible() || dominates(p, best) || terminalReplacement(p))) {
                 // Reuse a matching arithmetic fold but still check the bill,
                 // recipe bindings, physical prefixes and any production claim.
                 proposal = p;
@@ -135,6 +141,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             assembling.close(); assembling = null;
             return false;
         }
+        if (direct != null) return directTrade();
         if (!search.step()) return false;
         best = takeSearchResult();
         search.close();
@@ -146,6 +153,45 @@ final class SeedPortfolio<K> implements AutoCloseable {
             search = searchFor(best);
             return false;
         }
+        if (flexible && !best.feasible() && compiler.producers(best.target()).size() > 1) {
+            direct = compiler.producers(best.target()).iterator();
+            return false;
+        }
+        return finish();
+    }
+
+    // A stock-optimal flow can already use the smallest loan. Such a
+    // starting point yields no improvement event for equal bills that spend
+    // less of a *different* stock key. Test direct batches as alternatives,
+    // without recursively expanding producers or reopening the seed search.
+    private boolean directTrade() {
+        budget.check();
+        if (staging != null) {
+            if (!staging.step()) return false;
+            var joined = staging.result();
+            staging = null;
+            if (joined != best) {
+                if (!PlanRetention.sameWitness(joined, best)) checkedBest = joined;
+                best = joined;
+                if (improvements != null) improvements.accept(best);
+            }
+            return false;
+        }
+        if (!direct.hasNext()) return finish();
+        var recipe = direct.next();
+        if (excluded.contains(recipe.id()) || best.recipes().containsKey(recipe.id()) ||
+                recipe.inputs().containsKey(best.target())) return false;
+        long yield = recipe.outputs().getOrDefault(best.target(), 0L);
+        if (yield > 0) {
+            var word = new PlanStep.Batch(recipe.id(), 1 + (best.amount() - 1) / yield);
+            assembling = new AllocationSearch.Candidate<>(word, Map.of(recipe.id(), recipe),
+                    best.target(), best.amount(), stock, mandatory, external, true, force, true, budget, System.nanoTime())
+                    .startupCatalog(compiler.verificationCatalog(), excluded);
+        }
+        return false;
+    }
+
+    private boolean finish() {
         complete = true;
         budget.note("seed_material_tradeoffs", "verified_options=" + (1 + best.alternatives().size()) + "; base_material_search=" + flexible);
         return true;

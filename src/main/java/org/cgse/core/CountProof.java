@@ -15,10 +15,46 @@ public final class CountProof {
 
     private CountProof() {}
 
+    /**
+     * Compute shape and hash from the immutable coefficients exactly once.
+     * A proof archive never supplies these fields. Local checks can inspect a
+     * premise in one tick and charge coefficients as they actually use them.
+     */
+    private static final class Terms extends AbstractMap<Integer, BigInteger> {
+        private final Map<Integer, BigInteger> entries;
+        private final int last, bits, hash;
+
+        Terms(Map<Integer, BigInteger> source) {
+            var sorted = new TreeMap<>(source);
+            int max = -1, width = 0, digest = 0;
+            for (var term : sorted.entrySet()) {
+                int id = term.getKey();
+                var v = term.getValue();
+                digest += id ^ Objects.hashCode(v);
+                max = id < 0 || v == null ? Integer.MAX_VALUE : Math.max(max, id);
+                if (v != null) width = Math.max(width, v.bitLength());
+            }
+            entries = Collections.unmodifiableMap(sorted);
+            last = max;
+            bits = width;
+            hash = digest;
+        }
+
+        @Override public Set<Entry<Integer, BigInteger>> entrySet() { return entries.entrySet(); }
+        @Override public BigInteger get(Object key) { return entries.get(key); }
+        @Override public boolean containsKey(Object key) { return entries.containsKey(key); }
+        @Override public int hashCode() { return hash; }
+    }
+
     public record Row(Map<Integer, BigInteger> terms, BigInteger upper) {
 
         public Row {
-            terms = Collections.unmodifiableMap(new TreeMap<>(terms));
+            if (!(terms instanceof Terms)) terms = new Terms(terms);
+        }
+
+        boolean validFor(int columns, int bits) {
+            var data = (Terms) terms;
+            return upper != null && data.last < columns && data.bits <= bits && upper.bitLength() <= bits;
         }
     }
 
@@ -111,13 +147,15 @@ public final class CountProof {
     }
 
     public static Verdict verify(Symmetry proof, long maximumWork) {
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
         int n = proof.variables;
         if (n < 1 || n > 192 || proof.axioms.size() > 1024 || proof.permutations.size() > 16 ||
-                proof.permutations.size() != proof.leaders.size() || maximumWork <= 0)
+                proof.permutations.size() != proof.leaders.size())
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
-            for (Row row : proof.axioms) if (!valid(row, n)) return Verdict.INVALID;
+            for (Row row : proof.axioms) if (!inspect(row, n, work)) return Verdict.INVALID;
             Set<Row> original = new HashSet<>(proof.axioms);
             for (int k = 0; k < proof.permutations.size(); k++) {
                 var permutation = proof.permutations.get(k);
@@ -150,15 +188,20 @@ public final class CountProof {
     }
 
     public static Verdict verify(Diagram proof, long maximumWork) {
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
         int n = proof.variables, m = proof.axioms.size();
-        if (n < 0 || n > 128 || m > 512 || maximumWork <= 0 || proof.lower.size() != n || proof.upper.size() != n ||
+        if (n < 0 || n > 128 || m > 512 || proof.lower.size() != n || proof.upper.size() != n ||
                 proof.order.size() != n || new HashSet<>(proof.order).size() != n || proof.layers.isEmpty() || proof.layers.size() > n + 1 ||
                 proof.layers.get(0).size() != 1)
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
-            for (Row row : proof.axioms) if (!valid(row, n)) return Verdict.INVALID;
-            for (var layer : proof.layers) for (var state : layer) if (state.size() != m || state.stream().anyMatch(Objects::isNull)) return Verdict.INVALID;
+            for (Row row : proof.axioms) if (!inspect(row, n, work)) return Verdict.INVALID;
+            for (var layer : proof.layers) for (var state : layer) {
+                charge(work, 1L + state.size());
+                if (state.size() != m) return Verdict.INVALID;
+            }
             int[] width = new int[n];
             for (int id = 0; id < n; id++) {
                 tick(work);
@@ -237,7 +280,9 @@ public final class CountProof {
     }
 
     public static Verdict verify(Knapsack proof, long maximumWork) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0 ||
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
+        if (proof.variables < 0 || proof.variables > 16384 ||
                 proof.lower.size() != proof.variables || proof.upper.size() != proof.variables ||
                 !valid(proof.source, proof.variables) || !valid(proof.consequence, proof.variables))
             return Verdict.INVALID;
@@ -301,11 +346,13 @@ public final class CountProof {
     }
 
     static Verdict verify(Derivation proof, long maximumWork, java.util.function.LongConsumer charged) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0) return Verdict.INVALID;
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
+        if (proof.variables < 0 || proof.variables > 16384) return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
+            for (Row row : proof.axioms) if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
             List<Row> available = new ArrayList<>(proof.axioms);
-            for (Row row : available) if (!valid(row, proof.variables)) return Verdict.INVALID;
             return derive(proof.variables, available, proof.steps, work) ? Verdict.VERIFIED : Verdict.INVALID;
         } catch (CheckLimit limit) {
             return Verdict.INCOMPLETE;
@@ -316,8 +363,7 @@ public final class CountProof {
 
     private static boolean derive(int variables, List<Row> available, List<Combination> steps, long[] work) {
         for (Combination step : steps) {
-            tick(work);
-            if (step.divisor == null || step.divisor.signum() <= 0 || !valid(step.consequence, variables)) return false;
+            if (step.divisor == null || step.divisor.signum() <= 0 || !inspect(step.consequence, variables, work)) return false;
             Map<Integer, BigInteger> sum = new TreeMap<>();
             BigInteger bound = BigInteger.ZERO;
             for (var parent : step.parents.entrySet()) {
@@ -397,15 +443,17 @@ public final class CountProof {
     }
 
     public static Verdict verify(Clique proof, long maximumWork) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0 ||
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
+        if (proof.variables < 0 || proof.variables > 16384 ||
                 proof.lower.size() != proof.variables || proof.upper.size() != proof.variables ||
                 proof.literals.size() < 2 || proof.literals.size() > 256 ||
                 proof.witnesses.size() != proof.literals.size() * (proof.literals.size() - 1) / 2)
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
+            for (Row row : proof.axioms) if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
             Set<Row> known = new HashSet<>(proof.axioms);
-            for (Row row : proof.axioms) if (!valid(row, proof.variables)) return Verdict.INVALID;
             // A clique certificate only relies on the coordinates in its
             // literals and pair witnesses. Unrelated ambient variables need
             // no artificial Boolean bounds or domain axioms.
@@ -470,20 +518,23 @@ public final class CountProof {
     }
 
     static Verdict verify(Rounding proof, long maximumWork, java.util.function.LongConsumer charged) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0 ||
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
+        if (proof.variables < 0 || proof.variables > 16384 ||
                 proof.axioms.size() != proof.multipliers.size() || proof.lower.size() != proof.variables ||
                 proof.divisor == null || proof.divisor.signum() <= 0 || proof.kind == null || !valid(proof.consequence, proof.variables))
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
-            Set<Row> known = new HashSet<>(proof.axioms);
+            Set<Row> known = new HashSet<>();
             Map<Integer, BigInteger> sum = new TreeMap<>();
             BigInteger constant = BigInteger.ZERO;
             for (int i = 0; i < proof.axioms.size(); i++) {
-                tick(work);
                 var row = proof.axioms.get(i);
                 var weight = proof.multipliers.get(i);
-                if (!valid(row, proof.variables) || weight == null || weight.signum() < 0 && proof.kind != RoundingKind.TABLEAU) return Verdict.INVALID;
+                if (!inspect(row, proof.variables, work) || weight == null ||
+                        weight.signum() < 0 && proof.kind != RoundingKind.TABLEAU) return Verdict.INVALID;
+                known.add(row);
                 if (weight.signum() == 0) continue;
                 constant = constant.add(row.upper.multiply(weight));
                 for (var term : row.terms.entrySet()) {
@@ -557,19 +608,21 @@ public final class CountProof {
     }
 
     static Verdict verify(Divisibility proof, long maximumWork, java.util.function.LongConsumer charged) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0 ||
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        if (proof == null) return Verdict.INVALID;
+        if (proof.variables < 0 || proof.variables > 16384 ||
                 proof.axioms.size() != proof.multipliers.size())
             return Verdict.INVALID;
         long[] work = { maximumWork };
         try {
+            for (var row : proof.axioms) if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
             Set<Row> known = new HashSet<>(proof.axioms);
             Map<Integer, BigInteger> sum = new HashMap<>();
             BigInteger constant = BigInteger.ZERO;
             for (int i = 0; i < proof.axioms.size(); i++) {
-                tick(work);
                 var row = proof.axioms.get(i);
                 var weight = proof.multipliers.get(i);
-                if (!valid(row, proof.variables) || weight == null) return Verdict.INVALID;
+                if (weight == null) return Verdict.INVALID;
                 if (weight.signum() == 0) continue;
                 Map<Integer, BigInteger> opposite = new HashMap<>();
                 for (var term : row.terms.entrySet()) {
@@ -1402,6 +1455,10 @@ public final class CountProof {
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         long[] work = { maximumWork };
         try {
+            // A pure dual contradiction can validate the input as it consumes
+            // each coefficient. No preliminary scan, copy or second term charge.
+            if (!proof.farkas.isEmpty() && proof.derived.isEmpty() && proof.forbidden.isEmpty())
+                return dual(proof, proof.axioms, work);
             for (var row : proof.axioms)
                 if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
             for (var clause : proof.forbidden) {
@@ -1427,24 +1484,7 @@ public final class CountProof {
                 available.subList(base, available.size()).clear();
                 established.add(clause);
             }
-            if (!proof.farkas.isEmpty()) {
-                if (proof.farkas.size() != available.size()) return Verdict.INVALID;
-                Fraction total = new Fraction(BigInteger.ZERO, BigInteger.ONE);
-                Map<Integer, Fraction> columns = new HashMap<>();
-                for (int i = 0; i < available.size(); i++) {
-                    tick(work);
-                    var weight = proof.farkas.get(i);
-                    if (weight.numerator == null || weight.numerator.signum() < 0) return Verdict.INVALID;
-                    var row = available.get(i);
-                    total = total.add(weight.multiply(row.upper));
-                    for (var term : row.terms.entrySet()) {
-                        tick(work);
-                        columns.merge(term.getKey(), weight.multiply(term.getValue()), Fraction::add);
-                    }
-                }
-                if (total.numerator.signum() >= 0 || columns.values().stream().anyMatch(v -> v.numerator.signum() < 0)) return Verdict.INVALID;
-                return Verdict.VERIFIED;
-            }
+            if (!proof.farkas.isEmpty()) return dual(proof, available, work);
             return !proof.closed || contradiction(proof.variables, available, established, work) ? Verdict.VERIFIED : Verdict.INVALID;
         } catch (CheckLimit limit) {
             return Verdict.INCOMPLETE;
@@ -1453,24 +1493,45 @@ public final class CountProof {
         }
     }
 
+    private static Verdict dual(Certificate proof, List<Row> available, long[] work) {
+        if (proof.farkas.size() != available.size()) return Verdict.INVALID;
+        Fraction total = new Fraction(BigInteger.ZERO, BigInteger.ONE);
+        Map<Integer, Fraction> columns = new HashMap<>();
+        for (int i = 0; i < available.size(); i++) {
+            tick(work);
+            var weight = proof.farkas.get(i);
+            if (weight.numerator == null || weight.numerator.signum() < 0) return Verdict.INVALID;
+            var row = available.get(i);
+            if (row.upper == null) return Verdict.INVALID;
+            total = total.add(weight.multiply(row.upper));
+            for (var term : row.terms.entrySet()) {
+                tick(work);
+                if (term.getKey() < 0 || term.getKey() >= proof.variables || term.getValue() == null)
+                    return Verdict.INVALID;
+                columns.merge(term.getKey(), weight.multiply(term.getValue()), Fraction::add);
+            }
+        }
+        if (total.numerator.signum() >= 0 || columns.values().stream().anyMatch(v -> v.numerator.signum() < 0)) return Verdict.INVALID;
+        return Verdict.VERIFIED;
+    }
+
     private static boolean valid(Row row, int variables) {
-        return row != null && row.upper != null && row.terms.entrySet().stream().allMatch(e -> e.getKey() >= 0 && e.getKey() < variables && e.getValue() != null);
+        return row != null && row.validFor(variables, Integer.MAX_VALUE);
     }
 
     private static boolean inspect(Row row, int variables, long[] work) {
-        if (row == null || row.upper == null) return false;
-        charge(work, 1L + row.terms.size());
+        tick(work);
         return valid(row, variables);
     }
 
-    private static void charge(long[] work, long amount) {
+    static void charge(long[] work, long amount) {
         if (amount > work[0]) throw new CheckLimit();
         work[0] -= amount;
     }
     private static boolean contradiction(int variables, List<Row> axioms, List<List<Row>> clauses, long[] work) {
         charge(work, 1L + variables);
-        BigInteger[] low = new BigInteger[variables], high = new BigInteger[variables];
-        Arrays.fill(low, BigInteger.ZERO);
+        var box = new Box(variables, units -> charge(work, units));
+        BigInteger[] low = box.low, high = box.high;
         boolean changed;
         do {
             changed = false;
@@ -1504,45 +1565,72 @@ public final class CountProof {
             }
             for (int i = 0; i < axioms.size() + units.size(); i++) {
                 var row = i < axioms.size() ? axioms.get(i) : units.get(i - axioms.size());
-                tick(work);
-                BigInteger known = BigInteger.ZERO;
-                int unknown = 0;
-                for (var term : row.terms.entrySet()) {
-                    tick(work);
-                    if (term.getValue().signum() == 0) continue;
-                    BigInteger bound = term.getValue().signum() > 0 ? low[term.getKey()] : high[term.getKey()];
-                    if (bound == null) unknown++;
-                    else known = known.add(bound.multiply(term.getValue()));
-                }
-                if (unknown == 0 && known.compareTo(row.upper) > 0) return true;
-                for (var term : row.terms.entrySet()) {
-                    tick(work);
-                    int id = term.getKey();
-                    BigInteger coefficient = term.getValue();
-                    if (coefficient.signum() == 0) continue;
-                    BigInteger old = coefficient.signum() > 0 ? low[id] : high[id];
-                    if (unknown - (old == null ? 1 : 0) != 0) continue;
-                    BigInteger remainder = row.upper.subtract(known).add(old == null ? BigInteger.ZERO : old.multiply(coefficient));
-                    if (coefficient.signum() > 0) {
-                        BigInteger bound = floor(remainder, coefficient);
-                        if (high[id] == null || bound.compareTo(high[id]) < 0) {
-                            high[id] = bound;
-                            changed = true;
-                        }
-                    } else {
-                        BigInteger bound = floor(remainder, coefficient.negate()).negate();
-                        if (bound.compareTo(low[id]) > 0) {
-                            low[id] = bound;
-                            changed = true;
-                        }
-                    }
-                    if (high[id] != null && low[id].compareTo(high[id]) > 0) return true;
-                }
+                if (box.rejects(row.terms, row.upper)) return true;
+                changed |= box.changed;
             }
         } while (changed);
         return false;
     }
 
+    /** Nonnegative integer interval propagation, with no implicit upper
+     * bounds. The caller checks column identity and every row's scope. */
+    static final class Box {
+        private final BigInteger[] low, high;
+        private final java.util.function.LongConsumer meter;
+        interface Changes { void tighten(int column, boolean lower); }
+
+        boolean changed;
+        Changes updates;
+
+        Box(int variables, java.util.function.LongConsumer meter) {
+            this.meter = meter;
+            low = new BigInteger[variables];
+            high = new BigInteger[variables];
+            Arrays.fill(low, BigInteger.ZERO);
+        }
+
+        boolean required(int column) { return low[column].signum() > 0; }
+
+        boolean rejects(Map<Integer, BigInteger> terms, BigInteger upper) {
+            changed = false;
+            meter.accept(1L + terms.size());
+            BigInteger known = BigInteger.ZERO;
+            int unknown = 0;
+            for (var term : terms.entrySet()) {
+                if (term.getValue().signum() == 0) continue;
+                BigInteger bound = term.getValue().signum() > 0 ? low[term.getKey()] : high[term.getKey()];
+                if (bound == null) unknown++;
+                else known = known.add(bound.multiply(term.getValue()));
+            }
+            if (unknown == 0 && known.compareTo(upper) > 0) return true;
+            meter.accept(terms.size());
+            for (var term : terms.entrySet()) {
+                int id = term.getKey();
+                BigInteger coefficient = term.getValue();
+                if (coefficient.signum() == 0) continue;
+                BigInteger old = coefficient.signum() > 0 ? low[id] : high[id];
+                if (unknown - (old == null ? 1 : 0) != 0) continue;
+                BigInteger remainder = upper.subtract(known).add(old == null ? BigInteger.ZERO : old.multiply(coefficient));
+                if (coefficient.signum() > 0) {
+                    BigInteger bound = floor(remainder, coefficient);
+                    if (high[id] == null || bound.compareTo(high[id]) < 0) {
+                        high[id] = bound;
+                        changed = true;
+                        if (updates != null) updates.tighten(id, false);
+                    }
+                } else {
+                    BigInteger bound = floor(remainder, coefficient.negate()).negate();
+                    if (bound.compareTo(low[id]) > 0) {
+                        low[id] = bound;
+                        changed = true;
+                        if (updates != null) updates.tighten(id, true);
+                    }
+                }
+                if (high[id] != null && low[id].compareTo(high[id]) > 0) return true;
+            }
+            return false;
+        }
+    }
     private static BigInteger endpoint(Row row, BigInteger[] low, BigInteger[] high, boolean maximum, long[] work) {
         BigInteger result = BigInteger.ZERO;
         for (var term : row.terms.entrySet()) {
@@ -1560,7 +1648,7 @@ public final class CountProof {
         return result[1].signum() < 0 ? result[0].subtract(BigInteger.ONE) : result[0];
     }
 
-    private static final class CheckLimit extends RuntimeException {
+    static final class CheckLimit extends RuntimeException {
 
         CheckLimit() {
             super(null, null, false, false);

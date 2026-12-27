@@ -35,7 +35,18 @@ public final class RequestCoverageTest {
         // require an artificial extra limit between proof and preview.
         // A legal omitted producer is independently shown feasible below.
         var recipes = chain();
-        boolean proof = false, preview = false, limited = false;
+        boolean preview = false, limited = false;
+        // Establish the omitted domain's strict local result independently.
+        // A subset owner cannot expose it as proof at any interruption point.
+        var local = budget(1_000_000);
+        var subset = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "x0", 1,
+                Map.of("funded", 1L), false, true, local).missingPreview(false);
+        try {
+            while (!subset.step()) {}
+            check(subset.originalProofComplete() && subset.result().result() == GraphPlan.Result.INFEASIBLE,
+                    "no local proof for the restricted domain");
+        } finally { subset.close(); }
+        check(local.reservedBytes() == 0, "subset account leaked");
         PlanningBudget b;
         // The proof can now precede publication by a single work unit.
         for (long cap = 32; cap <= 512; cap++) {
@@ -56,11 +67,13 @@ public final class RequestCoverageTest {
                 checkUnpublished(request);
                 check(!request.attempts().primary().fullInfeasibilityProven(),
                         "An unsuccessful restricted attempt proved the full model infeasible");
-                proof |= b.failureDetail().contains("captured_result=INFEASIBLE");
+                check(!request.latest().originalInfeasible(), "Restricted event proved the full order");
             }
+            check(!request.latest().originalInfeasible() &&
+                            !request.attempts().primary().fullInfeasibilityProven(), "restricted proof escaped");
             check(b.reservedBytes() == 0, "Natural handoff leaked ownership");
         }
-        check(proof && preview && limited, "Natural resource/proof/preview boundaries were not exercised");
+        check(preview && limited, "Natural resource/proof/preview boundaries were not exercised");
         var complete = new ArrayList<>(recipes);
         complete.add(recipe("omitted", "funded", "x0"));
         for (boolean reverse : new boolean[]{false, true}) {
@@ -283,7 +296,7 @@ public final class RequestCoverageTest {
         // Keep the original equal-budget sweep. A faster verifier can finish
         // the preview at the very first allowance that admits compilation.
         // Independently tighten search to exercise the proof-only handoff.
-        for (int divisor : new int[] {1, 2}) {
+        for (int divisor : new int[] {1, 2, 4}) {
             boolean resourceLimitSeen = false, previewSeen = false;
             for (int allowance = 64; allowance <= 768; allowance += 8) {
                 var b = divisor == 1 ? budget(allowance) :
@@ -299,7 +312,13 @@ public final class RequestCoverageTest {
                     var result = PlanningFailure.result(failure);
                     check(result == GraphPlan.Result.INFEASIBLE || result == GraphPlan.Result.SEARCH_LIMIT,
                             "Complete captured proof lost its scope: " + result);
-                    proofSeen |= divisor == 2 && result == GraphPlan.Result.INFEASIBLE;
+                    if (result == GraphPlan.Result.INFEASIBLE) {
+                        check(request.latest().originalInfeasible() &&
+                                request.attempts().primary().fullInfeasibilityProven(), "missing proof event");
+                        proofSeen = true;
+                    } else {
+                        check(!request.latest().originalInfeasible(), "resource limit hid a completed proof");
+                    }
                     resourceLimitSeen |= result == GraphPlan.Result.SEARCH_LIMIT;
                 }
                 check(b.reservedBytes() == 0, "Limited captured request leaked ownership");

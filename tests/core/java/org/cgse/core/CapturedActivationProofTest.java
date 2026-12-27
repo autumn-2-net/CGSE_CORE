@@ -38,7 +38,112 @@ public final class CapturedActivationProofTest {
         if (!pass) throw new AssertionError(info);
     }
 
-    public static void main(String[] args) throws IOException {
+    // Independent consumers may retain snapshots without holding the
+    // continuation or the search's account. Replay every visible version,
+    // during the next steps and again after releasing all search state.
+    private static void replayVersion(PlanningSnapshot<String> event, Target input) {
+        if (event.originalInfeasible()) {
+            var receipt = event.originalReceipt();
+            check(receipt != null, event);
+            var claim = receipt.certificate(WORK, BYTES);
+            check(claim.witness() == null && claim.evidence().conditional() == null &&
+                    claim.coverage().domains().isEmpty(), "inventory proof needs physical rows");
+            var stock = verifyAgainst(claim, input, WORK, BYTES);
+            check(stock.anchored() && stock.checked().equals(Set.of(ORIGINAL_INFEASIBLE)), stock);
+        }
+        if (event.plan() == null) return;
+        var receipt = event.receipt();
+        check(receipt != null, event);
+        try {
+            receipt.certificate(1, BYTES);
+            throw new AssertionError("export work ignored");
+        } catch (CapturedProof.Limit stopped) { /* retry the same frozen revision */ }
+        try {
+            receipt.certificate(WORK, 1);
+            throw new AssertionError("export memory ignored");
+        } catch (CapturedProof.Limit stopped) { /* no search charge */ }
+        var proof = receipt.certificate(WORK, BYTES);
+        var verified = verifyAgainst(proof, input, WORK, BYTES);
+        check(verified.anchored() && verified.evidence() == VERIFIED && verified.checked().equals(receipt.claims())
+                && verified.conditional() == VERIFIED && verified.execution() == INCOMPLETE, verified);
+        check(event.plan().missingExact().values().stream().sorted().toList()
+                .equals(proof.evidence().bill().values().stream().sorted().toList()), proof);
+    }
+
+    // Attach seed evidence to an invoice discovered after a stock cut.
+    // Compare explicit final stock, catalyst return and no seed. Paying
+    // raw units and reserving a returned starter are distinct obligations.
+    private static void attachedBounds() {
+        for (boolean grow : List.of(false, true)) for (boolean returns : List.of(false, true)) {
+            var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime);
+            var entries = new ArrayList<CapturedCatalog.Entry<String>>();
+            var inputs = new ArrayList<Input<String>>();
+            var outputs = new ArrayList<Amount<String>>();
+            var required = new HashMap<String, Long>();
+            var initial = new HashMap<>(STOCK);
+            if (grow) {
+                entries.add(rule("grow", "A", 5, List.of(pick(4, "A"))));
+                entries.add(rule("fill", "A", 1, List.of(pick(1, "B", "C"))));
+                inputs.add(pick(1, "A"));
+                inputs.add(pick(1, "C", "D"));
+            } else {
+                inputs.add(pick(1, "A", "B", "C"));
+                inputs.add(pick(1, "B", "C", "D"));
+            }
+            if (returns || grow) initial.put("X", 1L);
+            if (returns) {
+                inputs.add(pick(1, "X"));
+                outputs.add(new Amount<>("X", 1));
+            } else if (grow) required.put("X", 1L);
+            outputs.add(new Amount<>("T", 1));
+            entries.add(new CapturedCatalog.Entry<>("assembly", "assembly",
+                    new CapturedRecipe<>(inputs, outputs, true, false)));
+            entries.add(rule("supply", "C", 1, List.of(pick(1, "raw"))));
+            var work = new CapturedCatalog<>(entries).begin("T", 4, initial, Set.of(), required, true, true, budget);
+            var plan = PlanRetention.solve(work, budget).plan();
+            var evidence = work.certificate(WORK, BYTES);
+            var replay = verifyAgainst(evidence, work.proofTarget(WORK, BYTES), WORK, BYTES);
+            check(replay.anchored() && replay.evidence() == VERIFIED && replay.conditional() == VERIFIED, replay);
+            check(replay.checked().containsAll(Set.of(ORIGINAL_INFEASIBLE, REFILL_PARETO, SEED_TYPES, SEED_PARETO)), replay);
+            check(plan.seeds().equals(grow || returns ? Map.of("X", 1L) : Map.of()), plan.seeds());
+            check(plan.missingExact().values().stream().reduce(ZERO, BigInteger::add).equals(TWO), plan.missingExact());
+            check(budget.reservedBytes() == 0, "seed evidence leak");
+        }
+    }
+
+    private static void frozen() throws Exception {
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime);
+            var work = model().begin("T", 4, STOCK, false, true, budget);
+            var input = work.proofTarget(WORK, BYTES);
+            var history = new ArrayList<PlanningSnapshot<String>>();
+            var checks = new ArrayList<java.util.concurrent.Future<?>>();
+            try (work) {
+                long previous = 0;
+                boolean done;
+                do {
+                    done = work.step();
+                    var event = work.latest();
+                    if (event.revision() == previous) continue;
+                    check(event.revision() > previous, event);
+                    previous = event.revision();
+                    history.add(event);
+                    checks.add(worker.submit(() -> replayVersion(event, input)));
+                } while (!done);
+            }
+            long ticks = budget.serviceTicks();
+            for (var future : checks) future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            check(history.stream().anyMatch(p -> p.plan() == null && p.originalInfeasible()), history);
+            check(history.stream().anyMatch(p -> p.plan() != null && p.receipt().claims().contains(REFILL_PARETO)), history);
+            for (var event : history) replayVersion(event, input);
+            check(budget.serviceTicks() == ticks && budget.reservedBytes() == 0, "replay billed to search");
+        } finally { worker.shutdownNow(); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        frozen();
+        attachedBounds();
         // Need three fills before the first growth (or before the fourth
         // delivery without growth), and four withdrawals of C/D. Stock
         // supplies five exclusive or shared tokens. No individual slot short.

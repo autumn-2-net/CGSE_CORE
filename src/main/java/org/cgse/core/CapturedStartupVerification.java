@@ -65,6 +65,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private SeedStartupGuard<K> guard;
     private long memory;
     private boolean done, accepted;
+    private boolean accounted = true;
     private boolean targetChecked;
     private String reason = "unfinished";
 
@@ -96,6 +97,11 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             } else if (phase == 1) {
                 if (roots.hasNext()) {
                     K key = roots.next();
+                    // A borrowed starter with no net loss must appear in the
+                    // seed vector, even if its stock already covered the loan.
+                    if (!external.contains(key) && summary.delta(key).signum() >= 0 &&
+                            summary.required(key).compareTo(BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L))) > 0)
+                        accounted = false;
                     if (SeedStartupGuard.spendsAfterDelivery(summary, key, plan.target(), plan.amount()) && !external.contains(key)) root(key);
                 } else if (!targetChecked) {
                     targetChecked = true;
@@ -181,8 +187,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             }
             if (!produced) { thresholdRoot++; return; }
             if (!stateFamilies) { requireAncestors(); return; }
-            thresholdFinal = PlanningInventory.exactAmount(stock, key).max(plan.initialExact().getOrDefault(key, BigInteger.ZERO)).add(summary.delta(key));
-            if (key.equals(plan.target())) thresholdFinal = thresholdFinal.subtract(BigInteger.valueOf(plan.amount()));
+            thresholdFinal = summary.remaining(key, plan.target(), plan.amount(), stock, plan.seeds());
         }
         if (thresholdEntry == entries.size()) {
             thresholdRoot++; thresholdEntry = thresholdInput = thresholdCandidate = 0;
@@ -413,6 +418,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
 
     private boolean decline(String why) { done = true; accepted = false; reason = why; return true; }
     boolean accepted() { return done && accepted; }
+    boolean seedsAccounted() { return accepted() && summary != null && accounted; }
     String reason() { return reason; }
 
     @Override public void close() {

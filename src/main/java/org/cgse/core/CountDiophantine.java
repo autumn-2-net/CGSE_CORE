@@ -83,8 +83,8 @@ final class CountDiophantine implements CountContinuation {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
-        allowance = Math.min(maximumWork, Math.min(131_072, budget.remainingWork() / 32));
-        if (!supportsSize(lower.length, rows.size()) || allowance < 256) {
+        allowance = CountContinuation.firstGrant(Math.min(131_072, budget.remainingWork() / 32), maximumWork, 256);
+        if (!supportsSize(lower.length, rows.size()) || allowance <= 0) {
             complete = true;
             return;
         }
@@ -196,7 +196,7 @@ final class CountDiophantine implements CountContinuation {
             prepared = true;
             if (freeVariables.size() > 3) {
                 affine = new CountAffineLattice(rows, lower, upper, budget,
-                        retaining ? Math.max(1024, allowance - work) : allowance - work);
+                        retaining ? Math.max(1, allowance - work) : allowance - work);
                 if (retaining) affine.retained();
             } else prepareEquation(freeVariables);
             return complete;
@@ -366,7 +366,7 @@ final class CountDiophantine implements CountContinuation {
                 hi[id] = upper[id];
             }
             face = new CountDiophantine(rows, lo, hi, budget,
-                    retaining ? Math.max(256, allowance - work) : allowance - work);
+                    retaining ? Math.max(1, allowance - work) : allowance - work);
             if (retaining) face.retained();
         }
         if (!face.step()) return false;

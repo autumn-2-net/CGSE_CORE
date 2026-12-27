@@ -780,7 +780,7 @@ final class CountNetwork implements CountContinuation.WithProof {
         // those outside the flow graph. Tighten only this private search
         // by complementary slackness. An affordable solution can lie on a
         // more expensive face when slack is positive.
-        if (work < until && budget.proofJournal() == null) {
+        if (work < until) {
             var restricted = new ArrayList<>(original);
             for (int r = 0; r < rows.size(); r++) {
                 charge();
@@ -795,7 +795,7 @@ final class CountNetwork implements CountContinuation.WithProof {
                 restricted.add(new ExactLinearProgram.Constraint(opposite, row.upper().negate()));
             }
             if (until - work >= 1024)
-                repair = new CountLcg(restricted, faceLow, faceHigh, budget, until - work);
+                repair = CountLcg.proposal(restricted, faceLow, faceHigh, budget, until - work, false);
         }
         return false;
     }

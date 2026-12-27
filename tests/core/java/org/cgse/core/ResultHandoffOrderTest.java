@@ -17,14 +17,14 @@ public final class ResultHandoffOrderTest {
         final GraphPlanningWork<String> work;
 
         Fixture(List<GraphRecipe<String>> recipes, String target, long amount, Map<String, Long> stock,
-                boolean preserve, boolean force, boolean next) {
+                boolean preserve, boolean force) {
             budget = new PlanningBudget(60_000, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, () -> {
                 if (armed) {
                     armed = false;
                     throw new IllegalStateException("clock after verified result");
                 }
                 return 0;
-            }, next);
+            });
             work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), target, amount, stock, preserve, force, budget);
         }
 
@@ -85,10 +85,13 @@ public final class ResultHandoffOrderTest {
         var inputs = new ArrayList<GraphRecipe.Slot<String>>();
         inputs.add(new GraphRecipe.Slot<>("A", 1));
         for (int i = 0; i < extras; i++) inputs.add(new GraphRecipe.Slot<>("side" + i, i + 7));
+        // Co-product and final-stock semantics keep both price candidates
+        // alive long enough to interrupt the handoff. Check the original
+        // single-output order separately, including its direct optimum.
         long cost = cheapestFirst ? 1 : 100;
         var f = new Fixture(List.of(recipe("useX", "X", 1, "A"), recipe("X", "raw", cost, "X"),
                 recipe("useY", "Y", 1, "A"), recipe("Y", "raw", 101 - cost, "Y"),
-                new GraphRecipe<>("finish", "finish", inputs, Map.of("G", 1L))), "G", 1, Map.of(), false, true, false);
+                new GraphRecipe<>("finish", "finish", inputs, Map.of("G", 1L, "slag", 1L))), "G", 1, Map.of(), false, false);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
             GraphPlan<String> first = null, better = null;
@@ -105,6 +108,7 @@ public final class ResultHandoffOrderTest {
             }
             verifyRaw(Objects.requireNonNull(first), cost, extras);
             verifyRaw(Objects.requireNonNull(better), 1, extras);
+            verifyRaw(w.latest().plan(), 1, extras);
             var result = f.finish(exit, done);
             if (result != null) verifyRaw(result, 1, extras);
         } finally {
@@ -115,13 +119,18 @@ public final class ResultHandoffOrderTest {
     private static void seed(boolean early, boolean owner, boolean force, Exit exit) throws Exception {
         var maker = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("S", 8),
                 new GraphRecipe.Slot<>("R", 1)), Map.of("T", 1L, "S", 8L));
-        var f = new Fixture(List.of(maker), "T", 1, Map.of("S", 8L), true, force, false);
+        // A single batch may retire atomically with the seed child.
+        // A two-batch word reaches the subsequent source-expansion handoff.
+        var chain = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("S", 8),
+                new GraphRecipe.Slot<>("ingot", 1)), Map.of("T", 1L, "S", 8L));
+        var choices = owner ? List.of(recipe("cast", "R", 1, "ingot"), chain) : List.of(maker);
+        var f = new Fixture(choices, "T", 1, Map.of("S", 8L), true, force);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
             SeedPortfolio<String> search;
             while ((search = f.read("seedOptimization")) == null)
                 if (w.step()) throw new AssertionError("No seed optimization");
-            GraphPlan<String> first = f.read("positiveRefillVerified");
+            GraphPlan<String> first = w.latest().plan();
             while (!search.step()) {
                 var bound = search.result().seedOptimality();
                 if (early && bound != null && bound.cardinalityProven()) break;
@@ -140,7 +149,8 @@ public final class ResultHandoffOrderTest {
             if (result == null) return;
             if (result.feasible() || !result.initialExact().equals(best.initialExact()) ||
                     !result.missingExact().equals(best.missingExact()) || !result.seeds().equals(best.seeds()) ||
-                    !proof.equals(result.seedOptimality()) || !result.patternTimes().equals(Map.of("make", 1L)))
+                    !proof.equals(result.seedOptimality()) || !result.patternTimes().equals(
+                    owner ? Map.of("cast", 1L, "make", 1L) : Map.of("make", 1L)))
                 throw new AssertionError("Seed proof overwritten " + exit + " " + result.seedOptimality());
             PlanVerifier.verify(result.fundedForVerification());
         } finally {
@@ -151,8 +161,9 @@ public final class ResultHandoffOrderTest {
     // One approved child checkpoint, before the optional diagnostics in that
     // same child are allowed to finish. No requested-target rebasing is due.
     private static void paid(boolean targetStock, Exit exit) throws Exception {
-        var f = new Fixture(List.of(recipe("make", "raw", 5, "G")), "G", 1,
-                targetStock ? Map.of("G", 1L) : Map.of(), false, true, false);
+        var f = new Fixture(List.of(new GraphRecipe<>("make","make",
+                List.of(new GraphRecipe.Slot<>("raw", 5)), Map.of("G", 1L, "waste", 1L))), "G", 1,
+                targetStock ? Map.of("G", 1L) : Map.of(), false, true);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
             MissingMaterialExpansion<String> expansion;
@@ -212,10 +223,12 @@ public final class ResultHandoffOrderTest {
             else if (exit == Exit.CANCEL) b.cancel();
             var result = settled ? owner.result() : owner.limited(new PlanningBudget.Exhausted(
                     exit == Exit.MEMORY ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT));
-            boolean cheaper = alternate && expensive;
+            // A stronger search can already choose "spare" inside the
+            // seed child. Transfer proof only with its own physical word.
+            boolean cheaper = !best.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L));
             if (exit == Exit.CANCEL || result.feasible() ||
                     !result.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L)) ||
-                    !cheaper && !proof.equals(result.seedOptimality()) ||
+                    !cheaper && (!proof.equals(result.seedOptimality()) || !result.patternTimes().equals(best.patternTimes())) ||
                     cheaper && result.seedOptimality() != null)
                 throw new AssertionError("Wrong policy winner " + exit + " " + result.seedOptimality() + " "+result.missing());
             PlanVerifier.verify(result.fundedForVerification());
@@ -227,7 +240,32 @@ public final class ResultHandoffOrderTest {
         }
     }
 
+    private static void direct() {
+        for (boolean targetStock : List.of(false, true)) {
+            var one = new Fixture(List.of(recipe("make", "raw", 5, "G")), "G", 1,
+                    targetStock ? Map.of("G", 1L) : Map.of(), false, true);
+            try {
+                verifyRaw(one.finish(Exit.COMPLETE, false), 5, 0);
+            } finally { one.close(); }
+        }
+        for (int extras : new int[]{0, 1, 5}) for (long cost : new long[]{1, 100}) {
+            var inputs = new ArrayList<GraphRecipe.Slot<String>>();
+            inputs.add(new GraphRecipe.Slot<>("A", 1));
+            for (int i = 0; i < extras; i++) inputs.add(new GraphRecipe.Slot<>("side" + i, i + 7));
+            var f = new Fixture(List.of(recipe("useX", "X", 1, "A"), recipe("X", "raw", cost, "X"),
+                    recipe("useY", "Y", 1, "A"), recipe("Y", "raw", 101 - cost, "Y"),
+                    new GraphRecipe<>("finish", "finish", inputs, Map.of("G", 1L))), "G", 1, Map.of(), false, true);
+            try {
+                while (f.work.latest().plan() == null)
+                    if (f.work.step()) throw new AssertionError("First bill was not published early");
+                verifyRaw(f.work.latest().plan(), 1, extras);
+                verifyRaw(f.finish(Exit.COMPLETE, false), 1, extras);
+            } finally { f.close(); }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        direct();
         for (var exit : Exit.values()) {
             policy(false, false, exit);
             policy(true, false, exit);

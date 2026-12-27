@@ -33,7 +33,8 @@ public final class CountAffineConflictProof {
     }
 
     static CountProof.Verdict verify(Certificate p, long maximumWork, LongConsumer charged) {
-        if (maximumWork <= 0 || p.originalVariables < 0 || p.originalVariables > 1024 || p.targetVariables < 0 ||
+        if (maximumWork <= 0) return CountProof.Verdict.INCOMPLETE;
+        if (p == null || p.originalVariables < 0 || p.originalVariables > 1024 || p.targetVariables < 0 ||
                 p.targetVariables > 1024 || p.source.variables() < 0 || p.source.variables() > 1024 ||
                 p.source.forbidden().size() != 1 || p.source.forbidden().get(0).size() > 16 || !p.source.derived().isEmpty() || !p.source.farkas().isEmpty() ||
                 p.originalClause.size() > 16 || p.targetClause.size() > 16 || p.originalAxioms.size() > 4096 || p.targetAxioms.size() > 4096)

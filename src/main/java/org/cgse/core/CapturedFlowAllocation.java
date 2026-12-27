@@ -365,7 +365,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             if (!pass.guards.isEmpty()) {
                 // The published proof format does not encode local activation
                 // lemmas. They never enter a proof journal or a supply model.
-                if (budget.proofJournal() != null || !budget.tryReserve(pass.retained)) return false;
+                if (!budget.tryReserve(pass.retained)) return false;
                 memory += pass.retained;
                 guards.addAll(pass.guards);
                 rows.addAll(pass.rows);
@@ -506,7 +506,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         if (supplying && credits.isEmpty()) return false;
         frontierTried = true;
         if (!advance.isEmpty() || !producedChoice || mode != GraphMode.FULL ||
-                approximateDispatch || separated != null || !refillCaps.isEmpty() || budget.proofJournal() != null ||
+                approximateDispatch || separated != null || !refillCaps.isEmpty() ||
                 unreachable()) return false;
         long left = solveAllowance - (budget.searchWork() - solveStart);
         Set<K> keys = resources.keySet();
@@ -659,7 +659,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         } else {
             if (!poolsChecked) {
                 if (pools == null && producedChoice && mode == GraphMode.FULL &&
-                        !approximateDispatch && separated == null && refillCaps.isEmpty() && budget.proofJournal() == null) {
+                        !approximateDispatch && separated == null && refillCaps.isEmpty()) {
                     long left = buildAllowance - buildCost.compilation();
                     pools = new CapturedPoolBounds<>(patterns.size(), i -> entries.get(patterns.get(i).entry).recipe(),
                             i -> patterns.get(i).variable, target, this::available, external, seeds, supplies, budget, left);
@@ -714,9 +714,8 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             }
             budget.note("candidate_flow", "patterns=" + patterns.size() + "; variables=" + variables + "; rows=" + rows.size());
             long remaining = solveAllowance - (budget.searchWork() - solveStart);
-            search = mode == GraphMode.FULL && refillCaps.isEmpty()
-                    ? CountLcg.capturedFlow(rows, low, high, budget, remaining)
-                    : new CountLcg(rows, low, high, budget, remaining);
+            search = CountLcg.proposal(rows, low, high, budget, remaining,
+                    mode == GraphMode.FULL && refillCaps.isEmpty());
             if (relaxFirst) search.relaxBeforeSupply();
             if (!reversible.isEmpty()) search.preferZeroOnStall(reversible);
             if (column != 0) search.lowFirstColumns(column);
@@ -1041,7 +1040,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
      */
     private void addFirstUse(FirstUse<K> use) {
         var terms = resources.get(use.key());
-        if (mode == null && terms.size() > 512 || budget.proofJournal() != null) return;
+        if (mode == null && terms.size() > 512) return;
         long bytes = 1024L + 256L * terms.size();
         if (!budget.tryReserve(bytes)) return;
         memory += bytes;

@@ -260,17 +260,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                              boolean preserve, boolean forceCraft, PlanningBudget budget) {
-        this(compiler, target, amount, stock, Set.of(), Map.of(), preserve, forceCraft, budget, Set.of(), 0);
+        this(compiler, target, amount, stock, Set.of(), Map.of(), preserve, forceCraft, budget);
     }
 
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                              boolean preserve, boolean forceCraft, PlanningBudget budget) {
-        this(compiler, target, amount, stock, external, Map.of(), preserve, forceCraft, budget, Set.of(), 0);
+        this(compiler, target, amount, stock, external, Map.of(), preserve, forceCraft, budget);
     }
 
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                              Map<K, Long> requiredSeeds, boolean preserve, boolean forceCraft, PlanningBudget budget) {
-        this(compiler, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, Set.of(), 0);
+        this(compiler, target, amount, stock, external, requiredSeeds, preserve, forceCraft, budget, compiler.mode());
     }
 
     public GraphPlanningWork(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
@@ -279,6 +279,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         graphMode = mode;
         if (mode == GraphMode.ACYCLIC) catalystPolicy = CatalystPolicy.MINIMAL;
         domainPrepared = mode == compiler.mode();
+        var order = new CapturedBounds.Order<>(target, amount, this.stock, this.external, this.requiredSeeds, forceCraft);
+        outcomes.capture(CapturedProof.Subject.fixed(compiler, order, preserve, mode, true));
     }
 
     private static <K> GraphCompiler<K> requestedCompiler(GraphCompiler<K> compiler, GraphMode mode) {
@@ -667,7 +669,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // most of its first pass trying to repair one bad mix.
         // Project all suppliers before committing to that mix.
         if (graphMode == GraphMode.FULL && sourceAttempts == 1 &&
-                nesting == 0 && excluded.isEmpty() && budget.proofJournal() == null &&
+                nesting == 0 && excluded.isEmpty() &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
             if (startOpening()) return false;
             return startCycle();
@@ -694,7 +696,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         releaseSourceFold();
         boolean forced = solving.forcedInputs() && graphMode == GraphMode.FULL &&
                 sourceAttempts == 1 && nesting == 0 && forceCraft && requiredSeeds.isEmpty() && choices.isEmpty() &&
-                compiler.catalog() == compiler.verificationCatalog() && budget.proofJournal() == null;
+                compiler.catalog() == compiler.verificationCatalog();
         // Retain only for the immediate handoff. Alternative and refill
         // searches need their entire workspace and can replace this word.
         if (candidate.feasible() || forced && missingPreview) sourceFold = solving.retainAssembly();
@@ -807,7 +809,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
         }
         if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
-                !candidate.feasible() && excluded.isEmpty() && budget.proofJournal() == null &&
+                !candidate.feasible() && excluded.isEmpty() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1) &&
                 startOpening())
             return false;
@@ -1012,8 +1014,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (net) best.markNetProductionVerified();
         // A request for final stock can use an opening balance. That does
         // not establish net manufacture for a later forced request.
-        if (net || !needsProductionProof(best)) approve(best);
+        if (net || !needsProductionProof(best)) {
+            approve(best);
+            // This terminal bill is already funded and replayed. Optional
+            // seed minimisation or source search can be interrupted before
+            // ever calling back. Publish only the approved primary here.
+            if (publishable(best)) outcomes.witness(best, completeDomain());
+        }
         if (net) {
+            // A terminal quantity bound says nothing about the size of a
+            // reusable loan. Keep the checked bill and refine that independent
+            // objective before retiring the incumbent.
+            if ((best == terminalMinimum || best == returnMinimum) && optimizeSeeds(best)) return false;
             // The verified bill attains a lower bound (per key or
             // on total terminal units). No reordering can reduce it
             // without introducing a compensating deficit elsewhere.
@@ -1111,6 +1123,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             countPausedAt = frontierWork();
         }
         countSearch = null;
+        if (balance != null && (counted != null || proved)) {
+            balance.close();
+            balance = null;
+            countResumePhase = -1;
+        }
         if (counted != null) {
             if (allocating != null) allocating.discard();
             allocating = null;
@@ -1131,7 +1148,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 countBeforeQuantity = false;
                 phase = 12;
             } else phase = allocating == null ? 0 : 6;
-            if (!allocationAttempted) scoutAllocation();
+            if (balance == null && !allocationAttempted) scoutAllocation();
         }
         return result != null && finishResult();
     }
@@ -1307,7 +1324,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean startBalance(int step) {
         if (graphMode != GraphMode.FULL || nesting != 0 || !forceCraft || !requiredSeeds.isEmpty() ||
-                !excluded.isEmpty() || budget.proofJournal() != null) return false;
+                !excluded.isEmpty()) return false;
         balancePending = true;
         // Inspect the integer floors once per order. Multiple small
         // components can be coupled through a shared resource, so use
@@ -1419,6 +1436,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void stepBalance() {
+        // A degenerate stock basis is about to retry with a different pivot
+        // order. First let the integer views try the same material model.
+        // The flow keeps both its compiled rows and its own service clock.
+        if (balance != null && balance.restarted() && !balance.checking() && supplySearch == null &&
+                !countAttempted && !quantityDeferred && !external.contains(target)) {
+            countResumePhase = phase;
+            startCountSearch();
+            return;
+        }
         if (supplySearch != null) {
             // Preserve the direct trial's continuation. Do not charge the
             // integer preflight to its head start or interrupt short checks.
@@ -1609,14 +1635,24 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void publishSeedWinner(GraphPlan<K> winner) {
-        if (productionApproved(winner) || seedOptimization.productionVerifiedResult(winner))
-            publishImprovement(winner);
+        if (!productionApproved(winner) && !seedOptimization.productionVerifiedResult(winner)) return;
+        // A seed improvement may add a nondominated alternative while
+        // leaving the primary untouched. Preserve this entire checked prefix
+        // before a later expansion, cancellation or archive merge can fail.
+        if (seedEntryApproved && !winner.alternatives().isEmpty() && publishable(winner) &&
+                winner.alternatives().stream().allMatch(this::publishable)) {
+            var status = winner.feasible() ? PlanRetention.interruptedStatus(winner) : GraphPlan.Result.INCOMPLETE_MODEL;
+            outcomes.selectArchive(winner.reportedInDomain(status, winner.searchNodes(), winner.planningNanos()), completeDomain());
+        } else publishImprovement(winner);
+    }
+
+    private boolean publishable(GraphPlan<K> plan) {
+        return plan.feasible() || missingPreview && refillBoundaryReady(plan) &&
+                !MissingMaterialExpansion.hasProducibleMissing(compiler, plan);
     }
 
     private void publishImprovement(GraphPlan<K> plan) {
-        if (!plan.feasible() && (!missingPreview || !refillBoundaryReady(plan) ||
-                MissingMaterialExpansion.hasProducibleMissing(compiler, plan))) return;
-        outcomes.improve(plan, completeDomain());
+        if (publishable(plan)) outcomes.improve(plan, completeDomain());
     }
 
     private GraphPlan<K> takeSeedWinner() {

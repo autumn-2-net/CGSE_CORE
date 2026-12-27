@@ -20,14 +20,26 @@ public final class NumericContinuationTest {
             var whole = solve(model, affine, 131072, 131072);
             check(Arrays.equals(sliced.counts, whole.counts), "Handoff changed numeric trajectory: " + seed + "/" + affine);
             if (sliced.counts != null) { check(valid(model, sliced.counts), "Invalid original witness"); witnesses++; }
+            var shortFirst = solve(model, affine, 128, 37);
+            check(Arrays.equals(shortFirst.counts, whole.counts), "First grant discarded the frontier: " + seed);
             pauses += sliced.pauses;
+        }
+        // Sparse arithmetic can finish many small cases within one slice.
+        // Also drive the same live basis through repeated single-work grants.
+        for (boolean affine : new boolean[] {true, false}) {
+            Model m = independentPairs();
+            var one = solve(m, affine, 1024, 1);
+            var whole = solve(m, affine, 131072, 131072);
+            check(one.pauses > 100 && one.counts != null && valid(m, one.counts) &&
+                    Arrays.equals(one.counts, whole.counts), "Sparse projection did not survive small grants");
+            pauses += one.pauses;
         }
         check(pauses > 100 && witnesses > 20, "Insufficient numeric handoff coverage: " + pauses + "/" + witnesses);
         kernel();
         nested();
         limits();
         parallel();
-        System.out.println("Numeric continuations: 80 paired runs; pauses=" + pauses + "; witnesses=" + witnesses +
+        System.out.println("Numeric continuations: 80 models at three grants, two sparse projections; pauses=" + pauses + "; witnesses=" + witnesses +
                 "; 512 nested grant checks, projected kernels, scope, cancellation, memory and request limits passed");
     }
 
@@ -57,6 +69,19 @@ public final class NumericContinuationTest {
         }
         check(budget.reservedBytes() == 0, "Numeric workspace leaked");
         return new Result(counts, budget.nodes(), pauses);
+    }
+
+    private static Model independentPairs() {
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var low = new BigInteger[36];
+        var high = new BigInteger[36];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.valueOf(4));
+        for (int i = 0; i < low.length; i += 2) {
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.TWO, i + 1, BigInteger.ONE.negate()), BigInteger.ZERO));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.TWO.negate(), i + 1, BigInteger.ONE), BigInteger.ZERO));
+        }
+        return new Model(rows, low, high);
     }
 
     private static Model model(int seed) {

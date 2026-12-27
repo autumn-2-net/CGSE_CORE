@@ -428,12 +428,12 @@ final class CountLcg implements AutoCloseable {
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget, long maximumWork, boolean retainProof) {
-        this(rows, lower, upper, budget, maximumWork, retainProof, false, null);
+        this(rows, lower, upper, budget, maximumWork, retainProof, Purpose.COUNT, null);
     }
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget, long maximumWork, CountProof.Source source) {
-        this(rows, lower, upper, budget, maximumWork, false, false, source);
+        this(rows, lower, upper, budget, maximumWork, false, Purpose.COUNT, source);
     }
 
     static long workspaceBytes(int variables, int rows, long terms) {
@@ -450,19 +450,25 @@ final class CountLcg implements AutoCloseable {
         flowBranching = false;
     }
 
-    static CountLcg capturedFlow(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                                 PlanningBudget budget, long maximumWork) {
-        return new CountLcg(rows, lower, upper, budget, maximumWork, false, true, null);
+    // A physical proposal can contain slot restrictions or activation guards
+    // that are not consequences of a count matrix. Its sole export is a
+    // candidate for the independent physical verifier, never a count proof.
+    private enum Purpose { COUNT, PROPOSAL, FLOW_PROPOSAL }
+
+    static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                             PlanningBudget budget, long maximumWork, boolean flow) {
+        return new CountLcg(rows, lower, upper, budget, maximumWork, false,
+                flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null);
     }
 
     private CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                     PlanningBudget budget, long maximumWork, boolean retainProof, boolean capturedFlow,
+                     PlanningBudget budget, long maximumWork, boolean retainProof, Purpose purpose,
                      CountProof.Source source) {
         this.rows = rows;
         originalRows = rows.size();
         this.budget = budget;
-        this.flowBranching = capturedFlow;
-        var journal = budget.proofJournal();
+        this.flowBranching = purpose == Purpose.FLOW_PROPOSAL;
+        var journal = purpose == Purpose.COUNT ? budget.proofJournal() : null;
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
         proofSource = source != null && source.journal() == journal ? source : null;
@@ -471,7 +477,7 @@ final class CountLcg implements AutoCloseable {
         // Small flow models can finish inside a sub-1024 slice. The loops
         // below charge one unit per column, row and incidence. Admit them
         // when the slice covers indexing and leaves work for propagation.
-        boolean fits = capturedFlow && allowance > lower.length + (long) rows.size() + terms;
+        boolean fits = flowBranching && allowance > lower.length + (long) rows.size() + terms;
         boolean admitted = (fits || allowance >= 1024) &&
                 CountModelViews.admissible(lower.length, rows.size(), terms, budget);
         long bytes = admitted ? workspaceBytes(lower.length, rows.size(), terms) : 0;
@@ -2111,19 +2117,23 @@ final class CountLcg implements AutoCloseable {
         return scope;
     }
 
+    private void archive(String detail) {
+        budget.exportProof(sink -> {
+            if (differenceProof != null) sink.add(differenceProof);
+            else if (certificate != null) sink.add(certificate);
+            else if (sink.prepare(originalRows + 2L * low.length, 128L + 64L * originalRows + 768L * low.length))
+                sink.addCertificate("lcg:" + detail, low.length, proofScope(), proofSteps,
+                        null, infeasible, derivedRows, proofSource);
+        });
+    }
+
     private boolean finish(String detail) {
         if (!complete && retainProof) {
             // An internal proof consumer needs the actual object, even without
             // a journal. A diagnostic sink never needs a copy on each pause.
             if (ownCertificate) certificate = differenceProof != null ? differenceProof :
                     CountProof.certificate("lcg:" + detail, low.length, proofScope(), proofSteps, null, infeasible, derivedRows);
-            if (!paused) budget.exportProof(sink -> {
-                if (differenceProof != null) sink.add(differenceProof);
-                else if (certificate != null) sink.add(certificate);
-                else if (sink.prepare(originalRows + 2L * low.length, 128L + 64L * originalRows + 768L * low.length))
-                    sink.addCertificate("lcg:" + detail, low.length, proofScope(), proofSteps,
-                            null, infeasible, derivedRows, proofSource);
-            });
+            if (!paused) archive(detail);
         }
         complete = true;
         budget.note("count_lcg", detail + "; decisions=" + decisions + "; conflicts=" + conflicts + "; backjumps=" + jumps +
@@ -2250,6 +2260,10 @@ final class CountLcg implements AutoCloseable {
 
     @Override
     public void close() {
+        // Hand off independently checkable exclusions once, e.g. when a
+        // sibling finds a witness while this scope is paused. This is an
+        // open certificate, never a contradiction or a root candidate.
+        if (memory != 0 && paused && retainProof && !proofSteps.isEmpty()) archive("partial");
         equalitySupport = null;
         if (domainMasks != null) budget.note("count_equality_domains", "removed=" + holesRemoved + "; restored=" + holesRestored + "; private_candidate_scope");
         domainMasks = null; domainFull = null; holeReasons = null; holeTrail = null; holePending = null;

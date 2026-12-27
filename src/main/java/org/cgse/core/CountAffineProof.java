@@ -32,7 +32,8 @@ public final class CountAffineProof {
     }
 
     static CountProof.Verdict verify(Certificate p, long maximumWork, LongConsumer charged) {
-        if (maximumWork <= 0 || p.originalVariables < 0 || p.originalVariables > 1024 || p.targetVariables < 0 ||
+        if (maximumWork <= 0) return CountProof.Verdict.INCOMPLETE;
+        if (p == null || p.originalVariables < 0 || p.originalVariables > 1024 || p.targetVariables < 0 ||
                 p.targetVariables > 1024 || p.source.variables() < 0 || p.source.variables() > 1024 ||
                 p.source.steps().isEmpty() || p.source.steps().size() > 64 || p.originalAxioms.size() > 4096 ||
                 p.targetAxioms.size() > 4096 || !valid(p.originalCut, p.originalVariables) || !valid(p.targetCut, p.targetVariables))
@@ -120,8 +121,7 @@ public final class CountAffineProof {
     }
 
     static boolean valid(CountProof.Row row, int variables) {
-        return row != null && row.upper() != null && row.upper().bitLength() <= 4096 && row.terms().size() <= 1024 &&
-                row.terms().entrySet().stream().allMatch(e -> e.getKey() >= 0 && e.getKey() < variables && e.getValue() != null && e.getValue().bitLength() <= 4096);
+        return row != null && row.terms().size() <= 1024 && row.validFor(variables, 4096);
     }
 
     static void tick(long[] left) {

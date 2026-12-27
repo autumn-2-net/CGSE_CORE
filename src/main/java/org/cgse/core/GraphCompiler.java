@@ -343,6 +343,9 @@ public final class GraphCompiler<K> {
         return producers.getOrDefault(key, List.of());
     }
 
+    // Retained receipts must not pin the producer or startup indexes.
+    List<GraphRecipe<K>> fixedRecipes() { return catalog.fixedRecipes(); }
+
     public List<GraphRecipe<K>> catalog() {
         return catalog;
     }

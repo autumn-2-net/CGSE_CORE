@@ -31,14 +31,15 @@ final class CapturedBounds<K> {
 
     record Order<K>(K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> required,
                     boolean force) {
-        boolean production() { return force && !external.contains(target); }
+        // Emission relaxes input balances only. It cannot satisfy a request
+        // for physical output. No net valuation may charge an emitted key.
 
         BigInteger demand(K key) {
             BigInteger deficit = BigInteger.valueOf(required.getOrDefault(key, 0L))
                     .subtract(PlanningInventory.exactAmount(stock, key));
             if (!key.equals(target)) return deficit;
             deficit = deficit.add(BigInteger.valueOf(amount));
-            return production() ? ONE.max(deficit) : deficit;
+            return force ? ONE.max(deficit) : deficit;
         }
     }
 
@@ -53,8 +54,23 @@ final class CapturedBounds<K> {
     }
 
     /** The immutable, order-scoped part of a live publication. */
-    record Facts<K>(Set<CapturedProof.Claim> claims, List<Price<K>> prices) {
-        Facts { claims = Set.copyOf(claims); prices = List.copyOf(prices); }
+    record Facts<K>(Set<CapturedProof.Claim> claims, List<Price<K>> prices,
+                    List<CapturedProof.Projection<K>> projections) {
+        Facts(Set<CapturedProof.Claim> claims, List<Price<K>> prices) { this(claims, prices, List.of()); }
+        Facts {
+            claims = Set.copyOf(claims);
+            prices = List.copyOf(prices);
+            projections = List.copyOf(projections);
+        }
+
+        Facts<K> inventory() {
+            var original = CapturedProof.Claim.ORIGINAL_INFEASIBLE;
+            if (!has(original)) return empty();
+            // At most one stock discharge, always before any bill obligations.
+            return new Facts<>(Set.of(original), prices.isEmpty() ? List.of() : List.of(prices.get(0)),
+                    prices.isEmpty() && !projections.isEmpty() && projections.get(0).claim() == original
+                            ? List.of(projections.get(0)) : List.of());
+        }
         static <K> Facts<K> empty() { return new Facts<>(Set.of(), List.of()); }
         boolean has(CapturedProof.Claim claim) { return claims.contains(claim); }
 
@@ -65,7 +81,7 @@ final class CapturedBounds<K> {
                     has(CapturedProof.Claim.REFILL_TYPES)) return this;
             var joined = EnumSet.copyOf(claims);
             joined.add(CapturedProof.Claim.REFILL_TYPES);
-            return new Facts<>(joined, prices);
+            return new Facts<>(joined, prices, projections);
         }
     }
 
@@ -133,7 +149,7 @@ final class CapturedBounds<K> {
     }
 
     BigInteger deficit(Price<K> price) {
-        if (price.gross.signum() < 0 || price.gross.signum() > 0 && !order.production())
+        if (price.gross.signum() < 0 || price.gross.signum() > 0 && !order.force())
             throw new IllegalArgumentException("Invalid production weight");
         BigInteger gap = price.gross.multiply(BigInteger.valueOf(order.amount));
         for (var e : price.keys.entrySet()) {
@@ -235,7 +251,15 @@ final class CapturedBounds<K> {
          * times. Count only pairwise disjoint raw slots which cannot cover
          * those runs with stock even in isolation. Other demands are free.
          */
+        private final Set<K> compulsory = new HashSet<>();
+        private int count = -1;
+
         int distinctRawDeficits() {
+            if (count < 0) count = collectCompulsory();
+            return count;
+        }
+
+        private int collectCompulsory() {
             if (order.external.contains(order.target)) return 0;
             Rule<K> source = null;
             BigInteger quantity = ZERO;
@@ -256,10 +280,9 @@ final class CapturedBounds<K> {
             }
             if (source == null) return 0;
             var need = order.demand(order.target);
-            if (order.production()) need = need.max(BigInteger.valueOf(order.amount));
+            if (order.force()) need = need.max(BigInteger.valueOf(order.amount));
             if (need.signum() <= 0) return 0;
             var runs = need.subtract(ONE).divide(quantity).add(ONE);
-            Set<K> used = new HashSet<>();
             int required = 0;
             rows: for (var slot : source.inputs()) {
                 tick.run();
@@ -270,7 +293,7 @@ final class CapturedBounds<K> {
                 for (var item : slot.candidates()) {
                     tick.run();
                     K key = item.stack().what();
-                    if (!raw.containsKey(key) || used.contains(key)) continue rows;
+                    if (!raw.containsKey(key) || compulsory.contains(key)) continue rows;
                     var unit = BigInteger.valueOf(item.stack().amount());
                     if (!mixed) unit = unit.multiply(copies);
                     demand = demand.subtract(PlanningInventory.exactAmount(order.stock, key).divide(unit));
@@ -278,18 +301,33 @@ final class CapturedBounds<K> {
                 }
                 for (var item : slot.candidates()) {
                     tick.run();
-                    used.add(item.stack().what());
+                    compulsory.add(item.stack().what());
                 }
                 required++;
             }
             return required;
         }
 
+        // Each disjoint understocked slot forces a purchase from its raw
+        // set. If a checked separating price gives ALL those keys zero
+        // value, buying any number of them cannot close the remaining
+        // gap. Another type is necessary, whatever its identity.
+        int supportFloor(Price<K> separating) {
+            int minimum = distinctRawDeficits();
+            for (K key : compulsory) {
+                tick.run();
+                if (separating.supplied(key).signum() != 0) return minimum;
+            }
+            return minimum + 1;
+        }
+
         // Propagate a raw price through single-product feeders. The cheapest
         // provider caps each intermediate value. Extra stock is paid for by
         // deficit(), and every rule (including omitted or cyclic providers)
         // must pass admits() before the proposal can justify a conclusion.
-        Price<K> propagate(Map<K, BigInteger> bill) {
+        Price<K> propagate() { return propagate(false); }
+
+        Price<K> propagate(boolean residual) {
             var index = links();
             if (order.external.contains(order.target)) return Price.empty();
             // A first-use cut can break an otherwise cyclic price chain.
@@ -298,20 +336,12 @@ final class CapturedBounds<K> {
             int end = starts.isEmpty() ? index.settled : index.order.size();
             var startup = new LinkedHashMap<K, BigInteger>();
             var prices = new LinkedHashMap<K, BigInteger>();
-            for (int i = 0; i < end; i++) {
-                var rule = rules.get(index.order.get(i));
-                for (var row : rule.inputs()) {
-                    boolean selected = bill.isEmpty();
-                    for (var c : row.candidates()) {
-                        tick.run();
-                        if (bill.containsKey(c.stack().what())) { selected = true; break; }
-                    }
-                    if (selected) for (var c : row.candidates()) {
-                        tick.run();
-                        var k = c.stack().what();
-                        if (raw.containsKey(k)) prices.put(k, ONE);
-                    }
-                }
+            // Price all roots of the relaxation together. A purchased raw
+            // material can feed an intermediate, competing with a different
+            // root that never occurs in the paid word or even the same slot.
+            for (K key : raw.keySet()) {
+                tick.run();
+                if (!residual || !compulsory.contains(key)) prices.put(key, ONE);
             }
             if (prices.isEmpty()) return Price.empty();
             for (int i = 0; i < end; i++) {
@@ -340,7 +370,7 @@ final class CapturedBounds<K> {
             }
             prices.values().removeIf(BigInteger.ZERO::equals);
             if (!prices.containsKey(order.target)) return Price.empty();
-            var gross = order.production() ? prices.remove(order.target) : ZERO;
+            var gross = order.force() ? prices.remove(order.target) : ZERO;
             startup.values().removeIf(BigInteger.ZERO::equals);
             return new Price<>(prices, gross, startup);
         }
@@ -402,7 +432,7 @@ final class CapturedBounds<K> {
                 prices.put(k, scale.divide(raw.get(k)).multiply(denominator));
             }
             var value = scale.multiply(numerator);
-            if (order.production()) return new Price<>(prices, value);
+            if (order.force()) return new Price<>(prices, value);
             if (order.external.contains(order.target)) return Price.empty();
             prices.put(order.target, value);
             return new Price<>(prices, ZERO);
@@ -492,15 +522,18 @@ final class CapturedBounds<K> {
      * competition. A closed vector is therefore a necessary condition,
      * including in cycles. No count here authorizes a physical firing.
      *
-     * null means infinity. Widen a growing intermediate on its second increase
-     * (and over-wide amounts immediately). This only adds supply. A final
-     * independent sweep checks closure before drawing a negative conclusion.
+     * null means infinity. Process acyclic feeders once. Inside feedback,
+     * every reader in a wave observes the same supply. Widen only after a
+     * repeated gain in a rule's firing cap (or an over-wide sum). This
+     * adds supply. A final sweep checks closure before any refutation.
      */
     private final class Closure {
         final Map<K, BigInteger> produced = new HashMap<>();
         final Links index = links();
         final List<Gate> gates = new ArrayList<>();
         final Deque<Gate> queue = new ArrayDeque<>();
+        // Each changed key fans out once per round even with many producers.
+        final Set<Links.Supply> changed = new LinkedHashSet<>();
         final java.util.function.Function<K, BigInteger> supply;
 
         Closure(java.util.function.Function<K, BigInteger> supply) {
@@ -517,6 +550,8 @@ final class CapturedBounds<K> {
             final Rule<K> rule;
             BigInteger bound = ZERO;
             boolean queued;
+            BigInteger next;
+            boolean increased;
 
             Gate(Rule<K> rule) { this.rule = rule; }
 
@@ -535,16 +570,13 @@ final class CapturedBounds<K> {
                 if (prior == null || perRun == 0) return;
                 // Terminal products cannot feed a growing recurrence. Keep
                 // their exact sum, even when a supplier was processed first.
-                var readers = index.outputs.get(key).readers;
-                var increment = bound == null || priorBound.signum() > 0 && !readers.isEmpty() ? null :
+                var entry = index.outputs.get(key);
+                var increment = bound == null || increased && !entry.readers.isEmpty() ? null :
                         bound.subtract(priorBound).multiply(BigInteger.valueOf(perRun));
                 var total = increment == null ? null : prior.add(increment);
                 if (total != null && total.bitLength() > 2 * Long.SIZE) total = null;
                 produced.put(key, total);
-                for (int id : readers) {
-                    tick.run();
-                    gates.get(id).wake();
-                }
+                if (entry.sources != 0 && !entry.readers.isEmpty()) changed.add(entry);
             }
 
             BigInteger limit() {
@@ -563,9 +595,13 @@ final class CapturedBounds<K> {
                 return bound == null || runs != null && bound.compareTo(runs) >= 0;
             }
 
-            void advance() {
+            void read() {
+                tick.run();
                 queued = false;
-                var next = limit();
+                next = limit();
+            }
+
+            void publish() {
                 if (covers(next)) return;
                 var previous = bound;
                 bound = next;
@@ -574,6 +610,7 @@ final class CapturedBounds<K> {
                     tick.run();
                     if (c.remaining() != null) credit(c.remaining(), row.multiplier(), previous);
                 }
+                increased = previous.signum() > 0;
             }
         }
 
@@ -601,12 +638,27 @@ final class CapturedBounds<K> {
                 tick.run();
                 gates.add(new Gate(rule));
             }
-            for (int id : index.order) gates.get(id).wake();
-            while (!queue.isEmpty()) {
-                tick.run();
-                queue.removeFirst().advance();
+            for (int i = 0; i < index.settled; i++) {
+                var gate = gates.get(index.order.get(i));
+                gate.read();
+                gate.publish();
             }
-            if (!shortfall(seeds)) return false;
+            for (int i = index.settled; i < index.order.size(); i++) gates.get(index.order.get(i)).wake();
+            while (!queue.isEmpty()) {
+                // Keep the frontier invisible to its own writes. All residual
+                // gates run in the first wave, including readers of settled keys.
+                changed.clear();
+                for (var gate : queue) gate.read();
+                while (!queue.isEmpty()) queue.removeFirst().publish();
+                // Optimistic supply only increases. Once it could fund the
+                // request, further propagation cannot establish a shortfall.
+                if (!shortfall(seeds)) return false;
+                for (var key : changed) for (int id : key.readers) {
+                    tick.run();
+                    gates.get(id).wake();
+                }
+            }
+            if (index.settled == index.order.size() && !shortfall(seeds)) return false;
             for (var gate : gates) {
                 tick.run();
                 if (gate.bound != null && !gate.covers(gate.limit())) return false;
@@ -614,15 +666,25 @@ final class CapturedBounds<K> {
             return true;
         }
 
+        private Iterator<K> obligations;
+        private K waitingFor;
+
         boolean shortfall(boolean seeds) {
-            if (order.production()) {
+            if (order.force()) {
                 var gross = produced.getOrDefault(order.target, ZERO);
                 if (gross != null && gross.compareTo(BigInteger.valueOf(order.amount)) < 0) return true;
             }
             if (seeds) return false;
-            for (var key : order.required.keySet()) {
+            if (obligations == null) obligations = order.required.keySet().iterator();
+            if (waitingFor != null && shortOf(waitingFor)) return true;
+            waitingFor = null;
+            while (obligations.hasNext()) {
                 tick.run();
-                if (shortOf(key)) return true;
+                var key = obligations.next();
+                if (shortOf(key)) {
+                    waitingFor = key;
+                    return true;
+                }
             }
             return shortOf(order.target);
         }
@@ -685,7 +747,7 @@ final class CapturedBounds<K> {
     }
 
     boolean needsSeed(Set<K> protectedKeys, Map<K, Long> allowed, K lowerOne, K onlyFinite) {
-        if (!order.production()) return false;
+        if (!order.force()) return false;
         return new Closure(key -> {
             if (!protectedKeys.contains(key) || onlyFinite != null && !key.equals(onlyFinite)) return null;
             long count = allowed.getOrDefault(key, 0L);
@@ -693,12 +755,17 @@ final class CapturedBounds<K> {
         }).impossible(true);
     }
 
-    boolean coversSeeds(Set<K> protectedKeys, Map<K, Long> seeds, Map<K, BigInteger> initial) {
+    boolean requiredSeedsCovered(Map<K, Long> seeds) {
         for (var e : order.required.entrySet()) {
             tick.run();
             if (seeds.getOrDefault(e.getKey(), 0L) < e.getValue()) return false;
         }
-        // Every tested nondecreasing startup key must actually be counted.
+        return true;
+    }
+
+    boolean coversSeeds(Set<K> protectedKeys, Map<K, Long> seeds, Map<K, BigInteger> initial) {
+        if (!requiredSeedsCovered(seeds)) return false;
+        // Without a replayed prefix, use the full initial load as an upper bound.
         for (var e : initial.entrySet()) {
             tick.run();
             if (protectedKeys.contains(e.getKey()) &&

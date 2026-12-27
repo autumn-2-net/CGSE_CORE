@@ -171,6 +171,8 @@ public final class InterfaceContinuationTest {
                 if (search.counts() != null) check(valid(model, search.counts()), "Proof mode changed witness scope");
             }
             check(!journal.entries().isEmpty(), "Missing conditional proof journal");
+            if (finite) check(journal.entries().stream().anyMatch(p -> !p.closed() && !p.forbidden().isEmpty()),
+                    "Abandoned learned clauses missing at witness handoff");
             for (var proof : journal.entries()) check(CountProof.verify(proof, 10_000_000) == CountProof.Verdict.VERIFIED,
                     "Conditional proof failed independent replay: " + proof.scope());
             check(budget.reservedBytes() == 0, "Proof mode leaked conditional state");

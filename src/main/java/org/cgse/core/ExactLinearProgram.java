@@ -153,6 +153,7 @@ final class ExactLinearProgram implements AutoCloseable {
     private ExactRational[] point, certificate;
     private ExactRational[] optimumDual;
     private final boolean keepBasis;
+    private boolean feasibilityOnly;
     private boolean hot;
     private Basis savedBasis;
     private ExactRevisedProgram sparse;
@@ -297,7 +298,9 @@ final class ExactLinearProgram implements AutoCloseable {
                 table[i][variables] = ExactRational.ONE.negate();
                 table[i][variables + 1] = ExactRational.of(this.constraints.get(i).upper());
             }
+            feasibilityOnly = !keepBasis;
             for (int j = 0; j < variables; j++) {
+                feasibilityOnly &= objective[j].signum() == 0;
                 nonbasic[j] = j;
                 table[rows][j] = ExactRational.of(objective[j]).negate();
             }
@@ -414,6 +417,10 @@ final class ExactLinearProgram implements AutoCloseable {
         try {
             if (pivotRow >= 0) {
                 updatePivot();
+                // Zero phase-I residual gives a candidate *now*, before
+                // another allowance check or a degenerate cleanup pivot.
+                if (pivotRow < 0 && feasibilityOnly && phase == 1 &&
+                        table[rows + 1][variables + 1].signum() == 0) return certifyFeasibility();
                 return false;
             }
             if (phase == 4) return dualStep();
@@ -422,6 +429,7 @@ final class ExactLinearProgram implements AutoCloseable {
                 for (int i = 0; i < rows; i++) if (worst < 0 || table[i][variables + 1].compareTo(table[worst][variables + 1]) < 0) worst = i;
                 phase = 1;
                 if (worst >= 0 && table[worst][variables + 1].signum() < 0) pivot(worst, variables);
+                else if (feasibilityOnly) return certifyFeasibility();
                 else phase = 3;
                 return false;
             }
@@ -476,6 +484,19 @@ final class ExactLinearProgram implements AutoCloseable {
         } catch (ExactRational.PrecisionLimit limit) {
             return finish(Result.UNKNOWN);
         }
+    }
+
+    // A feasible point for a zero objective attains the exact bound
+    // certified by zero dual weights. No artificial column is exported.
+    private boolean certifyFeasibility() {
+        point = primal();
+        if (!validPoint()) {
+            point = null;
+            return finish(Result.UNKNOWN);
+        }
+        optimumDual = new ExactRational[rows];
+        Arrays.fill(optimumDual, ExactRational.ZERO);
+        return finish(Result.OPTIMAL);
     }
 
     private boolean dualStep() {

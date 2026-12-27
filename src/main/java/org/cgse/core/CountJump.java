@@ -101,12 +101,12 @@ final class CountJump implements AutoCloseable {
         this.rows = rows;
         this.budget = budget;
         this.transferScout = transferScout;
-        this.allowance = Math.min(allowance, budget.remainingWork() / 8);
+        this.allowance = CountContinuation.firstGrant(budget.remainingWork() / 8, allowance, 1024);
         pairAfter = this.allowance * 3 / 4;
         long entries = rows.stream().mapToLong(row -> row.terms().size()).sum();
         long bytes = 2048 + 260L * lower.length + 288L * rows.size() + 112L * entries;
         boolean admitted = supportsSize(lower.length, rows.size(), entries) &&
-                this.allowance >= 1024 && CountModelViews.admissible(lower.length, rows.size(), entries, budget) &&
+                this.allowance > 0 && CountModelViews.admissible(lower.length, rows.size(), entries, budget) &&
                 budget.tryReserve(bytes);
         memory = admitted ? bytes : 0;
         try {
@@ -158,8 +158,7 @@ final class CountJump implements AutoCloseable {
 
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Jump search is not paused");
-        if (budget.remainingWork() == 0) budget.check();
-        allowance = work + Math.min(quantum, budget.remainingWork());
+        allowance = CountContinuation.deadline(work, quantum, budget);
         paused = false;
         complete = false;
     }

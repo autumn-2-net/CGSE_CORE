@@ -217,8 +217,8 @@ final class CountStartup<K> {
     private void archive(Proof<K> proof, CountProof.Export sink) {
         long cells = (long) model.keys.size() * (model.recipes.size() - proof.repairs.size() + 2);
         long bytes = 512L + 192L * cells;
-        // At most two checker ticks per cell, plus the input/output copy
-        // and the checker's vector validation. Four scans equal one tick.
+        // Include vector validation, the box scan and its markers in the
+        // export reservation. This is optional archive work only.
         if (cells > 32768 || !sink.prepare(12L * cells + model.recipes.size(), 96L * cells) ||
                 !budget.tryReserve(bytes)) {
             sink.markIncomplete();
@@ -226,7 +226,7 @@ final class CountStartup<K> {
         }
         try {
             var certificate = encode(proof);
-            if (ExecutionProof.verify(certificate, 2L * cells) == CountProof.Verdict.VERIFIED) sink.add(certificate);
+            if (ExecutionProof.verify(certificate, 5L * cells + 3) == CountProof.Verdict.VERIFIED) sink.add(certificate);
             else sink.markIncomplete();
         } finally {
             budget.release(bytes);

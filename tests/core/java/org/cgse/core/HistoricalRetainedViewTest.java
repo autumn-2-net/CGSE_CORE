@@ -24,10 +24,16 @@ public class HistoricalRetainedViewTest {
         var journal=new CountProof.Journal(16L<<20);budget.proofJournal(journal);
         try(var models=CountModelViews.create(rows(holes),lo,hi,budget)){
             if(models!=null){models.compileLight();try(var search=new CountViewSearch(models,budget)){
-                if(testTiny){for(int q:new int[]{1,17,511,1023}){search.resume(q);while(!search.step()){}ok(field(search,"active")==null,"tiny tail admitted new engine");}}
-                for(int i=0;i<maximum&&budget.remainingWork()>8192;i++){
-                    Object previous=field(search,"active");long slices=previous==null?0:((CountPortfolioPolicy.Arm)field(previous,"scheduling")).selections;
-                    search.resume(1024);long initial=(long)field(search,"work"), charged=budget.threadWork();long until=(long)field(search,"until");
+                // A short parent grant may start or continue a retained
+                // solver batch. It must not mint a fresh selection for each
+                // slice, lose a completed proof, or round every visit up.
+                int[] tiny = testTiny ? new int[]{1,17,511,1023} : new int[0];
+                long ticks=0;
+                for(int i=0;i<maximum+tiny.length && budget.remainingWork()>8192;i++){
+                    search.resume(i<tiny.length ? tiny[i] : 1024);
+                    long initial=(long)field(search,"work"), charged=budget.threadTicks();
+                    long until=(long)field(search,"until");
+                    ok(until-initial>0 && until-initial<=(i<tiny.length ? tiny[i] : 1024),"renewed grant");
                     while(true){
                         Object prior=field(search,"active");
                         boolean pending=prior!=null&&(boolean)field(prior,"batchPending");
@@ -40,11 +46,13 @@ public class HistoricalRetainedViewTest {
                     ok((long)field(search,"work")>=initial,"parent work rewound");
                     Object current=field(search,"active");
                     if(current!=null){Method paused=current.getClass().getDeclaredMethod("paused");paused.setAccessible(true);ok(!(boolean)paused.invoke(current),"paused engine remains active");ok((long)field(search,"work")>=until,"unfinished engine stopped before parent allowance");}
-                    ok((long)field(search,"work")-initial==budget.threadWork()-charged,"parent omitted or duplicated charged work");
+                    ticks+=budget.threadTicks()-charged;
+                    ok((long)field(search,"work")== (ticks+PlanningBudget.WORK_SCALE-1)/PlanningBudget.WORK_SCALE,
+                            "parent omitted or duplicated charged work");
                     if((long)field(search,"work")>=until||search.infeasible()){
-                        long pausedWork=budget.threadWork(), pausedBytes=budget.reservedBytes();
+                        long pausedWork=budget.threadTicks(), pausedBytes=budget.reservedBytes();
                         ok(search.step()&&search.step(),"paused search resumed without grant");
-                        ok(pausedWork==budget.threadWork()&&pausedBytes==budget.reservedBytes(),"paused poll changed work or reservations");
+                        ok(pausedWork==budget.threadTicks()&&pausedBytes==budget.reservedBytes(),"paused poll changed work or reservations");
                     }
                     ok(search.counts()==null,"pigeonhole false SAT");
                     if(search.infeasible()||!search.retained())break;

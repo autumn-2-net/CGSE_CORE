@@ -36,6 +36,18 @@ public final class CapturedProofCodecTest {
             var copy = CapturedProof.read(saved);
             check(copy.equals(proof), "old archive changed meaning");
             good(copy, true);
+            var scope = new CapturedProof.Target(copy.snapshot(), copy.request(), GraphMode.FULL);
+            var account = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
+            try (var upgrade = new CapturedProofWork(scope, copy, account, WORK, MEMORY)) {
+                while (!upgrade.step()) {}
+                var next = upgrade.latest();
+                var replay = CapturedProof.verifyAgainst(next, scope, WORK, MEMORY);
+                check(replay.anchored() && replay.execution() == CountProof.Verdict.VERIFIED &&
+                        replay.evidence() == CountProof.Verdict.VERIFIED &&
+                        next.witness().equals(proof.witness()) && next.coverage().equals(proof.coverage()),
+                        "CGD" + version + " replay upgrade");
+            }
+            check(account.reservedBytes() == 0, "upgrade ownership");
             byte[] canonical = Files.readAllBytes(saved);
             CapturedProof.write(saved, copy);
             check(Arrays.equals(canonical, Files.readAllBytes(saved)), "non-deterministic re-encoding");

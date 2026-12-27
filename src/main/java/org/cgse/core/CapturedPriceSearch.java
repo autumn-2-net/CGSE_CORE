@@ -41,7 +41,10 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         this.rules = rules.iterator();
         this.bill = bill;
         this.needStock = needStock;
-        gross = order.production() ? columns++ : -1;
+        // If net obligations already require the full delivery, their
+        // weight dominates gross-output credit at every firing.
+        gross = order.force() && (order.external().contains(order.target()) ||
+                order.demand(order.target()).compareTo(BigInteger.valueOf(order.amount())) < 0) ? columns++ : -1;
         tight = !bill.isEmpty();
         for (K key : activation.deficits().keySet()) {
             budget.check();
@@ -87,14 +90,23 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
             if (input.candidates().size() == 1) {
                 alternative(rule, balance, input.candidates().get(0), factor);
             } else {
-                int positive = columns++, negative = columns++;
+                // With no priced return the minimum is already nonnegative.
+                // Only a return slot needs a free variable (positive minus negative).
+                int positive = columns++, negative = -1;
+                for (var c : input.candidates()) {
+                    budget.check();
+                    if (c.remaining() != null || c.reusable() && gross >= 0 && order.target().equals(c.stack().what())) {
+                        negative = columns++;
+                        break;
+                    }
+                }
                 balance.put(positive, factor.negate());
-                balance.put(negative, factor);
+                if (negative >= 0) balance.put(negative, factor);
                 for (var c : input.candidates()) {
                     budget.check();
                     var row = new LinkedHashMap<Integer, BigInteger>();
                     row.put(positive, ONE);
-                    row.put(negative, ONE.negate());
+                    if (negative >= 0) row.put(negative, ONE.negate());
                     alternative(rule, row, c, ONE);
                     constrain(rows, row, ZERO);
                 }
@@ -148,8 +160,9 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
         }
         int width = columns;
         if (tight) {
-            int minimum = width++;
-            row.put(minimum, ONE.negate());
+            // On one axis, substitute the only marginal price directly.
+            int minimum = bill.size() == 1 ? -1 : width++;
+            if (minimum >= 0) row.put(minimum, ONE.negate());
             for (var e : bill.entrySet()) {
                 budget.check();
                 Integer index = keys.get(e.getKey());
@@ -157,9 +170,11 @@ final class CapturedPriceSearch<K> implements AutoCloseable {
                     model.add(new ExactLinearProgram.Constraint(Map.of(), ONE.negate()));
                     break;
                 }
-                row.merge(index, e.getValue(), BigInteger::add);
+                var amount = minimum < 0 ? e.getValue().subtract(ONE) : e.getValue();
+                row.merge(index, amount, BigInteger::add);
                 Integer credit = startup.get(e.getKey());
-                if (credit != null) row.merge(credit, e.getValue(), BigInteger::add);
+                if (credit != null) row.merge(credit, amount, BigInteger::add);
+                if (minimum < 0) continue;
                 model.add(new ExactLinearProgram.Constraint(credit == null ? Map.of(minimum, ONE, index, ONE.negate()) :
                         Map.of(minimum, ONE, index, ONE.negate(), credit, ONE.negate()), ZERO));
             }

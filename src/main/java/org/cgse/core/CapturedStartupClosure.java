@@ -320,9 +320,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
     }
 
     private BigInteger finalStock(K key) {
-        var left = PlanningInventory.exactAmount(stock, key).max(plan.initialExact().getOrDefault(key, BigInteger.ZERO))
-                .add(summary.delta(key));
-        return key.equals(plan.target()) ? left.subtract(BigInteger.valueOf(plan.amount())) : left;
+        return summary.remaining(key, plan.target(), plan.amount(), stock, plan.seeds());
     }
 
     private boolean payable(GraphRecipe<K> recipe) {

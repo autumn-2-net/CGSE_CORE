@@ -14,16 +14,13 @@ public final class SeedArchiveGateTest {
     }
 
     private static final class Clock implements LongSupplier {
-        boolean arm, observed, joining;
+        boolean arm, observed;
+
         @Override public long getAsLong() {
-            if (!observed) {
-                boolean merge=false;
-                for (var frame : Thread.currentThread().getStackTrace()) {
-                    if (frame.getClassName().equals(RefillPublication.class.getName())) merge=true;
+            if (!observed && arm) {
+                for (var frame : Thread.currentThread().getStackTrace())
                     if (frame.getClassName().equals(GraphPlanningWork.class.getName()) &&
-                            (joining ? merge && frame.getMethodName().equals("selectFinalResult") :
-                                    frame.getMethodName().equals("verifyFinalProduction"))) { observed=true; break; }
-                }
+                            frame.getMethodName().equals("verifyFinalProduction")) { observed = true; break; }
             }
             return observed && arm ? 2_000_000_000L : 0L;
         }
@@ -43,21 +40,26 @@ public final class SeedArchiveGateTest {
     }
 
     private static void order(Inventory inventory, String mode) {
-        boolean next = mode.endsWith("Next"), force = !mode.startsWith("ordinary");
+        boolean direct = mode.endsWith("Direct"), force = !mode.startsWith("ordinary");
         boolean funded = inventory == Inventory.FUNDED;
         boolean alternate = inventory == Inventory.SECONDARY;
         var first = recipe("first", 8, 1, "T");
-        String out = funded && next ? "T" : "M";
+        String out = funded && direct ? "T" : "M";
         var other = alternate
                 ? new GraphRecipe<>("smaller", "smaller", List.of(new GraphRecipe.Slot<>("S", 4),
                         new GraphRecipe.Slot<>("R", 1), new GraphRecipe.Slot<>("P", 1)), Map.of(out, 1L, "S", 4L))
                 : recipe("smaller", 4, 2, out);
         var finish = new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("M", 1)), Map.of("T", 1L));
         var rules = out.equals("T") ? List.of(first, other) : List.of(first, other, finish);
+        if (mode.contains("Reverse")) {
+            rules = new ArrayList<>(rules);
+            Collections.reverse(rules);
+        }
         var stock = funded ? Map.of("S", 8L, "R", 2L) : alternate ? Map.of("S", 8L, "P", 1L) : Map.of("S", 8L);
         var clock = new Clock();
-        clock.joining = mode.contains("Join"); clock.arm = mode.startsWith("cut");
-        var b = new PlanningBudget(1000, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, clock, next);
+        boolean joining = mode.contains("Join");
+        clock.arm = !joining && mode.startsWith("cut");
+        var b = new PlanningBudget(1000, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, clock);
         var w = new GraphPlanningWork<>(new GraphCompiler<>(rules), "T", 1, stock,
                 true, force, b).catalysts(CatalystPolicy.MINIMAL);
         try {
@@ -65,6 +67,13 @@ public final class SeedArchiveGateTest {
             boolean limited = false;
             try {
                 while (!w.step()) {
+                    // The checked union may be published before final selection.
+                    // Force a cutoff at that event, regardless of which algorithm won.
+                    if (joining && w.latest().plan() != null && !w.latest().plan().alternatives().isEmpty()) {
+                        limited = true;
+                        answer = w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT));
+                        break;
+                    }
                     if (mode.startsWith("owner") && (funded ? paid(w) :
                             b.diagnostics().contains("seed_material_tradeoffs"))) {
                         limited = true;
@@ -96,7 +105,7 @@ public final class SeedArchiveGateTest {
                 throw new AssertionError("Missing paid trade " + inventory + " " + mode + " " + actual);
             if (funded && !answer.seeds().equals(Map.of("S", 4L))) throw new AssertionError("Lost reduced loan");
             if (mode.startsWith("owner") && !limited) throw new AssertionError("Missed owner cut");
-            if (clock.joining && clock.arm && !clock.observed) throw new AssertionError("Missed archive cut");
+            if (joining && !limited) throw new AssertionError("Missed archive cut");
             long cost = b.nodes();
             if (!w.step() || w.result() != answer || b.nodes() != cost) throw new AssertionError("Not terminal");
         } finally {
@@ -108,11 +117,15 @@ public final class SeedArchiveGateTest {
     public static void main(String[] args) {
         for (String mode : List.of("whole", "cut", "owner", "ordinary")) {
             order(Inventory.FUNDED, mode);
-            order(Inventory.FUNDED, mode + "Next");
+            order(Inventory.FUNDED, mode + "Direct");
             order(Inventory.SECONDARY, mode);
             order(Inventory.RAW, mode);
         }
         order(Inventory.SECONDARY, "cutJoin");
         order(Inventory.RAW, "cutJoin");
+        order(Inventory.SECONDARY, "wholeReverse");
+        order(Inventory.RAW, "wholeReverse");
+        order(Inventory.SECONDARY, "cutJoinReverse");
+        order(Inventory.RAW, "cutJoinReverse");
     }
 }

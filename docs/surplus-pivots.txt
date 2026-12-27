@@ -359,3 +359,63 @@ original integer counts, scheduling and independent inventory replay.
 CountStockFoldingTest covers the 3:2 / 6:10 chain, cheaper direct
 delivery, alternative starting prices, mixed bypasses, pre-existing
 intermediates, reversed registration and wide arithmetic.
+
+Translating a forced raw purchase
+---------------------------------
+
+A deferred stock trial omits inequalities that will later be restored.
+At the initial feasible relaxation, a raw purchase row
+
+    d p = b + sum a[j] x[j],    x[j] >= 0, d > 0
+
+with b/d integral and every a[j] nonnegative certifies p >= b/d on
+its own. Restoring the stock rows cannot weaken that particular bound.
+When the opening stock plus this floor pays a whole number of units per
+target, translate p = b/d + q, q >= 0, on rebuild. This helps expose
+periodic solutions. The divisibility test controls the basis choice
+only. Skip speculative bills and rows from a separation pass. Add the
+offset back to counts and remove it from any threshold on p.
+
+A separate failure can arise after rounding the firing counts. A row
+may be short even though its selected integer repair columns have no
+coefficient there. For instance a split of one and a half runs of a
+two-output lot can meet a demand of three before rounding. Once floored
+it is one unit short. In a sparse or aligned exchange on the restored
+model, reopen fractional columns and the routes touching the stranded
+row, including unused suppliers of a different lot size. Keep binding
+constraints fixed. Rebuild at most once per exchange under the existing
+meter. Failure leaves the suspended search intact. Success still needs
+an integer lift, a physical order and an independent inventory replay.
+
+CountDualTableauTest compares translated purchases with enumeration.
+CountLotExchangeTest covers the lost unit and the inactive supplier.
+
+Pricing several debts on a closed flow
+--------------------------------------
+
+The first price sweep gives each recipe one output to carry its input
+value. Charging an abundant coproduct can pay the very shortfall that
+the sweep needs to establish. Consider R -> X + C and X + C -> T with
+C in stock. Along X the price of R reaches T regardless of the quantity
+of C on hand. Along C alone the opening inventory hides this bound.
+
+On a closed fixed-recipe probe keep the target first, then prefer an
+unstocked transfer to a single consumer. Among these try short rows
+with small receipts. The rank only picks a candidate price route. The
+same sign, inventory, and alternative-supplier tests must still hold.
+BalancedFlowTest swaps both the coproduct ports and registration order
+along a chain and checks zero, one and two debts against physical replay.
+
+If that sweep stalls, a simultaneous proof can charge several outputs.
+The balance pass records whether a row has competing active suppliers
+and a bulk receipt. Reuse this hint across all raw prices for this same
+count vector. Recompute it with the next vector, including any lifted
+slot choices. A dormant supplier still needs its own price inequality.
+
+In the fixed-price proof the target and raw prices are constants. Other
+stocked items have zero price, so the same opposite-occurrence projection
+used in the inventory certificate applies to the remaining unknowns.
+Enforce tightness on the proposed support to find a price, then undo
+the substitutions and verify the individual inequalities. Failure at
+any step leaves the purchase unproved. The extra checks in
+CountCreditProofTest include large lots and reversed column order.

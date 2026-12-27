@@ -42,6 +42,12 @@ final class RefillFrontier<K> {
         return trial;
     }
 
+    static <K> RefillFrontier<K> trade(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
+        var trial = new RefillFrontier<>(current, budget, Choice.RANK);
+        trial.offer(proposal);
+        return trial;
+    }
+
     static <K> RefillFrontier<K> seed(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
         var trial = new RefillFrontier<>(current, budget, Choice.SEED);
         trial.offer(proposal);

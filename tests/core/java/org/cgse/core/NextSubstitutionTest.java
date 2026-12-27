@@ -132,7 +132,11 @@ public final class NextSubstitutionTest {
                 if (scope.expanded().compareTo(BigInteger.ONE) > 0 || scope.additional().size() > 1)
                     throw new AssertionError("Unexpected concrete expansion " + scope);
             if (b.peakBytes() > 8L << 20) throw new AssertionError("Excessive reservation " + detail + " " + b.diagnostics());
-            if (label.startsWith("shared")) System.out.println(detail);
+            if (label.startsWith("shared")) {
+                if (deficit > 0 && (plan.refillOptimality() == null || !plan.refillOptimality().cardinalityProven()))
+                    throw new AssertionError("unproved support of disjoint shortages " + detail);
+                System.out.println(detail);
+            }
             orders++;
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Reservation leak " + b.reservedBytes());

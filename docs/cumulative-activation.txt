@@ -1,0 +1,113 @@
+Cumulative activation in fixed-count schedules
+===============================================
+
+Scope
+-----
+
+CountPeriodWindow receives a vector of firing counts and exact physical
+bindings. A trial builds a paid prefix from the initial inventory and a
+paid suffix backwards from the final inventory. Both ends draw from the
+same outstanding counts. They never lend inventory to each other.
+
+The resource test
+-----------------
+
+Consider one direction and one material. Let d be a recipe's gross debit,
+r its return and n its assigned count. Before its k-th firing, its own
+previous uses have already spent (k-1)(d-r). Grant every positive net
+receipt from other recipes without charging their losses. For d > r, a
+necessary condition for k uses is
+
+    stock + sum of other grants >= d + (k-1)(d-r).
+
+When r >= d the first use still needs d. Further uses of this port need
+no extra stock. Reverse the test by exchanging gross inputs and outputs
+and starting from the exact final stock. External inputs have no row.
+
+Start with zero grants. Whenever a recipe can fire, extend its covered
+count to the minimum payable count across all ports, capped at n. Add
+positive net gains for the newly covered copies only. The sums used in
+the primitive window fit by construction. Indexing checks both gross
+totals and opening the window checks initial stock plus total outputs.
+The next-debit calculation is used only below n.
+
+Why a failed closure matters
+----------------------------
+
+At a fixed point the covered counts dominate every legal execution
+prefix. They dominate the empty prefix. Given a real next firing, prior
+positive gains cannot exceed the grants at the fixed point. For a lossy
+port add back its own previous losses before applying the inequality.
+For a non-depleting port its first debit was either just paid or paid
+earlier. Thus the closure already covers this firing, by induction.
+
+A deficit can rule out one whole, fixed, batch-independent vector. A
+single compressed turn can have less startup stock than a longer word,
+so the test on a reduced period has no such implication. Cancellation,
+resource exhaustion, a failed ordering heuristic and a rejected witness
+do not supply a negative certificate. The caller keeps other count
+vectors and other physical bindings available. A complete closure alone
+never authorizes execution. A proposed word must still replay against
+the original physical ports and satisfy the request.
+
+Work sharing
+------------
+
+Before the first firing, count unpaid input thresholds. After a partial
+grant, watch one tight input. If two inputs tie, a wake on one can simply
+move the watch to the other. At most one queue entry per recipe is live.
+The activation wave ranks the opposite end's choices. A later credit
+from an early actor belongs to the wave in which that credit arrives.
+
+During physical placement the highest ready rank can be reused until
+its last member leaves. Rebuild it then, since a new arrival may rank
+below an older pending action. If a direct transfer in this group could
+be dominated by another transfer, consider the entire ready set. The
+completion-ratio pass also needs the complete set. A partial physical
+payment clears the old missing-port hint, and an undo dirties both ends.
+
+Example
+-------
+
+Six X-to-Y payments, one early exchange of Y for X and one late exchange
+of three Y for four X have nonnegative final stock from one initial X.
+That X and the early exchange give at most two Y even under optimistic
+credits. The late exchange cannot start. From three X the sequence
+payment, early exchange, three payments, late exchange, two payments
+works. CountScheduleEndpointTest checks both orientations and all six
+registration orders. CountPeriodBoundaryTest checks restoration of the
+full stock model and replays successful orders.
+
+Revisiting a choice
+-------------------
+
+The competing withdrawal may still be waiting for another input. In
+that case the journal can try a previously payable action that unlocks
+it. This also applies when the schedule admits a wider repeated block.
+Prefer a ready competing withdrawal over such a detour. After trying
+one, record the failed path length. On this journal, retry an indirect
+choice only at or beyond that depth and prefer moving a nonadjacent
+action. This directs the existing rewind allowance toward new parts of
+the order. Neither length nor adjacency proves that a suffix is dead.
+
+CountPeriodWindowTest supplies a concrete executable word first, then
+gives the search just the counts, inventories and shuffled physical
+recipes. Each proposed order is checked withdrawal by withdrawal.
+
+Last copies in the reverse pass
+-------------------------------
+
+Scheduling one ordinary batch at the back debits its output v from
+the ending balance b. Another outstanding batch with output w in
+(b-v, b] was payable on this port and now has to wait. That batch
+may still be waiting for other outputs. The ready set alone cannot
+show the conflict. The existing threshold lists include all writers.
+Their suffix minima and maxima let us skip disjoint ranges.
+
+In the first balanced pass on a single block, try to avoid such a
+withdrawal when it would place the final copy of the producer. Prefer
+an available conversion with no additional conflicts which keeps
+the other receipts payable, including another copy of that conversion.
+Leave pure transfers and returned inputs to the existing ordering
+rules. This is local ordering advice. A later input can restore the
+credit and no failed preference proves a count vector impossible.

@@ -160,7 +160,7 @@ final class AllocationSearch<K> {
                 requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
                 expansion = new DemandExpansion<>(relevant, held, required, budget).externallySupplied(external);
                 phase = 4;
-                if (compiler.mode() == GraphMode.FULL && budget.proofJournal() == null)
+                if (compiler.mode() == GraphMode.FULL)
                     walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),
                             target, amount, stock, external, requiredSeeds, force, budget);
             }

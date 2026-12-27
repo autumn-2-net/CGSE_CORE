@@ -85,7 +85,10 @@ public final class StockCountHandoffTest {
                 var inventory = stock(fixture, 1 + seed);
                 solve(new GraphCompiler<>(shuffled), inventory, reachable(shuffled, inventory), 40_000_000, 0);
             }
-            cancellation(fixture);
+            // The small retained case now closes in the physical prefix
+            // search. A stock-only request reaches the competing count view.
+            cancellation(fixture, fixture == INITIAL);
+            if (fixture == RETAINED) cancelOpening(fixture);
         }
         System.out.println("Stock/count handoff: first and retained count turns, cold/warm caps, 24 raw-BFS order/stock checks, workers and cancellation passed");
     }
@@ -148,11 +151,32 @@ public final class StockCountHandoffTest {
         check(budget.reservedBytes() == 0, "Handoff leaked memory");
     }
 
-    private static void cancellation(String fixture) throws Exception {
+    private static void cancelOpening(String fixture) throws Exception {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
         var work = new GraphPlanner<>(new GraphCompiler<>(parse(fixture)))
-                .begin("GOAL", 1, stock(fixture, fixture == INITIAL ? 3 : 8), false, true, budget);
+                .begin("GOAL", 1, stock(fixture, 8), false, true, budget);
+        try {
+            var opening = GraphPlanningWork.class.getDeclaredField("opening");
+            opening.setAccessible(true);
+            while (opening.get(work) == null) check(!work.step(), "No opening search");
+            cancelled.set(true);
+            try {
+                while (!work.step()) {}
+                throw new AssertionError("Cancelled opening published a conclusion");
+            } catch (java.util.concurrent.CancellationException expected) {
+                check(work.latest().plan() == null, "An unverified opening was offered");
+            }
+        } finally { work.close(); }
+        check(budget.reservedBytes() == 0, "Cancelled opening leaked");
+    }
+
+    private static void cancellation(String fixture, boolean offerPreview) throws Exception {
+        var cancelled = new AtomicBoolean();
+        var budget = new PlanningBudget(0, 40_000_000, 256L << 20, cancelled::get, System::nanoTime);
+        var work = new GraphPlanner<>(new GraphCompiler<>(parse(fixture)))
+                .begin("GOAL", 1, stock(fixture, fixture == INITIAL ? 3 : 8), false, true, budget)
+                .missingPreview(offerPreview);
         try {
             // Cancel while both real frontiers exist, not on an empty solver.
             var views = GraphPlanningWork.class.getDeclaredField("stockView");

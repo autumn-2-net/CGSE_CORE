@@ -350,8 +350,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             emit(r, CheckedAmounts.ceilDiv(need, BigInteger.valueOf(r.outputs().get(current.key))));
         } else if (!intermediate && severalInputs && target.equals(current.key) && force && pools.isEmpty() &&
                 seeds.isEmpty() && external.isEmpty() && !PlanningInventory.hasWideAmounts(stock) &&
-                compiler.mode() == GraphMode.FULL && compiler.catalog() == compiler.verificationCatalog() &&
-                budget.proofJournal() == null) {
+                compiler.mode() == GraphMode.FULL && compiler.catalog() == compiler.verificationCatalog()) {
             if (!reserve(1024L + 128L * nodes.size() + 416L * current.sources.size())) return;
             blend = new TerminalBlend<>(target, amount, stock, current.sources, shortfall,
                     k -> nodes.get(k).consumers, this::reserve, budget);

@@ -179,6 +179,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
     }
 
     private void updateReuseScope() {
+        outcomes.capture(capturedCatalog != null ? null : CapturedProof.Subject.fixed(compiler,
+                new CapturedBounds.Order<>(target, amount, available, emitable, recoverySeeds, checkpoint == null && !directEmission),
+                preserve, firstMode, !boundedAlternatives));
         requestScope = new ReuseScope<>(target, amount, preserve, craftLess, strategy, catalysts,
                 checkpoint == null && !directEmission, checkpoint != null, fallbackEnabled, boundedAlternatives, firstMode,
                 this.emitable, recoverySeeds);
@@ -409,7 +412,11 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
                 @Override public CompletableFuture<?> waitingFor() { return captured.waitingFor(); }
                 @Override public void close() { captured.close(); }
                 private GraphPlan<K> consume(CapturedCatalog.Result<K> result) {
-                    currentIncomplete = !result.coverage().complete() && !captured.originalProofComplete();
+                    // The capture owner already restricted any local positive claim.
+                    // Missing physical bindings do not invalidate independent
+                    // full-catalog evidence for the delivered quantity.
+                    currentIncomplete = !result.plan().feasible() && !result.coverage().complete()
+                            && !captured.originalProofComplete();
                     if (count == amount) {
                         if (!currentIncomplete) originalInventoryProof |= captured.originalProofComplete();
                         if (firstLimit == null) firstLimit = captured.requestStop();

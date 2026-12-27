@@ -258,6 +258,8 @@ final class BalancedFlow<K> implements AutoCloseable {
         phase = Phase.DESCENT;
     }
 
+    boolean restarted() { return restarted; }
+
     boolean needsExchange() {
         return restarted || phase == Phase.SIMPLEX && tableau.preferExchange(work, allowance - work);
     }
@@ -639,7 +641,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                         if (!closure.step()) return false;
                         tryLinks = purchaseDomain == null &&
                                 closure.preferLinkedLots() && budget.claimLinkedFlow();
-                        if (periodic() && budget.proofJournal() == null)
+                        if (periodic())
                             deferral = closure.deferral(amount, !unpricedStock, compiler != null && !tryLinks);
                         closure.close();
                         closure = null;

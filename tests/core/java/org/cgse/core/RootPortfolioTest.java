@@ -15,14 +15,18 @@ public final class RootPortfolioTest {
         for (int choices : new int[] { 3, 4 }) for (int permutation = 0; permutation < 3; permutation++) {
             var recipes = choices(20, choices, 719);
             Collections.shuffle(recipes, new Random(permutation));
-            var budget = budget(20_000_000);
-            var compiler = new GraphCompiler<>(recipes);
-            var plan = new GraphPlanner<>(compiler).plan("GOAL", 1, stock(20, 1), false, true, budget);
-            verify(plan, recipes, stock(20, 1), 1);
-            // These matching witnesses need less than 1M at the fixed seed.
-            // Valid LP cuts must not postpone them behind a long retained run.
-            check(budget.searchWork() < 2_000_000, "LP continuation displaced the cheap matching witness");
-            check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Root search leaked");
+            // A stalled stock basis used to restart immediately and occupy
+            // one eighth of the entire order, even when extra work was available.
+            for (int limit : new int[] { 20_000_000, 60_000_000 }) {
+                var budget = budget(limit);
+                var compiler = new GraphCompiler<>(recipes);
+                var plan = new GraphPlanner<>(compiler).plan("GOAL", 1, stock(20, 1), false, true, budget);
+                verify(plan, recipes, stock(20, 1), 1);
+                // These matching witnesses need less than 1M at the fixed seed.
+                // Valid LP cuts must not postpone them behind a long retained run.
+                check(budget.searchWork() < 2_000_000, "LP continuation displaced the cheap matching witness");
+                check(budget.reservedBytes() == 0 && compiler.cacheMetrics().activeSearches() == 0, "Root search leaked");
+            }
         }
         parallelRequests(false);
         parallelRequests(true);

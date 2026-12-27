@@ -24,6 +24,20 @@ final class PlanChannel<K> {
     private final Object token = new Object();
     private Object author;
     private boolean retired;
+    private CapturedProof.Subject<K> capture;
+
+    synchronized void capture(CapturedProof.Subject<K> subject) {
+        if (head.revision() != 0) throw new IllegalStateException("Capture already published");
+        capture = subject;
+    }
+
+    void publish(CapturedCatalog.Result<K> result, CapturedBounds.Facts<K> facts) {
+        var word = result.plan();
+        boolean blocked = facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
+        var evidence = capture == null ? null : new CapturedProof.Receipt<>(capture, result, facts);
+        commit(PlanRetention.usable(word) ? word : null, blocked, true, token, true, evidence,
+                blocked && evidence != null && head.originalReceipt() == null ? evidence.inventory() : null);
+    }
 
     PlanChannel(long amount) {
         head = new PlanningSnapshot<>(0, amount, null, false);
@@ -47,7 +61,9 @@ final class PlanChannel<K> {
         if (scope == Scope.DELIVERY_ONLY && (plan == null || !plan.feasible())) return;
         boolean exact = scope == Scope.EXACT;
         boolean proof = exact && head.originalInfeasible() && head.requestedAmount() == parent.head.requestedAmount();
-        parent.commit(plan, proof, exact, token, true);
+        var receipt = head.receipt();
+        if (!exact && receipt != null && receipt.mode() != GraphMode.ACYCLIC) receipt = null;
+        parent.commit(plan, proof, exact, token, true, receipt, proof ? head.originalReceipt() : null);
     }
 
     void proveOriginal() { commit(null, true, true, token, false); }
@@ -105,8 +121,12 @@ final class PlanChannel<K> {
      * display metadata to an already accepted final program. */
     synchronized void retire() { retired = true; }
 
-    private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact,
-                                     Object source, boolean selected) {
+    private void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected) {
+        commit(candidate, proof, exact, source, selected, null, null);
+    }
+
+    private synchronized void commit(GraphPlan<K> candidate, boolean proof, boolean exact, Object source, boolean selected,
+                                     CapturedProof.Receipt<K> offered, CapturedProof.Receipt<K> original) {
         if (retired && source != token) return;
         var old = head;
         var previous = old.plan();
@@ -123,8 +143,13 @@ final class PlanChannel<K> {
             if ((!partial || candidate.feasible()) &&
                     (replace ? retain(candidate) == candidate :
                             PlanRetention.interrupted(previous, candidate) == candidate)) {
-                next = exact && (!partial || selected && source == token) ?
-                        candidate : candidate.restrictedChoice();
+                // Quantity and seed optimality have different subjects.
+                // An exact smaller order proves its own seed bounds only.
+                if (!exact) next = candidate.restrictedChoice();
+                else if (partial && (!selected || source != token))
+                    next = candidate.reportedInDomain(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
+                            candidate.searchNodes(), candidate.planningNanos());
+                else next = candidate;
                 if (!exact && !candidate.alternatives().isEmpty())
                     next = next.withAlternatives(candidate.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
                 next = PlanRetention.join(next, previous);
@@ -135,11 +160,23 @@ final class PlanChannel<K> {
                 next = PlanRetention.join(previous, candidate);
             }
         }
-        if (previous == next && old.originalInfeasible() == blocked) return;
+        var shortage = old.originalReceipt() != null ? old.originalReceipt() : original;
+        var receipt = old.receipt();
+        if (receipt != null && !receipt.matches(next)) receipt = null;
+        // A concrete subproblem can belong to a larger symbolic request.
+        // Encode against the owner's model, never an inner binding list.
+        if (capture != null && offered != null && offered.fixed() &&
+                offered.mode() == capture.mode() && offered.amount() == old.requestedAmount()) offered = null;
+        if (offered != null && offered.matches(next)) receipt = offered;
+        if (capture != null && next != null && next.amount() == old.requestedAmount() &&
+                (receipt == null || original != null && offered != receipt && !next.feasible()))
+            receipt = CapturedProof.Receipt.live(capture, next, shortage);
+        if (previous == next && old.originalInfeasible() == blocked &&
+                receipt == old.receipt() && shortage == old.originalReceipt()) return;
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
             throw new Conflict();
         if (adopted) author = source;
-        head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked);
+        head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked, receipt, shortage);
         if (parent != null) relay();
     }
 

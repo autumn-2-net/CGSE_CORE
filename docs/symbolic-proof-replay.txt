@@ -1,0 +1,189 @@
+Order certificates and independent replay
+=========================================
+
+A physical word answers an existential question. Its proof needs only the
+bindings it uses. Refuting an order or proving an objective bound requires
+a statement over every legal way to serve the order. A failed search, a
+list of visited bindings, a completed count search on a selected domain
+and a failure to replay a proposed word each answer different questions.
+
+Which problem was proved?
+-------------------------
+
+Capture a trusted CapturedProof.Target from CapturedCatalog.Work.proofTarget
+or CapturedProof.fixedTarget, separately from the answer. Preserve resource
+numbering, input modes, slot multiplicities, provider/binding identities,
+all alternatives and returns, external inputs, outputs, exact stock, target,
+quantity, explicit reserves, automatic preservation and forced production.
+Check mode too. A fixed target represents the supplied physical catalog.
+Only its owner can establish whether the catalog represents the real network.
+Dynamic providers outside a finite capture require a fresh capture.
+
+  var target = work.proofTarget(exportWork, exportBytes);
+  // After stepping the work to a publication boundary:
+  var frozen = work.certificate(exportWork, exportBytes);
+  CapturedProof.write(path, frozen);
+  var read = CapturedProof.read(path);
+  var replay = CapturedProof.verifyAgainst(read, target, checkWork, checkBytes);
+
+verify() alone checks the enclosed problem. Constructing the expected target
+from the file being checked provides no evidence that a provider, output or
+candidate was included. An externally anchored Replay has anchored() true.
+coverage() checks capture structure and physical coverage declarations. A
+VERIFIED coverage verdict can describe a valid partial binding history. A
+negative or objective claim needs a complete FULL snapshot with complete
+families. An ACYCLIC word can establish its own execution. No restricted
+domain can discharge a FULL negative obligation.
+
+What can a caller use?
+----------------------
+
+Check the fields separately. A missing witness has no execution verdict of
+VERIFIED. Only execution() == VERIFIED establishes a funded physical word.
+conditional() == VERIFIED establishes a word after adding precisely the
+invoice in evidence().bill(). The replay checks legal bindings and folds
+each sequence or repeated subprogram, including its minimum prefix stock,
+net material changes, gross production and required final reserves. It uses
+unbounded integer arithmetic. No planned return is available before firing.
+
+Use Replay.checked() for independently established mathematical claims.
+On an incomplete replay the previously closed claims can still be present.
+On malformed evidence discard the file. INCOMPLETE includes exhausted
+checker resources and cannot imply infeasibility. An invoice can be useful
+before any lower bound is proved.
+
+  ORIGINAL_INFEASIBLE   Original stock cannot serve the order.
+  REFILL_TYPES          No feasible invoice uses fewer distinct keys.
+  REFILL_PARETO         No componentwise smaller invoice suffices.
+  SEED_TYPES            Minimum distinct retained keys under preservation.
+  SEED_PARETO           No componentwise smaller retained vector suffices.
+
+The two objectives for a vector are independent. Pareto minimality does
+not minimize the sum, a weighted cost or lexicographic order. Seed checks
+also require replay of the actual word, coverage of borrowed non-decreasing
+resources and all explicit reserves. The lower bound relaxes all other
+supplies, accounting only for universally non-decreasing protected keys.
+With forced production it can exclude starting with fewer protected keys
+or one less unit. Mandatory types may grow freely in a type challenge.
+
+Mathematical evidence
+---------------------
+
+The checker rebuilds necessary conditions directly from symbolic families.
+A family can have a huge product of slot choices. No proof needs a list of
+all tuples. The following methods can give conservative answers.
+
+* Resource closure propagates optimistic bounds. All competing slots may
+  see the same stock. A growing cycle may be widened to infinity. A strict
+  shortfall under these assumptions excludes a physical execution too.
+* Valuations supply nonnegative resource prices, a gross-production price
+  and optional first-use inequalities. Check the price gap and every rule
+  with the cheapest legal slot debits, credited returns and all coproducts.
+  The solver used to propose prices is outside the trust boundary. First-use
+  inequalities account for stock required before self-supplying production
+  can start. Forced manufacture cannot be replaced by buying the end item.
+* Integer projections use a firing count and symbolic allocation counts.
+  Their sums equal the firing count for whole slots or its product with the
+  multiplicity for mixed slots. Matching interchangeable slot universes may
+  be pooled. Each derivation fixes its row layout. The checker reconstructs
+  these rows for its stock challenge, applies the specified bound updates
+  and requires a final contradiction. A feasible count vector is only a
+  necessary condition. In particular it does not establish startup.
+* For a nonempty invoice a stock refutation gives a type lower bound of one.
+  Larger type bounds can use disjoint deficits, combinations with prices,
+  or necessity of individual purchases even when other inputs are free.
+  For Pareto, excluding each one-unit reduction suffices by monotonicity.
+  The original-stock result and each objective have separate obligations.
+
+Inductive demand covers
+-----------------------
+
+With unresolved questions and remaining resources, CapturedProofWork can
+try a shared backward proof. This phase uses only the continuation account.
+The online search can already have delivered a word and cheaper bounds.
+Let D be a nonnegative vector of required resources plus an outstanding
+gross production requirement. A cone contains all inventories at least D
+at the same control location. Location zero is a firing boundary. Each
+symbolic family has private intermediate locations in slot order. For
+an arc consuming a and producing b, its predecessor requirement is
+
+    a + max(0, D - b).
+
+Every atomic firing has a path in the relaxation. Returning the first
+slot's container before the next slot can only help. Configuration and
+external debits can be waived. An indivisible input pays the full stack.
+For m mixed copies of n alternatives some option occurs at least
+ceil(m/n) times. Charge just those copies and grant every possible
+return. No choice of a representative may exclude another option.
+
+Replay requires coverage of the delivery goal and every one-step
+predecessor of every supplied cone. At a boundary a rule with no
+relevant output cannot reduce the requirement and needs no expansion.
+A missing cone is allowed only if a forward invariant excludes all
+counterexamples to that particular claim. Every included boundary cone
+must exclude admissible starting stocks with zero prior production.
+By induction on the length of a successful word, a counterexample
+would have to start in one of these cones. This proves the exclusion.
+The verifier checks the labelled obligations separately and recomputes
+all guards from the complete target.
+
+A key that never grows is bounded above by its initial supply. A second
+bound applies if the minimum total debit less returns through each rule
+covers all its fixed credits. The inventory sum can then only decrease
+at firing boundaries. At intermediate locations deduct the minimum
+prefix cost. Initial stock in coordinates that never decrease must still
+be there, so it cannot pay any other debit. Compare the residual demand
+with movable initial units plus possible purchases. Reducing an integral
+invoice saves at least one unit. No mass restriction is inferred for
+arbitrary extra supplies or applied to seed questions.
+
+Generation groups cones by location and remaining gross production.
+It may replace disjuncts by their componentwise minimum or forget a
+gross lower bound. This bounds the number of groups and disjuncts per
+group in terms of input incidence. Both operations enlarge the cover
+and may lose proof strength. The checker uses neither that width nor
+the generator's queue. It checks the final induction obligations directly.
+
+Continuation and publication
+----------------------------
+
+PlanningSnapshot.receipt() freezes a physical result and associated facts.
+originalReceipt() can preserve an original-stock bound independently of
+later invoices. Export either on a separate account with certificate(work,
+bytes). A receipt does not depend on a live solver or a completed diagnostic
+journal. A publication can outlive the work that produced it.
+
+CapturedProofWork(target, prior, budget, replayWork, replayBytes) first
+admits a previously saved file against a trusted, complete FULL target.
+Omit prior for a stock-only question. One driver calls step() or advances
+scheduler slices. Readers can retain latest(). On close, cancellation or
+resource limits the last publication remains available. Save completed
+evidence to restart with another budget. Private search cursors are not
+serialized. CapturedProof.merge checks both contributors against the same
+target and rechecks the join. It retains the receiver's word and invoice.
+A stock exclusion travels across invoices. Invoice-specific evidence needs
+the same invoice and seed conclusions need the same word. Scope mismatches
+and interrupted admission are never silent successes.
+
+Formats and local lemmas
+------------------------
+
+CGD1 has implicit input modes. CGD2 carries input modes and CGD3 retains
+exact stock. Admission of these historical witnesses adds no negative or
+optimality claim. CGD4 adds mode, funding and prices, CGD5 activation,
+CGD6 fixed slot coordinates, CGD7 sparse integer implications and CGD8
+per-derivation pooling. CGD9 stores labelled inductive demand covers.
+Writers use the oldest representation that carries the chosen evidence.
+Decoding is separate from mathematical replay.
+These proof formats are independent of the Graph and JIT job save schemas.
+
+A local CountProof journal (CGP) proves statements about supplied rows.
+Use CountRootProof.verify with independently supplied ordered integer
+axioms, stable column identities and graph mode for a root (CGR1). Each
+split covers an integer inequality and its exact complement. Both sides
+must close. CountProof.verify(expected, journal, work) binds a journal
+to that root. A closed count model alone cannot identify a whole order.
+ExecutionProof.verifyAgainst binds ordered transitions, initial and goal
+vectors and any assumed exit boundary. A boundary lemma is conditional on
+avoiding those exits. Its diagnostic text has no mathematical authority.
+ExecutionProof.Replay retains the checking cursor across work grants.

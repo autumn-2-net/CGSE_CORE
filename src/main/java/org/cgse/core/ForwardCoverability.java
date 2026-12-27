@@ -62,7 +62,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private long sliceStarted;
     private boolean retained, paused, closed;
     private ExecutionProof.Certificate certificate;
-    private ExecutionProof.ForwardCheck checking;
+    private ExecutionProof.Replay checking;
     private BackwardCoverability.Result result;
     private PlanStep witness;
 
@@ -301,13 +301,13 @@ final class ForwardCoverability<K> implements AutoCloseable {
             certificate = new ExecutionProof.Certificate(order == null ? "forward_original_closure" : "forward_por_original_closure",
                     dominanceCoordinate < 0 ? ExecutionProof.Kind.FORWARD_BOUNDARY : ExecutionProof.Kind.FORWARD_DOMINANCE,
                     initial, goal, in, out, List.copyOf(visited), Set.of());
-            checking = new ExecutionProof.ForwardCheck(certificate);
+            checking = new ExecutionProof.Replay(certificate);
         }
         // A reduced traversal alone is never an absence certificate. Require
         // explicit closure under all original transitions before exporting DEAD.
         long remaining = allowance - work - charges.pending(budget, sliceStarted);
         if (remaining <= 0) throw new Stop(true);
-        if (!checking.step(Math.min(1024, remaining), budget::charge)) return false;
+        if (!checking.stepWithin(remaining, budget::charge)) return false;
         if (checking.result() != CountProof.Verdict.VERIFIED)
             return finish(BackwardCoverability.Result.UNKNOWN);
         budget.exportProof(sink -> sink.add(certificate));

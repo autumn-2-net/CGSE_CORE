@@ -55,10 +55,10 @@ public final class NextAllocationFeedbackTest {
     // Hall's three cuts are therefore f <= B+C+raw, n <= C+D+raw and
     // f+n <= B+C+D+raw. They suffice by spending exclusive B and D first.
     // The same physical oracle applies in both registration orders.
-    private static void combined() {
-        var random = new Random(781234);
+    private static int combined(int seed, int size, long limit, long memory, boolean shuffle) {
         int positive = 0;
-        for (int i = 0; i < 1200; i++) {
+        var random = new Random(seed);
+        for (int i = 0; i < size; i++) {
             int a = random.nextInt(6), b = random.nextInt(5), c = random.nextInt(5), d = random.nextInt(5);
             int raw = random.nextInt(7), k = 2 + random.nextInt(4), n = 1 + random.nextInt(7);
             int f = Math.max(0, Math.min(n, k) - a);
@@ -69,7 +69,9 @@ public final class NextAllocationFeedbackTest {
                     entry("deliver", List.of(one("A"), one("C", "D")), Map.of("P", 1L)),
                     entry("upstream", List.of(one("raw")), Map.of("C", 1L))));
             if ((i & 1) != 0) Collections.reverse(entries);
-            var budget = budget();
+            if (shuffle) Collections.shuffle(entries, new Random(seed - i));
+            var budget = new PlanningBudget(0, limit, limit, 8192, memory, () -> false, System::nanoTime, true);
+            if (limit < WORK && i % 3 != 0) budget.proofJournal(new CountProof.Journal(i % 3 == 1 ? 1 : 8L << 20));
             if (b + c + raw >= f && c + d + raw >= n && b + c + d + raw >= f + n) {
                 funded(entries, stock, "P", n, budget);
                 positive++;
@@ -122,7 +124,7 @@ public final class NextAllocationFeedbackTest {
                 check(budget.reservedBytes() == 0, "preview leak");
             }
         }
-        check(positive == 933, positive);
+        return positive;
     }
 
     private static void startup() {
@@ -385,7 +387,9 @@ public final class NextAllocationFeedbackTest {
             slots(2, 96, false, reverse);
         }
         scope();
-        combined();
-        System.out.println("NEXT first use, 72 pairings, slot cuts, 1200 joint orders and cancellation passed");
+        check(combined(781234, 1200, WORK, 128L << 20, false) == 933, "stock oracle");
+        check(combined(781234, 1200, 8000, 128L << 20, false) == 933, "stock oracle");
+        check(combined(366669, 1600, 12000, 64L << 20, true) == 1239, "stock oracle");
+        System.out.println("First use, 72 pairings, slot cuts, 4000 joint orders and cancellation passed");
     }
 }

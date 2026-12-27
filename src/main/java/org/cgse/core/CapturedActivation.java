@@ -92,7 +92,7 @@ final class CapturedActivation<K> {
     void finish() {
         var target = order.target();
         if (order.external().contains(target)) return;
-        var demand = order.demand(target).max(order.production() ? valueOf(order.amount()) : ZERO);
+        var demand = order.demand(target).max(order.force() ? valueOf(order.amount()) : ZERO);
         for (var e : needs.entrySet()) {
             tick.run();
             var k = e.getKey();

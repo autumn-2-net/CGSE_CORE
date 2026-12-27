@@ -121,7 +121,9 @@ public final class CapturedRecipe<K> {
     public boolean captureBounded() { return captureBounded; }
 
     /** Frozen entities and references, independent of the Cartesian product of slot choices. */
-    public int structuralSize() {
+    public int structuralSize() { return structuralSize(inputs, outputs); }
+
+    static int structuralSize(List<? extends Input<?>> inputs, List<?> outputs) {
         long references = 1L + outputs.size() + inputs.size();
         for (var input : inputs) references += input.candidates().size();
         return (int) Math.min(Integer.MAX_VALUE, references);

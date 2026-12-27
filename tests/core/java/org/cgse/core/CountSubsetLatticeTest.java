@@ -105,6 +105,24 @@ public final class CountSubsetLatticeTest {
                     new ExactLinearProgram.Constraint(positive, target),
                     new ExactLinearProgram.Constraint(negative, target.negate())));
             if (order % 2 != 0) Collections.reverse(rows);
+            // A faster specialist may finish before the retained matcher
+            // reaches this algorithm. Exercise the hard instance directly,
+            // shifted to the same signed binary coordinates, in every order.
+            var local = budget(12_000_000, 64L << 20);
+            long[] coefficients = new long[HARD.length];
+            BigInteger rhs = target;
+            for (int i = 0; i < lower.length; i++) {
+                coefficients[i] = positive.get(i).longValueExact();
+                rhs = rhs.subtract(positive.get(i).multiply(lower[i]));
+            }
+            try (var lattice = new CountSubsetLattice(coefficients, rhs.longValueExact(), local, 3_000_000)) {
+                while (!lattice.step()) {}
+                long mask = lattice.candidate();
+                check(mask >= 0 && mask < 1L << HARD.length && sum(coefficients, mask).equals(rhs),
+                        "Missing or invalid signed lattice witness");
+                check(local.diagnostics().contains("count_subset_lattice"), "Hard case did not enter the lattice tool");
+            }
+            check(local.reservedBytes() == 0, "Standalone lattice workspace leaked");
             BigInteger[] previous = null;
             long previousWork = -1;
             for (long quantum : new long[] {1_000_000, 37}) {
@@ -128,7 +146,7 @@ public final class CountSubsetLatticeTest {
                         actual = actual.add(positive.get(i).multiply(answer[i]));
                     }
                     check(actual.equals(target), "Signed/shifted original equation failed");
-                    check(budget.diagnostics().contains("count_subset_lattice"), "Hard case did not enter the lattice tool");
+                    check(budget.searchWork() <= local.searchWork(), "Retained matcher delayed the direct witness");
                     if (previous != null) check(Arrays.equals(previous, answer) && previousWork == budget.searchWork(),
                             "Scheduling changed the lattice answer or work");
                     previous = answer; previousWork = budget.searchWork();

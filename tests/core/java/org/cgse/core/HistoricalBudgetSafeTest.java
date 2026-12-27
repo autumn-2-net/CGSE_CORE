@@ -39,9 +39,13 @@ public final class HistoricalBudgetSafeTest {
         for(boolean bulk:new boolean[]{false,true}){
             var b=budget(Long.MAX_VALUE);long initial=b.threadWork();
             if(!bulk)b.charge(Long.MAX_VALUE/16);
+            // The successful CAS commits the saturated suffix once to both
+            // the request and the exact worker ledger. Retry must add zero.
             long before=b.threadWork();expectLimit(()->{if(bulk)b.charge(Long.MAX_VALUE/16+1);else b.check();});
-            check(b.nodes()==SATURATED&&b.remainingWork()==0,"overflow not saturated");check(b.threadWork()==before,"rejected overflow charged thread");
-            for(int i=0;i<50;i++){expectLimit(b::check);expectLimit(()->b.charge(0));expectLimit(()->b.charge(Long.MAX_VALUE/16));expectLimit(()->b.operation(PlanningBudget.Operation.SCAN,0));check(b.nodes()==SATURATED&&b.remainingWork()==0,"overflow reopened");}
+            check(b.nodes()==SATURATED&&b.remainingWork()==0,"overflow not saturated");
+            check(b.threadWork()-initial==SATURATED && b.threadSearchTicks()==Long.MAX_VALUE &&
+                    b.threadWork()-before==(bulk?SATURATED:1),"saturated suffix not attributed exactly once");
+            for(int i=0;i<50;i++){expectLimit(b::check);expectLimit(()->b.charge(0));expectLimit(()->b.charge(Long.MAX_VALUE/16));expectLimit(()->b.operation(PlanningBudget.Operation.SCAN,0));check(b.nodes()==SATURATED&&b.remainingWork()==0&&b.threadWork()-initial==SATURATED&&b.threadSearchTicks()==Long.MAX_VALUE,"overflow reopened");}
             var next=budget(100);long start=next.threadWork();next.charge(47);check(next.threadWork()-start==47&&next.nodes()==47,"later request stopped clock");
         }
         var valid=budget(100);try{valid.charge(-1);throw new AssertionError("negative work accepted");}catch(IllegalArgumentException ok){}valid.check();check(valid.nodes()==1,"negative input poisoned unrelated valid work");
@@ -65,7 +69,11 @@ public final class HistoricalBudgetSafeTest {
         var b=budget(1_000_000);var proof=new CountProof.Certificate("clock-test",1,List.of(new CountProof.Row(Map.of(0,BigInteger.ONE),BigInteger.ZERO),new CountProof.Row(Map.of(0,BigInteger.ONE.negate()),BigInteger.ONE.negate())),List.of(),List.of(),true);
         try(var core=new CountCoreMinimize(List.of(),new BigInteger[]{BigInteger.ZERO},new BigInteger[]{BigInteger.ONE},List.of(),new BitSet(),proof,b,16384)){
             Method trace=CountCoreMinimize.class.getDeclaredMethod("traceCharge",long.class);trace.setAccessible(true);
-            var clock=clock(b);offset(clock,Long.MAX_VALUE-4,0);long start=b.threadWork(),until=start+10;
+            var clock=clock(b);
+            // The deadline now uses the request's exact tick clock, not
+            // rounded work or optional diagnostics. Cross its sign boundary.
+            set(clock,"searchTicks",Long.MAX_VALUE-4L*PlanningBudget.WORK_SCALE);
+            long start=b.threadWork(),until=b.threadTicks()+10L*PlanningBudget.WORK_SCALE;
             for(int i=0;i<10;i++)trace.invoke(core,until);
             check(b.threadWork()-start==10,"deadline clock delta");
             try{trace.invoke(core,until);throw new AssertionError("deadline did not expire");}catch(InvocationTargetException e){check(e.getCause().getClass().getSimpleName().equals("TraceLimit"),"wrong trace expiry");}

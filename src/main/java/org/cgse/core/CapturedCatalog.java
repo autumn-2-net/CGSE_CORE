@@ -225,7 +225,7 @@ public final class CapturedCatalog<K> {
         private CapturedRefillRecovery<K> refillRecovery;
         private GraphPlan<K> refillCandidate;
         private CapturedStartupVerification<K> startupVerification;
-        private GraphPlan<K> startupPlan;
+        private GraphPlan<K> startupPlan, accountedStartup;
         private GraphPlan.Result startupReason;
         private final List<GraphPlan<K>> startupAlternatives = new ArrayList<>();
         private int startupAlternative = -1;
@@ -291,6 +291,12 @@ public final class CapturedCatalog<K> {
             this.preserve = preserve;
             this.forceCraft = forceCraft;
             this.budget = budget;
+            bindSubject();
+        }
+
+        private void bindSubject() {
+            if (!stateFamilies)
+                outcomes.capture(new CapturedProof.Subject<>(entries, captureComplete, order(), preserve, graphMode));
         }
 
         private void requireConfigurable() {
@@ -301,6 +307,7 @@ public final class CapturedCatalog<K> {
         public Work graphMode(GraphMode mode) {
             requireConfigurable();
             graphMode = Objects.requireNonNull(mode);
+            bindSubject();
             if (mode == GraphMode.ACYCLIC) catalystPolicy = CatalystPolicy.MINIMAL;
             return this;
         }
@@ -335,6 +342,9 @@ public final class CapturedCatalog<K> {
             var finished = result;
             var version = publication;
             if (finished == null) {
+                var snapshot = latest();
+                var receipt = snapshot.receipt() != null ? snapshot.receipt() : snapshot.originalReceipt();
+                if (receipt != null) return receipt.certificate(maximumWork, maximumBytes);
                 if (version == null) throw new IllegalStateException("No exportable result");
                 finished = version.result();
             }
@@ -890,8 +900,7 @@ public final class CapturedCatalog<K> {
             }
 
             private boolean canProbeStartup() {
-                return graphMode == GraphMode.FULL && !stateFamilies
-                        && budget.proofJournal() == null;
+                return graphMode == GraphMode.FULL && !stateFamilies;
             }
 
             private void endFlow() {
@@ -959,7 +968,7 @@ public final class CapturedCatalog<K> {
                         }
                         publication = new Publication<>(new Result<>(empty(GraphPlan.Result.INFEASIBLE), coverage), facts);
                         inventoryProof = true;
-                        outcomes.proveOriginal();
+                        outcomes.publish(publication.result(), facts);
                         budget.note("candidate_stock", "original shortage certified; opening credit");
                         endFlow();
                     }
@@ -1503,6 +1512,8 @@ public final class CapturedCatalog<K> {
         private void verifyStartup() {
             if (!startupVerification.step()) return;
             boolean accepted = startupVerification.accepted(); String why = startupVerification.reason();
+            if (startupAlternative < 0)
+                accountedStartup = startupVerification.seedsAccounted() ? startupPlan : null;
             startupVerification.close(); startupVerification = null;
             if (!accepted && startupAlternative < 0) {
                 budget.note("candidate_startup", "proposal_declined; reason=" + why + "; negative_proof=false");
@@ -1574,6 +1585,7 @@ public final class CapturedCatalog<K> {
                     certification = symbolic.stockCheck;
                     symbolic.stockCheck = null;
                     certification.attach(publication.result().plan(), publication.facts());
+                    certification.startup(accountedStartup);
                 }
                 return;
             }
@@ -1588,12 +1600,13 @@ public final class CapturedCatalog<K> {
             boolean full = coverage.complete() && !allocationView;
             plan = full ? plan.reportedInDomain(reason, budget.nodes(), System.nanoTime() - started) : restrict(plan, reason);
             publication = new Publication<>(new Result<>(plan, coverage), CapturedBounds.Facts.empty());
-            outcomes.select(plan);
+            outcomes.publish(publication.result(), publication.facts());
             if (full && (inventoryProof || reason == GraphPlan.Result.INFEASIBLE)) {
                 inventoryProof = true;
                 outcomes.proveOriginal();
             }
             certification = new CapturedCertification<>(entries, order(), plan, budget);
+            certification.startup(accountedStartup);
         }
 
         private void publishBound(GraphPlan<K> plan, CapturedBounds.Facts<K> facts) {
@@ -1620,11 +1633,8 @@ public final class CapturedCatalog<K> {
             }
             plan = plan.reportedInDomain(reason, budget.nodes(), System.nanoTime() - started);
             publication = new Publication<>(new Result<>(plan, coverage), facts);
-            if (facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE)) {
-                inventoryProof = true;
-                outcomes.proveOriginal();
-            }
-            outcomes.select(plan);
+            if (facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE)) inventoryProof = true;
+            outcomes.publish(publication.result(), facts);
             if (facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE))
                 budget.failureDetail("PROVEN_INFEASIBLE: finite captured stock; claims=" + facts.claims());
         }
@@ -1807,7 +1817,7 @@ public final class CapturedCatalog<K> {
             if (refillRecovery != null) refillRecovery.close();
             refillRecovery = null; refillCandidate = null;
             if (startupVerification != null) startupVerification.close();
-            startupVerification = null; startupPlan = null; startupAlternatives.clear();
+            startupVerification = null; startupPlan = null; accountedStartup = null; startupAlternatives.clear();
             if (stateSupport != null) stateSupport.close();
             stateSupport = null;
             closeStateStock(); stateSources = null;

@@ -46,10 +46,10 @@ final class CountKernelSearch implements AutoCloseable {
         this.budget = budget;
         this.mu = mu;
         this.norms = norms;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 16);
+        allowance = CountContinuation.firstGrant(budget.remainingWork() / 16, maximumWork, 2048);
         int n = lower.length, d = basis.size();
         long bytes = 4096L + 2048L * n * d + 256L * (rows.size() + 2L * n) * (d + 1L);
-        if (d < 2 || d >= n || d > 48 || n > 128 || rows.size() > 512 || allowance < 2048 || !budget.tryReserve(bytes)) {
+        if (d < 2 || d >= n || d > 48 || n > 128 || rows.size() > 512 || allowance <= 0 || !budget.tryReserve(bytes)) {
             complete = true;
             return;
         }
@@ -138,7 +138,7 @@ final class CountKernelSearch implements AutoCloseable {
 
     private void beginJump(BigInteger[] initial) {
         long remaining = allowance - work - charges.pending(budget, started);
-        if (retaining) remaining = Math.max(2048, remaining);
+        if (retaining) remaining = Math.max(1, remaining);
         else if (remaining < 1024) throw new Stop();
         if (initial == null) {
             initial = new BigInteger[basis.size()];

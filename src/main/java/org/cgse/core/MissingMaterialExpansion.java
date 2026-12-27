@@ -858,7 +858,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (!balanceTried && (jointSearch != null || sourceSearch != null && sourceSearch.mayMix()) &&
                 compiler.mode() == GraphMode.FULL &&
                 forceCraft && cycleSearchEnabled && sourceSearchEnabled && boundarySearchEnabled &&
-                excluded.isEmpty() && budget.proofJournal() == null && budget.remainingWork() >= 4096) {
+                excluded.isEmpty() && budget.remainingWork() >= 4096) {
             balanceTried = true;
             var available = purchaseStock();
             balance = new BalanceTrial<>(compiler, result.target(), result.amount(), available, external,
