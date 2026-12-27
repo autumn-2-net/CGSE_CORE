@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +34,12 @@ final class RefillOpening<K> implements AutoCloseable {
     private GraphRecipe<K> producer;
     private long need, gap, times, unit;
     private boolean improved;
+    private Map<K, Long> paid;
+    private Map<String, GraphRecipe<K>> bindings;
+    private ArrayList<PlanStep> prefix;
+    private AllocationSearch.Candidate<K> quoted;
+    private long units;
+    private GraphRecipe<K> selected;
 
     private PlanningInventory.TopUp<K> funding;
     private CountCyclicStockSearch<K> counts;
@@ -70,12 +77,22 @@ final class RefillOpening<K> implements AutoCloseable {
             check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
             return false;
         }
-        if (counts != null || work != null) return solve(searchAllowed);
+        if (quoted != null || counts != null || work != null) return solve(searchAllowed);
         if (!searchAllowed) return true;
         if (memory == 0) {
             long bytes = 2048L + 128L * stock.size() + 256L * original.missingExact().size();
             if (!budget.tryReserveSpare(bytes)) return true;
             memory = bytes;
+            // Each quoted ingredient can supply at most one prefix batch.
+            // A single firing may cover the whole order. In that case keep
+            // the concrete sources as a cheap hint for physical assembly.
+            long hintBytes = 512L + 224L * original.missingExact().size();
+            if (entry.executionOutputs().getOrDefault(original.target(), 0L) >= original.amount() &&
+                    budget.tryReserveSpare(hintBytes)) {
+                memory += hintBytes;
+                bindings = new LinkedHashMap<>();
+                prefix = new ArrayList<>();
+            }
         }
         for (int i = 0; i < 32; i++) {
             budget.check();
@@ -86,19 +103,27 @@ final class RefillOpening<K> implements AutoCloseable {
                     var item = applying.next();
                     funding.add(item.getKey(), item.getValue());
                 } else {
-                    var paid = funding.finish();
-                    if (competing)
-                        work = GraphPlanningWork.refillView(compiler, original, paid, external, excluded, force, budget);
-                    else
-                        counts = new CountCyclicStockSearch<>(compiler, original.target(), original.amount(),
-                                paid, external, mandatory, excluded, original.preserveSeeds(), force, budget, System.nanoTime());
+                    paid = funding.finish();
+                    if (prefix != null && !prefix.isEmpty()) {
+                        prefix.add(new PlanStep.Batch(entry.id(), 1));
+                        bindings.put(entry.id(), entry);
+                        quoted = new AllocationSearch.Candidate<>(new PlanStep.Sequence(prefix), bindings,
+                                original.target(), original.amount(), paid, mandatory, external,
+                                original.preserveSeeds(), force, false, budget, System.nanoTime())
+                                .countContract(compiler, excluded, mandatory, external);
+                    } else searchPaidStock();
                     return false;
                 }
             } else if (ingredients != null) {
                 if (times > 0 && ingredients.hasNext()) credit(ingredients.next());
                 else {
                     // Saturate only the scalar estimate. The original stock stays exact.
-                    gap = Math.min(gap, times > (need - 1) / unit ? 0 : need - times * unit);
+                    long improvedGap = times > (need - 1) / unit ? 0 : need - times * unit;
+                    if (improvedGap < gap) {
+                        gap = improvedGap;
+                        units = times;
+                        selected = producer;
+                    }
                     ingredients = null;
                 }
             } else if (producers != null) {
@@ -110,6 +135,11 @@ final class RefillOpening<K> implements AutoCloseable {
                     times = 1 + (need - 1) / unit;
                     ingredients = producer.inputs().entrySet().iterator();
                 } else {
+                    if (prefix != null && selected != null) {
+                        prefix.add(new PlanStep.Batch(selected.id(), units));
+                        bindings.put(selected.id(), selected);
+                    }
+                    selected = null;
                     int comparison = BigInteger.valueOf(gap).compareTo(loan.getValue());
                     if (comparison > 0) return true;
                     if (gap > 0) additions.put(loan.getKey(), gap);
@@ -149,9 +179,29 @@ final class RefillOpening<K> implements AutoCloseable {
         else if (debit > 0) times = Math.min(times, 1 + (have - first) / debit);
     }
 
+    private void searchPaidStock() {
+        if (competing)
+            work = GraphPlanningWork.refillView(compiler, original, paid, external, excluded, force, budget);
+        else
+            counts = new CountCyclicStockSearch<>(compiler, original.target(), original.amount(),
+                    paid, external, mandatory, excluded, original.preserveSeeds(), force, budget, System.nanoTime());
+    }
+
     private boolean solve(boolean searchAllowed) {
         GraphPlan<K> word;
-        if (counts != null) {
+        if (quoted != null) {
+            if (!quoted.step()) return false;
+            word = quoted.plan;
+            // Scalar quotes can double-spend stock or fail to restore a seed.
+            // Only a fully checked order may replace the previous preview.
+            if (word == null || !word.feasible()) {
+                quoted.close();
+                quoted = null;
+                if (!searchAllowed) return true;
+                searchPaidStock();
+                return false;
+            }
+        } else if (counts != null) {
             if (!counts.step(searchAllowed)) return false;
             word = counts.result();
         } else {
@@ -190,6 +240,7 @@ final class RefillOpening<K> implements AutoCloseable {
             if (price != null) price.close();
             if (work != null) work.close();
             if (counts != null) counts.close();
+            if (quoted != null) quoted.close();
         } finally {
             budget.release(memory + retained);
             memory = retained = 0;

@@ -135,7 +135,37 @@ public final class RefillOpeningTest {
         require(budget.reservedBytes() == 0);
     }
 
+    private static void quotedBatch(boolean shared, boolean excluded) {
+        var step = new PlanStep.Batch(PUSH.id(), 1);
+        var table = Map.of(PUSH.id(), PUSH);
+        var initial = PlanVerifier.initialExact(step, table, "T", 11, Map.of());
+        var original = new GraphPlan<>("T", 11, false, step, table, initial, Map.of(),
+                Map.of("A", 6, "B", 15), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var budget = new PlanningBudget(0, 1 << 16, () -> false);
+        var skip = excluded ? Set.of("A") : Set.<String>of();
+        try (var attempt = new RefillOpening<>(graph(shared), original, PUSH, STOCK,
+                Set.of(), Map.of(), skip, true, budget, true)) {
+            // End the search turn after the quote. Only its exact assembly
+            // may finish. No new stock search may start in this interval.
+            boolean done = attempt.step();
+            while (!done) done = attempt.step(false);
+            if (shared || excluded) require(attempt.result() == null);
+            else {
+                require(attempt.result() != null);
+                verify(attempt.result());
+                require(attempt.result().missingExact().equals(
+                        Map.of("A", BigInteger.valueOf(4), "B", BigInteger.valueOf(15))));
+                require(attempt.result().patternTimes().equals(Map.of("A", 1L, PUSH.id(), 1L)));
+            }
+        }
+        verify(original);
+        require(budget.reservedBytes() == 0);
+    }
+
     public static void main(String[] args) throws Exception {
+        quotedBatch(false, false);
+        quotedBatch(true, false);
+        quotedBatch(false, true);
         additions();
         noDoubleCredit();
         long work = replay(false, -1, 1 << 22, false);

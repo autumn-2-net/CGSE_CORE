@@ -32,6 +32,9 @@ final class FirstProduction<K> implements AutoCloseable {
     private boolean feedsBack;
     private long batches = 1;
     private Replay<K> replay;
+    private StartupPotential<K> potential;
+    private K shared;
+    private long requiredFirst;
     private boolean checking, closed;
 
     static <K> FirstProduction<K> begin(GraphCompiler<K> compiler, K target, Map<K, Long> stock,
@@ -61,6 +64,7 @@ final class FirstProduction<K> implements AutoCloseable {
 
     boolean step() {
         if (closed) throw new IllegalStateException("Closed first-production bound");
+        if (potential != null) return potential.step();
         if (checking) return replay.step();
         for (int i = 0; i < 32; i++) {
             budget.operation(PlanningBudget.Operation.SCAN, 1);
@@ -104,7 +108,14 @@ final class FirstProduction<K> implements AutoCloseable {
                 feedsBack = false;
                 continue;
             }
-            if (!inputs.hasNext()) return true;
+            if (!inputs.hasNext()) {
+                // Keep the unique-chain test first. A shared source may
+                // hide a tight opening even when each path alone seems
+                // productive. Its certificate is independent of the chain.
+                if (shared == null || replay != null) return true;
+                potential = StartupPotential.begin(compiler, target, stock, external, shared, requiredFirst, budget);
+                return potential == null;
+            }
             var port = inputs.next();
             K key = port.getKey();
             long first = port.getValue(), debit = first - row.outputs().getOrDefault(key, 0L);
@@ -113,7 +124,13 @@ final class FirstProduction<K> implements AutoCloseable {
             long shortage = required - stock.getOrDefault(key, 0L);
             if (shortage <= 0) continue;
             var options = compiler.producers(key);
-            if (options.size() != 1) continue;
+            if (options.size() != 1) {
+                if (replay == null && options.size() > 1 && shared == null) {
+                    shared = key;
+                    requiredFirst = first;
+                }
+                continue;
+            }
             var source = options.get(0);
             if (source.inputs().containsKey(target)) {
                 if (replay == null) continue;
@@ -142,11 +159,14 @@ final class FirstProduction<K> implements AutoCloseable {
         return false;
     }
 
-    boolean blocked() { return checking && replay.rejectedOriginal(); }
+    boolean blocked() {
+        return potential != null ? potential.blocked() : checking && replay.rejectedOriginal();
+    }
 
     public void close() {
         if (closed) return;
         closed = true;
+        if (potential != null) potential.close();
         if (replay != null) replay.close();
         budget.release(BYTES);
     }
