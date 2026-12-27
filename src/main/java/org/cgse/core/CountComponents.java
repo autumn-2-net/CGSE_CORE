@@ -324,8 +324,7 @@ final class CountComponents implements AutoCloseable {
                 high[g] = high[g].add(widths[id]);
             }
         }
-        int[] parent = new int[groups.size()];
-        for (int i = 0; i < parent.length; i++) parent[i] = i;
+        int[] parent = IndexForest.singletons(groups.size());
         var aggregated = new ArrayList<ExactLinearProgram.Constraint>();
         for (var row : rows) {
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
@@ -336,12 +335,12 @@ final class CountComponents implements AutoCloseable {
                 // Equal columns multiply their SUM, not sum * group size.
                 terms.put(g, term.getValue());
                 if (first < 0) first = g;
-                else parent[root(parent, g)] = root(parent, first);
+                else parent[IndexForest.root(parent, g)] = IndexForest.root(parent, first);
             }
             aggregated.add(new ExactLinearProgram.Constraint(terms, row.upper()));
         }
         Map<Integer, List<Integer>> parts = new LinkedHashMap<>();
-        for (int i = 0; i < parent.length; i++) parts.computeIfAbsent(root(parent, i), unused -> new ArrayList<>()).add(i);
+        for (int i = 0; i < parent.length; i++) parts.computeIfAbsent(IndexForest.root(parent, i), unused -> new ArrayList<>()).add(i);
         if (parts.size() <= 1 && groups.size() == live) {
             complete = true;
             return;
@@ -394,14 +393,6 @@ final class CountComponents implements AutoCloseable {
             if (sum.compareTo(row.upper()) > 0) return false;
         }
         return true;
-    }
-
-    private static int root(int[] parent, int id) {
-        while (id != parent[id]) {
-            parent[id] = parent[parent[id]];
-            id = parent[id];
-        }
-        return id;
     }
 
     private void charge() {

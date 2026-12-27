@@ -110,26 +110,53 @@ final class CountQuickSolve implements AutoCloseable {
             if (upper[i] != null) this.rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
         }
         try {
-            if (saturate) {
-                BitSet taken = new BitSet();
-                for (var row : rows) {
-                    budget.check();
-                    if (row.terms().size() < 2 || row.terms().size() > 8 || !row.upper().equals(BigInteger.ONE) ||
-                            row.terms().entrySet().stream().anyMatch(e -> !e.getValue().equals(BigInteger.ONE) ||
-                                    lower[e.getKey()].signum() != 0 || !BigInteger.ONE.equals(upper[e.getKey()]) || taken.get(e.getKey())))
-                        continue;
-                    Map<Integer, BigInteger> reverse = new LinkedHashMap<>();
-                    row.terms().keySet().forEach(id -> {
-                        reverse.put(id, BigInteger.ONE.negate());
-                        taken.set(id);
-                    });
-                    this.rows.add(new ExactLinearProgram.Constraint(reverse, BigInteger.ONE.negate()));
-                    trial = true;
-                }
-            }
+            if (saturate) saturate(rows, lower, upper);
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
+        }
+    }
+
+    static boolean unitCapacity(ExactLinearProgram.Constraint row, BigInteger[] lower, BigInteger[] upper) {
+        if (!row.upper().equals(BigInteger.ONE) || row.terms().size() < 2 || row.terms().size() > 8) return false;
+        for (var e : row.terms().entrySet()) {
+            int j = e.getKey();
+            if (!e.getValue().equals(BigInteger.ONE) || lower[j].signum() != 0 || !BigInteger.ONE.equals(upper[j]))
+                return false;
+        }
+        return true;
+    }
+
+    private void saturate(List<ExactLinearProgram.Constraint> source, BigInteger[] lower, BigInteger[] upper) {
+        // Disjoint groups use at most one entry per variable, even in a
+        // model with many parallel demand rows. Keep their original order.
+        BitSet taken = new BitSet();
+        var missing = new LinkedHashSet<Set<Integer>>();
+        for (var row : source) {
+            budget.check();
+            if (!unitCapacity(row, lower, upper)) continue;
+            var ids = row.terms().keySet();
+            if (ids.stream().anyMatch(taken::get)) continue;
+            ids.forEach(taken::set);
+            missing.add(ids);
+        }
+        if (missing.isEmpty()) return;
+        // A demand already present at the same or a stronger bound does
+        // not restrict this subproblem. Do not discard its proofs.
+        var negative = BigInteger.ONE.negate();
+        for (var row : source) {
+            budget.wordOperations(0, 1);
+            if (row.upper().signum() >= 0 || row.terms().size() < 2 || row.terms().size() > 8) continue;
+            budget.wordOperations(0, row.terms().size());
+            if (row.terms().values().stream().allMatch(negative::equals))
+                missing.remove(row.terms().keySet());
+            if (missing.isEmpty()) return;
+        }
+        trial = true;
+        for (var ids : missing) {
+            Map<Integer, BigInteger> reverse = new LinkedHashMap<>();
+            for (int id : ids) reverse.put(id, negative);
+            rows.add(new ExactLinearProgram.Constraint(reverse, negative));
         }
     }
 

@@ -337,8 +337,7 @@ final class CountBounds implements AutoCloseable {
     private void combineCapacityGroups() {
         if (lower.length > 512 || rows.size() > 2048) return;
         List<Integer> capacities = new ArrayList<>();
-        int[] parent = new int[lower.length];
-        for (int i = 0; i < parent.length; i++) parent[i] = i;
+        int[] parent = IndexForest.singletons(lower.length);
         int initial = rows.size();
         Set<ExactLinearProgram.Constraint> known = new HashSet<>(rows);
         for (int r = 0; r < initial; r++) {
@@ -348,13 +347,13 @@ final class CountBounds implements AutoCloseable {
             int first = row.terms().keySet().iterator().next();
             for (int id : row.terms().keySet()) {
                 charge();
-                int a = root(parent, first), b = root(parent, id);
+                int a = IndexForest.root(parent, first), b = IndexForest.root(parent, id);
                 parent[a] = b;
             }
         }
         propagateCapacityChains(capacities, known, initial);
         Map<Integer, List<Integer>> components = new LinkedHashMap<>();
-        for (int r : capacities) components.computeIfAbsent(root(parent, rows.get(r).terms().keySet().iterator().next()), unused -> new ArrayList<>()).add(r);
+        for (int r : capacities) components.computeIfAbsent(IndexForest.root(parent, rows.get(r).terms().keySet().iterator().next()), unused -> new ArrayList<>()).add(r);
         for (var component : components.values()) {
             if (component.size() < 2) continue;
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
@@ -519,14 +518,6 @@ final class CountBounds implements AutoCloseable {
                 bound = normalized.upper();
             }
         }
-    }
-
-    private static int root(int[] parent, int id) {
-        while (parent[id] != id) {
-            parent[id] = parent[parent[id]];
-            id = parent[id];
-        }
-        return id;
     }
 
     private boolean addConsequence(ExactLinearProgram.Constraint row, BitSet reason, Set<ExactLinearProgram.Constraint> known) {

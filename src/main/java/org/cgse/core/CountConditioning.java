@@ -17,19 +17,29 @@ final class CountConditioning implements AutoCloseable {
     private BigInteger[] counts;
     private boolean complete, guessed, infeasible;
     private long memory;
-    private int stages;
+    private int stages, cursor;
+    private BitSet live;
+    private List<ExactLinearProgram.Constraint> rows;
+    private CountSupportIndex index;
 
     CountConditioning(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, BigInteger[] partial, PlanningBudget budget) {
         original = rows;
-        this.lower = lower.clone();
-        this.upper = upper.clone();
         this.budget = budget;
-        long bytes = 2048 + 384L * lower.length + 256L * rows.size() + 256L * rows.stream().mapToLong(row -> row.terms().size()).sum();
-        if (lower.length > 512 || rows.size() > 2048 || !budget.tryReserve(bytes)) {
+        long terms = 0;
+        for (var row : rows) terms += row.terms().size();
+        // A projection reads every original term. Build a sparse index
+        // only if there is room for a pass and the index can coexist
+        // with every continuation already waiting for a search turn.
+        long bytes = 2048L + 384L * lower.length + 256L * rows.size() + 256L * terms;
+        if (lower.length + 2L * rows.size() + 4L * terms > budget.remainingWork() ||
+                !budget.tryReserveSpare(bytes)) {
+            this.lower = this.upper = null;
             complete = true;
             return;
         }
         memory = bytes;
+        this.lower = lower.clone();
+        this.upper = upper.clone();
         // Mandatory counts at their lower boundary are merely a candidate.
         // The caller keeps the original domains and all alternative counts.
         for (int i = 0; i < lower.length; i++) {
@@ -47,7 +57,7 @@ final class CountConditioning implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        budget.check();
+        budget.checkpoint();
         if (solving != null) {
             if (!solving.step()) return false;
             var values = solving.counts();
@@ -64,30 +74,18 @@ final class CountConditioning implements AutoCloseable {
             guessed = true;
             stages++;
         }
-        var live = new LinkedHashSet<Integer>();
-        for (int i = 0; i < lower.length; i++) if (!lower[i].equals(upper[i])) live.add(i);
-        var rows = new ArrayList<ExactLinearProgram.Constraint>();
-        for (var row : original) {
-            Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check();
-                int id = term.getKey();
-                BigInteger a = term.getValue();
-                if (!live.contains(id)) bound = bound.subtract(a.multiply(lower[id]));
-                else {
-                    terms.put(id, a);
-                    BigInteger endpoint = a.signum() > 0 ? upper[id] : lower[id];
-                    maximum = maximum == null || endpoint == null ? null : maximum.add(a.multiply(endpoint));
-                }
-            }
-            if (maximum != null && maximum.compareTo(bound) <= 0) continue;
-            if (terms.isEmpty()) {
-                infeasible = !guessed;
-                complete = true;
-                return true;
-            }
-            rows.add(CountReduction.normalize(new ExactLinearProgram.Constraint(terms, bound)));
+        if (rows == null) {
+            budget.wordOperations(0, lower.length);
+            live = new BitSet(lower.length);
+            for (int i = 0; i < lower.length; i++) if (!lower[i].equals(upper[i])) live.set(i);
+            rows = new ArrayList<>();
+            cursor = 0;
+            index = new CountSupportIndex(lower.length, live.cardinality(), rows, budget);
+        }
+        if (cursor < original.size()) {
+            budget.check();
+            project(original.get(cursor++));
+            return complete;
         }
         if (live.isEmpty()) {
             counts = lower.clone();
@@ -95,46 +93,15 @@ final class CountConditioning implements AutoCloseable {
             budget.note("count_conditioning", "witness; stages=" + stages);
             return true;
         }
-        Set<Integer> subset = live;
-        var capacities = new ArrayList<Set<Integer>>();
-        for (var row : rows) if (row.terms().size() > 1 && row.terms().size() <= 8 && row.upper().equals(BigInteger.ONE) &&
-                row.terms().entrySet().stream().allMatch(e -> e.getValue().equals(BigInteger.ONE) && lower[e.getKey()].signum() == 0 && BigInteger.ONE.equals(upper[e.getKey()])))
-            capacities.add(row.terms().keySet());
-        int richness = 0;
-        for (var row : rows) {
-            budget.check();
-            var support = new LinkedHashSet<>(row.terms().keySet());
-            boolean changed;
-            do {
-                changed = false;
-                for (var capacity : capacities) {
-                    budget.check();
-                    if (!Collections.disjoint(capacity, support)) changed |= support.addAll(capacity);
-                }
-            } while (changed);
-            if (support.size() < 2 || support.size() > 64 || support.size() >= live.size()) continue;
-            Set<Map<Integer, BigInteger>> directions = new HashSet<>();
-            // Prefer several independent equations over a lone capacity row.
-            for (var other : rows) {
-                budget.check();
-                if (other.terms().size() < 2 || !support.containsAll(other.terms().keySet())) continue;
-                int first = other.terms().keySet().stream().min(Integer::compareTo).orElseThrow();
-                BigInteger sign = BigInteger.valueOf(other.terms().get(first).signum());
-                Map<Integer, BigInteger> direction = new LinkedHashMap<>();
-                other.terms().forEach((id, value) -> direction.put(id, value.multiply(sign)));
-                directions.add(direction);
-            }
-            int same = directions.size();
-            if (same >= 2 && (same * subset.size() > richness * support.size() || subset == live)) {
-                subset = support;
-                richness = same;
-            }
-        }
-        if (subset == live && stages == 0) {
+        if (!index.step()) return false;
+        BitSet subset = index.subset();
+        index = null;
+        if (subset == null && stages == 0) {
             complete = true;
             return true;
         }
-        selected = subset.stream().mapToInt(i -> i).sorted().toArray();
+        BitSet chosen = subset == null ? live : subset;
+        selected = chosen.stream().toArray();
         Map<Integer, Integer> ids = new HashMap<>();
         BigInteger[] low = new BigInteger[selected.length], high = new BigInteger[selected.length];
         for (int i = 0; i < selected.length; i++) {
@@ -143,14 +110,43 @@ final class CountConditioning implements AutoCloseable {
             high[i] = upper[selected[i]];
         }
         var local = new ArrayList<ExactLinearProgram.Constraint>();
-        for (var row : rows) if (subset.containsAll(row.terms().keySet())) {
+        for (var row : rows) {
+            budget.wordOperations(0, row.terms().size());
+            if (!row.terms().keySet().stream().allMatch(chosen::get)) continue;
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
             row.terms().forEach((id, value) -> terms.put(ids.get(id), value));
             local.add(new ExactLinearProgram.Constraint(terms, row.upper()));
         }
-        budget.note("count_conditioning", "stage=" + stages + "; variables=" + selected.length + "/" + live.size() + "; rows=" + local.size());
+        budget.note("count_conditioning", "stage=" + stages + "; variables=" + selected.length + "/" + live.cardinality() + "; rows=" + local.size());
+        rows = null;
+        live = null;
         solving = new CountQuickSolve(local, low, high, budget, true);
         return false;
+    }
+
+    private void project(ExactLinearProgram.Constraint row) {
+        Map<Integer, BigInteger> terms = new LinkedHashMap<>();
+        BigInteger bound = row.upper(), maximum = BigInteger.ZERO;
+        for (var term : row.terms().entrySet()) {
+            budget.check();
+            int id = term.getKey();
+            BigInteger a = term.getValue();
+            if (!live.get(id)) bound = bound.subtract(a.multiply(lower[id]));
+            else {
+                terms.put(id, a);
+                BigInteger endpoint = a.signum() > 0 ? upper[id] : lower[id];
+                maximum = maximum == null || endpoint == null ? null : maximum.add(a.multiply(endpoint));
+            }
+        }
+        if (maximum != null && maximum.compareTo(bound) <= 0) return;
+        if (terms.isEmpty()) {
+            infeasible = !guessed;
+            complete = true;
+            return;
+        }
+        var reduced = CountReduction.normalize(new ExactLinearProgram.Constraint(terms, bound));
+        rows.add(reduced);
+        if (CountQuickSolve.unitCapacity(reduced, lower, upper)) index.connect(reduced.terms().keySet());
     }
 
     boolean infeasible() { return infeasible; }
@@ -161,7 +157,12 @@ final class CountConditioning implements AutoCloseable {
 
     @Override
     public void close() {
+        complete = true;
+        rows = null;
+        live = null;
+        index = null;
         if (solving != null) solving.close();
+        solving = null;
         budget.release(memory);
         memory = 0;
     }
