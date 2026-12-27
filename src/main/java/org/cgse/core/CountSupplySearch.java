@@ -30,6 +30,8 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private CountSupplyBounds.Support support;
     private CountFarkasProof dual;
     private CountDemandSearch<K> demand;
+    private static final long DEMAND_WINDOW = 2_000_000L;
+    private boolean paymentTurn;
     private CountCyclicStockSearch<K> cyclic;
     private RefillWitnessCheck<K> replay;
     private BalanceTrial<K> descent, neighbor;
@@ -87,7 +89,12 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         try {
             budget.checkpoint();
             long left = allowance - work;
-            if (left <= 0) return settle();
+            if (left <= 0) {
+                // The child charges its transferred remainder once. If a
+                // firing word exists, settle it before any further search.
+                if (paymentTurn && phase == Phase.PROPOSE && demand.assembly() == null) return propose(0);
+                return settle();
+            }
             return switch (phase) {
                 case LOAD -> load(left);
                 case SEEDS -> seedFloors(left);
@@ -344,7 +351,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     private boolean proposeDemand(long left, Set<K> terminals, GraphRecipe<K> omit) {
         demand = new CountDemandSearch<>(compiler, target, amount, stock, terminals, Map.of(), Set.of(),
-                preserve, true, budget, started).terminalBoundary(external, Math.min(2_000_000, left));
+                preserve, true, budget, started).terminalBoundary(external, Math.min(DEMAND_WINDOW, left));
         keepCorner = !checkingAlternative && !blocked && floors != null && floors.circulating();
         if (omit != null) demand.avoidConversion(omit);
         else if (model != null) demand.borrow(model);
@@ -357,6 +364,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private long candidateBytes, savedBytes;
 
     private void closeDemand() {
+        paymentTurn = false;
         if (demand != null) demand.close();
         demand = null;
         keepCorner = false;
@@ -368,6 +376,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             if (!cyclic.step()) return false;
             candidate = cyclic.result();
             assembly = cyclic.assembly();
+            long remainder = cyclic.unspentPaymentWork();
             cyclic.close();
             cyclic = null;
             if (candidate == null && fundedBeforeProof) {
@@ -378,7 +387,15 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 deferredProof = false;
                 return resume(left);
             }
-            if (candidate == null) return checked == null ? proposeDemand(left) : finish();
+            if (candidate == null) {
+                if (checked != null) return finish();
+                // Only a complete stock cut retires the funded branch. Its
+                // first terminal proposal may use the same service window,
+                // never the sum of the two local allowances.
+                long transfer = Math.min(DEMAND_WINDOW, remainder);
+                paymentTurn = blocked && !splitOnly && transfer > left;
+                return proposeDemand(paymentTurn ? transfer : left);
+            }
         } else {
             if (!demand.step()) return false;
             candidate = demand.result();

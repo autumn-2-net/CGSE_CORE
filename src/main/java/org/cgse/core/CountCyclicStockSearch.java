@@ -63,6 +63,12 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         allowance = Math.min(8_388_608, budget.remainingWork() / 2);
     }
 
+    // An unsuccessful payment probe can yield its unused service to
+    // the next payment strategy. Never transfer a funded stock turn.
+    long unspentPaymentWork() {
+        return done && physicalSupply != null && result == null ? Math.max(0L, allowance - work) : 0L;
+    }
+
     void borrow(RecipeCountModel<K> owner) {
         parent = owner;
     }
