@@ -157,9 +157,9 @@ public final class CountTransitTest {
             require(search.counts() == null && !search.infeasible());
             // Pricing remains eligible after a declined transport. A fresh
             // negative trial cannot claim the original proof domain.
-            require(search.startPricedTable());
+            require(search.startPricedSearch(null));
             while (!search.step()) {}
-            require(search.counts() == null && !search.infeasible() && !search.startPricedTable());
+            require(search.counts() == null && !search.infeasible() && !search.startPricedSearch(null));
             require(search.resumable(b.remainingWork()));
         }
         require(b.reservedBytes() == 0);

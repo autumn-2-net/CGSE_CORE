@@ -68,7 +68,7 @@ public final class CountCarrierTableTest {
         var b = budget();
         var model = rows(capacity);
         try (var views = CountModelViews.create(model, LOW, HIGH, b); var search = new CountViewSearch(views, b)) {
-            require(search.startPricedTable());
+            require(search.startPricedSearch(null));
             while (!search.step()) {
                 require(search.counts() == null && !search.infeasible());
             }
@@ -104,7 +104,7 @@ public final class CountCarrierTableTest {
         }
         try (var views = CountModelViews.create(rows(5), LOW, HIGH, b); var search = new CountViewSearch(views, b)) {
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            require(!search.startPricedTable());
+            require(!search.startPricedSearch(null));
         }
         require(b.reservedBytes() == 0);
     }

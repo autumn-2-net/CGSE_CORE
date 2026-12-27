@@ -289,6 +289,7 @@ final class CountViewSearch implements AutoCloseable {
         MITM,
         GROUPED_PARTITION,
         PRICED_TABLE,
+        TIGHT_FACE,
         RELAXATION_NEIGHBORHOOD,
         PACKING_CORE,
         POPULATION,
@@ -299,6 +300,10 @@ final class CountViewSearch implements AutoCloseable {
         DIAGRAM,
         BOOLEAN,
         DIOPHANTINE;
+
+        boolean initialTrial() {
+            return this == TRANSPORT || this == PRICED_TABLE || this == TIGHT_FACE;
+        }
 
         boolean provesInfeasibility() {
             return this == LCG || this == INTEGER_LP || this == PB || this == LOCKS || this == RESOURCE_FLOW;
@@ -350,11 +355,20 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     /** A bounded first visit, retaining the same frontier on a quiet batch. */
-    boolean startPricedTable() {
+    boolean startPricedSearch(BitSet tight) {
         var view = models.original();
         var shape = view.shape();
-        if (!shape.pricedTables() || counts != null || policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS ||
-                searches.stream().anyMatch(s -> s.engine != Engine.TRANSPORT || !s.done)) return false;
+        if (counts != null || policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
+        // One visit per strategy. A finished table must still yield
+        // the tight rows to a different solver. If a frontier is merely
+        // parked it already belongs to the general portfolio.
+        boolean table = shape.pricedTables();
+        for (var s : searches) {
+            if (!s.done) return false;
+            if (s.engine == Engine.PRICED_TABLE) table = false;
+            else if (s.engine != Engine.TRANSPORT) return false;
+        }
+        if (!table && tight == null) return false;
         long remaining = budget.remainingWork();
         long audit = shape.terms() + 2L * shape.variables() + view.rows().size();
         long trial = policy.trial(remaining, shape.cost() + audit, audit);
@@ -364,10 +378,15 @@ final class CountViewSearch implements AutoCloseable {
         long allowance = remaining - Math.max(remaining / 8, audit + trial);
         if (allowance < trial) return false;
         var domains = models.domains(view);
-        var frontier = CountCarrierProjection.create(view.rows(), domains.lower(), domains.upper(), budget,
-                trial);
+        CountContinuation frontier = table ? CountCarrierProjection.create(view.rows(),
+                domains.lower(), domains.upper(), budget, trial) : null;
+        Engine engine = Engine.PRICED_TABLE;
+        if (frontier == null && tight != null) {
+            engine = Engine.TIGHT_FACE;
+            frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+        }
         if (frontier == null) return false;
-        var search = new Search(view, policy.add(shape.cost(), Engine.PRICED_TABLE), Engine.PRICED_TABLE);
+        var search = new Search(view, policy.add(shape.cost(), engine), engine);
         search.specialist = frontier;
         searches.add(search);
         policy.selected(search.scheduling);
@@ -878,8 +897,8 @@ final class CountViewSearch implements AutoCloseable {
                     "; proven_infeasible=" + infeasible + "; retained=" + !active.done);
             // The startup call precedes ordinary presolve. A quiet batch
             // hands control back to the owner, retaining the exact frontier.
-            if ((active.engine == Engine.PRICED_TABLE || active.engine == Engine.TRANSPORT) &&
-                    searches.stream().allMatch(s -> s == active || s.engine == Engine.TRANSPORT && s.done))
+            if (active.engine.initialTrial() &&
+                    searches.stream().allMatch(s -> s == active || s.done && s.engine.initialTrial()))
                 return active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0;
             // Let complementary arithmetic/source strategies run when every
             // live representation has stalled. A later resume keeps the exact

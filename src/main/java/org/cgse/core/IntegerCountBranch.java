@@ -82,6 +82,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean roundingTried;
     CountZeroHalfCuts zeroHalf;
     CountRowBalance rowBalance;
+    private BitSet tightRows;
     boolean rowBalanceAttempted;
     ExactRational[] coverPoint, coverFallback;
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
@@ -749,6 +750,18 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             try (var found = rowBalance) {
                 rowBalance = null;
                 if (found.prices() != null && found.right().signum() < 0 && acceptBalancedRows(found.prices())) return;
+                if (found.prices() != null && found.right().signum() == 0) {
+                    // Row indices refer to the immutable prefix of the original
+                    // view. No equality is imposed on the covering search.
+                    var prices = found.prices();
+                    long bytes = 64L + (prices.length + 7L) / 8;
+                    if (budget.tryReserve(bytes)) {
+                        workspace += bytes;
+                        budget.wordOperations(0,prices.length);
+                        tightRows = new BitSet(prices.length);
+                        for (int i = 0; i < prices.length; i++) if (prices[i].signum() > 0) tightRows.set(i);
+                    }
+                }
             }
             afterBounds();
             return;
@@ -1534,7 +1547,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // A declined trial or rejected physical schedule still owes the
     // direct view its first visit. Keep its prepared state on resumption.
     private void prepareDirect() {
-        if (!proofTask && !candidateOnly && viewSearch.startPricedTable()) viewStage = AfterView.PREPARE;
+        if (!proofTask && !candidateOnly && viewSearch.startPricedSearch(tightRows)) viewStage = AfterView.PREPARE;
         else if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
             viewSearch.resume(CountPortfolioPolicy.MAX_QUANTUM);
             viewStage = AfterView.REDUCE;
@@ -2343,6 +2356,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         program = null;
         assembling = null;
         verifying = null;
+        tightRows = null;
         budget.release(workspace);
         workspace = 0;
     }
