@@ -57,10 +57,11 @@ final class CountPackingPopulation implements CountContinuation {
             arithmetic += m + 2;
         }
 
-        void add(int id) {
+        boolean add(int id) {
             if (amount == null) {
-                if (fits(id)) change(id, 1);
-                return;
+                if (!fits(id)) return false;
+                change(id, 1);
+                return true;
             }
             long count = span[id] - amount[id];
             for (int r = 0; r < m && count > 0; r++) {
@@ -72,6 +73,7 @@ final class CountPackingPopulation implements CountContinuation {
                 }
             }
             change(id, count);
+            return count > 0;
         }
 
         boolean fits(int id) {
@@ -307,7 +309,7 @@ final class CountPackingPopulation implements CountContinuation {
         arithmetic++;
     }
 
-    private void beginFill() {
+    private void tighten() {
         face = second = -1;
         lo = hi = bins;
         for (int r = 0; r < m; r++) {
@@ -321,28 +323,42 @@ final class CountPackingPopulation implements CountContinuation {
         }
         arithmetic += m;
         scans += m;
+    }
+
+    private void beginFill() {
+        tighten();
         phase = Phase.FILL;
         index = 0;
         mask = 0;
     }
 
+    private void filter(int word) {
+        if (face >= 0) mask &= feasible[face][lo * words + word];
+        if (second >= 0) mask &= feasible[second][hi * words + word];
+        arithmetic += 2;
+    }
+
     private void fill() {
         while (mask == 0 && index < words) {
             mask = span == null ? ~child.bits[index] : -1L;
-            if (face >= 0) mask &= feasible[face][lo * words + index];
-            if (second >= 0) mask &= feasible[second][hi * words + index];
-            arithmetic += 2;
+            filter(index++);
             scans++;
-            index++;
         }
         int id = ((index - 1) << 6) + Long.numberOfTrailingZeros(mask);
         if (mask == 0 || id >= n || value[id] == 0) {
             score();
             return;
         }
-        child.add(id);
+        boolean added = child.add(id);
         mask &= mask - 1;
         arithmetic++;
+        // Adding a column can only reduce slack. Intersect the unvisited
+        // bits with the new bottlenecks, never restart the scan. Each
+        // excluded column fails at least one capacity for a single unit.
+        if (added && (mask != 0 || index < words)) {
+            tighten();
+            if (mask != 0) filter(index - 1);
+        }
     }
 
     private void score() {
