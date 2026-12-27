@@ -172,7 +172,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 }
                 // This exact funded word and startup contract are complete.
                 // Net production is ForceCraftProof's sufficient physical proof.
-                if (verifying.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
+                if (verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                     candidate.markNetProductionVerified();
                 if (candidate.feasible()) { result = candidate; return complete(); }
                 if (trading) {

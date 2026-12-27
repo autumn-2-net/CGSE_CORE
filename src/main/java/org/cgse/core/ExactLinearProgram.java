@@ -661,8 +661,8 @@ final class ExactLinearProgram implements AutoCloseable {
             }
         }
         if (value == Result.UNKNOWN && startPricing()) return false;
-        if (value == Result.INFEASIBLE && certificate != null && budget.proofJournal() != null)
-            budget.proofJournal().add(CountProof.certificate("rational_relaxation", variables, constraints, List.of(), certificate, true));
+        if (value == Result.INFEASIBLE && certificate != null)
+            budget.exportProof(sink -> sink.add(CountProof.certificate("rational_relaxation", variables, constraints, List.of(), certificate, true)));
         result = value;
         if (keepBasis && value == Result.OPTIMAL && Arrays.stream(basic).noneMatch(id -> id == -1)) {
             releaseFactor();

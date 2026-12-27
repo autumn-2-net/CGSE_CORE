@@ -32,7 +32,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
             this.budget = budget;
             allowance = Math.min(65536, budget.remainingWork() / 8);
             BigInteger amount = BigInteger.valueOf(plan.amount());
-            BigInteger net = verified.summary().delta(plan.target());
+            BigInteger net = verified.verifiedDelta(plan.target());
             // Net target gain is physical output minus non-reusable target
             // consumption, so it cannot exceed gross physical production.
             // This sufficient proof needs no source-count or output-total pass.

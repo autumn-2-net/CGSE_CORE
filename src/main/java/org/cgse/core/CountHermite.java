@@ -174,7 +174,7 @@ final class CountHermite implements AutoCloseable {
                     work += checks;
                     if (CountProof.verify(proof, checks) == CountProof.Verdict.VERIFIED) {
                         cuts.addAll(proposed);
-                        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                        budget.exportProof(sink -> sink.add(proof));
                     }
                 }
             }

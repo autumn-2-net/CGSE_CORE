@@ -12,6 +12,7 @@ public final class RequestTerminalFailureTest {
     private static final class Probe implements PlanningScheduler.Work<Boolean> {
         final String mode;
         final boolean proof, recovery;
+        volatile boolean checked;
         final PlanningBudget budget;
         final RequestPlanningWork<String> request;
         Probe(String name) {
@@ -74,9 +75,13 @@ public final class RequestTerminalFailureTest {
                        budget.nodes() != before || request.fallbackMode()) {
                 throw new AssertionError("lost terminal outcome " + mode + " " + request.attempts(), repeated);
             }
+            checked = true;
             return true;
         }
-        @Override public Boolean result() { return true; }
+        @Override public Boolean result() {
+            if (mode.contains("Cancel")) throw new AssertionError("cancel exposed a result");
+            return true;
+        }
         @Override public void close() { request.close(); }
     }
 
@@ -86,7 +91,13 @@ public final class RequestTerminalFailureTest {
         for (var mode : args) {
             var probe = new Probe(mode);
             try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000L)) {
-                scheduler.submit(probe, probe.budget).get(20, TimeUnit.SECONDS);
+                try {
+                    scheduler.submit(probe, probe.budget).get(20, TimeUnit.SECONDS);
+                    if (mode.contains("Cancel")) throw new AssertionError("scheduler hid cancellation");
+                } catch (CancellationException cancelled) {
+                    if (!mode.contains("Cancel") || !probe.checked)
+                        throw new AssertionError("terminal checks did not complete " + mode, cancelled);
+                }
             }
             if (probe.budget.reservedBytes() != 0) throw new AssertionError("memory leak");
         }

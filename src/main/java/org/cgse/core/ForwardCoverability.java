@@ -309,7 +309,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
         if (!checking.step(Math.min(1024, remaining), budget::charge)) return false;
         if (checking.result() != CountProof.Verdict.VERIFIED)
             return finish(BackwardCoverability.Result.UNKNOWN);
-        if (budget.proofJournal() != null) budget.proofJournal().add(certificate);
+        budget.exportProof(sink -> sink.add(certificate));
         return finish(BackwardCoverability.Result.CLOSED);
     }
 

@@ -111,24 +111,19 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     }
 
     private boolean stepMeasured(PlanningScheduler.Slice slice) {
-        if (slice != null && phase == 2 && nodes.size() >= 512 && slice.parallelism() > 1 &&
-                edgeInputs == null && edgeProducers == null && packedEdges == null && packedInput == 0 && merging == null) {
-            if (parallelEdges == null && cursor < nodes.size()) {
-                List<Supplier<EdgeBatch>> partitions = new ArrayList<>();
-                for (int i = 0; i < slice.parallelism() && cursor < nodes.size(); i++) {
-                    int start = cursor, end = Math.min(nodes.size(), start + 64);
-                    cursor = end;
-                    partitions.add(() -> collectEdges(start, end));
-                }
-                parallelEdges = slice.fork(partitions);
-                return false;
+        if (!closed && parallelEdges == null && slice != null && phase == 2 && nodes.size() >= 512 &&
+                slice.parallelism() > 1 && cursor < nodes.size() && edgeInputs == null &&
+                edgeProducers == null && packedEdges == null && packedInput == 0 && merging == null) {
+            List<Supplier<EdgeBatch>> partitions = new ArrayList<>();
+            int next = cursor;
+            for (int i = 0; i < slice.parallelism() && next < nodes.size(); i++) {
+                int start = next, end = Math.min(nodes.size(), start + 64);
+                partitions.add(() -> collectEdges(start, end));
+                next = end;
             }
-            if (parallelEdges != null) {
-                if (!parallelEdges.isDone()) return false;
-                merging = parallelEdges.join();
-                parallelEdges = null;
-                mergeBatch = mergeNode = mergeEdge = 0;
-            }
+            parallelEdges = slice.fork(partitions);
+            cursor = next;
+            return false;
         }
         return step();
     }
@@ -147,6 +142,33 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
 
     /** One bounded traversal operation, also used by the synchronous test/reference path. */
     public boolean step() {
+        if (result != null) {
+            budget.checkCancellation();
+            return true;
+        }
+        if (closed) throw new IllegalStateException("Graph compilation retired");
+        try {
+            return traverse();
+        } catch (RuntimeException | Error failure) {
+            // Discovery may already have popped a key or selected a recipe.
+            // A fresh traversal is required after an interrupted operation.
+            close();
+            throw failure;
+        }
+    }
+
+    private boolean traverse() {
+        // The cursor includes the outstanding partition. A different worker,
+        // a narrower slice and a synchronous caller all owe this same join.
+        if (parallelEdges != null) {
+            if (!parallelEdges.isDone()) {
+                budget.checkpoint();
+                return false;
+            }
+            merging = parallelEdges.join();
+            parallelEdges = null;
+            mergeBatch = mergeNode = mergeEdge = 0;
+        }
         budget.compilationCheck();
         switch (phase) {
             case 0 -> discover();
@@ -646,6 +668,12 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     public synchronized void close() {
         if (closed) return;
         closed = true;
+        if (parallelEdges != null && !parallelEdges.isDone())
+            parallelEdges.whenComplete((edges, failure) -> release());
+        else release();
+    }
+
+    private synchronized void release() {
         if (indexing != null) indexing.close();
         indexing = null;
         rebinding = null;
@@ -657,7 +685,10 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     private synchronized void reserve(long bytes) {
         // Edge partitions may still be unwinding after their owner is closed.
         // Do not let them add reservations after the final release.
-        if (closed) throw new CancellationException("Graph compilation closed");
+        if (closed) {
+            budget.checkCancellation();
+            throw new CancellationException("Graph compilation closed");
+        }
         budget.reserve(bytes);
         memory += bytes;
     }

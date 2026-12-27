@@ -7,7 +7,6 @@ import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 
 /**
@@ -132,19 +131,70 @@ public final class ReplanCoordinator<K, P> {
         if (completed == null) return Update.WAITING; // inside a host callback
         if (!attempt.current()) return Update.STALE;
         if (!completed.isDone()) return Update.WAITING;
+        // Disarm before entering host code, including on reentrant updates.
         attempt.request = null;
+        try {
+            return complete(attempt, completed, tick, host);
+        } catch (RuntimeException | Error failure) {
+            // A hard signal must propagate. Leave no orphaned freeze if the
+            // host survives it. Never detach a successor created by a callback.
+            if (active == attempt && !attempt.watching) {
+                active = null;
+                runtime.abortReplan(attempt.checkpoint.epoch(), "REPLAN_INTERRUPTED");
+            }
+            throw failure;
+        }
+    }
+
+    private Update complete(Attempt<K, P> attempt, PlanningRequest<K, P> completed,
+                            long tick, Host<K, P> host) {
+        var runtime = attempt.owner;
         String diagnostic;
         try {
-            diagnostic = host.install(completed.join());
-        } catch (RuntimeException e) {
-            Throwable cause = e;
-            while (cause instanceof CompletionException && cause.getCause() != null)
-                cause = cause.getCause();
-            diagnostic = "REPLAN_" + cause.getClass().getSimpleName() + ": " + cause.getMessage();
+            var plan = completed.join();
+            if (active != attempt) return Update.IDLE;
+            if (!attempt.current()) return Update.STALE;
+            diagnostic = host.install(plan);
+        } catch (RuntimeException failure) {
+            Throwable cause = PlanRetention.cause(failure);
+            if (cause instanceof Error error) throw error;
+            if (active != attempt) return Update.IDLE;
+            if (runtime.installed(attempt.checkpoint.epoch())) return Update.INSTALLED;
+            diagnostic = "REPLAN_" + cause.getClass().getSimpleName();
+            try { diagnostic += ": " + cause.getMessage(); }
+            catch (RuntimeException formatting) { PlanRetention.checkSignal(formatting); }
         }
         if (active != attempt) return Update.IDLE;
-        if (diagnostic == null) return Update.INSTALLED;
+        if (diagnostic == null || runtime.installed(attempt.checkpoint.epoch())) return Update.INSTALLED;
         if (!attempt.current()) return Update.STALE;
+
+        // A dependency snapshot, a key lookup and the watch subscription
+        // can each fail. In all three cases arm the same bounded retry.
+        try {
+            var keys = dependencies(attempt, completed);
+            if (active != attempt) return Update.IDLE;
+            if (!attempt.current()) return Update.STALE;
+            var signal = attempt.changed;
+            host.watch(keys, () -> signal.set(true));
+        } catch (RuntimeException unavailable) {
+            PlanRetention.checkSignal(unavailable);
+            diagnostic += " WATCH_FAILED: " + unavailable.getClass().getSimpleName();
+        }
+        if (active != attempt) return Update.IDLE;
+        if (!attempt.current()) return Update.STALE;
+        runtime.waitForReplanDependency(attempt.checkpoint.epoch(), diagnostic);
+        attempt.watching = true;
+        int delay = retry.failed(tick);
+        try {
+            host.failed(diagnostic, new Failure(retry.failures(), delay, retry.shouldLog(tick, diagnostic)));
+        } catch (RuntimeException logging) {
+            PlanRetention.checkSignal(logging);
+        }
+        return active == attempt ? Update.FAILED : Update.IDLE;
+    }
+
+    private static <K, P> Set<K> dependencies(Attempt<K, P> attempt, PlanningRequest<K, P> completed) {
+        var runtime = attempt.owner;
         Set<K> dependencies = new LinkedHashSet<>(completed.dependencies());
         // A missing provider can cut its entire branch out of a nonempty
         // snapshot. Watch its product so registration can reconnect it.
@@ -157,18 +207,6 @@ public final class ReplanCoordinator<K, P> {
         dependencies.add(runtime.plan().target());
         dependencies.addAll(attempt.checkpoint.recoverySeeds().keySet());
         // An obsolete listener retains only its own signal, never the job.
-        var signal = attempt.changed;
-        try {
-            host.watch(dependencies, () -> signal.set(true));
-        } catch (RuntimeException unavailable) {
-            diagnostic += " WATCH_FAILED: " + unavailable.getClass().getSimpleName();
-        }
-        if (active != attempt) return Update.IDLE;
-        if (!attempt.current()) return Update.STALE;
-        runtime.waitForReplanDependency(attempt.checkpoint.epoch(), diagnostic);
-        attempt.watching = true;
-        int delay = retry.failed(tick);
-        host.failed(diagnostic, new Failure(retry.failures(), delay, retry.shouldLog(tick, diagnostic)));
-        return active == attempt ? Update.FAILED : Update.IDLE;
+        return dependencies;
     }
 }

@@ -136,7 +136,7 @@ final class CountProbing implements AutoCloseable {
         for (long i = 0; i < checkAllowance; i++) budget.check();
         if (CountProof.verify(proof, checkAllowance) != CountProof.Verdict.VERIFIED) return false;
         learned.add(clause);
-        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        budget.exportProof(sink -> sink.add(proof));
         return true;
     }
 

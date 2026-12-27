@@ -27,7 +27,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
     private final List<PlanStep> program = new ArrayList<>();
     private final long allowance;
     private long memory, work, sliceStarted;
-    private int phase, cursor, expanded, rounds;
+    private int phase, cursor, expanded, rounds, unfinished;
     private boolean complete, progress;
     private PlanStep witness;
 
@@ -70,6 +70,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
                 var r = model.recipes.get(i);
                 primitive.add(SequenceSummary.recipe(r));
                 if (counts[i].signum() <= 0) continue;
+                unfinished++;
                 for (K key : r.inputs().keySet()) {
                     tick();
                     consumers.computeIfAbsent(key, unused -> new ArrayList<>()).add(i);
@@ -171,11 +172,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
 
     private void schedule() {
         if (cursor == calls.size()) {
-            if (Arrays.stream(remaining).allMatch(n -> n.signum() == 0)) {
-                witness = new PlanStep.Sequence(program);
-                budget.note("count_chain_schedule", "exact_repetitions; words=" + program.size() + "; calls=" + calls.size());
-                complete = true;
-            } else if (!progress || ++rounds == 32) complete = true;
+            if (!progress || ++rounds == 32) complete = true;
             else { cursor = 0; progress = false; }
             if (entriesOnly && complete && !program.isEmpty()) witness = new PlanStep.Sequence(program);
             return;
@@ -210,6 +207,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         for (int id : call.word) {
             tick();
             remaining[id] = remaining[id].subtract(copies);
+            if (remaining[id].signum() == 0) unfinished--;
         }
         for (var e : call.summary.delta().entrySet()) if (!model.external.contains(e.getKey())) {
             tick();
@@ -217,6 +215,13 @@ final class CountChainSchedule<K> implements AutoCloseable {
         }
         program.add(PlanStep.repeat(call.program, copies));
         progress = true;
+        // Each word contains distinct recipes, each column decreases
+        // monotonically. Commit only after the last inventory update.
+        if (unfinished == 0) {
+            witness = new PlanStep.Sequence(program);
+            complete = true;
+            budget.note("count_chain_schedule", "exact_repetitions; words=" + program.size() + "; calls=" + calls.size());
+        }
     }
 
     private boolean reserve(long bytes) {

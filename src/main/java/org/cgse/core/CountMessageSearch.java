@@ -614,20 +614,30 @@ final class CountMessageSearch implements CountContinuation {
     }
 
     private void verify() {
+        boolean valid;
         if (verifyCursor < lower.length) {
-            int i = verifyCursor++; budget.charge(2);
-            if (proposal[i].compareTo(lower[i]) < 0 || proposal[i].compareTo(upper[i]) > 0) { proposal = null; reject(); }
-            return;
+            budget.charge(2);
+            var value = proposal[verifyCursor];
+            valid = value.compareTo(lower[verifyCursor]) >= 0 && value.compareTo(upper[verifyCursor]) <= 0;
+        } else {
+            var row = original.get(verifyCursor - lower.length);
+            var sum = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) {
+                budget.charge(2);
+                sum = sum.add(term.getValue().multiply(proposal[term.getKey()]));
+            }
+            budget.check();
+            valid = sum.compareTo(row.upper()) <= 0;
         }
-        int r = verifyCursor++ - lower.length;
-        if (r == original.size()) {
+        if (!valid) {
+            proposal = null;
+            reject();
+        } else if (++verifyCursor == lower.length + original.size()) {
             bestUnsatisfied = 0;
-            counts = proposal; proposal = null; close(); return;
+            counts = proposal;
+            proposal = null;
+            close();
         }
-        var row = original.get(r); BigInteger sum = BigInteger.ZERO;
-        for (var t : row.terms().entrySet()) { budget.charge(2); sum = sum.add(t.getValue().multiply(proposal[t.getKey()])); }
-        budget.check();
-        if (sum.compareTo(row.upper()) > 0) { proposal = null; reject(); }
     }
 
     @Override public boolean paused() { return paused; }

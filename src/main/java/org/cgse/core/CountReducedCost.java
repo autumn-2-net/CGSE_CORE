@@ -115,7 +115,7 @@ final class CountReducedCost implements AutoCloseable {
                 if (CountProof.verify(proof, check) == CountProof.Verdict.VERIFIED) {
                     cuts.add(cut);
                     infeasible |= endpoint.compareTo(lower[j]) < 0;
-                    if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                    budget.exportProof(sink -> sink.add(proof));
                 }
             }
             infeasible |= objectiveLower.compareTo(cutoff) > 0;

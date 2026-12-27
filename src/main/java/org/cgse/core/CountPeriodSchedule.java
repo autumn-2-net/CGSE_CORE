@@ -245,14 +245,14 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
         if (phase == 6) {
             if (!summary.step()) return false;
             requirements = summary.result().required().entrySet().iterator(); phase = 7;
-            return false;
+            if (requirements.hasNext()) return false;
         }
         if (requirements.hasNext()) {
             var need = requirements.next();
             if (!model.external.contains(need.getKey()) &&
                     need.getValue().compareTo(PlanningInventory.exactAmount(model.stock, need.getKey())) > 0)
                 return stop(checkingPrefix ? "unfunded_prefix" : "complete_repeat_unfunded");
-            return false;
+            if (requirements.hasNext()) return false;
         }
         if (checkingPrefix) {
             // The prefix runs once and may spend competing inputs. Start the

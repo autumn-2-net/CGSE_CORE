@@ -341,7 +341,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 repairStartup();
                 return false;
             }
-            if (verification.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
+            if (verification.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                 candidate.markNetProductionVerified();
             result = candidate; phase = Phase.DONE;
             budget.note("missing_expansion", "backward_requirements; prefixes=" + prefix.size() + "; missing_keys=" + result.missingExact().size());

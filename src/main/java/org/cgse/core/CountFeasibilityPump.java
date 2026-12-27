@@ -46,7 +46,7 @@ final class CountFeasibilityPump implements AutoCloseable {
         long started = budget.threadWork();
         try {
             budget.check();
-            if (work >= allowance || rounds == 6) return finish("local_limit");
+            if (work >= allowance) return finish("local_limit");
             if (projection != null) {
                 if (!projection.step()) return false;
                 if (projection.result() != ExactLinearProgram.Result.OPTIMAL) return finish("projection_unresolved");
@@ -67,6 +67,9 @@ final class CountFeasibilityPump implements AutoCloseable {
                 counts = target;
                 return finish("verified_witness");
             }
+            // The round cap limits projections, not acceptance of the
+            // projection already computed. No seventh LP or perturbation.
+            if (rounds == 6) return finish("local_limit");
             if (!rounded.add(List.of(target))) {
                 // A deterministic perturbation only changes the next proposal.
                 // It neither fixes variables nor forbids a region of the model.
@@ -109,14 +112,7 @@ final class CountFeasibilityPump implements AutoCloseable {
 
     private boolean valid(BigInteger[] value) {
         for (int i = 0; i < value.length; i++) if (value[i].compareTo(lower[i]) < 0 || upper[i] != null && value[i].compareTo(upper[i]) > 0) return false;
-        for (var row : rows) {
-            BigInteger sum = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check();
-                sum = sum.add(term.getValue().multiply(value[term.getKey()]));
-            }
-            if (sum.compareTo(row.upper()) > 0) return false;
-        }
+        for (var row : rows) if (!CountBounds.holds(row, value, budget)) return false;
         return true;
     }
 

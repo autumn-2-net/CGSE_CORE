@@ -53,7 +53,8 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
     private final Map<K, Long> stock;
     private final Set<K> external;
     private final K target;
-    private final long amount, allowance, started, compileStarted, compileAllowance;
+    private final long amount, allowance, compileAllowance;
+    private final PlanningBudget.Meter cost = new PlanningBudget.Meter();
     private final PlanningBudget budget;
     private final Map<K, Integer> lanes = new HashMap<>();
     private final List<K> keys = new ArrayList<>();
@@ -94,8 +95,6 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
         this.target = target;
         this.amount = amount;
         this.budget = budget;
-        started = budget.searchWork();
-        compileStarted = budget.compilationWork();
         compileAllowance = budget.remainingCompilationWork() / 8;
         allowance = budget.remainingWork() / 8;
         cursor = domain.iterator();
@@ -109,23 +108,27 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
     }
 
     boolean step() {
+        try (var active = cost.enter(budget)) { return advance(); }
+    }
+
+    private boolean advance() {
         for (int i = 0; i < 32 && !done; i++) {
             if (phase < 2) {
-                if (budget.compilationWork() - compileStarted >= compileAllowance) return end("compile");
+                if (cost.compilation() >= compileAllowance) return end("compile");
                 if (cursor.hasNext()) {
                     int entry = cursor.next();
                     var r = entries.get(entry).recipe();
-                    if (r.structuralSize() > compileAllowance - (budget.compilationWork() - compileStarted) ||
+                    if (r.structuralSize() > compileAllowance - cost.compilation() ||
                             !(phase == 0 ? index(r) : compile(entry, r))) return end("domain");
                 } else if (phase++ == 0) {
                     if (!pack()) return end("capacity");
                     cursor = domain.iterator();
                 } else if (!start()) return end("ineligible");
             } else if (phase == 2) {
-                if (budget.compilationWork() - compileStarted >= compileAllowance) return end("compile");
+                if (cost.compilation() >= compileAllowance) return end("compile");
                 support();
             } else if (exchange != null) {
-                if (budget.searchWork() - started >= allowance) return end("yield");
+                if (cost.search() >= allowance) return end("yield");
                 if (exchange.step()) {
                     if (!exchange.path().isEmpty()) {
                         path.addAll(exchange.path());
@@ -136,7 +139,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
                     if (!path.isEmpty()) return end("exchange");
                 }
             } else if (routes != null) {
-                if (budget.searchWork() - started >= allowance) return end("yield");
+                if (cost.search() >= allowance) return end("yield");
                 if (routes.step()) routes = null;
             } else if (batchedOnly) return end("batch_declined");
             else if (writing != null) {
@@ -144,7 +147,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
                 if (writing.next == null) return end(loans.isEmpty() ? "funded" : "refill");
                 path.add(new CapturedFlowAllocation.Variant(writing.entry, BigInteger.valueOf(writing.ordinal), BigInteger.ONE));
                 writing = writing.next;
-            } else if (budget.searchWork() - started >= allowance) return end("yield");
+            } else if (cost.search() >= allowance) return end("yield");
             else {
                 budget.operation(SCAN, 0);
                 expand();
@@ -539,7 +542,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
         for (Block b = head; b != null; b = b.next) {
             if (b.subsumed(demand)) return;
             if (b.active != -1L) free = b;
-            if (budget.searchWork() - started >= allowance) { end("yield"); return; }
+            if (cost.search() >= allowance) { end("yield"); return; }
         }
         if (free == null && !block() || !reserve(96)) { end("memory"); return; }
         var add = new Node(demand, firing.entry, ordinal, current);
@@ -775,7 +778,7 @@ final class CapturedDemandClosure<K> implements AutoCloseable {
     private boolean end(String reason) {
         done = true;
         budget.note("demand_closure", reason + "; states=" + used + "; active=" + count + "; work=" +
-                (budget.searchWork() - started));
+                cost.search());
         return true;
     }
 

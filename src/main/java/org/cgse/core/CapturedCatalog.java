@@ -558,15 +558,19 @@ public final class CapturedCatalog<K> {
             if (recipe.size() == 0) {
                 nextIndexEntry();
             } else if (output < recipe.outputs().size()) {
-                var value = recipe.outputs().get(output++);
+                // Advance after the complete key + reference debit. Resuming
+                // a paused public Work must never publish a partial index.
+                var value = recipe.outputs().get(output);
                 if (value.amount() > 0) producer(value.what());
+                output++;
             } else if (input < recipe.inputs().size()) {
                 var choices = recipe.inputs().get(input).candidates();
                 if (candidate < choices.size()) {
-                    var value = choices.get(candidate++);
+                    var value = choices.get(candidate);
                     // Actual container returns can introduce a later producer.
                     // Virtual reusable self-returns never manufacture stock.
                     if (value.remaining() != null) producer(value.remaining());
+                    candidate++;
                 } else {
                     input++;
                     candidate = 0;
@@ -736,7 +740,7 @@ public final class CapturedCatalog<K> {
                 // Existing portable journals certify their concrete count model.
                 // Until they also carry capture domains, explicitly prevent the
                 // archive being presented as a complete full-catalog proof.
-                if (!coverage.complete() && budget.proofJournal() != null) budget.proofJournal().markIncomplete();
+                if (!coverage.complete()) budget.exportProof(CountProof.Journal::markIncomplete);
                 budget.note("candidate_coverage", "revision=" + revision + "; domains=" + scopes.size() +
                         "; complete=" + coverage.complete() + "; materialized=" + materialized);
                 flattenSources = null; flattenState = null; flattenVariant = 0;
@@ -1380,7 +1384,8 @@ public final class CapturedCatalog<K> {
         }
 
         private void deliverFeasible(GraphPlan<K> plan) {
-            finish(plan, coverage.complete() && !allocationView ? plan.result() : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+            var status = limitedHandoff ? PlanRetention.interruptedStatus(plan) : plan.result();
+            finish(plan, coverage.complete() && !allocationView ? status : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
         }
 
         private void acceptOrExpand(GraphPlan<K> plan) {

@@ -291,7 +291,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             if (wear.inspectContracts() && wear.inspectIsolation(ordinaryProducts)) inspectWear = false;
         } else {
             budget.compilationCheck(); captured = true; captureStock = null; captureExternal = null;
-            if (budget.proofJournal() != null) budget.proofJournal().markIncomplete();
+            budget.exportProof(CountProof.Journal::markIncomplete);
             budget.note("candidate_state", "start; families=" + families.size() + "; known=" + known.size() +
                     "; allowance=" + allowance + "; negative_proofs=false");
         }

@@ -120,7 +120,7 @@ final class CountRoundingCuts implements AutoCloseable {
                 if (CountProof.verify(proof, checkWork) != CountProof.Verdict.VERIFIED) continue;
                 cuts.add(cut);
                 known.add(cut);
-                if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                budget.exportProof(sink -> sink.add(proof));
                 if (cuts.size() == 8) return finish();
             }
             return false;

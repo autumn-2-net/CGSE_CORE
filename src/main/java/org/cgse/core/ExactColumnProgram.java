@@ -102,8 +102,8 @@ final class ExactColumnProgram implements AutoCloseable {
                 if (farkas) {
                     if (bound.signum() >= 0) return finish(ExactLinearProgram.Result.UNKNOWN);
                     certificate = weights;
-                    if (budget.proofJournal() != null) budget.proofJournal().add(CountProof.certificate(
-                            "complete_column_farkas", objective.length, rows, List.of(), weights, true));
+                    budget.exportProof(sink -> sink.add(CountProof.certificate(
+                            "complete_column_farkas", objective.length, rows, List.of(), weights, true)));
                     return finish(ExactLinearProgram.Result.INFEASIBLE);
                 }
                 var candidate = new ExactRational[objective.length];

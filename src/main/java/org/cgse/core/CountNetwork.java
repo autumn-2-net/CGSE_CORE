@@ -728,7 +728,7 @@ final class CountNetwork implements CountContinuation.WithProof {
         });
         if (verdict != CountProof.Verdict.VERIFIED) return;
         infeasible = true;
-        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        budget.exportProof(sink -> sink.add(proof));
     }
 
     /**
@@ -806,8 +806,7 @@ final class CountNetwork implements CountContinuation.WithProof {
             var known = models.domains(view);
             if (!matches(view.rows(), known.lower(), known.upper())) return;
         }
-        models.publishBounds(view, certifiedLow, certifiedHigh);
-        certifiedLow = certifiedHigh = null;
+        if (models.publishBounds(view, certifiedLow, certifiedHigh)) certifiedLow = certifiedHigh = null;
     }
 
     private void charge() {

@@ -321,11 +321,10 @@ public final class GraphPlan<K> {
      * check. Keep immutable execution indices only. A prior order's supply
      * boundaries, options and optimality claims have no authority here. */
     GraphPlan<K> replayed(PlanVerification<K> verification, long work, long nanos) {
-        var fold = verification.checkedFold(this);
-        if (fold == null) throw new IllegalStateException("Missing replay verification");
+        if (!verification.verified(this)) throw new IllegalStateException("Missing replay verification");
         var copy = new GraphPlan<>(this, steps, recipes, initial, Map.of(),
                 Result.FEASIBLE_NOT_PROVEN_OPTIMAL, work, nanos);
-        copy.netProductionVerified = fold.delta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
+        copy.netProductionVerified = verification.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
         return copy;
     }
 

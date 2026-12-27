@@ -455,8 +455,10 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
 
     private boolean startCanonical() {
         if (!retainTrades || components.isEmpty()) return false;
+        // This is a fresh production word. Only explicit final reserves
+        // apply across words. FULL computes its own startup requirements.
         canonical = MissingMaterialExpansion.fromRequest(compiler, original.target(), original.amount(),
-                stock, external, original.seeds(), excluded, original.preserveSeeds(), force, budget)
+                stock, external, requestedSeeds, excluded, original.preserveSeeds(), force, budget)
                 .refineSources(false).refineCycles(true).deferDiagnostics();
         return true;
     }

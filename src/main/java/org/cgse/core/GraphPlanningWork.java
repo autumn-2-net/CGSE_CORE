@@ -520,8 +520,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 quantityResumePhase = phase;
                 countBeforeQuantity = true;
                 budget.note("quantity", "scout_exact_counts_before_relaxation");
-                startCountSearch();
-                countSearch.scout(524_288);
+                startCountSearch(524_288);
             } else resumeQuantityAnalysis(phase);
         }
     }
@@ -828,7 +827,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean verifyCandidate() {
         if (!verifying.step()) return false;
-        if (forceCraft) {
+        // Replaying the same word for its summary cannot make a completed
+        // production proof provisional again. Ordinary view proposals still
+        // require a fresh proof against this owner's request.
+        if (forceCraft && !productionApproved(candidate)) {
             if (productionProof == null) productionProof = new ForceCraftProof<>(candidate, verifying, requiredSeeds, budget);
             if (!productionProof.step()) return false;
             boolean productive = productionProof.proved();
@@ -871,7 +873,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
         }
-        if (verifying.summary().delta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
+        if (verifying.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
             candidate.markNetProductionVerified();
         verified = productionVerified = candidate;
         finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
@@ -972,7 +974,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean verifyShortage() {
         if (!verifying.step()) return false;
-        boolean net = verifying.summary().delta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
+        boolean net = verifying.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0;
         if (net) best.markNetProductionVerified();
         // A request for final stock can use an opening balance. That does
         // not establish net manufacture for a later forced request.
@@ -1101,6 +1103,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean stepConflict() {
         if (!explaining.step()) return false;
         sourceCore = explaining.result();
+        if (proofs.rootBlocked()) quantityBlocked = true;
         explaining.close();
         explaining = null;
         afterSolve();
@@ -1452,7 +1455,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 !returnPool && !assembly.terminalDeficits()) return;
         var bill = assembly.terminalDeficits() ? MissingMaterialExpansion.terminalResult(plan) : plan;
         if (verified != null && productionApproved(verified) && refillBoundaryReady(verified))
-            bill = PlanRetention.interruptedRefill(bill, verified);
+            bill = PlanRetention.interruptedRefill(bill, verified, budget);
         verified = productionVerified = bill;
         refillBoundaryPending = false;
     }
@@ -1598,9 +1601,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             stockInterruptedCandidate = candidate;
             stockInterruptedOrigin = candidateOrigin;
             validatingStockProposal = true;
-            candidate = proposal;
-            beginVerification(stockView.supportProposal() ? PlanningBudget.CandidateOrigin.SUPPORT_NEIGHBORHOOD :
-                    PlanningBudget.CandidateOrigin.STOCK_VIEW);
+            if (stockView.verifiedSupport() == proposal) {
+                beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.SUPPORT_NEIGHBORHOOD);
+            } else {
+                candidate = proposal;
+                beginVerification(PlanningBudget.CandidateOrigin.STOCK_VIEW);
+            }
             phase = 4;
         } else if (stockResumePhase >= 0) {
             phase = stockResumePhase;
@@ -1895,7 +1901,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!finalProductionProof.step()) return false;
         boolean productive = finalProductionProof.proved();
         var outcome = finalProductionProof.outcome();
-        if (productive && finalVerification.summary().delta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
+        if (productive && finalVerification.verifiedDelta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
             subject.markNetProductionVerified();
         finalProductionProof.close(); finalProductionProof = null;
         finalVerification.close(); finalVerification = null;
@@ -2060,7 +2066,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return Math.min(1_048_576, Math.max(4096, budget.remainingWork() / share));
     }
 
-    private void startCountSearch() {
+    private void startCountSearch() { startCountSearch(0); }
+
+    private void startCountSearch(long scoutWork) {
         if (quantityDeferred) {
             if (bootstrapTooLarge) {
                 // Exact counts can avoid the oversized speculative seed and
@@ -2084,8 +2092,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.PREPARE)) {
             countSearch = stockView == null ? null : stockView.takeFullSearch(compiler, target, amount, stock, requiredSeeds,
                     external, excluded, preserve, forceCraft, budget, started, proofs);
-            if (countSearch == null) countSearch = new IntegerCountSearch<>(compiler, target, amount, stock, requiredSeeds,
-                    external, excluded, preserve, forceCraft, budget, started, proofs);
+            if (countSearch == null) {
+                countSearch = new IntegerCountSearch<>(compiler, target, amount, stock, requiredSeeds,
+                        external, excluded, preserve, forceCraft, budget, started, proofs);
+                if (scoutWork != 0) countSearch.scout(scoutWork);
+            } else if (scoutWork != 0) {
+                countSearch.boundResumedTurn(scoutWork);
+            }
         }
         phase = 14;
     }
@@ -2143,7 +2156,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // or pricing the supply witness. Neither timeout nor an empty path
         // is evidence of coverage.
         return Boolean.TRUE.equals(quantityBlocked) || Boolean.TRUE.equals(stockBlocked) ||
-                opening != null && opening.stockExhausted();
+                proofs != null && proofs.rootBlocked() || opening != null && opening.stockExhausted();
     }
 
     boolean originalProofComplete() {
@@ -2737,11 +2750,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     AMOUNT_LIMIT, UNSUPPORTED_PATTERN_SEMANTICS -> true;
             default -> false;
         }) return plan;
-        var reason = plan.feasible() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.INCOMPLETE_MODEL;
-        return GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), plan.missingExact(), reason, plan.searchNodes())
-                .withMissingSourcesFrom(plan)
-                .withMissingSources(GraphPlan.MissingSource.UNASSESSED, domainMissingSources(plan))
-                .withAlternatives(plan.alternatives().stream().map(this::publishDomainResult).toList());
+        // Publication must erase every restricted proof, including those
+        // attached to alternatives. Source labels are optional UI data.
+        var restricted = plan.restrictedChoice();
+        if (!plan.missingExact().isEmpty()) {
+            Map<K, GraphPlan.MissingSource> labels;
+            try {
+                labels = domainMissingSources(plan);
+            } catch (RuntimeException failure) {
+                PlanRetention.secondaryFailure(budget, "domain_missing_sources", failure);
+                labels = Map.of();
+            }
+            restricted = restricted.withMissingSources(GraphPlan.MissingSource.UNASSESSED, labels);
+        }
+        return plan.alternatives().isEmpty() ? restricted :
+                restricted.withAlternatives(plan.alternatives().stream().map(this::publishDomainResult).toList());
     }
 
     private Map<K, GraphPlan.MissingSource> domainMissingSources(GraphPlan<K> plan) {
@@ -2796,7 +2819,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         retained = retainWitness(retained);
         if (refillChoice != null && !retained.feasible() && retained.result() != GraphPlan.Result.INFEASIBLE &&
                 (!retained.missingExact().isEmpty() || conditionalRefillMayReplace(retained)))
-            retained = productionVerified = PlanRetention.interruptedRefill(refillChoice, retained);
+            retained = productionVerified = PlanRetention.interruptedRefill(refillChoice, retained, budget);
         // An interrupted archive may have an approved prefix. Never copy its
         // unchecked suffix or attach these choices to a different primary.
         if (finalProductionPlan != null && finalPrimaryDone && PlanRetention.sameWitness(verified, retained))
@@ -2804,6 +2827,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         else if (needsProductionProof(retained) && !alternativesApproved(retained) && !retained.alternatives().isEmpty())
             retained = retained.withAlternatives(List.of());
         var answer = publishDomainResult(retained);
+        var status = PlanRetention.interruptedStatus(answer);
+        if (status != answer.result()) answer = answer.reportedInDomain(status, answer.searchNodes(), answer.planningNanos());
         if (fault != null && !PlanRetention.conclusive(answer)) throw fault;
         result = published = answer;
         closeRefillPublication();

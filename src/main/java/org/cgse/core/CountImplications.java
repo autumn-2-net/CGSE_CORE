@@ -231,20 +231,7 @@ final class CountImplications implements AutoCloseable {
     private boolean finish(String detail) {
         complete = true;
         if (!cuts.isEmpty()) {
-            if (budget.proofJournal() != null) {
-                var scope = new ArrayList<>(rows);
-                for (int i = 0; i < lower.length; i++) {
-                    scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
-                    if (upper[i] != null) scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
-                }
-                List<CountConflict> forbidden = new ArrayList<>();
-                for (var row : cuts) {
-                    Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-                    row.terms().forEach((id, value) -> terms.put(id, value.negate()));
-                    forbidden.add(new CountConflict(List.of(new ExactLinearProgram.Constraint(terms, row.upper().negate().subtract(BigInteger.ONE)))));
-                }
-                budget.proofJournal().add(CountProof.certificate("binary_implications", lower.length, scope, forbidden, null, false));
-            }
+            CountProof.exportCuts(budget, "binary_implications", rows, lower, upper, cuts, java.util.Set.of());
             budget.note("count_implications", detail + "; edges=" + edges + "; necessary_rows=" + cuts.size() + "; work=" + work);
         }
         return true;

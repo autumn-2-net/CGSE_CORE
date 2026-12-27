@@ -190,7 +190,7 @@ final class CountDemandProjection implements AutoCloseable {
             hit();
             switch (phase) {
                 case 0 -> {
-                    if (!queue.isEmpty() && !stalled()) propagate(pop());
+                    if (!queue.isEmpty() && !stalled()) propagateNext();
                     else {
                         queue.clear();
                         queued.clear();
@@ -294,10 +294,10 @@ final class CountDemandProjection implements AutoCloseable {
                 }
                 case 6 -> {
                     if (validation < original.size()) {
-                        var row = original.get(validation++); BigInteger sum = BigInteger.ZERO;
-                        for (var t : row.terms().entrySet()) { hit(); sum = sum.add(t.getValue().multiply(counts[t.getKey()])); }
-                        if (sum.compareTo(row.upper()) > 0) throw new Limit();
-                    } else {
+                        if (!holds(original.get(validation), counts)) throw new Limit();
+                        validation++;
+                    }
+                    if (validation == original.size()) {
                         result = counts; done = true;
                         budget.note("count_demand_projection", "verified; variables=" + variables +
                                 (adjusting ? "; adjusted" : "; projected=" + free.size() + "; rows=" + projectedRows) +
@@ -343,12 +343,13 @@ final class CountDemandProjection implements AutoCloseable {
         supplier = cause = null;
     }
 
-    private void propagate(int id) {
-        propagated++;
-        var row = proposal.get(id);
+    private void propagateNext() {
+        int id = pop();
         // A finite ceiling can also propagate back to consumers. Once
         // one is set we use the general two-sided row for all later visits.
         if (demand != null && supplier[id] >= 0 && high[supplier[id]] == null) {
+            propagated++;
+            var row = proposal.get(id);
             int v = supplier[id];
             if (feedback != null) {
                 feedback.beginRow();
@@ -359,6 +360,14 @@ final class CountDemandProjection implements AutoCloseable {
             if (next.compareTo(low[v]) > 0) tighten(id, v, false, next);
             return;
         }
+        propagate(id);
+    }
+
+    /** Only dequeued activity events can use the incremental one-sided sum.
+     *  General propagation always derives both ends from the current box. */
+    private void propagate(int id) {
+        propagated++;
+        var row = proposal.get(id);
         BigInteger minimum = BigInteger.ZERO;
         int unknown = -1;
         if (feedback != null) feedback.beginRow();
@@ -438,24 +447,33 @@ final class CountDemandProjection implements AutoCloseable {
      * A failed guess leaves the affine search and rounding repair intact.
      */
     private void checkFeedbackPoint() {
-        if (validation == original.size()) {
-            var point = new BigInteger[variables];
+        if (endpoint == null) {
+            endpoint = new BigInteger[variables];
             for (int v = 0; v < variables; v++) {
                 hit();
-                point[v] = feedback.preferred(v);
+                endpoint[v] = feedback.preferred(v);
             }
-            result = point;
-            done = true;
-            budget.note("count_demand_projection", "verified; feedback point; variables=" + variables);
-            return;
         }
-        var row = original.get(validation++);
+        if (validation < original.size()) {
+            if (!holds(original.get(validation), endpoint)) {
+                endpoint = null;
+                resumeProjection();
+                return;
+            }
+            if (++validation < original.size()) return;
+        }
+        result = endpoint;
+        done = true;
+        budget.note("count_demand_projection", "verified; feedback point; variables=" + variables);
+    }
+
+    private boolean holds(ExactLinearProgram.Constraint row, BigInteger[] point) {
         BigInteger total = BigInteger.ZERO;
         for (var term : row.terms().entrySet()) {
             hit();
-            total = CountBounds.addProduct(total, term.getValue(), feedback.preferred(term.getKey()));
+            total = CountBounds.addProduct(total, term.getValue(), point[term.getKey()]);
         }
-        if (total.compareTo(row.upper()) > 0) resumeProjection();
+        return total.compareTo(row.upper()) <= 0;
     }
 
     /**
@@ -492,8 +510,9 @@ final class CountDemandProjection implements AutoCloseable {
                 endpoint = null;
                 cursor = 0;
                 resumeProjection();
+                return;
             }
-            return;
+            if (validation < original.size()) return;
         }
         discardActivity();
         result = endpoint;
@@ -1491,7 +1510,10 @@ final class CountDemandProjection implements AutoCloseable {
     }
     private int pop() { int row = queue.removeFirst(); queued.clear(row); return row; }
     private long remaining() { return allowance - work - (budget.threadWork() - visitStart); }
-    private void hit() { budget.check(); if (remaining() <= 0) throw new Limit(); }
+    private void hit() {
+        if (remaining() <= 0) { budget.checkpoint(); throw new Limit(); }
+        budget.check();
+    }
     private void reserve(long bytes) { if (!budget.tryReserve(bytes)) throw new Limit(); memory += bytes; }
     BigInteger[] result() { return result; }
     long work() { return work; }

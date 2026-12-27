@@ -18,7 +18,8 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private final Map<K, Long> stock;
     private final Set<K> external;
     private final PlanningBudget budget;
-    private final long started, allowance;
+    private final long allowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final SummaryComputation<K> computation;
     private record StateUse<K>(int entry, int slot, StateFamily<K> family) {}
     private final boolean stateFamilies;
@@ -74,7 +75,6 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         this.entries = entries; this.producers = producers; this.plan = plan;
         this.stock = stock; this.external = external; this.budget = budget;
         this.stateFamilies = stateFamilies;
-        started = budget.nodes();
         // NEXT visits finite ancestor edges, including alternative returns.
         // Charge the order for those edges and keep room for another trial.
         long remaining = budget.remainingWork() / 2;
@@ -87,8 +87,8 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
-        if (budget.nodes() - started >= allowance) return decline("local_work_limit");
-        try {
+        if (service.work() >= allowance) return decline("local_work_limit");
+        try (var measured = service.enter(budget)) {
             budget.check();
             if (phase == -2) prepareStates();
             else if (phase == -1) expandStates();
@@ -133,7 +133,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         } catch (PlanningBudget.Exhausted exhausted) {
             if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw exhausted;
             return decline("workspace_declined");
-        } catch (ArithmeticException unrepresentable) {
+        } catch (ArithmeticException | ExactRational.PrecisionLimit unrepresentable) {
             return decline("unrepresentable_domain");
         }
         return done;
@@ -152,9 +152,21 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         consumed.add(key);
     }
 
-    /** Every possible one-firing input demand is bounded independently per
-     * slot, then summed within its recipe. Retaining this exact physical key
-     * covers all startup thresholds without enumerating alternative products. */
+    /**
+     * A one-firing spare covers an implicit state entity, but cannot
+     * certify a producer network. Several paid firings might have to
+     * contribute to the same batch. Check those ancestors as a group.
+     */
+    private void requireAncestors() {
+        if (stateFamilies && stateClosure == null) {
+            stateClosure = new CapturedStateReturnClosure<>(states, budget);
+            phase = 5;
+        } else if (use < uses.size()) {
+            afterExpansion = 2;
+            phase = -1;
+        } else phase = 2;
+    }
+
     private void checkRetained() {
         if (thresholdRoot == consumed.size()) { accepted = done = true; reason = "retained_physical_startup"; return; }
         K key = consumed.get(thresholdRoot);
@@ -170,6 +182,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 if (family.accepts(key)) { produced = true; break; }
             }
             if (!produced) { thresholdRoot++; return; }
+            if (!stateFamilies) { requireAncestors(); return; }
             thresholdFinal = PlanningInventory.exactAmount(stock, key).max(plan.initialExact().getOrDefault(key, BigInteger.ZERO)).add(summary.delta(key));
             if (key.equals(plan.target())) thresholdFinal = thresholdFinal.subtract(BigInteger.valueOf(plan.amount()));
         }
@@ -179,15 +192,9 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         }
         var recipe = entries.get(thresholdEntry).recipe();
         if (thresholdInput == recipe.inputs().size()) {
-            if (thresholdRecipe.compareTo(thresholdFinal) > 0) {
-                if (stateFamilies && stateClosure == null) {
-                    stateClosure = new CapturedStateReturnClosure<>(states, budget); phase = 5;
-                } else if (use < uses.size()) {
-                    // A manufactured, repaired or otherwise connected state
-                    // still requires every physical candidate and return edge.
-                    afterExpansion = 2;
-                    phase = -1;
-                } else phase = 2;
+            if (thresholdRecipe.compareTo(thresholdFinal) > 0 ||
+                    thresholdRecipe.signum() != 0 && producers.containsKey(key)) {
+                requireAncestors();
                 return;
             }
             thresholdEntry++; thresholdInput = thresholdCandidate = 0;

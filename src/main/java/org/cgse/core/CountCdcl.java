@@ -944,8 +944,8 @@ final class CountCdcl implements AutoCloseable {
         if (!complete && proofScope != null) {
             // Strengthened rows are derived from this exact domain. Recording
             // them as additional axioms would only certify a restricted model.
-            budget.proofJournal().add(CountProof.certificate("cdcl:" + detail,
-                    values.length, proofScope, proofSteps, null, infeasible, weightedSteps));
+            budget.exportProof(sink -> sink.add(CountProof.certificate("cdcl:" + detail,
+                    values.length, proofScope, proofSteps, null, infeasible, weightedSteps)));
         }
         complete = true;
         budget.note("count_cdcl", detail + "; variables=" + values.length + "; decisions=" + decisions + "; conflicts=" + conflicts +
@@ -1022,6 +1022,10 @@ final class CountCdcl implements AutoCloseable {
 
     /** Accept only the owner's proved, guarded clauses in this immutable domain. */
     boolean learn(CountConflict value) {
+        return learn(value, null);
+    }
+
+    boolean learn(CountConflict value, CountFactCursor cursor) {
         if (!retaining || complete || imported.size() >= 64 || imported.contains(value) || value.assumptions().size() > 16)
             return false;
         BitSet literals = new BitSet(2 * values.length);
@@ -1056,7 +1060,8 @@ final class CountCdcl implements AutoCloseable {
             if (verdict != CountProof.Verdict.VERIFIED) return false;
         }
         long bytes = 256L + 512L * value.assumptions().size();
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return false;
+        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes, 8)) return false;
         memory += bytes;
         imported.add(value);
         if (proofScope != null) proofSteps.add(value);

@@ -321,15 +321,15 @@ final class BackwardCoverability<K> implements AutoCloseable {
             pdr.close();
             pdr = null;
         }
-        if (value == Result.CLOSED && budget.proofJournal() != null) {
+        if (value == Result.CLOSED) budget.exportProof(sink -> {
             List<List<BigInteger>> inputs = new ArrayList<>(), outputs = new ArrayList<>();
             for (var recipe : recipes) {
                 inputs.add(keys.stream().map(key -> BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L))).toList());
                 outputs.add(keys.stream().map(key -> BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L))).toList());
             }
-            budget.proofJournal().add(new ExecutionProof.Certificate("coverability:captured_stock_goals", startupVerifying ? ExecutionProof.Kind.STARTUP_BOX : ExecutionProof.Kind.BACKWARD_CLOSURE,
+            sink.add(new ExecutionProof.Certificate("coverability:captured_stock_goals", startupVerifying ? ExecutionProof.Kind.STARTUP_BOX : ExecutionProof.Kind.BACKWARD_CLOSURE,
                     initial, goal, inputs, outputs, basis.stream().map(Node::required).toList(), startupVerifying ? unbounded.stream().boxed().collect(java.util.stream.Collectors.toSet()) : Set.of()));
-        }
+        });
         if (!witnessOnly && value == Result.UNKNOWN && !inductionTried && keys.size() <= 12 && recipes.size() <= 16) {
             inductionTried = true;
             induction = new CountInduction<>(recipes, keys, initial, goal, budget, Math.min(65536, allowance));

@@ -75,6 +75,8 @@ public final class SummaryComputation<K> implements AutoCloseable {
     }
 
     public boolean step() {
+        if (result != null) { budget.checkCancellation(); return true; }
+        if (stack.isEmpty()) throw new IllegalStateException("Summary computation retired");
         try {
             return advance();
         } catch (RuntimeException | Error failure) {
@@ -85,7 +87,6 @@ public final class SummaryComputation<K> implements AutoCloseable {
 
     private boolean advance() {
         budget.check();
-        if (result != null) return true;
         Frame frame = stack.peek();
         if (frame.cached != null) {
             complete(frame.cached);

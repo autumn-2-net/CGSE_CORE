@@ -64,6 +64,7 @@ final class CountModelViews implements AutoCloseable {
     private long memory;
     private BigInteger[] sharedLower, sharedUpper;
     private long factVersion;
+    private long[] updated;
     private int fixedColumns;
 
     /** Newly fixed original coordinates. Intersections can only tighten. */
@@ -273,11 +274,16 @@ final class CountModelViews implements AutoCloseable {
     }
 
     void publishCuts(View view, List<CountLpLearning.Cut> learned, int from, Object origin) {
-        if (from >= learned.size() || !sharesCuts(view)) return;
+        publishCuts(view, learned, new CountFactCursor(from), origin);
+    }
+
+    void publishCuts(View view, List<CountLpLearning.Cut> learned, CountFactCursor cursor, Object origin) {
+        if (!cursor.ready(learned.size(), budget) || !sharesCuts(view)) return;
+        int from = cursor.next;
         if (cuts == null) cuts = CountViewCuts.create(budget, original);
         if (cuts == null) return;
         int before = cuts.version();
-        cuts.publish(view, learned, from, origin);
+        cuts.publish(view, learned, cursor, origin);
         if (cuts.version() > before) budget.note("count_view_cuts", "origin=" + view.name() + "; certified=" + (cuts.version() - before) +
                 "; version=" + cuts.version() + "; scope=owned_count_model");
         // Identity-coordinate views may cite normalized material rows. The cache
@@ -285,7 +291,7 @@ final class CountModelViews implements AutoCloseable {
         // bound-dependent simplifications and unmapped affine rows are rejected.
         if (view.inverse == null && view.substitution == null && view.semantics == Semantics.EQUIVALENT &&
                 templateModel != null && templateModel.rowTemplates != null)
-            for (int i = from; i < learned.size(); i++)
+            for (int i = from; i < cursor.next; i++)
                 templateModel.rowTemplates.remember(templateModel, view.rows(), learned.get(i), budget);
     }
 
@@ -294,13 +300,17 @@ final class CountModelViews implements AutoCloseable {
     }
 
     int importCuts(View view, int after, Object origin, CountLcg solver) {
-        if (cuts == null || after >= cuts.version() || !sharesCuts(view)) return 0;
-        return cuts.transfer(view, after, origin, solver::learn);
+        return importCuts(view, new CountFactCursor(after), origin, solver);
+    }
+
+    int importCuts(View view, CountFactCursor cursor, Object origin, CountLcg solver) {
+        if (cuts == null || cursor.next >= cuts.version() || !sharesCuts(view)) return 0;
+        return cuts.transfer(view, cursor, origin, item -> solver.learn(item, cursor));
     }
 
     /** Only proved level-zero domains from a registered, covering view enter this request-local pool. */
-    void publishBounds(View view, BigInteger[] low, BigInteger[] high) {
-        if (!sharesBounds(view) || low.length != view.lower.length || high.length != low.length) return;
+    boolean publishBounds(View view, BigInteger[] low, BigInteger[] high) {
+        if (!sharesBounds(view) || low.length != view.lower.length || high.length != low.length) return false;
         int changed = 0;
         for (int i = 0; i < original.lower.length; i++) {
             budget.check();
@@ -331,11 +341,13 @@ final class CountModelViews implements AutoCloseable {
             boolean tightenHigh = h != null && (oldHigh == null || h.compareTo(oldHigh) < 0);
             if (!tightenLow && !tightenHigh) continue;
             if (sharedLower == null) {
-                long bytes = 256L + 352L * original.lower.length;
-                if (!budget.tryReserve(bytes)) return;
+                boolean record = budget.proofJournal() != null;
+                long bytes = 256L + (record ? 368L : 352L) * original.lower.length;
+                if (!budget.tryReserve(bytes)) return false;
                 memory += bytes;
                 sharedLower = original.lower.clone();
                 sharedUpper = original.upper.clone();
+                if (record) updated = new long[2 * original.lower.length];
             }
             if (tightenLow) sharedLower[i] = l;
             if (tightenHigh) sharedUpper[i] = h;
@@ -343,10 +355,15 @@ final class CountModelViews implements AutoCloseable {
             // A cutoff on the next coordinate must not hide published facts
             // from resumed consumers following this version.
             if (changed++ == 0) factVersion++;
+            if (updated != null) {
+                if (tightenLow) updated[2 * i] = factVersion;
+                if (tightenHigh) updated[2 * i + 1] = factVersion;
+            }
         }
         if (changed > 0) {
             budget.note("count_view_facts", "origin=" + view.name + "; root_bounds=" + changed + "; version=" + factVersion + "; scope=owned_count_model");
         }
+        return true;
     }
 
     /** Import into a new engine only; retained engines keep their original trail and proof scope. */
@@ -387,13 +404,24 @@ final class CountModelViews implements AutoCloseable {
         return factVersion;
     }
 
+    // Versions describe publication, not delivery. A replay can stop
+    // between the two sides of one column. Unfinished readers own both
+    // their offset and the version they are currently acknowledging.
+    static final class BoundCursor extends CountFactCursor {
+        private long seen, reading;
+    }
+
     /** Independently justify original and destination coordinates before importing a root bound. */
-    int importProofBounds(View view, long after, CountLcg solver) {
-        if (budget.proofJournal() == null || sharedLower == null || after >= factVersion || !sharesBounds(view) ||
+    int importProofBounds(View view, BoundCursor cursor, CountLcg solver) {
+        var journal = budget.proofJournal();
+        if (journal == null || sharedLower == null || !sharesBounds(view)) return 0;
+        cursor.bind(this, view, solver, false);
+        if (cursor.seen >= factVersion || !cursor.ready(2 * original.lower.length, budget) ||
                 original.lower.length > 1024 || view.lower.length > 1024 || original.rows.size() > 2048 || view.rows.size() > 2048 ||
                 Arrays.stream(original.lower).anyMatch(value -> value.signum() < 0) ||
                 Arrays.stream(view.lower).anyMatch(value -> value.signum() < 0))
             return 0;
+        if (cursor.reading == cursor.seen) cursor.reading = factVersion;
         long started = budget.threadWork(), allowance = Math.min(32768, budget.remainingWork() / 32);
         long terms = original.shape.terms + view.shape.terms + original.rows.size() + view.rows.size() +
                 2L * (original.lower.length + view.lower.length);
@@ -405,43 +433,59 @@ final class CountModelViews implements AutoCloseable {
         // Large/expensive implications remain optional and leave the ordinary
         // solver and its unmodified domain available.
         long bytes = 1024L + 256L * terms;
-        if (terms >= allowance || bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return 0;
+        if (terms >= allowance || !cursor.reserve(budget, bytes, 8)) return 0;
         try {
             budget.charge(terms);
-            var originalAxioms = CountAffineProof.axioms(original);
-            var targetAxioms = CountAffineProof.axioms(view);
+            var originalAxioms = List.copyOf(CountAffineProof.axioms(original));
+            var targetAxioms = view == original ? originalAxioms : List.copyOf(CountAffineProof.axioms(view));
             var targetMapping = CountAffineProof.mapping(view);
             int imported = 0;
-            for (int i = 0; i < original.lower.length && imported < 16; i++) {
-                for (int side = 0; side < 2; side++) {
-                    boolean minimum = side == 0;
-                    long left = allowance - (budget.threadWork() - started);
-                    if (left <= 0) return imported;
-                    budget.check();
-                    BigInteger value = minimum ? sharedLower[i] : sharedUpper[i];
-                    BigInteger baseline = minimum ? original.lower[i] : original.upper[i];
-                    if (value == null || baseline != null && (minimum ? value.compareTo(baseline) <= 0 : value.compareTo(baseline) >= 0)) continue;
-                    var row = new ExactLinearProgram.Constraint(Map.of(i, minimum ? BigInteger.ONE.negate() : BigInteger.ONE), minimum ? value.negate() : value);
-                    var target = view.substitution == null ? row : view.substitution.row(row, budget);
-                    target = CountReduction.normalize(target);
-                    if (target.terms().size() != 1) continue;
-                    var term = target.terms().entrySet().iterator().next();
-                    int id = term.getKey();
-                    boolean lowerBound = term.getValue().signum() < 0;
-                    BigInteger endpoint = lowerBound ? target.upper().negate() : target.upper();
-                    if (lowerBound ? endpoint.compareTo(view.lower[id]) <= 0 : view.upper[id] != null && endpoint.compareTo(view.upper[id]) >= 0) continue;
+            int start = cursor.next;
+            for (; cursor.next < 2 * original.lower.length; cursor.advance()) {
+                long left = allowance - (budget.threadWork() - started);
+                if (left <= 0 || imported == 16) return imported;
+                budget.check();
+                if (updated != null && (updated[cursor.next] <= cursor.seen || updated[cursor.next] > cursor.reading)) continue;
+                int i = cursor.next / 2;
+                boolean minimum = (cursor.next & 1) == 0;
+                BigInteger value = minimum ? sharedLower[i] : sharedUpper[i];
+                BigInteger baseline = minimum ? original.lower[i] : original.upper[i];
+                if (value == null || baseline != null && (minimum ? value.compareTo(baseline) <= 0 : value.compareTo(baseline) >= 0)) continue;
+                var row = new ExactLinearProgram.Constraint(Map.of(i, minimum ? BigInteger.ONE.negate() : BigInteger.ONE), minimum ? value.negate() : value);
+                var target = view.substitution == null ? row : view.substitution.row(row, budget);
+                target = CountReduction.normalize(target);
+                if (target.terms().size() != 1) continue;
+                var term = target.terms().entrySet().iterator().next();
+                int id = term.getKey();
+                boolean lowerBound = term.getValue().signum() < 0;
+                BigInteger endpoint = lowerBound ? target.upper().negate() : target.upper();
+                if (lowerBound ? endpoint.compareTo(view.lower[id]) <= 0 : view.upper[id] != null && endpoint.compareTo(view.upper[id]) >= 0) continue;
+                // Without a per-coordinate version (journal attached late),
+                // do not reuse a receipt across updates during this read.
+                if (!cursor.recorded(journal) || updated == null && cursor.reading != factVersion) {
                     var originalClause = List.of(CountAffineProof.opposite(CountProof.row(row)));
-                    var targetClause = List.of(CountAffineProof.opposite(CountProof.row(target)));
+                    var targetClause = view == original && target.equals(row) ? originalClause :
+                            List.of(CountAffineProof.opposite(CountProof.row(target)));
                     var proof = new CountAffineConflictProof.Certificate(original.lower.length, originalAxioms,
                             CountAffineConflictProof.clause(original.lower.length, originalAxioms, originalClause), List.of(),
                             originalClause, view.lower.length, targetAxioms, targetMapping, targetClause);
                     left = allowance - (budget.threadWork() - started);
-                    if (left <= 0) return imported;
-                    if (CountAffineConflictProof.verify(proof, left, budget::charge) == CountProof.Verdict.VERIFIED &&
-                            budget.proofJournal().add(proof) && solver.learn(target))
-                        imported++;
+                    // One retry with a fresh allowance. An oversized proof
+                    // must not starve all later columns in the stream.
+                    var verdict = left > 0 ? CountAffineConflictProof.verify(proof, left, budget::charge) :
+                            CountProof.Verdict.INCOMPLETE;
+                    if (verdict == CountProof.Verdict.INCOMPLETE && cursor.next != start) return imported;
+                    if (verdict != CountProof.Verdict.VERIFIED || !journal.add(proof)) continue;
+                    cursor.recordedAt(journal);
+                }
+                if (solver.learn(target, cursor)) imported++;
+                if (cursor.waiting()) {
+                    cursor.includeScratch(bytes);
+                    return imported;
                 }
             }
+            cursor.next = 0;
+            cursor.seen = cursor.reading;
             return imported;
         } finally {
             budget.release(bytes);
@@ -450,23 +494,27 @@ final class CountModelViews implements AutoCloseable {
 
     /** Conditional facts remain guarded by the exporting engine's initial domains. */
     void publishConflicts(View view, Domains scope, List<CountConflict> learned, int from, Object origin) {
-        if (from >= learned.size() || !sharesBounds(view)) return;
+        publishConflicts(view, scope, learned, new CountFactCursor(from), origin);
+    }
+
+    void publishConflicts(View view, Domains scope, List<CountConflict> learned, CountFactCursor cursor, Object origin) {
+        if (!cursor.ready(learned.size(), budget) || !sharesBounds(view)) return;
         if (conflicts == null) conflicts = CountViewConflicts.create(budget, original);
-        if (conflicts != null) conflicts.publish(view, scope.lower, scope.upper, learned, from, origin);
+        if (conflicts != null) conflicts.publish(view, scope.lower, scope.upper, learned, cursor, origin);
     }
 
     int conflictVersion() {
         return conflicts == null ? 0 : conflicts.version();
     }
 
-    int importConflicts(View view, int after, Object origin, CountLcg solver) {
-        if (conflicts == null || after >= conflicts.version() || !sharesBounds(view)) return 0;
-        return conflicts.transfer(view, after, origin, solver::learn);
+    int importConflicts(View view, CountFactCursor cursor, Object origin, CountLcg solver) {
+        if (conflicts == null || cursor.next >= conflicts.version() || !sharesBounds(view)) return 0;
+        return conflicts.transfer(view, cursor, origin, item -> solver.learn(item, cursor));
     }
 
-    int importConflicts(View view, int after, Object origin, CountCdcl solver) {
-        if (conflicts == null || after >= conflicts.version() || !sharesBounds(view)) return 0;
-        return conflicts.transfer(view, after, origin, solver::learn);
+    int importConflicts(View view, CountFactCursor cursor, Object origin, CountCdcl solver) {
+        if (conflicts == null || cursor.next >= conflicts.version() || !sharesBounds(view)) return 0;
+        return conflicts.transfer(view, cursor, origin, item -> solver.learn(item, cursor));
     }
 
     private static BigInteger floor(BigInteger n, BigInteger positive) {
@@ -567,6 +615,7 @@ final class CountModelViews implements AutoCloseable {
         views.clear();
         auxiliaryViews.clear();
         sharedLower = sharedUpper = null;
+        updated = null;
         budget.release(memory);
         memory = 0;
     }

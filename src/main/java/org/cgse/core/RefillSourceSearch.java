@@ -115,7 +115,7 @@ final class RefillSourceSearch<K> implements AutoCloseable {
             // Each child owns its slice. Never append a child to a full scan.
             if (phase == Phase.ORIGINAL) {
                 if (!verification.step()) return false;
-                credit = force ? verification.summary().delta(original.target()) : BigInteger.ZERO;
+                credit = force ? verification.verifiedDelta(original.target()) : BigInteger.ZERO;
                 verification.close(); verification = null;
                 // Net production cannot certify a low-net forced-craft proof.
                 // Keep that existing witness rather than weakening its contract.

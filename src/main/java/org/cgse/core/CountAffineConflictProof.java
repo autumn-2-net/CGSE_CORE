@@ -56,9 +56,18 @@ public final class CountAffineConflictProof {
             var first = conjunction(p.source.forbidden().get(0));
             var last = conjunction(p.targetClause);
             if (first == null || last == null || !first.equals(conjunction(from)) || !last.equals(conjunction(to))) return CountProof.Verdict.INVALID;
-            if (left[0] <= 0) return CountProof.Verdict.INCOMPLETE;
-            var original = CountProof.verify(clause(p.originalVariables, p.originalAxioms, p.originalClause), left[0], spent -> left[0] -= spent);
-            if (original != CountProof.Verdict.VERIFIED) return original;
+            // Identity witnesses share immutable lists. Reuse only an
+            // identical implication on the identical ordered premises;
+            // the mappings and all three coordinate checks above still run.
+            if (p.source.closed() || p.originalVariables != p.source.variables() ||
+                    p.originalAxioms != p.source.axioms() || p.originalClause != p.source.forbidden().get(0)) {
+                if (left[0] <= 0) return CountProof.Verdict.INCOMPLETE;
+                var original = CountProof.verify(clause(p.originalVariables, p.originalAxioms, p.originalClause),
+                        left[0], spent -> left[0] -= spent);
+                if (original != CountProof.Verdict.VERIFIED) return original;
+            }
+            if (p.originalVariables == p.targetVariables && p.originalAxioms == p.targetAxioms &&
+                    p.originalClause == p.targetClause) return CountProof.Verdict.VERIFIED;
             if (left[0] <= 0) return CountProof.Verdict.INCOMPLETE;
             return CountProof.verify(clause(p.targetVariables, p.targetAxioms, p.targetClause), left[0], spent -> left[0] -= spent);
         } catch (CountAffineProof.Limit ignored) {

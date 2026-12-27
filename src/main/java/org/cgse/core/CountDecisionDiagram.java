@@ -221,8 +221,17 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     }
 
     private boolean finish(String detail) {
-        if (infeasible && budget.proofJournal() != null) budget.proofJournal().add(new CountProof.Diagram("integer_decision_diagram", lower.length,
-                rows.stream().map(CountProof::row).toList(), Arrays.asList(lower), Arrays.asList(upper), Arrays.stream(order).boxed().toList(), proofLayers));
+        if (infeasible) budget.exportProof(sink -> {
+            if (proofLayers.size() != layer + 1) {
+                // Late attachment (or a disabled layer) omits part of the
+                // replay. It does not invalidate the live frontier proof.
+                sink.markIncomplete();
+                return;
+            }
+            sink.add(new CountProof.Diagram("integer_decision_diagram", lower.length,
+                    rows.stream().map(CountProof::row).toList(), Arrays.asList(lower), Arrays.asList(upper),
+                    Arrays.stream(order).boxed().toList(), proofLayers));
+        });
         complete = true;
         budget.note("count_mdd", detail + "; layer=" + layer + "; nodes=" + created + "; merged=" + merged + "; dominated=" + subsumed + "; work=" + work);
         return true;

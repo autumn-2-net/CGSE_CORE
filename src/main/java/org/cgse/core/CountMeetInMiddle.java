@@ -980,7 +980,9 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
                 }
                 cursor++;
             }
-            return false;
+            // The last paid lookup may coincide with the end of the quantum.
+            // A non-empty collision chain still has entries to inspect.
+            return phase == 2 && cursor == probeSize && slot == 0 && finish(true, "exhaustive_infeasible");
         }
     }
 

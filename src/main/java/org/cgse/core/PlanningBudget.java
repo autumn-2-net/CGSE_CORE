@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /** One request's cumulative limits; a work slice never creates another budget. */
@@ -73,6 +74,8 @@ public final class PlanningBudget {
     private java.util.function.BiPredicate<Object, Object> compatibleUnits =
             (left, right) -> left instanceof String && right instanceof String;
     private volatile boolean attemptStopped, retiring;
+    // Independent ledgers for this request still have a single scheduler owner.
+    private Object requestIdentity = new Object();
     private volatile Limit lastObservedLimit;
     private volatile LimitEvent lastLimit;
     private final long maxNodes;
@@ -137,6 +140,7 @@ public final class PlanningBudget {
     private boolean ownsMemoryAccount;
     private final AtomicLong peakBytes = new AtomicLong();
     private final AtomicBoolean cancelRequested = new AtomicBoolean();
+    private volatile Runnable cancelListener;
     private final AtomicBoolean lpProximityClaimed = new AtomicBoolean();
     private final AtomicBoolean lpCoreClaimed = new AtomicBoolean();
     private final AtomicBoolean linkedFlowClaimed = new AtomicBoolean();
@@ -162,6 +166,20 @@ public final class PlanningBudget {
 
     CountProof.Journal proofJournal() {
         return proofJournal;
+    }
+
+    /** Optional export only. A single snapshot is both checked and written,
+     * even when a caller replaces the journal while an arm is suspended.
+     * Certificate validation and admission of shared cuts stay outside. */
+    void exportProof(Consumer<CountProof.Journal> append) {
+        var sink = proofJournal;
+        if (sink == null) return;
+        try {
+            append.accept(sink);
+        } catch (RuntimeException failure) {
+            sink.markIncomplete();
+            PlanRetention.secondaryFailure(this, "proof_export", failure);
+        }
     }
 
     /** One optional root neighborhood per request, shared by views, branches and workers. */
@@ -523,9 +541,24 @@ public final class PlanningBudget {
         checkDeadline();
     }
 
+    private static final class AttemptStopped extends CancellationException {
+        private final transient PlanningBudget account;
+
+        AttemptStopped(PlanningBudget account) {
+            super("Planning attempt stopped");
+            this.account = account;
+        }
+    }
+
+    boolean stoppedHere(Throwable failure) {
+        return failure instanceof AttemptStopped stop && stop.account == this;
+    }
+
+    boolean sameRequest(PlanningBudget other) { return requestIdentity == other.requestIdentity; }
+
     void checkCancellation() {
-        if (attemptStopped || requestCancelled())
-            throw new CancellationException("Graph planning cancelled");
+        if (requestCancelled()) throw new CancellationException("Graph planning cancelled");
+        if (attemptStopped) throw new AttemptStopped(this);
     }
 
     private void checkDeadline() {
@@ -618,6 +651,7 @@ public final class PlanningBudget {
         if (memoryAccount != null || reservedBytes.get() != 0) throw new IllegalStateException("Planning memory already in use");
         acyclicUnitFlow = parent.acyclicUnitFlow;
         compatibleUnits = parent.compatibleUnits;
+        requestIdentity = parent.requestIdentity;
         memoryAccount = parent.memoryAccount;
         return this;
     }
@@ -638,8 +672,22 @@ public final class PlanningBudget {
         return Thread.currentThread().isInterrupted() || cancelRequested.get() || cancelled.getAsBoolean();
     }
 
+    // At most one scheduler owns this request. Publish the listener before
+    // reading the flag so a cancellation racing admission cannot be lost.
+    void bindCancellation(Runnable listener) {
+        cancelListener = listener;
+        if (cancelRequested.get()) listener.run();
+    }
+
+    void unbindCancellation() { cancelListener = null; }
+
+    boolean explicitlyCancelled() { return cancelRequested.get(); }
+
     public void cancel() {
-        cancelRequested.set(true);
+        if (cancelRequested.compareAndSet(false, true)) {
+            var listener = cancelListener;
+            if (listener != null) listener.run();
+        }
     }
 
     public long nodes() {
@@ -751,11 +799,14 @@ public final class PlanningBudget {
         return Map.copyOf(result);
     }
 
+    /** Hold the shared account until this worker exits, even without timing.
+     * External snapshot owners use this scope across the actual provider call. */
     public WorkScope work(Phase initial) {
-        if (!measuring) return null;
+        var account = memoryAccount;
+        if (!measuring) return account == null ? null : new WorkScope(null, initial, account);
         WorkerWork worker = workerWork();
         if (worker.scope != null) throw new IllegalStateException("Nested planning timing scope");
-        WorkScope scope = new WorkScope(worker, initial);
+        WorkScope scope = new WorkScope(worker, initial, account);
         worker.scope = scope;
         long active = activeWorkers.incrementAndGet();
         // A server-thread snapshot may have warmed the account before
@@ -848,15 +899,20 @@ public final class PlanningBudget {
     public final class WorkScope implements AutoCloseable {
 
         private Phase current;
-        private final long beginning = System.nanoTime();
-        private long last = beginning, cpu = cpuNow();
+        private final long beginning;
+        private long last, cpu;
         private boolean closed;
-
+        private final Thread owner = Thread.currentThread();
         private final WorkerWork worker;
+        private final PlanningMemory.Account account;
 
-        private WorkScope(WorkerWork worker, Phase initial) {
+        private WorkScope(WorkerWork worker, Phase initial, PlanningMemory.Account account) {
             this.worker = worker;
+            this.account = account;
             current = initial;
+            last = beginning = worker == null ? 0 : System.nanoTime();
+            cpu = worker == null ? -1 : cpuNow();
+            if (account != null) account.enter();
         }
 
         private void flush() {
@@ -870,12 +926,18 @@ public final class PlanningBudget {
         @Override
         public void close() {
             if (closed) return;
-            if (worker.thread != Thread.currentThread()) throw new IllegalStateException("Foreign timing scope");
-            flush();
-            maxSlice.accumulateAndGet(System.nanoTime() - beginning, Math::max);
-            worker.scope = null;
-            activeWorkers.decrementAndGet();
+            if (owner != Thread.currentThread()) throw new IllegalStateException("Foreign timing scope");
             closed = true;
+            try {
+                if (worker != null) {
+                    worker.scope = null;
+                    activeWorkers.decrementAndGet();
+                    flush();
+                    maxSlice.accumulateAndGet(System.nanoTime() - beginning, Math::max);
+                }
+            } finally {
+                if (account != null) account.leave();
+            }
         }
     }
 

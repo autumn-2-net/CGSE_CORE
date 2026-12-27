@@ -21,7 +21,7 @@ final class CountLpSearch implements AutoCloseable {
     private int idleProgressTurns;
     private boolean progressFinished;
     private CountModelViews.View sharingView;
-    private int publishedCuts;
+    private final CountFactCursor publishedCuts = new CountFactCursor();
     private CountLpProximity proximity;
     private boolean proximityTried;
     private boolean pricedProximityTried;
@@ -228,10 +228,9 @@ final class CountLpSearch implements AutoCloseable {
     void publishCuts(CountModelViews models, CountReduction reduction) {
         if (models == null) return;
         var cuts = search.sharedRows();
-        if (publishedCuts >= cuts.size()) return;
+        if (!publishedCuts.ready(cuts.size(), budget)) return;
         if (sharingView == null) sharingView = models.registerLp(reduction, canonical);
         models.publishCuts(sharingView, cuts, publishedCuts, this);
-        publishedCuts = cuts.size();
     }
 
     void resume(long allowance) {

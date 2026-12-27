@@ -85,9 +85,9 @@ final class CountViewSearch implements AutoCloseable {
         long continuationLimit, continuationProgress, continuationCheckpoint;
         long observedRoundingWork;
         long publishedRoots;
-        long importedBounds;
-        int publishedConflicts, importedConflicts;
-        int importedCuts, publishedCuts;
+        CountModelViews.BoundCursor importedBounds;
+        final CountFactCursor publishedConflicts = new CountFactCursor(), importedConflicts = new CountFactCursor();
+        final CountFactCursor importedCuts = new CountFactCursor(), publishedCuts = new CountFactCursor();
         CountModelViews.Domains scope;
         boolean done, batchPending, integerJump;
 
@@ -118,14 +118,15 @@ final class CountViewSearch implements AutoCloseable {
                         view.shape().resourceRow(), quantum);
             }
             else if (engine == Engine.SEPARATOR) {
+                covering = true;
                 specialist = new CountSeparator(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
             } else if (engine == Engine.MITM) {
+                covering = true;
                 specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
             } else if (engine == Engine.PB) {
                 if (cdcl == null) cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
                 else cdcl.resume(quantum);
                 int imported = models.importConflicts(view, importedConflicts, this, cdcl);
-                importedConflicts = models.conflictVersion();
                 if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
             } else if (engine == Engine.JUMP) {
                 if (jump == null) jump = new CountJump(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
@@ -137,14 +138,14 @@ final class CountViewSearch implements AutoCloseable {
                     if (engine == Engine.LOCKS) solver.lockBranching();
                     if (engine == Engine.INTEGER_LP) solver.integerRelaxation();
                 } else solver.resume(quantum);
-                int bounds = models.importProofBounds(view, importedBounds, solver);
-                importedBounds = models.boundVersion();
-                if (bounds > 0) budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; certified_bounds=" + bounds);
+                if (budget.proofJournal() != null && models.boundVersion() > 0) {
+                    if (importedBounds == null) importedBounds = new CountModelViews.BoundCursor();
+                    int bounds = models.importProofBounds(view, importedBounds, solver);
+                    if (bounds > 0) budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; certified_bounds=" + bounds);
+                }
                 int imported = models.importConflicts(view, importedConflicts, this, solver);
-                importedConflicts = models.conflictVersion();
                 if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
                 int linear = models.importCuts(view, importedCuts, this, solver);
-                importedCuts = models.cutVersion();
                 if (linear > 0) budget.note("count_view_cuts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + linear);
             }
         }
@@ -153,11 +154,9 @@ final class CountViewSearch implements AutoCloseable {
             if (specialist instanceof CountNetwork flow) flow.publishBounds(models, view);
             var learned = solver != null ? solver.learnedConflicts() : cdcl != null ? cdcl.learnedConflicts() : List.<CountConflict>of();
             models.publishConflicts(view, scope, learned, publishedConflicts, this);
-            publishedConflicts = learned.size();
             if (solver != null || specialist instanceof CountPackingCore) {
                 var cuts = solver != null ? solver.sharedRows() : ((CountPackingCore) specialist).sharedRows();
                 models.publishCuts(view, cuts, publishedCuts, this);
-                publishedCuts = cuts.size();
             }
         }
 
@@ -591,7 +590,7 @@ final class CountViewSearch implements AutoCloseable {
             engine = Engine.MITM;
         if (engine != null) {
             searches.add(new Search(stride, policy.add(stride.shape().cost(), engine), engine));
-            budget.note("count_stride_scout", "new_domain_admission; engine=" + engine.name().toLowerCase(Locale.ROOT) + "; bounded_candidate_only");
+            budget.note("count_stride_scout", "new_domain_admission; engine=" + engine.name().toLowerCase(Locale.ROOT) + "; bounded_equivalent_domain");
         }
     }
 
@@ -687,8 +686,9 @@ final class CountViewSearch implements AutoCloseable {
             // Restore the point under its original rows before spending
             // any budget on sharing search hints with other views.
             if (candidate == null && !infeasible) {
-                if (!active.infeasible() && active.solver != null && active.solver.rootVersion() > active.publishedRoots && models.sharesBounds(active.view)) {
-                    models.publishBounds(active.view, active.solver.rootLower(), active.solver.rootUpper());
+                if (!active.infeasible() && active.solver != null && active.solver.rootVersion() > active.publishedRoots &&
+                        models.sharesBounds(active.view) &&
+                        models.publishBounds(active.view, active.solver.rootLower(), active.solver.rootUpper())) {
                     active.publishedRoots = active.solver.rootVersion();
                 }
                 active.publish(models);

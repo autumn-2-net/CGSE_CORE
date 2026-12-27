@@ -176,6 +176,7 @@ final class JitOptimizer<K> {
                 }
             } catch (RuntimeException error) {
                 failed = complete = true;
+                PlanRetention.checkSignal(error);
             } finally {
                 running.set(false);
                 if (cancelled) cleanup.clean();
@@ -221,10 +222,11 @@ final class JitOptimizer<K> {
                     try {
                         if (continuation.test(next())) return;
                     } catch (RuntimeException unavailable) {
+                        PlanRetention.checkSignal(unavailable);
                         // The executor stopped or filled up. Keep the cursor.
                     }
                 }
-            } catch (Error error) {
+            } catch (Error | java.util.concurrent.CancellationException error) {
                 work.failed = work.complete = true;
                 done = true;
                 throw error;
@@ -409,7 +411,7 @@ final class JitOptimizer<K> {
                 submitted--;
                 failed++;
                 if (pending.remove(slot, slice)) release(slot);
-                if (unavailable instanceof Error fatal) throw fatal;
+                PlanRetention.checkSignal(unavailable);
                 return false;
             }
         }

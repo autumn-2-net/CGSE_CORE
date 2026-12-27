@@ -239,7 +239,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
         if (CountProof.verify(proof, checks) != CountProof.Verdict.VERIFIED) return;
         cuts.add(cut);
         known.add(cut);
-        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        budget.exportProof(sink -> sink.add(proof));
     }
 
     private ExactRational activity(ExactLinearProgram.Constraint row) {
@@ -317,7 +317,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
             if (CountProof.verify(proof, checks) != CountProof.Verdict.VERIFIED) continue;
             cuts.add(consequence);
             known.add(consequence);
-            if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+            budget.exportProof(sink -> sink.add(proof));
             if (cuts.size() >= 16) return;
         }
     }

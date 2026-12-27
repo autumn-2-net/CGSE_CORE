@@ -282,7 +282,7 @@ final class SeedOptimization<K> implements AutoCloseable {
             case 4 -> {
                 if (verifying != null) {
                     if (!verifying.step()) return false;
-                    if (verifying.summary().delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
+                    if (verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                         candidate.markNetProductionVerified();
                     best = checkedBest = candidate;
                     verifying.close();

@@ -148,7 +148,7 @@ final class PdrCoverability<K> implements AutoCloseable {
                 budget.charge(units);
             });
             if (verdict == CountProof.Verdict.VERIFIED) {
-                if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                budget.exportProof(sink -> sink.add(proof));
                 return finish(BackwardCoverability.Result.CLOSED);
             }
         }

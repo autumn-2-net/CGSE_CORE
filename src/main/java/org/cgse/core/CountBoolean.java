@@ -312,7 +312,8 @@ final class CountBoolean implements CountContinuation.WithProof {
                 if (learned.size() < 128) learned.add(conflict);
                 if (proofScope != null) proofSteps.add(conflict);
             } else if (proofScope != null) {
-                budget.proofJournal().markIncomplete();
+                budget.exportProof(CountProof.Journal::markIncomplete);
+                proofScope = null;
             }
         }
         if (explanation.isEmpty()) {
@@ -383,7 +384,7 @@ final class CountBoolean implements CountContinuation.WithProof {
 
     private boolean finish(String detail) {
         if (!complete && proofScope != null) {
-            budget.proofJournal().add(CountProof.certificate("boolean_domain:" + detail, values.length, proofScope, proofSteps, null, infeasible));
+            budget.exportProof(sink -> sink.add(CountProof.certificate("boolean_domain:" + detail, values.length, proofScope, proofSteps, null, infeasible)));
         }
         complete = true;
         budget.note("count_boolean", detail + "; variables=" + values.length + "; rows=" + original.size() +

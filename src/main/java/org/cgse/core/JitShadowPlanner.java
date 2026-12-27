@@ -213,12 +213,9 @@ final class JitShadowPlanner {
                 pieces++;
                 queued += start - enqueued;
                 advance(start + JitOptimizer.SLICE_NANOS);
-            } catch (RuntimeException error) {
+            } catch (RuntimeException | Error error) {
+                rethrowSignal(error);
                 failed = true;
-            } catch (Error error) {
-                failed = true;
-                pass.returned.add(this);
-                throw error;
             } finally {
                 nanos += System.nanoTime() - start;
                 if (state.running.decrementAndGet() == 0 && state.cancelled) state.cleanup.clean();
@@ -226,15 +223,24 @@ final class JitShadowPlanner {
             if (!complete && !failed && !state.cancelled && continuation != null) {
                 try {
                     if (continuation.test(slice(continuation))) return;
-                } catch (RuntimeException unavailable) {
+                } catch (RuntimeException | Error unavailable) {
+                    rethrowSignal(unavailable);
                     // Retain the cursor for the next owner pump.
-                } catch (Error error) {
-                    failed = true;
-                    pass.returned.add(this);
-                    throw error;
                 }
             }
             pass.returned.add(this);
+        }
+
+        private void rethrowSignal(Throwable failure) {
+            try {
+                PlanRetention.checkSignal(failure);
+            } catch (Error | java.util.concurrent.CancellationException signal) {
+                if (!failed) {
+                    failed = true;
+                    pass.returned.add(this);
+                }
+                throw signal;
+            }
         }
     }
 
@@ -405,7 +411,7 @@ final class JitShadowPlanner {
         } catch (RuntimeException | Error stopped) {
             failures++;
             if (pending == pass) disable();
-            if (stopped instanceof Error fatal) throw fatal;
+            PlanRetention.checkSignal(stopped);
         }
         return false;
     }

@@ -247,7 +247,7 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         else if (preview != null && PlanRetention.preview(trial)) {
             // Trial already passed its own physical checks. Selection of a
             // display winner may still be between slices.
-            publish(PlanRetention.interruptedRefill(preview, trial), false);
+            publish(PlanRetention.interruptedRefill(preview, trial, budget), false);
         } else publish(withPreview(trial), false);
     }
 

@@ -44,14 +44,14 @@ public final class OutputObligations<K> {
         }
     }
 
-    private final Map<K, Long> external = new LinkedHashMap<>();
+    private Map<K, Long> external = new LinkedHashMap<>();
     private Ticket<K> oldest, latest;
     private int flights;
     private Map<Long, Ticket<K>> index;
     private final Map<K, Due<K>> byKey = new HashMap<>();
     // Only a homogeneous set of outstanding providers can give a useful
     // machine availability hint. Forget mixed keys until the queue drains.
-    private final Map<K, Object> providers = new HashMap<>();
+    private Map<K, Object> providers = new HashMap<>();
     private final Map<K, ChoiceLine<K>> alternatives = new HashMap<>();
     private long nextId = 1;
 
@@ -235,27 +235,7 @@ public final class OutputObligations<K> {
     }
 
     public Receipt<K> receive(K key, long amount, long preparingId) {
-        // The runtime preflights its own fixed receipts. A public caller
-        // must not consume a prefix of the owners on an invalid over-return.
-        if (!variableKey(key) && !coversFixed(key, CheckedAmounts.nonNegative(amount)))
-            throw new IllegalStateException("Return exceeds owners");
         return receive(key, amount, preparingId, null);
-    }
-
-    private boolean coversFixed(K key, long amount) {
-        // Bound the traversal by this receipt. Outstanding owners taken
-        // together can exceed the long transfer window.
-        long need = amount - external(key);
-        if (need <= 0) return true;
-        var head = byKey.get(key);
-        if (head == null) return false;
-        var due = head;
-        do {
-            need -= due.amount;
-            if (need <= 0) return true;
-            due = due.newer;
-        } while (due != head);
-        return false;
     }
 
     interface ReturnObserver<K> {
@@ -263,64 +243,147 @@ public final class OutputObligations<K> {
         default void completed(long owner, Object pool) {}
     }
 
-    Receipt<K> receive(K key, long amount, long preparingId, ReturnObserver<K> observer) {
-        CheckedAmounts.nonNegative(amount);
+    K prediction(K key) {
         var group = alternatives.get(key);
-        if (group != null) {
-            if (amount > receivable(key)) throw new IllegalStateException("Return exceeds choice owners");
-            ReturnChoice<K> contract = group.first.choice;
-            K predicted = contract.predicted();
-            long remaining = amount, preparing = 0;
-            while (remaining > 0) {
-                var variable = group.first;
-                long received = Math.min(remaining, variable.remaining);
-                // Compatible choices share their complete domain and prediction,
-                // so both FIFOs retire the same ticket, even across split receipts.
-                var due = byKey.get(predicted);
-                if (due.owner != variable.ticket || due.amount < received)
-                    throw new IllegalStateException("Return owner mismatch");
-                due.amount -= received;
-                variable.remaining -= received;
-                group.debit(received);
-                remaining -= received;
-                if (observer != null) observer.returned(variable.ticket.id, key, received);
-                if (variable.ticket.id == preparingId) preparing = CheckedAmounts.add(preparing, received);
-                if (variable.remaining == 0) {
-                    group.remove(variable);
-                    variable.ticket.choices.remove(variable);
-                }
-                if (due.amount == 0) retire(due, null);
-            }
-            if (group.first == null) for (K allowed : contract.allowed()) alternatives.remove(allowed, group);
-            return new Receipt<>(predicted, amount, preparing, !predicted.equals(key));
-        }
-        return new Receipt<>(key, amount, receiveFixed(key, amount, preparingId, observer), false);
+        return group == null ? key : group.first.choice.predicted();
     }
 
-    // The owner has already matched this key to a fixed output. Only
-    // synchronous receipts can belong to the batch in escrow.
-    long receiveFixed(K key, long amount, long preparingId, ReturnObserver<K> observer) {
-        CheckedAmounts.nonNegative(amount);
-        if (hasChoices() && variableKey(key)) throw new IllegalStateException("Variable return requires its contract");
-        long preparing = 0;
-        if (!external.isEmpty()) {
-            long supplied = Math.min(amount, external.getOrDefault(key, 0L));
-            if (supplied != 0) reduce(external, key, supplied);
-            amount -= supplied;
+    Receipt<K> receive(K key, long amount, long preparingId, ReturnObserver<K> observer) {
+        K predicted = prediction(key);
+        boolean changed = !predicted.equals(key);
+        var notices = observer == null ? null : new Notices<K>();
+        long preparing = credit(key, predicted, amount, preparingId, notices);
+        if (notices != null) notices.publish(observer, key);
+        return new Receipt<>(predicted, amount, preparing, changed);
+    }
+
+    // A receipt can pay several owners. Publish timing samples only after
+    // both ledgers agree, using the detached FIFO prefix as the event list.
+    // Retired entries keep their paid amounts. At most one live entry is
+    // partially paid, and receives the balance of the notification.
+    static final class Notices<K> {
+        private Due<K> first, live;
+        private long paid;
+        private boolean fixed;
+
+        void publish(ReturnObserver<K> observer, K key) {
+            var due = first;
+            var end = live;
+            long left = paid;
+            first = live = null;
+            paid = 0;
+            while (left > 0) {
+                var ticket = due.owner;
+                long portion = due == end ? left : due.amount;
+                left -= portion;
+                observer.returned(ticket.id, key, portion);
+                if (fixed && ticket.first == null && ticket.pool != null)
+                    observer.completed(ticket.id, ticket.pool);
+                due = due.newer;
+            }
         }
-        while (amount > 0) {
-            var due = byKey.get(key);
-            if (due == null) throw new IllegalStateException("Return has no output owner");
+    }
+
+    // Verify the entire owner prefix before changing even its first ticket.
+    // The common single-owner path needs no temporary collection. The prefix
+    // sum is bounded by this receipt, even for orders larger than a long.
+    long credit(K key, K predicted, long amount, long preparingId, Notices<K> notices) {
+        if (CheckedAmounts.nonNegative(amount) == 0) return 0;
+        var group = alternatives.isEmpty() ? null : alternatives.get(key);
+        long supply = external.isEmpty() || group != null ? 0 : external(predicted);
+        if (amount <= supply) {
+            reduce(external, predicted, amount);
+            return 0;
+        }
+        amount -= supply;
+        var head = byKey.get(predicted);
+        if (head == null) throw new IllegalStateException("Return exceeds owners");
+        var provider = providers.isEmpty() ? null : providers.get(predicted);
+        var end = head;
+        var choice = group == null ? null : group.first;
+        long needed = amount;
+        while (true) {
+            long portion = Math.min(needed, end.amount);
+            if (group != null) {
+                // Compatible choices share their entire return domain. The
+                // two queues must refer to the same ticket at each boundary.
+                long pending = portion;
+                while (pending > 0) {
+                    if (choice == null || choice.ticket != end.owner)
+                        throw new IllegalStateException("Return owner mismatch");
+                    pending -= choice.remaining;
+                    choice = choice.next;
+                }
+                if (portion == end.amount && (pending < 0 || choice != null && choice.ticket == end.owner))
+                    throw new IllegalStateException("Return owner mismatch");
+            }
+            needed -= portion;
+            if (needed == 0) {
+                if (portion == end.amount) end = end.newer == head ? null : end.newer;
+                break;
+            }
+            end = end.newer;
+            if (end == head) throw new IllegalStateException("Return exceeds owners");
+        }
+        if (head != end) unlink(head, end, group, supply, provider);
+        else if (supply > 0) external.remove(predicted);
+
+        // No material-index mutation remains. Retire along the old links;
+        // a partially funded tail stays the head for the next receipt.
+        if (notices != null) {
+            notices.first = head;
+            notices.live = end;
+            notices.paid = amount;
+            notices.fixed = group == null;
+        }
+        long preparing = 0;
+        for (var due = head; amount > 0; due = due.newer) {
             var ticket = due.owner;
             long returned = Math.min(amount, due.amount);
-            if (ticket.id == preparingId) preparing = CheckedAmounts.add(preparing, returned);
-            if (ticket.pool != null && ticket.pool != providers.get(key)) ticket.pool = null;
-            due.amount -= returned;
+            if (ticket.id == preparingId) preparing += returned;
+            if (ticket.pool != provider) ticket.pool = null;
             amount -= returned;
-            if (observer != null) observer.returned(ticket.id, key, returned);
-            if (due.amount == 0) retire(due, observer);
+            if (group != null) {
+                group.debit(returned);
+                long left = returned;
+                while (left > 0) {
+                    var variable = group.first;
+                    long part = Math.min(left, variable.remaining);
+                    variable.remaining -= part;
+                    left -= part;
+                    if (variable.remaining == 0) {
+                        group.remove(variable);
+                        ticket.choices.remove(variable);
+                    }
+                }
+            }
+            if (due.amount == returned) retire(due);
+            else due.amount -= returned;
         }
         return preparing;
+    }
+
+    /** One index edit per receipt, before any destructive FIFO update. */
+    private void unlink(Due<K> head, Due<K> next, ChoiceLine<K> group, long supply, Object provider) {
+        try {
+            if (supply > 0) external.remove(head.key);
+            if (next == null) {
+                if (group != null) for (K allowed : group.first.choice.allowed()) alternatives.remove(allowed, group);
+                if (provider != null) providers.remove(head.key);
+                byKey.remove(head.key);
+            } else byKey.put(head.key, next);
+        } catch (RuntimeException | Error failure) {
+            if (supply > 0) external.put(head.key, supply);
+            if (next == null) {
+                if (group != null) for (K allowed : group.first.choice.allowed()) alternatives.put(allowed, group);
+                if (provider != null) providers.put(head.key, provider);
+            }
+            throw failure;
+        }
+        if (next != null) {
+            head.older.newer = next;
+            next.older = head.older;
+        }
     }
 
     /** Maximum real receipt; alternative keys do not add inventory to the exact forecast. */
@@ -373,17 +436,13 @@ public final class OutputObligations<K> {
         }
     }
 
-    private void retire(Due<K> due, ReturnObserver<K> observer) {
-        unlink(due);
+    private void retire(Due<K> due) {
         var ticket = due.owner;
         if (due.prev == null) ticket.first = due.next;
         else due.prev.next = due.next;
         if (due.next == null) ticket.last = due.prev;
         else due.next.prev = due.prev;
-        if (ticket.first == null) {
-            retire(ticket);
-            if (ticket.pool != null && observer != null) observer.completed(ticket.id, ticket.pool);
-        }
+        if (ticket.first == null) retire(ticket);
     }
 
     private void unlink(Due<K> due) {
@@ -406,6 +465,24 @@ public final class OutputObligations<K> {
 
     public Map<K, Long> external() {
         return GraphRecipe.amounts(external);
+    }
+
+    /**
+     * Stage just the replaceable external window. Physical tickets, return
+     * order and machine pool identity stay with this ledger. The publisher
+     * performs no hashing, validation or allocation during the owner swap.
+     */
+    Runnable prepareWindow(Map<K, Long> window) {
+        var next = new LinkedHashMap<>(GraphRecipe.amounts(window));
+        var kept = providers.isEmpty() || next.isEmpty() ? providers : new HashMap<>(providers);
+        for (K key : next.keySet()) {
+            if (alternatives.containsKey(key)) throw new IllegalStateException("External supply overlaps return domain");
+            if (!kept.isEmpty()) kept.remove(key);
+        }
+        return () -> {
+            external = next;
+            providers = kept;
+        };
     }
 
     public void addExternal(Map<K, Long> additional) {

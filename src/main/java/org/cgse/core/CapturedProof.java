@@ -525,7 +525,10 @@ public final class CapturedProof {
                     actions.add(action);
                     for (var e : action.delta.entrySet()) {
                         guard.work();
-                        if (e.getValue().signum() > 0) sources.putIfAbsent(e.getKey(), action);
+                        if (e.getValue().signum() <= 0) continue;
+                        var previous = sources.putIfAbsent(e.getKey(), action);
+                        if (previous != null && dominates(action, previous))
+                            sources.put(e.getKey(), action);
                     }
                 }
                 if (before != renewable.size()) continue;
@@ -558,6 +561,58 @@ public final class CapturedProof {
             }
         }
 
+        // Every repetition of the preferred helper has no larger prefix
+        // debit and leaves at least the same balance, including coproducts.
+        // This only chooses a word to replay. Failure remains inconclusive.
+        boolean dominates(Summary candidate, Summary other) {
+            for (var e : candidate.need.entrySet()) {
+                guard.work();
+                int key = e.getKey();
+                if (e.getValue().compareTo(other.need.getOrDefault(key, BigInteger.ZERO)) > 0 ||
+                        candidate.delta.get(key).compareTo(other.delta.getOrDefault(key, BigInteger.ZERO)) < 0) return false;
+            }
+            for (var e : other.delta.entrySet()) {
+                guard.work();
+                if (e.getValue().signum() > 0 && !candidate.delta.containsKey(e.getKey())) return false;
+            }
+            return true;
+        }
+
+        // A repeatable word can pay a read arc with a retained entity.
+        // This does not make the key renewable. Require all of its possible
+        // returns to be pure reads and fully covered at the actual width.
+        boolean retainedRead(Summary total, int key) {
+            var held = remaining(total, key);
+            for (var id : producers.get(key)) {
+                guard.work();
+                var pattern = patterns.get(id);
+                BigInteger debit = BigInteger.ZERO, returned = BigInteger.ZERO;
+                for (var input : pattern.inputs()) {
+                    guard.work();
+                    if (input.candidates().size() != 1) return false;
+                    var c = input.candidates().get(0);
+                    var copies = BigInteger.valueOf(input.multiplier());
+                    if (key == c.stack().what()) {
+                        if (c.configuration()) return false;
+                        debit = debit.add(copies.multiply(BigInteger.valueOf(c.stack().amount())));
+                        guard.integer(debit);
+                    }
+                    if (Objects.equals(c.remaining(), key)) {
+                        returned = returned.add(copies);
+                        guard.integer(returned);
+                    }
+                }
+                for (var output : pattern.outputs()) {
+                    guard.work();
+                    if (key != output.what()) continue;
+                    returned = returned.add(BigInteger.valueOf(output.amount()));
+                    guard.integer(returned);
+                }
+                if (debit.compareTo(held) > 0 || !debit.equals(returned)) return false;
+            }
+            return true;
+        }
+
         boolean finite(int key, Set<Integer> renewable) {
             return producers.containsKey(key) && !proof.request().external().contains(key) && !renewable.contains(key);
         }
@@ -581,6 +636,9 @@ public final class CapturedProof {
                 guard.work();
                 if (e.getValue().signum() > 0 && renewable.add(e.getKey())) {
                     guard.keep(64);
+                    spent.remove(e.getKey());
+                } else if (e.getValue().signum() == 0 && word.need.get(e.getKey()).signum() > 0 &&
+                        spent.contains(e.getKey()) && retainedRead(total, e.getKey())) {
                     spent.remove(e.getKey());
                 }
             }

@@ -103,7 +103,7 @@ final class RefillWitnessCheck<K> {
             if (proof == null) {
                 if (!replay.step()) return false;
                 if (!force ||
-                        replay.summary().delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0) {
+                        replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0) {
                     accepted = true;
                     return true;
                 }
@@ -121,7 +121,7 @@ final class RefillWitnessCheck<K> {
 
     boolean netProduction(GraphPlan<K> plan) {
         return accepted && replay != null && replay.checkedFold(plan) != null &&
-                replay.summary().delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0;
+                replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0;
     }
 
     /** Transfer the arithmetic and its existing charge together. A different

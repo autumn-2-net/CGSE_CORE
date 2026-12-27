@@ -115,16 +115,19 @@ final class CountGomory {
                 }
                 if (activity.compareTo(ExactRational.of(cut.upper())) <= 0 || result.contains(cut) || basis.constraints.contains(cut)) continue;
                 result.add(cut);
-                if (budget.proofJournal() != null) {
+                if (budget.proofJournal() == null) continue;
+                var published = cut;
+                var scale = divisor;
+                budget.exportProof(sink -> {
                     List<CountProof.Row> axioms = new ArrayList<>(basis.constraints.stream().map(CountProof::row).toList());
                     for (int id = 0; id < basis.variables; id++) {
                         axioms.add(new CountProof.Row(Map.of(id, BigInteger.ONE.negate()), BigInteger.ZERO));
                         weights.add(BigInteger.ZERO);
                     }
-                    budget.proofJournal().add(new CountProof.Rounding("tableau_gomory", basis.variables, axioms, weights, divisor,
-                            Collections.nCopies(basis.variables, BigInteger.ZERO), CountProof.row(cut),
+                    sink.add(new CountProof.Rounding("tableau_gomory", basis.variables, axioms, weights, scale,
+                            Collections.nCopies(basis.variables, BigInteger.ZERO), CountProof.row(published),
                             tableau == null ? CountProof.RoundingKind.FLOOR : CountProof.RoundingKind.TABLEAU));
-                }
+                });
             }
         } catch (Stop | ExactRational.PrecisionLimit limit) {
             // Previously completed cuts remain valid; precision is not a proof.

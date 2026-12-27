@@ -13,7 +13,7 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
     // per-key hash table or unbudgeted recipe scan is needed for boundaries.
     private Map<K, List<GraphRecipe<K>>> producers;
     record Startup<K>(Map<K, List<GraphRecipe<K>>> growing, Map<K, List<GraphRecipe<K>>> returned,
-                      Set<K> transfers) {}
+                      Set<K> transfers, Set<K> lotGains) {}
     private volatile Startup<K> startup;
     private long startupBytes;
 
@@ -43,11 +43,11 @@ final class GraphRecipeCatalog<K> extends AbstractList<GraphRecipe<K>> implement
 
     /** The caller transfers a completed index and must never mutate it again. */
     synchronized Startup<K> rememberStartup(Map<K, List<GraphRecipe<K>>> index,
-                                           Map<K, List<GraphRecipe<K>>> returned, Set<K> transfers, long bytes) {
+                                           Map<K, List<GraphRecipe<K>>> returned, Set<K> transfers, Set<K> lotGains, long bytes) {
         if (startup == null && bytes <= MAX_STARTUP_BYTES) {
             startupBytes = bytes;
             startup = new Startup<>(Collections.unmodifiableMap(index), Collections.unmodifiableMap(returned),
-                    Collections.unmodifiableSet(transfers));
+                    Collections.unmodifiableSet(transfers), Collections.unmodifiableSet(lotGains));
         }
         return startup;
     }

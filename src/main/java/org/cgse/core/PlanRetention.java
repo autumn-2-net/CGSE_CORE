@@ -25,13 +25,23 @@ final class PlanRetention {
     static boolean sameWitness(GraphPlan<?> approved, GraphPlan<?> candidate) {
         return approved != null && candidate != null && (approved == candidate ||
                 approved.steps() == candidate.steps() && approved.recipes() == candidate.recipes() &&
-                approved.target().equals(candidate.target()) && approved.amount() == candidate.amount() &&
+                java.util.Objects.equals(approved.target(), candidate.target()) && approved.amount() == candidate.amount() &&
                 approved.preserveSeeds() == candidate.preserveSeeds() && approved.seeds() == candidate.seeds() &&
                 approved.initialExact() == candidate.initialExact() && approved.missingExact() == candidate.missingExact());
     }
 
     static boolean usable(GraphPlan<?> plan) {
         return plan != null && (plan.feasible() || preview(plan));
+    }
+
+    /** Preserve completed certificates and the witness itself. Interrupting
+     * the owner before it completed its objective does not prove optimality.
+     * Domain restriction is a separate check, even for completed results. */
+    static GraphPlan.Result interruptedStatus(GraphPlan<?> answer) {
+        if (answer.result() != GraphPlan.Result.FEASIBLE) return answer.result();
+        var proof = answer.seedOptimality();
+        return proof != null && proof.cardinalityProven() && proof.quantitiesParetoProven()
+                ? answer.result() : GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL;
     }
 
     /** A cut during a secondary probe cannot improve the order by lowering its funded amount. */
@@ -55,14 +65,21 @@ final class PlanRetention {
 
     /** Two approved primaries, but the comparison itself did not finish.
      * No replay, map traversal, or new search is permitted after the cut. */
-    static <K> GraphPlan<K> interruptedRefill(GraphPlan<K> saved, GraphPlan<K> current) {
+    static <K> GraphPlan<K> interruptedRefill(GraphPlan<K> saved, GraphPlan<K> current, PlanningBudget budget) {
         if (!preview(current)) return saved;
         if (saved == current || saved.feasible()) return saved;
         if (saved.missingExact().size() == 1 && current.missingExact().size() == 1) {
             var entry = saved.missingExact().entrySet().iterator().next();
-            var amount = current.missingExact().get(entry.getKey());
-            if (amount != null) {
-                int cmp = amount.compareTo(entry.getValue());
+            var other = current.missingExact().entrySet().iterator().next();
+            boolean same;
+            try {
+                same = java.util.Objects.equals(entry.getKey(), other.getKey());
+            } catch (RuntimeException fault) {
+                secondaryFailure(budget, "refill_tie", fault);
+                return saved;
+            }
+            if (same) {
+                int cmp = other.getValue().compareTo(entry.getValue());
                 if (cmp != 0) return cmp < 0 ? current : saved;
                 if (strongerSeedEvidence(current, saved)) return current;
                 if (strongerSeedEvidence(saved, current)) return saved;
@@ -121,7 +138,7 @@ final class PlanRetention {
         return cause(failure) instanceof PlanningBudget.Exhausted limit ? limit : null;
     }
 
-    static void checkSignal(RuntimeException failure) {
+    static void checkSignal(Throwable failure) {
         Throwable cause = cause(failure);
         if (cause instanceof CancellationException cancel) throw cancel;
         if (cause instanceof Error error) throw error;

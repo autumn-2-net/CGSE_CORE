@@ -316,7 +316,8 @@ final class CountSeparator implements CountContinuation.WithProof {
 
     private void record(Bucket bucket, boolean includeVariable) {
         var journal = budget.proofJournal();
-        if (journal == null || recordingLost) return;
+        if (journal == null) { recordingLost = true; return; }
+        if (recordingLost) return;
         long bytes = 128L + 384L * (bucket.separator.length + (includeVariable ? 1L : 0L));
         try {
             if (!budget.tryReserve(bytes)) recordingLost = true;
@@ -344,14 +345,15 @@ final class CountSeparator implements CountContinuation.WithProof {
     private boolean finish(boolean impossible, String reason) {
         complete = true;
         infeasible = impossible;
-        if (budget.proofJournal() != null && !recordingLost) {
+        budget.exportProof(sink -> {
+            if (recordingLost) { sink.markIncomplete(); return; }
             var scope = new ArrayList<>(original);
             for (int i = 0; i < lower.length; i++) {
                 scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
                 if (upper[i] != null) scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
             }
-            budget.proofJournal().add(CountProof.certificate("separator:" + reason, lower.length, scope, proofSteps, null, impossible));
-        }
+            sink.add(CountProof.certificate("separator:" + reason, lower.length, scope, proofSteps, null, impossible));
+        });
         budget.note("count_separator", reason + "; width=" + maxSeparator + "; projected_states=" + states + "; work=" + work);
         return true;
     }

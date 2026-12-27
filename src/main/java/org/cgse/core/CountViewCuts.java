@@ -63,35 +63,50 @@ final class CountViewCuts implements AutoCloseable {
     }
 
     void publish(CountModelViews.View view, List<CountLpLearning.Cut> cuts, int from, Object origin) {
+        publish(view, cuts, new CountFactCursor(from), origin);
+    }
+
+    void publish(CountModelViews.View view, List<CountLpLearning.Cut> cuts, CountFactCursor cursor, Object origin) {
+        cursor.bind(this, view, origin, true);
+        if (!cursor.ready(cuts.size(), budget)) return;
+        if (view.semantics() != CountModelViews.Semantics.EQUIVALENT ||
+                view.substitution() != null && !view.substitution().unconditional() || facts.size() >= MAX_FACTS) {
+            cursor.next = cuts.size();
+            return;
+        }
         start();
+        int from = cursor.next;
+        int prepared = lifts.size();
         try {
-            publishChecked(view, cuts, from, origin);
+            publishChecked(view, cuts, cursor, origin);
         } catch (Stop ignored) {
-            // Optional sharing is bounded independently of the main search.
+            // A complete fresh allowance could not check even one cut.
+            // A newly prepared lift can make it cheaper on the next visit.
+            if (from == cursor.next && prepared == lifts.size()) cursor.advance();
         }
     }
 
-    private void publishChecked(CountModelViews.View view, List<CountLpLearning.Cut> cuts, int from, Object origin) {
-        if (view.semantics() != CountModelViews.Semantics.EQUIVALENT ||
-                view.substitution() != null && !view.substitution().unconditional())
-            return;
-        for (int i = from; i < cuts.size() && facts.size() < MAX_FACTS; i++) {
+    private void publishChecked(CountModelViews.View view, List<CountLpLearning.Cut> cuts,
+                                CountFactCursor cursor, Object origin) {
+        var journal = budget.proofJournal();
+        for (; cursor.next < cuts.size() && facts.size() < MAX_FACTS; cursor.advance()) {
             check();
-            var cut = cuts.get(i);
+            var cut = cuts.get(cursor.next);
             if (!certified(view.rows(), cut)) continue;
-            var row = view.substitution() == null ? cut.row() : lift(view, cut.row());
+            var row = view.substitution() == null ? cut.row() : lift(view, cut.row(), cursor);
+            if (cursor.waiting()) return;
             if (row == null || !bounded(row)) continue;
             row = CountReduction.normalize(row);
             if (row.terms().isEmpty() && row.upper().signum() >= 0 || known.contains(row)) continue;
             boolean wide = row.terms().size() > 64;
             if (wide && wideFacts >= MAX_WIDE_FACTS) continue;
             long bytes = 256L + 512L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
-            if (budget.proofJournal() != null) bytes += 512L + 192L * view.rows().size() + 384L * view.shape().terms() +
+            if (journal != null) bytes += 512L + 192L * view.rows().size() + 384L * view.shape().terms() +
                     (view.substitution() == null ? 0 : 512L * view.substitution().coordinates().size());
-            if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) break;
+            if (!cursor.reserve(budget, bytes, 8)) break;
             memory += bytes;
             known.add(row);
-            CountProof.Derivation proof = budget.proofJournal() == null ? null : new CountProof.Derivation("affine_cut:" + view.name(),
+            CountProof.Derivation proof = journal == null ? null : new CountProof.Derivation("affine_cut:" + view.name(),
                     view.lower().length, view.rows().stream().map(CountProof::row).toList(),
                     List.of(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(cut.row()))));
             facts.add(new Fact(origin, row, proof, proof == null ? List.of() : CountAffineProof.mapping(view)));
@@ -139,11 +154,12 @@ final class CountViewCuts implements AutoCloseable {
     }
 
     /** Clear all denominators with a positive multiplier; negative affine scales retain their sign. */
-    private ExactLinearProgram.Constraint lift(CountModelViews.View view, ExactLinearProgram.Constraint row) {
+    private ExactLinearProgram.Constraint lift(CountModelViews.View view, ExactLinearProgram.Constraint row,
+                                                CountFactCursor cursor) {
         Coordinate[] coordinates = lifts.get(view);
         if (coordinates == null) {
             long bytes = 256L + 96L * view.lower().length;
-            if (!budget.tryReserve(bytes)) return null;
+            if (!cursor.reserve(budget, bytes, 1)) return null;
             try {
                 coordinates = new Coordinate[view.lower().length];
                 var expressions = view.substitution().coordinates();
@@ -185,17 +201,26 @@ final class CountViewCuts implements AutoCloseable {
     }
 
     int transfer(CountModelViews.View view, int after, Object consumer, Predicate<ExactLinearProgram.Constraint> accept) {
+        return transfer(view, new CountFactCursor(after), consumer, accept);
+    }
+
+    int transfer(CountModelViews.View view, CountFactCursor cursor, Object consumer,
+                 Predicate<ExactLinearProgram.Constraint> accept) {
+        cursor.bind(this, view, consumer, false);
+        var journal = budget.proofJournal();
+        if (!cursor.ready(facts.size(), budget)) return 0;
+        int after = cursor.next;
         int imported = 0;
         start();
         try {
-            for (int i = after; i < facts.size(); i++) {
+            for (; cursor.next < facts.size(); cursor.advance()) {
                 check();
-                Fact fact = facts.get(i);
+                Fact fact = facts.get(cursor.next);
                 if (fact.origin == consumer) continue;
                 var row = view.substitution() == null ? fact.row : view.substitution().row(fact.row, budget);
                 if (!bounded(row)) continue;
                 row = CountReduction.normalize(row);
-                if (budget.proofJournal() != null) {
+                if (journal != null && !cursor.recorded(journal)) {
                     if (original == null || fact.source == null || Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
                             Arrays.stream(view.lower()).anyMatch(v -> v.signum() < 0))
                         continue;
@@ -203,12 +228,17 @@ final class CountViewCuts implements AutoCloseable {
                             fact.source, fact.mapping, CountProof.row(fact.row), view.lower().length,
                             CountAffineProof.axioms(view), CountAffineProof.mapping(view), CountProof.row(row));
                     long left = Math.max(0, allowance - (budget.threadWork() - started));
-                    if (CountAffineProof.verify(proof, left, budget::charge) != CountProof.Verdict.VERIFIED || !budget.proofJournal().add(proof)) continue;
+                    if (left <= 0) throw new Stop();
+                    var verdict = CountAffineProof.verify(proof, left, budget::charge);
+                    if (verdict == CountProof.Verdict.INCOMPLETE) throw new Stop();
+                    if (verdict != CountProof.Verdict.VERIFIED || !journal.add(proof)) continue;
+                    cursor.recordedAt(journal);
                 }
                 if (accept.test(row)) imported++;
+                if (cursor.waiting()) break;
             }
         } catch (Stop ignored) {
-            // Unimported facts remain optional; no search conclusion is made.
+            if (cursor.next == after) cursor.advance();
         }
         return imported;
     }

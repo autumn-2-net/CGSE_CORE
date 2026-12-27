@@ -88,7 +88,7 @@ final class CountObbt implements AutoCloseable {
                     if (proof != null && limit > 0 &&
                             CountProof.verify(proof, limit, budget::charge) == CountProof.Verdict.VERIFIED) {
                         cuts.add(cut);
-                        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                        budget.exportProof(sink -> sink.add(proof));
                     }
                 }
             }

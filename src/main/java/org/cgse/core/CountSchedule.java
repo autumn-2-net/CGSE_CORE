@@ -357,8 +357,8 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private boolean stepMeasured() {
-        budget.check();
         if (result != null) return true;
+        budget.check();
         if (reverseRepair != null) {
             long start = budget.threadWork();
             do {
@@ -1358,7 +1358,9 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         // Explore the earlier alternative before its sleeping equivalents.
         for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
-        return false;
+        // Exhausting this fixed multiset is a local conclusion. No extra
+        // empty queue poll should be necessary to tell its owner.
+        return pending.isEmpty() && finish(Result.DEAD);
     }
 
     /** Prefer firings that keep the remaining startup requirements funded. No order is excluded. */
@@ -1520,13 +1522,13 @@ final class CountSchedule<K> implements AutoCloseable {
             bounded.close();
             bounded = null;
         }
+        result = value;
         if (exact) budget.note("count_schedule_por", "components=" + independentComponents +
                 "; states=" + seen.size() + "; sleep_labels=" + labels + "; independent_interleavings_skipped=" + orderedAway +
                 "; reverse=" + reverseExact + "; result=" + value);
         // Assembly retains the schedule, but no completed candidate needs this
         // optional word workspace. A rejected acceleration retries without it.
         if (word != null) { word.close(); word = null; }
-        result = value;
         // The caller may reject this prefix after exact seed/production
         // assembly. Keep its reservation until accepted, retried, or closed.
         if (value != Result.WITNESS || !retainWitness) close();

@@ -312,7 +312,7 @@ final class CountRowTemplates {
         steps.add(new CountProof.Combination(localParents, divisor, CountProof.row(row)));
         var proof = new CountProof.Derivation("current_inventory_template", model.recipes.size(), axioms, steps);
         if (CountProof.verify(proof, work.remaining(), work::charge) != CountProof.Verdict.VERIFIED) return null;
-        if (journal && work.budget.proofJournal() != null) work.budget.proofJournal().add(proof);
+        if (journal) work.budget.exportProof(sink -> sink.add(proof));
         return new Consequence(row);
     }
 

@@ -243,7 +243,7 @@ final class CountStartup<K> {
                 ExecutionProof.Kind.STARTUP_BOX, initial, goal, inputs, outputs, List.of(), unlimited);
         long remaining = Math.max(0, allowance - (budget.threadWork() - started));
         if (ExecutionProof.verify(certificate, remaining, budget::charge) != CountProof.Verdict.VERIFIED) return false;
-        budget.proofJournal().add(certificate);
+        budget.exportProof(sink -> sink.add(certificate));
         return true;
     }
 }

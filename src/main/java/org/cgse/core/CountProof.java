@@ -1028,6 +1028,30 @@ public final class CountProof {
         }
     }
 
+    /** A cut a*x <= b excludes the integer half-space -a*x <= -b-1.
+     * Lifted cuts have their own knapsack proof, never add them as axioms. */
+    static void exportCuts(PlanningBudget budget, String label, List<ExactLinearProgram.Constraint> source,
+                           BigInteger[] lower, BigInteger[] upper, List<ExactLinearProgram.Constraint> cuts,
+                           Set<ExactLinearProgram.Constraint> lifted) {
+        if (budget.proofJournal() == null) return;
+        budget.exportProof(sink -> {
+            var scope = new ArrayList<>(source);
+            for (int i = 0; i < lower.length; i++) {
+                scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
+                if (upper[i] != null) scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
+            }
+            var forbidden = new ArrayList<CountConflict>();
+            for (var cut : cuts) {
+                if (lifted.contains(cut)) continue;
+                Map<Integer, BigInteger> opposite = new LinkedHashMap<>();
+                cut.terms().forEach((id, coefficient) -> opposite.put(id, coefficient.negate()));
+                forbidden.add(new CountConflict(List.of(new ExactLinearProgram.Constraint(opposite,
+                        cut.upper().negate().subtract(BigInteger.ONE)))));
+            }
+            sink.add(certificate(label, lower.length, scope, forbidden, null, false));
+        });
+    }
+
     static Certificate certificate(String scope, int variables, List<ExactLinearProgram.Constraint> rows,
                                    List<CountConflict> conflicts, ExactRational[] weights, boolean closed) {
         return certificate(scope, variables, rows, conflicts, weights, closed, List.of());

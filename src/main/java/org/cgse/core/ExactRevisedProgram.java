@@ -425,7 +425,7 @@ final class ExactRevisedProgram implements AutoCloseable {
         });
         if (verdict != CountProof.Verdict.VERIFIED) return finish(ExactLinearProgram.Result.UNKNOWN);
         certificate = weights.clone();
-        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        budget.exportProof(sink -> sink.add(proof));
         return finish(ExactLinearProgram.Result.INFEASIBLE);
     }
 

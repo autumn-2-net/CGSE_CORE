@@ -247,6 +247,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 globalRows = linearConstraints.size();
                 linearConstraints.addAll(current);
                 propagating = new CountBounds(model.recipes.size(), linearConstraints, budget, globalRows, inheritedBounds);
+                if (propagating.blocked()) {
+                    acceptConflict();
+                    return;
+                }
                 if (budget.nextEnabled() && auxiliaryMode == 0 && current.isEmpty() && !proofTask)
                     propagating.enableCandidates();
                 if (inheritedBounds != null) {
@@ -316,8 +320,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void learnContradiction() {
-        learnedChoices.add(new CountConflict(current));
         closeContradiction();
+        learnedChoices.add(new CountConflict(current));
     }
 
     private void advance(long runStart, long quantum, BooleanSupplier stopped) {
@@ -383,6 +387,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (scheduling != null) {
             if (!scheduling.step()) return;
             CountSchedule.Result status = scheduling.result();
+            // A dead multiset closes this branch only if propagation already
+            // fixed every original count to that exact value. Publish before
+            // optional conflict learning or feedback can consume the last turn.
+            if (status == CountSchedule.Result.DEAD && !candidateOnly && lower != null &&
+                    Arrays.equals(lower, counts) && Arrays.equals(upper, counts)) {
+                closeContradiction();
+                candidateFeedback(CountViewSearch.CandidateOutcome.SCHEDULE_DEAD);
+                scheduling.close();
+                scheduling = null;
+                return;
+            }
             candidateFeedback(switch (status) {
                 case WITNESS -> CountViewSearch.CandidateOutcome.SCHEDULE_WITNESS;
                 case DEAD -> CountViewSearch.CandidateOutcome.SCHEDULE_DEAD;
@@ -1021,28 +1036,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (propagating != null) {
             if (!propagating.step()) return;
-            boolean blocked = propagating.blocked();
+            if (propagating.blocked()) {
+                acceptConflict();
+                return;
+            }
             if (auxiliaryMode == 0 && current.isEmpty() && !proofTask)
                 ratioProposal = propagating.proposal();
             lower = propagating.lowerBounds();
             upper = propagating.upperBounds();
-            BitSet conflict = propagating.conflictingAssumptions();
-            var tightened = propagating.tightened();
             usedChoices.addAll(propagating.usedConflicts());
-            if (!blocked) sharedBounds = propagating.snapshot();
+            sharedBounds = propagating.snapshot();
+            linearConstraints.addAll(propagating.tightened());
             propagating.close();
             propagating = null;
-            if (blocked) {
-                if (proofTask && current.isEmpty()) learnedChoices.add(new CountConflict(List.of()));
-                else if (conflict != null) {
-                    List<ExactLinearProgram.Constraint> used = new ArrayList<>();
-                    for (int i = conflict.nextSetBit(0); i >= 0; i = conflict.nextSetBit(i + 1)) used.add(current.get(i));
-                    learnedChoices.add(new CountConflict(used));
-                }
-                closeContradiction();
-                return;
-            }
-            linearConstraints.addAll(tightened);
             if (ratioProposal == null) afterBounds();
             return;
         }
@@ -1321,20 +1327,29 @@ final class IntegerCountBranch<K> implements AutoCloseable {
      * A projected endpoint is only a candidate. Recheck the complete original
      * model and the subsequently tightened intervals, one row per visit.
      */
+    private void acceptConflict() {
+        var conflict = propagating.conflictingAssumptions();
+        usedChoices.addAll(propagating.usedConflicts());
+        closeContradiction();
+        if (proofTask && current.isEmpty()) learnedChoices.add(new CountConflict(List.of()));
+        else if (conflict != null) {
+            List<ExactLinearProgram.Constraint> used = new ArrayList<>();
+            for (int i = conflict.nextSetBit(0); i >= 0; i = conflict.nextSetBit(i + 1)) used.add(current.get(i));
+            learnedChoices.add(new CountConflict(used));
+        }
+        propagating.close();
+        propagating = null;
+    }
+
     private void checkRatioPoint() {
         var point = ratioProposal.counts();
         if (ratioRow < linearConstraints.size()) {
-            var row = linearConstraints.get(ratioRow++);
-            BigInteger sum = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check();
-                sum = CountBounds.addProduct(sum, term.getValue(), point[term.getKey()]);
-            }
-            if (sum.compareTo(row.upper()) > 0) {
+            if (!CountBounds.holds(linearConstraints.get(ratioRow), point, budget)) {
                 ratioProposal = null;
                 afterBounds();
+                return;
             }
-            return;
+            if (++ratioRow < linearConstraints.size()) return;
         }
         counts = point;
         int[] roots = ratioProposal.independent();

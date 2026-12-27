@@ -45,7 +45,10 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
     private final Map<K, Map<Integer, BigInteger>> resources = new LinkedHashMap<>();
     private final List<Variant> results = new ArrayList<>();
-    private final long buildStarted, buildLimit;
+    // The symbolic SEARCH window below is shared with the projection.
+    // Building these rows is local, including across parked intervals.
+    private final PlanningBudget.Meter buildCost = new PlanningBudget.Meter();
+    private final long buildLimit;
     private long buildAllowance;
     private int entry = -1, slot, candidate, output, variables, restoring;
     private Pattern building;
@@ -135,10 +138,9 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         this.stock = stock; this.external = external; this.seeds = seeds; this.force = force; this.budget = budget;
         this.refillCaps = refillCaps;
         terminalGroups = budget.nextEnabled() ? new LinkedHashMap<>() : null;
-        buildStarted = budget.compilationWork();
         buildLimit = budget.remainingWork() / 4;
         buildAllowance = Math.min(budget.nextEnabled() ? 131072 : 32768, buildLimit);
-        try {
+        try (var building = buildCost.enter(budget)) {
             if (!budget.nextEnabled() && budget.remainingWork() < 8192 || !reserve(1024)) { done = true; return; }
             for (K key : refillCaps.keySet()) {
                 int supply = variable();
@@ -247,7 +249,8 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                 return false;
             }
         }
-        try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, counts != null && !matching ? PlanningCostTrace.Stage.RESTORE :
+        try (var building = poolsChecked ? null : buildCost.enter(budget);
+             var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, counts != null && !matching ? PlanningCostTrace.Stage.RESTORE :
                 search != null || built && poolsChecked ? PlanningCostTrace.Stage.SEARCH : PlanningCostTrace.Stage.PREPARE)) {
             if (!stepMeasured()) return false;
             if (mode == null || restoring == patterns.size() && !results.isEmpty()) return true;
@@ -644,7 +647,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             prepareRestore();
         } else if (!built) {
             budget.compilationCheck();
-            if (budget.compilationWork() - buildStarted >= buildAllowance) {
+            if (buildCost.compilation() >= buildAllowance) {
                 budget.note("candidate_flow", "inconclusive; build_work=" + buildAllowance);
                 done = true; return true;
             }
@@ -653,7 +656,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             if (!poolsChecked) {
                 if (pools == null && producedChoice && mode == GraphMode.FULL && budget.nextEnabled() &&
                         !omittedInputs && separated == null && refillCaps.isEmpty() && budget.proofJournal() == null) {
-                    long left = buildAllowance - (budget.compilationWork() - buildStarted);
+                    long left = buildAllowance - buildCost.compilation();
                     pools = new CapturedPoolBounds<>(patterns.size(), i -> entries.get(patterns.get(i).entry).recipe(),
                             i -> patterns.get(i).variable, target, this::available, external, seeds, supplies, budget, left);
                 }

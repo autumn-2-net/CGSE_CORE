@@ -34,6 +34,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private final Set<CountGuard> supportConflicts = new LinkedHashSet<>();
     private final CountConflictPool choiceConflicts;
     private OrderProofs<K> proofs;
+    private OrderProofs<K>.Exchange exchange;
     private CountBranchHistory branchHistory;
     private CountScheduleContinuations<K> scheduleContinuations;
     private long compilationWork;
@@ -111,31 +112,45 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             try {
                 execution = model == null ? null : CountExecution.deferred(model, budget);
                 compilationWork = budget.threadWork() - compilationStarted;
-            } catch (RuntimeException | Error failure) {
-                if (model != null) model.close();
-                choiceConflicts.close();
-                throw failure;
-            }
-            if (model == null) {
-                complete = true;
-                close();
-                return;
-            }
-            if (proofs != null) {
-                proofs.adopt(model);
-                choiceConflicts.add(proofs.forModel(model));
-            }
-            try {
+                if (model == null) {
+                    complete = true;
+                    close();
+                    return;
+                }
+                if (proofs != null) {
+                    exchange = proofs.connect(model, choiceConflicts);
+                    if (acceptRootProof()) return;
+                    exchange.receive();
+                }
                 branchHistory = new CountBranchHistory(model.recipes.size(), budget);
                 scheduleContinuations = new CountScheduleContinuations<>(model, budget);
-                choiceConflicts.add(compiler.countSessions.reuse(model, budget));
-                for (var cut : compiler.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut.row());
-                enqueue(List.of());
+                if (!reuseCountFacts()) enqueue(List.of());
             } catch (RuntimeException | Error failure) {
                 close();
                 throw failure;
             }
         }
+    }
+
+    // Sessions recheck support against this exact model. An empty
+    // conjunction closes the model without admission to a bounded pool,
+    // branch construction or another search turn.
+    private boolean reuseCountFacts() {
+        var checked = compiler.countSessions.reuse(model, budget);
+        for (var conflict : checked) if (conflict.assumptions().isEmpty()) {
+            rootProved = true;
+            return true;
+        }
+        choiceConflicts.add(checked);
+        for (var cut : compiler.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut.row());
+        return false;
+    }
+
+    private boolean acceptRootProof() {
+        if (exchange == null || !exchange.closesModel()) return false;
+        rootProved = true;
+        paused = false;
+        return true;
     }
 
     boolean step() {
@@ -195,16 +210,19 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // together. No live state is remapped into a different recipe order.
         this.compiler = destination;
         this.proofs = proofs;
-        proofs.adopt(model);
-        proofs.publish(model, choiceConflicts.snapshot());
-        choiceConflicts.add(destination.countSessions.reuse(model, budget));
-        for (var cut : destination.rowTemplates.reuse(model, budget)) materialConflicts.offer(cut.row());
+        exchange = proofs.connect(model, choiceConflicts);
+        if (acceptRootProof()) return Handoff.TRANSFERRED;
+        exchange.publish();
+        if (reuseCountFacts()) {
+            paused = false;
+            return Handoff.TRANSFERRED;
+        }
         model.recoveryTemplates = destination.recoveryTemplates;
         model.rowTemplates = destination.rowTemplates;
         if (!sameOrder) {
             // Recipe order diversifies actual branching and candidate search.
             // A complete supply match permits clauses, not removal of that arm.
-            choiceConflicts.add(proofs.forModel(model));
+            exchange.receive();
             budget.note("integer_counts_share", "complete_scope; distinct_order; recipes=" + model.recipes.size());
             return Handoff.SHARED;
         }
@@ -217,7 +235,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     /** Pull original order clauses into an optional program view. No reverse inference is made. */
     void importProgramConflicts(RecipeCountModel<K> original, Map<String, PlanStep> programs, List<CountConflict> conflicts) {
-        if (model == null || conflicts.isEmpty() || work != 0) return;
+        if (model == null || rootProved || conflicts.isEmpty() || work != 0) return;
         Map<String, Integer> positions = new HashMap<>();
         for (int i = 0; i < original.recipes.size(); i++) positions.put(original.recipes.get(i).id(), i);
         List<Map<Integer, BigInteger>> terms = new ArrayList<>();
@@ -288,7 +306,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (work >= allowance || work >= improvementUntil) {
             if (best == null && (!pending.isEmpty() || !deferred.isEmpty() || scheduleContinuations.hasPending() || reachability != null)) {
                 paused = true;
-                if (proofs != null) proofs.publish(model, choiceConflicts.snapshot());
+                if (exchange != null) exchange.publish();
                 budget.note("integer_counts_pause", "work=" + work + "; branches=" + branches + "; pending=" + (pending.size() + deferred.size()));
                 return true;
             }
@@ -484,9 +502,18 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     /** A short first attempt keeps its full frontier for the normal continuation. */
     void scout(long maxWork) {
         if (work != 0 || paused || running != null || maxWork <= 0) throw new IllegalStateException("Count search already started");
+        boundResumedTurn(maxWork);
+    }
+
+    /** Limit only the remaining service. A transferred search has already
+     * received a resume grant and may have built a frontier at zero work. */
+    void boundResumedTurn(long maxWork) {
+        if (maxWork <= 0 || paused || running != null) throw new IllegalStateException("No count turn");
+        if (complete) return;
         scouting = true;
-        scoutMaximum = Math.min(allowance, maxWork <= Long.MAX_VALUE / 4 ? maxWork * 4 : Long.MAX_VALUE);
-        allowance = Math.min(allowance, maxWork);
+        long available = Math.max(0, allowance - work);
+        scoutMaximum = work + Math.min(available, maxWork <= Long.MAX_VALUE / 4 ? maxWork * 4 : Long.MAX_VALUE);
+        allowance = work + Math.min(available, maxWork);
     }
 
     /** The coordinator returns unused order work, never refunds work already charged. */
@@ -511,7 +538,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         scoutMaximum = allowance;
         finiteTailAttempted = false;
         paused = false;
-        if (proofs != null) choiceConflicts.add(proofs.forModel(model));
+        if (exchange != null && !acceptRootProof()) exchange.receive();
         budget.note("integer_counts_resume", "work=" + work + "; allowance=" + allowance + "; branches=" + branches);
     }
 
@@ -1112,7 +1139,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         materialConflicts.report();
         try {
             if (model != null) compiler.countSessions.remember(model, choiceConflicts.snapshot(), budget);
-            if (proofs != null) proofs.publish(model, choiceConflicts.snapshot());
+            if (exchange != null) exchange.publish();
         } catch (PlanningBudget.Exhausted exhausted) {
             // Reusing a finished proof in a later request is optional. A cache
             // admission or its independent checker cannot revoke the already

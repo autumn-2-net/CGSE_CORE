@@ -2093,7 +2093,7 @@ final class CountLcg implements AutoCloseable {
             }
             certificate = differenceProof != null ? differenceProof :
                     CountProof.certificate("lcg:" + detail, low.length, scope, proofSteps, null, infeasible, derivedRows);
-            if (budget.proofJournal() != null) budget.proofJournal().add(certificate);
+            budget.exportProof(sink -> sink.add(certificate));
         }
         complete = true;
         budget.note("count_lcg", detail + "; decisions=" + decisions + "; conflicts=" + conflicts + "; backjumps=" + jumps +
@@ -2126,6 +2126,10 @@ final class CountLcg implements AutoCloseable {
 
     /** Import only a proved, scoped conjunction. Decision bounds must remain literal guards. */
     boolean learn(CountConflict value) {
+        return learn(value, null);
+    }
+
+    boolean learn(CountConflict value, CountFactCursor cursor) {
         if (complete && !paused || imported.size() >= 64 || imported.contains(value) || value.assumptions().size() > 16) return false;
         List<Literal> literals = new ArrayList<>();
         for (var row : value.assumptions()) {
@@ -2143,7 +2147,8 @@ final class CountLcg implements AutoCloseable {
         }
         if (retainProof && !checkImportedClause(value.assumptions().stream().map(CountProof::row).toList())) return false;
         long bytes = 448L + 512L * value.assumptions().size();
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return false;
+        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes, 8)) return false;
         memory += bytes;
         imported.add(value);
         if (retainProof) proofSteps.add(value);
@@ -2169,6 +2174,10 @@ final class CountLcg implements AutoCloseable {
 
     /** Only the owner's certified, unconditional original-model consequences may enter here. */
     boolean learn(ExactLinearProgram.Constraint row) {
+        return learn(row, null);
+    }
+
+    boolean learn(ExactLinearProgram.Constraint row, CountFactCursor cursor) {
         if (complete && !paused || importedRows.size() >= 64 || row.terms().size() > 512 ||
                 row.upper().bitLength() > 2048 || importedRows.contains(row) || rows.contains(row))
             return false;
@@ -2189,7 +2198,8 @@ final class CountLcg implements AutoCloseable {
         if (importedRows.isEmpty() && !learnedRelaxation) bytes += 16L * rows.size();
         int capacity = rows.size() >= rowActivity.length ? rows.size() + 16 : rowActivity.length;
         bytes += 32L + 8L * (capacity - rowActivity.length);
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return false;
+        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes, 8)) return false;
         memory += bytes;
         if (importedRows.isEmpty() && !learnedRelaxation) rows = new ArrayList<>(rows);
         int id = rows.size();

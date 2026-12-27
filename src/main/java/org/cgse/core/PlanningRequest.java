@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 import java.util.function.LongSupplier;
 
 /** Keeps progress and cancellation attached to the future owned by the requester. */
@@ -23,6 +24,11 @@ public class PlanningRequest<K, P> extends CompletableFuture<P> {
     public PlanningRequest(PlanningBudget budget, LongSupplier clock) {
         this.budget = budget;
         this.clock = clock;
+        // thenApply/copy report cancellation through a CompletionException.
+        // Keep the JDK's original terminal exception on the public stage.
+        super.whenComplete((result, failure) -> {
+            if (PlanRetention.cause(failure) instanceof CancellationException) budget.cancel();
+        });
     }
 
     public PlanningBudget budget() {
@@ -42,7 +48,7 @@ public class PlanningRequest<K, P> extends CompletableFuture<P> {
         // Stages may overlap. Installing a successor must not detach the
         // cancellation of a worker that has not exited yet.
         whenComplete((result, failure) -> {
-            if (isCancelled()) worker.cancel(false);
+            if (PlanRetention.cause(failure) instanceof CancellationException) worker.cancel(false);
         });
     }
 

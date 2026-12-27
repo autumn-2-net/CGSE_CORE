@@ -137,7 +137,6 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
             work += used;
             selected.work += used;
             selected.turn += used;
-            chargeExploration(selected, used);
         }
         // Newly admitted source heuristics share an exploration allowance.
         // Observed refinement may earn additional turns, bounded by charged
@@ -187,10 +186,6 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         return neighborhood.verifiedWitness();
     }
 
-    boolean supportProposal() {
-        return result != null && proposalView < 0;
-    }
-
     int proposalView() {
         if (result == null || complete) throw new IllegalStateException("No candidate awaiting validation");
         return proposalView;
@@ -200,6 +195,8 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     void validationWork(int view, long used) {
         if (used < 0) throw new IllegalArgumentException("Negative validation work");
         if (complete) return;
+        // Both families spend the parent grant, including the validator.
+        // Feedback chooses who runs next; it cannot refund this turn.
         work = add(work, used);
         if (view >= 0) {
             var source = views.get(view);
@@ -209,15 +206,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
             // successor's turn for the previous witness's final validation.
             if (result != null && proposalView == view) family.turn = add(family.turn, used);
             source.validationWork(used);
-            chargeExploration(family, used);
         }
-    }
-
-    private void chargeExploration(Family family, long used) {
-        // Initial samples share one grant. On resumption the quantitative
-        // family has its own earned share, separate from the original quota.
-        // All work, including validation, consumes the request's hard cap.
-        if (family == quantitative && (continuing || !budget.nextEnabled())) until = add(until, used);
     }
 
     private static long add(long a, long b) {

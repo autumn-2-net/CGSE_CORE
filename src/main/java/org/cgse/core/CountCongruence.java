@@ -199,7 +199,7 @@ final class CountCongruence implements AutoCloseable {
             workTicks += used * PlanningBudget.WORK_SCALE;
         }) == CountProof.Verdict.VERIFIED;
         if (infeasible) {
-            if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+            budget.exportProof(sink -> sink.add(proof));
             budget.note("count_congruence", "verified_infeasible; equalities=" + equations.size() +
                     "; support=" + columns + "; work=" + work());
         }

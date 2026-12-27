@@ -22,7 +22,8 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     private final GraphMode mode;
     private final PlanningBudget budget;
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
-    private final long searchStarted, allowance;
+    private final long allowance;
+    private final PlanningBudget.Meter cost = new PlanningBudget.Meter();
     private CountScheduleInput<K> model;
     private CountSchedule<K> schedule;
     private AllocationSearch.Candidate<K> assembly;
@@ -56,7 +57,6 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         this.mode = mode;
         this.target = target; this.amount = amount; this.stock = stock; this.external = external;
         this.seeds = seeds; this.preserve = preserve; this.force = force; this.budget = budget;
-        searchStarted = budget.searchWork();
         // A dense binding can be cheap to find but expensive to restore and replay.
         // Scale this positive trial by the actual witness, retaining the order cap
         // and at least three quarters of remaining search for general planning.
@@ -73,7 +73,8 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         // NEXT charges the actual schedule, with the same request-wide limits.
         if (allowance < (budget.nextEnabled() ? 1 : 1024) || !budget.tryReserve(bytes)) { done = true; return; }
         memory = bytes;
-        try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
+        try (var active = cost.enter(budget);
+             var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) {
             // A stock walk has already paid the slots in order. Reordering
             // its counts can lose that witness. Keep the same assembly,
             // physical replay and forced-production proof as counted plans.
@@ -105,7 +106,8 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
     boolean step() {
         var observed = observation;
         long work = observed == null ? 0 : budget.threadWork(), nanos = observed == null ? 0 : System.nanoTime();
-        try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.OTHER)) {
+        try (var active = cost.enter(budget);
+             var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.OTHER)) {
             return stepMeasured();
         } finally { if (observed != null) observed.step(work, nanos); }
     }
@@ -115,7 +117,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
         budget.phase(assembly == null ? PlanningBudget.Phase.SOLVE : PlanningBudget.Phase.VERIFY);
         // A scheduling slice limits discovery. Once a physical order exists,
         // finish assembly and verification under the request's own limits.
-        if (assembly == null && budget.searchWork() - searchStarted >= allowance &&
+        if (assembly == null && cost.search() >= allowance &&
                 !schedule.checkingOrder()) {
             if (budget.nextEnabled()) budget.note("candidate_flow", "inconclusive; witness_work=" + allowance);
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE); done = true; return true;
@@ -130,7 +132,7 @@ final class CapturedFlowWitness<K> implements AutoCloseable {
             result = assembly.plan; done = true;
             finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
             budget.note("candidate_flow", (fundedPreview ? "verified_when_supplied" : "verified_execution") +
-                    "; recipes=" + recipes.size() + "; work=" + (budget.searchWork() - searchStarted));
+                    "; recipes=" + recipes.size() + "; work=" + cost.search());
         } else if (assembly != null) {
             if (!assembly.step()) return false;
             if (assembly.plan == null) rejectOrder();

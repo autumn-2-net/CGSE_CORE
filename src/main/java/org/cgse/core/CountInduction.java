@@ -117,7 +117,7 @@ final class CountInduction<K> implements AutoCloseable {
             } else if (closed) {
                 proof = new Proof(problem, depth, base, search.certificate());
                 if (verify(proof, Math.max(1, allowance - work), budget::charge) == CountProof.Verdict.VERIFIED) {
-                    if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+                    budget.exportProof(sink -> sink.add(proof));
                     return finish(BackwardCoverability.Result.CLOSED);
                 }
                 proof = null;

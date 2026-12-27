@@ -248,7 +248,7 @@ final class CountCoreMinimize implements AutoCloseable {
 
     private boolean finish() {
         complete = true;
-        if (budget.proofJournal() != null) budget.proofJournal().add(proof);
+        budget.exportProof(sink -> sink.add(proof));
         budget.note("count_core_minimize", "remaining=" + core.cardinality() + "; deleted=" + deleted + "; checks=" + checks + "; work=" + work);
         return true;
     }

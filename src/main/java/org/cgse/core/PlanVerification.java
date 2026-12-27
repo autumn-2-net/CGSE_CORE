@@ -37,7 +37,7 @@ public final class PlanVerification<K> implements AutoCloseable {
     private Iterator<K> keys;
     private Iterator<Map.Entry<String, BigInteger>> patterns;
     private Iterator<Map.Entry<K, Long>> outputs;
-    private BigInteger runs;
+    private BigInteger runs, targetDelta;
     private final Map<K, BigInteger> totals;
     private int phase;
     private boolean checkingSeeds;
@@ -119,14 +119,20 @@ public final class PlanVerification<K> implements AutoCloseable {
             computation = new SummaryComputation<>(plan.steps(), plan.recipes(), budget, known);
             boolean needProduction = collectProduction && (!sameAssembly || assembled.force &&
                     assembled.summary.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) < 0);
-                totals = needProduction ? new LinkedHashMap<>() : null;
+            totals = needProduction ? new LinkedHashMap<>() : null;
         }
     }
 
     public boolean step() {
         if (phase == 4) { budget.checkCancellation(); return true; }
+        if (phase < 0) throw new IllegalStateException("Verification retired");
         try (var costs = budget.trace(PlanningCostTrace.Stage.VERIFY)) {
             return stepMeasured();
+        } catch (RuntimeException | Error failure) {
+            // Iterators can already have advanced past the failing key.
+            // Only a normal yield permits resuming this verification.
+            close();
+            throw failure;
         }
     }
 
@@ -203,8 +209,12 @@ public final class PlanVerification<K> implements AutoCloseable {
                 return;
             }
             BigInteger goal = BigInteger.valueOf(plan.seeds().getOrDefault(key, 0L));
-            if (key.equals(plan.target())) goal = goal.add(BigInteger.valueOf(plan.amount()));
-            BigInteger required = summary.required(key).max(goal.subtract(summary.delta(key)));
+            BigInteger delta = summary.delta(key);
+            if (key.equals(plan.target())) {
+                goal = goal.add(BigInteger.valueOf(plan.amount()));
+                targetDelta = delta;
+            }
+            BigInteger required = summary.required(key).max(goal.subtract(delta));
             BigInteger initial = plan.initialExact().getOrDefault(key, BigInteger.ZERO);
             if (initial.compareTo(required) < 0) throw new IllegalArgumentException("Unfunded prefix: " + key);
         }
@@ -222,6 +232,16 @@ public final class PlanVerification<K> implements AutoCloseable {
                 ? summary : null;
     }
 
+    // Prefix verification visits the target even when its net change is
+    // zero. Keep that receipt through publication without another material
+    // lookup. A different key still needs its own lookup in this exact fold.
+    BigInteger verifiedDelta(K key) {
+        var checked = summary();
+        return key == plan.target() ? targetDelta : checked.delta(key);
+    }
+
+    boolean verified(GraphPlan<K> subject) { return phase == 4 && plan == subject; }
+
     BigInteger physicalProduced(K key) {
         if (phase != 4) throw new IllegalStateException("Verification incomplete");
         if (multiplicities == null) throw new IllegalStateException("Production totals were not requested");
@@ -236,6 +256,7 @@ public final class PlanVerification<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (phase != 4) phase = -1;
         keys = null;
         computation.close();
     }
