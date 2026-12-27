@@ -16,7 +16,7 @@ import org.cgse.core.ExactLinearProgram.Constraint;
  * or proof may escape a domain refusal or an exhausted search.
  */
 final class CountCarrierTable implements CountContinuation {
-    private enum Stage { INPUT, PRICES, COVER, TABLE, LINK, FILTER, CHOOSE, TRY, VERIFY, DONE }
+    private enum Stage { INPUT, PRICES, COVER, TABLE, PAIR, LINK, FILTER, CHOOSE, TRY, VERIFY, DONE }
 
     private final PlanningBudget b;
     private final int n, m;
@@ -39,6 +39,8 @@ final class CountCarrierTable implements CountContinuation {
     private long completed;
     private int[] lower, upper, owner, index, assignment;
     private Cell[] cells;
+    private HashMap<Integer, Integer> unmatched;
+    private long indexBytes;
     private Group[] blocks;
     private Row[] constraints;
     private ArrayDeque<Row> queue = new ArrayDeque<>();
@@ -125,6 +127,7 @@ final class CountCarrierTable implements CountContinuation {
         cover = null;
         lower = upper = owner = index = assignment = null;
         cells = null;
+        unmatched = null;
         blocks = null;
         constraints = null;
         queue = null;
@@ -209,7 +212,6 @@ final class CountCarrierTable implements CountContinuation {
         groupingRows = null;
         groupCount = grouping.cardinality();
         blocks = new Group[groupCount];
-        constraints = new Row[m - groupCount];
         position = grouping.nextSetBit(0);
         stage = Stage.TABLE;
         completed++;
@@ -218,7 +220,15 @@ final class CountCarrierTable implements CountContinuation {
                 if (position < 0) {
                     position = 0;
                     groupIndex = 0;
-                    stage = Stage.LINK;
+                    indexBytes = 256L + 160L * m;
+                    if (m != groupCount && indexBytes <= b.availableBytes() && b.tryReserve(indexBytes)) {
+                        held += indexBytes;
+                        unmatched = new HashMap<>();
+                        stage = Stage.PAIR;
+                    } else {
+                        constraints = new Row[m - groupCount];
+                        stage = Stage.LINK;
+                    }
                     break;
                 }
                 if (blocks[groupIndex] == null) blocks[groupIndex] = new Group(cells[position], groupIndex);
@@ -226,6 +236,18 @@ final class CountCarrierTable implements CountContinuation {
                     groupIndex++;
                     completed++;
                     position = grouping.nextSetBit(position + 1);
+                }
+            }
+            case PAIR -> {
+                if (position < m) {
+                    pair(position++);
+                } else {
+                    unmatched = null;
+                    free(indexBytes);
+                    pay(0, 1 + (m >>> 6));
+                    constraints = new Row[m - grouping.cardinality()];
+                    position = 0;
+                    stage = Stage.LINK;
                 }
             }
             case LINK -> {
@@ -237,7 +259,7 @@ final class CountCarrierTable implements CountContinuation {
                 }
                 Row row = constraints[groupIndex];
                 if (row == null) {
-                    constraints[groupIndex] = new Row(cells[position], certified.tight(position));
+                    constraints[groupIndex] = new Row(cells[position], cells[position].paired || certified.tight(position));
                 } else if (row.nextEdge()) {
                     row.schedule();
                     position++;
@@ -330,9 +352,38 @@ final class CountCarrierTable implements CountContinuation {
         pay(steps,0);
         return a;
     }
+    // Pricing need not give positive weight to both sides of an explicit equality.
+    // The constraint constructor orders columns. Use a signature only to locate
+    // a possible mate and check every signed term and RHS before folding it.
+    // An unrelated collision leaves more rows for the ordinary filter.
+    private void pair(int p) {
+        Cell a = cells[p];
+        int k = a.vars.length;
+        if (k == 0) return;
+        pay(7, 4);
+        int key = 31 * (31 * a.vars[0] + a.vars[k - 1]) + k;
+        key = 31 * key + (a.coeff[0] < 0 ? -a.right : a.right);
+        Integer q = unmatched.put(key, p);
+        if (q == null) return;
+        Cell c = cells[q];
+        if (a.right != -(long) c.right || k != c.vars.length) return;
+        pay(multiplyExact(2, k), multiplyExact(4, k));
+        for (int i = 0; i < k; i++)
+            if (a.vars[i] != c.vars[i] || a.coeff[i] != -(long) c.coeff[i]) return;
+        unmatched.remove(key);
+        // The blocks are complete. Their defining rows are already exact.
+        // Keep one exact linked row only when neither face defines a block.
+        if (grouping.get(p)) grouping.set(q);
+        else {
+            grouping.set(p);
+            c.paired = true;
+        }
+    }
+
     final class Cell {
         final int[] vars,coeff;
         final int right,sign;
+        boolean paired;
         Cell(Constraint r){
             right=r.upper().intValueExact();int k=r.terms().size();
             claim(96L+64L*k);
@@ -842,6 +893,25 @@ void choose() {
         int at = right == k || left >= 0 && desired - branch.value(left) <= branch.value(right) - desired ? left--
                                                                                                           : right++;
         choices[i] = branch.possible[at];
+    }
+    // Prefer a reachable value with the largest number of live local states.
+    // Break ties by the original balance order. All alternatives remain.
+    if (chosen.exact && constraints.length < m - groupCount) {
+        int best = 0, most = 0;
+        long[] live = branch.group.live;
+        for (int i = 0; i < k; i++) {
+            long[] mask = branch.support[choices[i]];
+            int count = 0;
+            pay(multiplyExact(3, live.length), multiplyExact(2, live.length));
+            for (int j = 0; j < live.length; j++) count += Long.bitCount(live[j] & mask[j]);
+            if (count > most) {
+                most = count;
+                best = i;
+            }
+        }
+        int first = choices[best];
+        choices[best] = choices[0];
+        choices[0] = first;
     }
     stack.push(new Choice(branch, choices, bytes));
     stage = Stage.TRY;
