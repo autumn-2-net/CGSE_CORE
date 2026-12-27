@@ -143,7 +143,13 @@ final class AcyclicUnitFlow {
             degree[edge.to()]++;
         }
         var queue = new ArrayDeque<Integer>();
-        for (int i = 0; i < degree.length; i++) if (degree[i] == 0) queue.add(i);
+        // A purchased input with no incoming transfer is a source of this
+        // allocation. Rank it before idle vertices so an unused back edge
+        // does not reopen that supply boundary in the filtered catalog.
+        for (int i = 0; i < degree.length; i++)
+            if (degree[i] == 0 && missing.containsKey(keys.get(i))) queue.add(i);
+        for (int i = 0; i < degree.length; i++)
+            if (degree[i] == 0 && !missing.containsKey(keys.get(i))) queue.add(i);
         var order = new ArrayList<K>();
         var counts = new LinkedHashMap<String, BigInteger>();
         while (!queue.isEmpty()) {

@@ -178,7 +178,8 @@ public final class RegionSelection<K> implements AutoCloseable {
                         triedPeriod = true;
                         countsStarted = currentWork();
                         period = new UniqueRegionPeriod<>(recipes, byId, demand, stock, external, target,
-                                amount, preserve, forceTarget, budget).cyclicComponent().ratesOnly(recipes.size() <= 6);
+                                amount, preserve, forceTarget, budget).cyclicComponent()
+                                .parallel(catalystPolicy, catalystStock).ratesOnly(recipes.size() <= 6);
                         return false;
                     }
                     if (region.cyclic() && recipes.size() > 6) {
@@ -361,7 +362,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                         missing++;
                     }
                 } else {
-                    consider(new Choice<>(body, summary, runs, Map.copyOf(reserve)));
+                    consider(new Choice<>(body, summary, runs, PlanningInventory.orderedCopy(reserve)));
                     if (missing == 0) phase = 8;
                     else if (region.cyclic() && recipes.size() > 2 && recipes.size() <= 6 &&
                             !triedReturnCounts && !regionScout && (!preserve || catalystPolicy.maxExtraCopies() == 0) &&

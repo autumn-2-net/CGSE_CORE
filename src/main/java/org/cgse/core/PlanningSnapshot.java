@@ -29,14 +29,12 @@ public record PlanningSnapshot<K>(long revision, long requestedAmount, GraphPlan
         this(revision, requestedAmount, plan, originalInfeasible, null, null);
     }
 
-
     /**
      * Read-only view shared by synchronous and scheduled operations. The
      * continuation still has one driver. Other threads may poll this view
      * and use revision changes to coalesce updates, including after close.
      */
-    public sealed interface Source<K>
-            permits GraphPlanningWork, CatalystPlanningWork, RequestPlanningWork, CapturedCatalog.Work {
+    public sealed interface Source<K> permits PlanChannel {
         PlanningSnapshot<K> latest();
     }
 }

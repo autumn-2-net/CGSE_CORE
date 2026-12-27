@@ -6,6 +6,8 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
+import org.cgse.core.CountPackingSchedule.Projection;
+
 /** Bounded-variable LP prices followed by retained, exact Boolean core enumeration.
  * Fixings outside each core are proposals only. Closing a core proves nothing globally. */
 final class CountPackingCore implements CountContinuation {
@@ -37,8 +39,10 @@ final class CountPackingCore implements CountContinuation {
     private long roundingStart, failedRoundingWork, stepStart = -1;
     private boolean scoutAttempted, wideScoutAttempted, wideScout;
     private boolean lpScout;
+    private CountPackingSchedule.Ranked rankedWindow;
     private boolean expandedScout, expandedAttempted, deferredRounding;
-    private static final int PRICE_CELLS = 3;
+    private Projection projection = Projection.NONE;
+    private static final long WIDE_WORK = 3_145_728;
     private int expandedStage;
     private long expandedStart, expandedServiceAfter;
     private Frontier lpFace;
@@ -169,7 +173,7 @@ final class CountPackingCore implements CountContinuation {
             if (scouting) {
                 rememberLpScout();
                 if (expandedScout) {
-                    if (expandedStage < 2 && measuredWork() < scoutLimit) {
+                    if (projection == Projection.ROUNDING && expandedStage < 2 && measuredWork() < scoutLimit) {
                         expandedStage++;
                         coreSize = 40; compiledSize = 0;
                         beginCore();
@@ -275,8 +279,10 @@ final class CountPackingCore implements CountContinuation {
         // The normal phase ceiling still ends the sample if it is smaller.
         // Preserve the first third used by ordinary engines of the request before
         // preferring this optional completion. Observation cannot renew it.
-        expandedServiceAfter = budget.nodes() + (cellsEligible() ? 0 :
-                Math.min(12_582_912, budget.remainingWork() / 3));
+        projection = CountPackingSchedule.projection(n, fractional, matrix.length);
+        expandedServiceAfter = budget.nodes();
+        if (projection == Projection.ROUNDING)
+            expandedServiceAfter += Math.min(12_582_912, budget.remainingWork() / 3);
         scoutAt = work + Math.min(262144, normalWork);
         return coreSize <= 64;
     }
@@ -302,10 +308,15 @@ final class CountPackingCore implements CountContinuation {
         wideScoutAttempted = scouting = wideScout = true;
         wideScoutStart = measuredWork();
         scoutBase = parkSearch();
-        coreSize = Math.min(columns.length, Math.max(40, coreSize)); compiledSize = 0;
-        // Reuse the LP seed and ranking. This single late attempt consumes
-        // the existing repair allowance; the original frontier stays retained.
-        scoutLimit = work + Math.min(3_145_728, (maximumWork - work) / 2);
+        // Keep the same deadline and parked frontier for either exchange.
+        // A completed early ranked window leaves the complementary
+        // ordinary exchange here. Never pay for the same index twice.
+        scoutLimit = work + Math.min(WIDE_WORK, (maximumWork - work) / 2);
+        if (!expandedAttempted || projection != Projection.RANKED)
+            rankedWindow = CountPackingSchedule.ranked(columns.length, fractional, matrix.length + 1,
+                    scoutLimit - measuredWork(), budget);
+        coreSize = rankedWindow != null ? Long.SIZE : Math.min(columns.length, Math.max(40, coreSize));
+        compiledSize = 0;
         beginCore();
     }
 
@@ -399,46 +410,39 @@ final class CountPackingCore implements CountContinuation {
         return true;
     }
 
-    // Keep the existing roundings when their 64-column face covers at least
-    // half the variables. On larger faces, use the same optional service for
-    // sparse price-cell matching while the original frontier stays parked.
-    private boolean cellsEligible() {
-        return columns.length > 128 && fractional >= 1 && fractional <= 10 && matrix.length <= 10;
+    private void beginExpandedScout() {
+        if (expandedAttempted || projection == Projection.NONE || normalWork - measuredWork() < 2_097_152 ||
+                budget.remainingWork() < 4_194_304) return;
+        expandedAttempted = true;
+        if (projection == Projection.RANKED) {
+            rankedWindow = CountPackingSchedule.ranked(columns.length, fractional, matrix.length + 1,
+                    Math.min(WIDE_WORK, normalWork - measuredWork()), budget);
+            if (rankedWindow == null) return;
+        }
+        if (projection == Projection.ROUNDING && !roundingsFit()) return;
+        scoutBase = parkSearch();
+        scouting = flexibleScout = expandedScout = true;
+        coreSize = projection == Projection.UNIFORM && matrix.length > 5 ? 56 : Long.SIZE;
+        compiledSize = 0;
+        roundingStart = expandedStart = measuredWork();
+        long window = projection == Projection.RANKED ? WIDE_WORK : 8_388_608;
+        scoutLimit = Math.min(normalWork, expandedStart + Math.min(window, budget.remainingWork() / 2));
+        deferredRounding = flexiblePending;
+        flexiblePending = false;
+        beginCore();
+        budget.note("count_packing_roundings", "expanded; projection=" + projection + "; deadline=" + scoutLimit);
     }
 
-    private void beginExpandedScout() {
-        if (expandedAttempted || ranked == null || normalWork - measuredWork() < 2_097_152 ||
-                budget.remainingWork() < 4_194_304) return;
-        if (cellsEligible()) {
-            expandedAttempted = true;
-            startExpansion(PRICE_CELLS);
-            return;
-        }
-        if (fractional < 6 || fractional > 10 || columns.length < 64 || columns.length > 128) return;
-        expandedAttempted = true;
+    private boolean roundingsFit() {
         int leftFree = fractional / 2, rightFree = fractional - leftFree;
         int legacy = CountPackingExchange.combinations(20, 4, 0, budget);
         int left = CountPackingExchange.combinations(20, 3, leftFree, budget);
         int right = CountPackingExchange.combinations(20, 3, rightFree, budget);
-        if (Math.min(left, right) <= legacy || Math.max(left, right) > 65536 ||
-                CountPackingExchange.combinations(32, 2, leftFree, budget) > 65536 ||
-                CountPackingExchange.combinations(32, 2, rightFree, budget) > 65536 ||
-                CountPackingExchange.combinations(20, 4, leftFree, budget) > 65536 ||
-                CountPackingExchange.combinations(20, 2, rightFree, budget) > 65536) return;
-        startExpansion(0);
-    }
-
-    private void startExpansion(int stage) {
-        scoutBase = parkSearch();
-        scouting = flexibleScout = expandedScout = true;
-        expandedStage = stage;
-        coreSize = stage == PRICE_CELLS && matrix.length > 5 ? 56 : 64;
-        compiledSize = 0;
-        roundingStart = expandedStart = measuredWork();
-        scoutLimit = Math.min(normalWork, measuredWork() + Math.min(8_388_608, budget.remainingWork() / 2));
-        deferredRounding = flexiblePending; flexiblePending = false;
-        beginCore();
-        budget.note("count_packing_roundings", "expanded; stage=" + stage + "; deadline=" + scoutLimit);
+        return Math.min(left, right) > legacy && Math.max(left, right) <= 65536 &&
+                CountPackingExchange.combinations(32, 2, leftFree, budget) <= 65536 &&
+                CountPackingExchange.combinations(32, 2, rightFree, budget) <= 65536 &&
+                CountPackingExchange.combinations(20, 4, leftFree, budget) <= 65536 &&
+                CountPackingExchange.combinations(20, 2, rightFree, budget) <= 65536;
     }
 
     private void endScout() {
@@ -455,6 +459,7 @@ final class CountPackingCore implements CountContinuation {
         if (flexibleScout) failedRoundingWork += Math.max(0, measuredWork() - roundingStart);
         if (search != null) search.close();
         if (wideScout) wideScoutWork += Math.max(0, measuredWork() - wideScoutStart);
+        rankedWindow = null;
         lpScout = scouting = wideScout = flexibleScout = asymmetricScout = rotateAsymmetric = expandedScout = false;
         restoreSearch(scoutBase); scoutBase = null;
         budget.note("count_packing_core", "resume_original; free=" + coreSize + "; work=" + work);
@@ -481,6 +486,22 @@ final class CountPackingCore implements CountContinuation {
         // The parent reserves the bounded 35-by-64 coefficients, threshold
         // masks, suffix maxima and retained activity stack together. PB owns
         // its separate, optional reconstruction and conflict-learning storage.
+        long flexible = 0;
+        if (flexibleScout || rankedWindow != null) for (int i = 0; i < free.length; i++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (lp.point[free[i]] > 1e-6 && lp.point[free[i]] < 1 - 1e-6) flexible |= 1L << i;
+        }
+        if (rankedWindow != null || expandedScout && projection == Projection.UNIFORM) {
+            // Balance both halves. For odd fractional rank also make the
+            // cheapest nonfractional column in the left half free to flip.
+            if ((fractional & 1) != 0) flexible |= 1L << (fractional / 2);
+            var weights = new long[residual.length];
+            for (int i = 0; i < matrix.length; i++) weights[i] = CountPackingStructure.priceWeight(lp.price(i));
+            weights[matrix.length] = 65536;
+            search = new CountPackingNeighborhood(coefficients, residual, corePreferred, budget, flexible, weights,
+                    fractional <= 6 ? 4 : 3, rankedWindow);
+            return;
+        }
         var mode = expandedScout ? switch (expandedStage) {
             case 0 -> CountPackingNeighborhood.Mode.EXCHANGE_ROUNDING_TRANSFER;
             case 1 -> CountPackingNeighborhood.Mode.EXCHANGE_ROUNDING;
@@ -489,22 +510,6 @@ final class CountPackingCore implements CountContinuation {
                 asymmetricScout ? CountPackingNeighborhood.Mode.EXCHANGE_ASYMMETRIC : wideScout ? CountPackingNeighborhood.Mode.EXCHANGE_FOUR :
                 scouting ? CountPackingNeighborhood.Mode.EXCHANGE :
                 phase == Phase.CONFLICT_REPAIR ? CountPackingNeighborhood.Mode.LEARNING : CountPackingNeighborhood.Mode.PROPAGATION;
-        long flexible = 0;
-        if (flexibleScout) for (int i = 0; i < free.length; i++) {
-            budget.operation(PlanningBudget.Operation.SCAN, 0);
-            if (lp.point[free[i]] > 1e-6 && lp.point[free[i]] < 1 - 1e-6) flexible |= 1L << i;
-        }
-        if (expandedScout && expandedStage == PRICE_CELLS) {
-            // Balance both halves. For odd fractional rank also make the
-            // cheapest nonfractional column in the left half free to flip.
-            if ((fractional & 1) != 0) flexible |= 1L << (fractional / 2);
-            var weights = new long[residual.length];
-            for (int i = 0; i < matrix.length; i++) weights[i] = CountPackingStructure.priceWeight(lp.price(i));
-            weights[matrix.length] = 65536;
-            search = new CountPackingNeighborhood(coefficients, residual, corePreferred, budget, flexible, weights,
-                    fractional <= 6 ? 4 : 3);
-            return;
-        }
         search = new CountPackingNeighborhood(coefficients, residual, corePreferred, budget, mode, flexible);
         if (lpScout) search.warm(new CountPackingLpSearch.Root(coefficients, residual, budget,
                 lp.tableau, lp.point, lp.cost, lp.basis, lp.scales, lp.objectiveScale, free, seed));
@@ -522,14 +527,14 @@ final class CountPackingCore implements CountContinuation {
         // visited first. Fractional choices remain available in both directions.
         // Sparse exchange enumerates cheap LP deviations first. DFS keeps its
         // expensive-first branching order; both restore to the original columns.
-        if (flexibleScout) {
+        if (flexibleScout || rankedWindow != null) {
             // Give each half both cheap and expensive deviations. Putting all
             // cheap choices in one half exhausts its radius while leaving the
             // other half's allowance unusable. Original DFS/scouts keep their order.
             int split = free.length / 2;
             // In the streamed half, open in the middle of the free block
             // so that the first subtrees mix rounded and ordinary edits.
-            int shift = expandedScout && expandedStage == PRICE_CELLS ? (fractional + 1) / 4 : 0;
+            int shift = expandedScout && projection == Projection.UNIFORM ? (fractional + 1) / 4 : 0;
             for (int i = 0; i < split; i++) {
                 budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
                 free[i] = ranked[2 * i + 1];
@@ -552,7 +557,7 @@ final class CountPackingCore implements CountContinuation {
         // Their nonnegative combination, rounded down on integer points, adds
         // no restriction. Keep its certificate for propagation and learning,
         // but avoid indexing that extra axis in the large rounding tables.
-        if (!expandedScout && aggregate != null) { full.add(aggregate); bounds.add(aggregateBound); }
+        if (!expandedScout && rankedWindow == null && aggregate != null) { full.add(aggregate); bounds.add(aggregateBound); }
         var coefficients = new long[full.size()][coreSize];
         var residual = new long[full.size()];
         boolean[] released = new boolean[n]; for (int id : free) released[id] = true;
@@ -603,7 +608,7 @@ final class CountPackingCore implements CountContinuation {
     int completionEpoch() { return (phase == Phase.RESUMED_ENUMERATION ? 2 : phase.ordinal()) + (wideScoutWork > 0 ? 1 : 0) + (expandedAttempted && budget.nodes() >= expandedServiceAfter ? 4 : 0); }
     long remainingAllowance() { return Math.max(0, maximumWork - work); }
     private boolean expandedServiceReady() {
-        return (cellsEligible() || fractional >= 6 && fractional <= 10 && columns.length >= 64 && columns.length <= 128) &&
+        return projection != Projection.NONE &&
                 budget.nodes() >= expandedServiceAfter && (expandedScout || !expandedAttempted &&
                 normalWork - measuredWork() >= 2_097_152 && budget.remainingWork() >= 4_194_304);
     }

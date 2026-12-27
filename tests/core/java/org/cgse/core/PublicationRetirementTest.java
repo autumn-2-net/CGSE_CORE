@@ -35,7 +35,7 @@ public final class PublicationRetirementTest {
                 supplied ? Map.of("raw", 4L) : Map.of(), false, false, budget);
         try (var scheduler = new PlanningScheduler(1, 2, 16, 1_000_000)) {
             while (!work.step()) {}
-            PlanningSnapshot.Source<String> source = work;
+            PlanningSnapshot.Source<String> source = work.updates();
             var snapshot = source.latest();
             var plan = work.result();
             if (snapshot.plan() != plan || supplied != plan.feasible() ||

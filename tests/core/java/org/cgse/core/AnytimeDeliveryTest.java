@@ -18,7 +18,7 @@ public final class AnytimeDeliveryTest {
         var b = budget(1_000_000);
         var work = new CapturedCatalog<>(chain(reverse), false).begin("G", 1, stock, false, true, b)
                 .graphMode(mode).catalysts(CatalystPolicy.MINIMAL).conditionalPreviews(true);
-        var tracker = new Tracker(work, b);
+        var tracker = new Tracker(work.updates(), b);
         var name = mode + "/" + (funded ? "funded" : "bill") + "/" + cut + "/reverse=" + reverse;
         CapturedCatalog.Result<String> answer;
         View paid = null;

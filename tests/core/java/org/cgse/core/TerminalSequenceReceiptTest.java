@@ -43,8 +43,18 @@ public final class TerminalSequenceReceiptTest {
         }
         if (check.reservedBytes()!=0) throw new AssertionError("Checker leak "+check.reservedBytes());
     }
+    // Exercise the narrow handoff after the physical owner is ready and
+    // before the public step settles it. No solver state is manufactured.
+    private static boolean advance(GraphPlanningWork<String> work, boolean beforeSettlement) throws Exception {
+        if (!beforeSettlement) return work.step();
+        var drive = GraphPlanningWork.class.getDeclaredMethod("drive",
+                PlanningScheduler.Slice.class, PlanningCostTrace.Scope.class);
+        drive.setAccessible(true);
+        return (boolean)drive.invoke(work, null, null);
+    }
+
     @SuppressWarnings("unchecked")
-    private static void run(String mode, boolean partial) throws Exception {
+    private static void run(String mode, boolean partial, boolean beforeSettlement) throws Exception {
         var rules=List.of(
                 new GraphRecipe<>("source","source",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("middle",1L)),
                 new GraphRecipe<>("finish","finish",List.of(new GraphRecipe.Slot<>("middle",1)),Map.of("G",1L)));
@@ -56,17 +66,31 @@ public final class TerminalSequenceReceiptTest {
         var work=new GraphPlanningWork<>(new GraphCompiler<>(rules),"G",partial ? 2 : 1,stock,Set.of(),mandatory,
                 !mode.equals("omit"),force,b);
         try {
-            while(get(work,"missingExpansion")==null)
-                if(work.step())throw new AssertionError("No boundary checkpoint: "+work.result().result()+" "+b.diagnostics());
+            boolean done = false;
+            while (!done && get(work,"missingExpansion")==null) done = advance(work, beforeSettlement);
             var initial=(GraphPlan<String>)get(work,"verified");
             var child=(MissingMaterialExpansion<String>)get(work,"missingExpansion");
             verify(initial,rules,stock,mandatory,force,partial);
-            if(!PlanRetention.sameWitness(initial,(GraphPlan<String>)get(child,"original")) ||
+            var receipt = work.latest().plan();
+            if (!PlanRetention.sameWitness(initial,receipt) ||
                     !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"productionVerified")))
                 throw new AssertionError("No matching production receipt");
+            if (child != null) {
+                if (!PlanRetention.sameWitness(initial,(GraphPlan<String>)get(child,"original")))
+                    throw new AssertionError("Expansion without the verified terminal chain");
+            } else {
+                // The forced, single-output graph can meet its exact terminal
+                // bound in the same step as verification. There is no child.
+                if (!done || !work.originalProofComplete() ||
+                        !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"result")) ||
+                        !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"terminalMinimum")))
+                    throw new AssertionError("Missing direct terminal receipt: " + b.diagnostics());
+                if (beforeSettlement && get(work,"published") != null)
+                    throw new AssertionError("Already settled before the interruption");
+            }
             GraphPlan<String> p;
             if (mode.equals("full")) {
-                while(!work.step()) {}
+                while (!done) done = work.step();
                 p=work.result();
             } else {
                 boolean memory=mode.equals("memory");
@@ -85,8 +109,12 @@ public final class TerminalSequenceReceiptTest {
     public static void main(String[] args) throws Exception {
         if (args.length==0) args="full omit cut force memory mandatory".split(" ");
         for (String mode : args) {
-            run(mode, false);
-            if (!mode.equals("mandatory")) run(mode, true);
+            run(mode, false, false);
+            if (!mode.equals("mandatory")) run(mode, true, false);
+            if (mode.equals("force")) {
+                run(mode, false, true);
+                run(mode, true, true);
+            }
         }
     }
 }

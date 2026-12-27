@@ -235,7 +235,6 @@ public final class PlanningBudget {
         this.cancelled = cancelled;
         this.clock = clock;
         this.submitted = clock.getAsLong();
-        enableMetrics();
     }
 
     /**
@@ -246,6 +245,8 @@ public final class PlanningBudget {
     public PlanningBudget(long milliseconds, long maxNodes, long maxCompilationNodes, long maxCachePreparationWork,
                           long maxBytes, BooleanSupplier cancelled, LongSupplier clock, boolean ignoredNext) {
         this(milliseconds, maxNodes, maxCompilationNodes, maxCachePreparationWork, maxBytes, cancelled, clock);
+        // Older hosts use this descriptor to collect stage and candidate costs.
+        enableMetrics();
     }
 
     /** Expand one configured allowance; workers share the resulting cap. */
@@ -711,8 +712,10 @@ public final class PlanningBudget {
     }
 
     private PlanningBudget newAttempt(AttemptSignal signal) {
-        return new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
+        var attempt = new PlanningBudget(timeoutNanos / 1_000_000L, maxNodes, maxCompilationNodes,
                 maxCachePreparationTicks / WORK_SCALE, maxBytes, signal, clock).shareMemory(this);
+        if (metricsEnabled()) attempt.enableMetrics();
+        return attempt;
     }
 
     /** Local reservation ceiling. The shared planning account has a separate limit. */

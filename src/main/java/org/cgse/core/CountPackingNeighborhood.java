@@ -24,9 +24,14 @@ final class CountPackingNeighborhood implements AutoCloseable {
 
     CountPackingNeighborhood(long[][] coefficients, long[] bounds, long seed, PlanningBudget budget,
                              long flexible, long[] prices, int radius) {
+        this(coefficients, bounds, seed, budget, flexible, prices, radius, null);
+    }
+
+    CountPackingNeighborhood(long[][] coefficients, long[] bounds, long seed, PlanningBudget budget,
+                             long flexible, long[] prices, int radius, CountPackingSchedule.Ranked ranked) {
         this.budget = budget;
         sourceRows = coefficients; sourceBounds = bounds;
-        cells = CountPackingCells.create(coefficients, bounds, seed, flexible, prices, radius, budget);
+        cells = CountPackingCells.create(coefficients, bounds, seed, flexible, prices, radius, budget, ranked);
         complete = cells == null;
     }
 

@@ -20,7 +20,7 @@ public final class AnytimeScopeTest {
         var stock = funded ? Map.of("rawA", 1L) : Map.<String, Long>of();
         var g = new GraphPlanningWork<>(new GraphCompiler<>(rules), "G", 1, stock,
                 Set.of(), Map.of(), false, true, b, mode).catalysts(CatalystPolicy.MINIMAL).missingPreview(false);
-        var tracker = new Tracker(g, b);
+        var tracker = new Tracker(g.updates(), b);
         try {
             int i = 0;
             boolean done;
@@ -55,7 +55,7 @@ public final class AnytimeScopeTest {
         var capture = new CapturedCatalog<>(chain(false), false);
         try (var work = capture.begin("G", 1, Map.of("spare", 1L), false, true, b)
                 .graphMode(mode).catalysts(CatalystPolicy.MINIMAL).conditionalPreviews(false)) {
-            var tracker = new Tracker(work, b);
+            var tracker = new Tracker(work.updates(), b);
             boolean done;
             int steps = 0;
             do {
@@ -127,7 +127,7 @@ public final class AnytimeScopeTest {
         var q = new RequestPlanningWork<String>(null, catalog, "G", 1, stock, Set.of(), null,
                 false, false, "anytime", CatalystPolicy.MINIMAL, true, true, b, () -> false,
                 ignored -> reports.incrementAndGet()).graphMode(mode);
-        var tracker = new Tracker(q, b);
+        var tracker = new Tracker(q.updates(), b);
         PlanningBudget secondary = null;
         try {
             GraphPlan<String> p = null;

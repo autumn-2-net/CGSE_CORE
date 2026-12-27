@@ -8,12 +8,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /** Optional acceleration is bounded by stock and materials, never a requirement to fill the cap. */
-public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>>, PlanningSnapshot.Source<K> {
+public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>> {
 
     private final PlanChannel<K> outcomes;
 
     /** Read the last admitted evidence without driving or finishing the search. */
     public PlanningSnapshot<K> latest() { return outcomes.latest(); }
+
+    /** Observe this channel without retaining the mutable search or its resources. */
+    public PlanningSnapshot.Source<K> updates() { return outcomes; }
 
     void forward(PlanChannel<K> owner, PlanChannel.Scope scope) {
         outcomes.forward(owner, scope);

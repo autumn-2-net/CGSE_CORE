@@ -10,12 +10,14 @@ import static org.cgse.core.PlanningCostTrace.Stage.*;
 public final class NextMeteringTest {
     public static void main(String[] args) {
         var legacy = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
-        check(legacy.metricsEnabled(), "default attribution");
+        check(!legacy.metricsEnabled(), "unobserved request retained a profile");
+        check(!legacy.independentSolve(() -> false).metricsEnabled(), "unobserved attempt retained a profile");
         for (boolean historical : java.util.List.of(false, true)) {
             var abi = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, historical);
             check(abi.metricsEnabled() && abi.acyclicUnitFlow() == legacy.acyclicUnitFlow(), "binary constructor");
         }
         legacy.enableMetrics();
+        check(legacy.independentSolve(() -> false).metricsEnabled(), "observed request lost retry attribution");
         legacy.phase(PlanningBudget.Phase.SNAPSHOT);
         legacy.compilationCheck();
         check(legacy.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, SNAPSHOT))

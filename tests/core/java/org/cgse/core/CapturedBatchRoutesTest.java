@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -126,6 +127,11 @@ public final class CapturedBatchRoutesTest {
 
     private static CapturedDemandClosure<String> projection(List<CapturedCatalog.Entry<String>> entries,
                                                              PlanningBudget budget) {
+        return projection(entries, budget, Map.of(), 50_003);
+    }
+
+    private static CapturedDemandClosure<String> projection(List<CapturedCatalog.Entry<String>> entries,
+            PlanningBudget budget, Map<String, Long> stock, long amount) {
         var indices = new LinkedHashSet<Integer>();
         var producers = new HashMap<String, List<Integer>>();
         for (int i = 0; i < entries.size(); i++) {
@@ -133,7 +139,73 @@ public final class CapturedBatchRoutesTest {
             for (var o : entries.get(i).recipe().outputs())
                 producers.computeIfAbsent(o.what(), ignored -> new ArrayList<>()).add(i);
         }
-        return new CapturedDemandClosure<>(entries, indices, producers, Map.of(), Set.of(), "T", 50_003, budget);
+        return new CapturedDemandClosure<>(entries, indices, producers, stock, Set.of(), "T", amount, budget);
+    }
+
+    // A physical word exists. Convert two C to a D, then use D+B
+    // and 2A+B for two T. Check every cut through the packed suffix
+    // search, including a cut within a threshold scan.
+    private static void pausedStock() {
+        var stock = Map.of("A", 2L, "B", 3L, "C", 2L);
+        var c = material("C", 2);
+        var d = material("D", 1);
+        var aa = material("A", 2);
+        var dd = material("D", 2);
+        var b = material("B", 1);
+        var entries = List.of(
+                rule("toD", List.of(slot(c, dd)), "D", 1),
+                rule("loop", List.of(slot(b, c, d), slot(dd)), "D", 1),
+                rule("toC", List.of(slot(dd, aa)), "C", 1),
+                rule("first", List.of(take("A", 1), slot(d, aa)), "T", 1),
+                rule("second", List.of(slot(d, aa), slot(material("A", 1), b, material("C", 1))), "T", 1));
+        var ample = budget(16L << 20, new AtomicBoolean());
+        List<CapturedFlowAllocation.Variant> expected;
+        try (var p = projection(entries, ample, stock, 2)) {
+            while (!p.step()) {}
+            expected = List.copyOf(p.path());
+            if (expected.isEmpty() || !p.loans().isEmpty()) throw new AssertionError(ample.diagnostics());
+        }
+        long spent = ample.searchWork();
+        int resumes = 0;
+        for (long split = (spent + 1) / 2; split <= spent; split++) {
+            var bgt = new PlanningBudget(0, split * 8, 60_000, 8192, 16L << 20, () -> false, System::nanoTime);
+            try (var p = projection(entries, bgt, stock, 2)) {
+                while (!p.step()) {}
+                if (p.parkable()) {
+                    if (p.resume(0) || !p.resume(spent)) throw new AssertionError("resume at " + split);
+                    resumes++;
+                    while (!p.step()) {}
+                }
+                if (!p.loans().isEmpty() || !expected.equals(p.path()))
+                    throw new AssertionError("lost suffix at " + split + " " + bgt.diagnostics());
+            }
+            if (bgt.reservedBytes() != 0) throw new AssertionError("suspended storage");
+        }
+        if (resumes == 0) throw new AssertionError("no retained antichain");
+        var stop = new AtomicBoolean();
+        var cut = new PlanningBudget(0, 4 * spent, 60_000, 8192, 16L << 20, stop::get, System::nanoTime);
+        try (var p = projection(entries, cut, stock, 2)) {
+            while (!p.step()) {}
+            if (!p.parkable()) throw new AssertionError("expected suspended search");
+            stop.set(true);
+            try {
+                p.resume(spent);
+                while (!p.step()) {}
+                throw new AssertionError("continued after cancellation");
+            } catch (CancellationException expectedStop) {}
+        }
+        if (cut.reservedBytes() != 0) throw new AssertionError("suspended cancellation leak");
+        var request = new PlanningBudget(0, 1050, 1050, 8192, 64L << 20, () -> false, System::nanoTime);
+        try (var work = new CapturedCatalog<>(entries).begin("T", 2, stock, false, true, request)
+                .conditionalPreviews(true)) {
+            while (!work.step()) {}
+            var plan = work.result().plan();
+            if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(request.diagnostics());
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
+        }
+        if (request.reservedBytes() != 0) throw new AssertionError("handoff leak");
+        System.out.println("Checked " + resumes + " search cuts");
     }
 
     private static void guards() {
@@ -185,6 +257,7 @@ public final class CapturedBatchRoutesTest {
     }
 
     public static void main(String[] args) {
+        pausedStock();
         shuffledMarkets();
         coldInputs();
         guards();

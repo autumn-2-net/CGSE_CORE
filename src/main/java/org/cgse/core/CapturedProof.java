@@ -51,7 +51,7 @@ public final class CapturedProof {
         }
 
         @Override
-        public boolean equals(Object other) {
+        public final boolean equals(Object other) {
             return this == other || other instanceof Request that
                     && target == that.target && amount == that.amount && preserve == that.preserve && forceCraft == that.forceCraft
                     && external.equals(that.external) && requiredSeeds.equals(that.requiredSeeds)
@@ -59,7 +59,7 @@ public final class CapturedProof {
         }
 
         @Override
-        public int hashCode() {
+        public final int hashCode() {
             return Objects.hash(target, amount, stock, external, requiredSeeds, preserve, forceCraft);
         }
     }
@@ -202,7 +202,7 @@ public final class CapturedProof {
     /** A nonnegative requirement at a boundary (0) or symbolic slot position. */
     public record Demand(int stage, Map<Integer, BigInteger> amounts, BigInteger gross) {
         public Demand {
-            amounts = Map.copyOf(amounts);
+            amounts = PlanningInventory.orderedCopy(amounts);
             Objects.requireNonNull(gross);
         }
     }
@@ -229,7 +229,7 @@ public final class CapturedProof {
         }
         public Evidence {
             Objects.requireNonNull(mode);
-            bill = Map.copyOf(bill);
+            bill = PlanningInventory.orderedCopy(bill);
             claims = Set.copyOf(claims);
             valuations = List.copyOf(valuations);
             projections = List.copyOf(projections);

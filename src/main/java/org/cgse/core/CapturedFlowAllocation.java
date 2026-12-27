@@ -198,6 +198,21 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     void preferRelaxation() { relaxFirst = true; }
     boolean relaxFirst() { return relaxFirst; }
 
+    static long coldCountGrant(PlanningBudget budget) {
+        long grant = CountLcg.searchAllowance(budget);
+        // Give the integer workspace priority. Columns cost more per
+        // admitted unit than rows or terms.
+        return grant > 0 && grant <= Integer.MAX_VALUE &&
+                budget.availableBytes() >= CountLcg.workspaceBytes((int) grant, 0, 0) ? grant : 0;
+    }
+
+    // During cold setup there is no owner of the integer turn yet.
+    // Only a build-limit stop can hand it back. A completed row set,
+    // rejected binding or workspace refusal does not free another turn.
+    boolean countTurnUnclaimed() {
+        return !built && buildCost.search() == 0 && (!done || buildCost.compilation() >= buildAllowance);
+    }
+
     boolean symbolicWorkRemaining() {
         return !done && budget.searchWork() - solveStart < solveAllowance;
     }
@@ -534,6 +549,8 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
             frontier = CapturedStockFrontier.begin(entries, all ? entries.size() : patterns.size(),
                     i -> all ? i : patterns.get(i).entry, keys, units, target, amount, stock,
                     policy, external, seeds, force, budget, left);
+            // No further count step will run for this paused proposal.
+            if (frontier != null && search != null && search.paused()) frontier.settlementWindow(left);
             return frontier != null;
         } finally {
             if (temporary != 0) budget.release(temporary);

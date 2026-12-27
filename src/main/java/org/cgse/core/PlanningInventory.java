@@ -11,6 +11,22 @@ public final class PlanningInventory {
 
     private PlanningInventory() {}
 
+    // Dominance and per-key proof attempts short-circuit and charge
+    // visited terms. Preserve encounter order across a freeze, including
+    // seed handoffs from region scheduling. Do not normalize proof inputs.
+    static <K, V> Map<K, V> orderedCopy(Map<K, V> source) {
+        var entries = source.entrySet().iterator();
+        if (!entries.hasNext()) return Map.of();
+        var entry = entries.next();
+        if (!entries.hasNext()) return Map.of(entry.getKey(), entry.getValue());
+        var copy = new LinkedHashMap<K, V>();
+        while (true) {
+            copy.put(Objects.requireNonNull(entry.getKey()), Objects.requireNonNull(entry.getValue()));
+            if (!entries.hasNext()) return Collections.unmodifiableMap(copy);
+            entry = entries.next();
+        }
+    }
+
     /**
      * Immutable planning input. Map access is the bounded one-transfer view;
      * material balances use exactAmount/exactAmounts. Preserve this snapshot

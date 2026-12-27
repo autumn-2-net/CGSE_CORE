@@ -16,12 +16,14 @@ final class JitRetryQueue {
         final long due, ticket;
         final int node;
         final Provider pool;
+        final boolean splitDispatch;
 
-        Retry(long due, int node, long ticket, Provider pool) {
+        Retry(long due, int node, long ticket, Provider pool, boolean splitDispatch) {
             this.due = due;
             this.node = node;
             this.ticket = ticket;
             this.pool = pool;
+            this.splitDispatch = splitDispatch;
         }
 
         @Override boolean ahead(Retry other) {
@@ -50,11 +52,21 @@ final class JitRetryQueue {
     private long sequence = Integer.MAX_VALUE;
     // Preserve the issuing pool through one selection. Both individual
     // tickets and shared releases still require a fresh capacity check.
-    private final Map<Integer, Retry> promoted = new HashMap<>();
+    // One alarm can wake several nodes on independent physical returns.
+    // A borrowed turn belongs only to its participants, never the alarm.
+    private record Probe(Retry alarm, boolean borrowed) {}
+    private final Map<Integer, Probe> promoted = new HashMap<>();
+
+    private Retry alarmFor(int node) {
+        var probe = promoted.get(node);
+        return probe == null ? null : probe.alarm;
+    }
     private Retry dueAlarm;
     private final Map<Integer, Cooldown> cooldowns = new HashMap<>();
     private long early, misses;
     private long firstDue = Long.MAX_VALUE;
+    private long inlineAt;
+    private Retry inlineRetry;
 
     private static final class Cooldown {
         long until;
@@ -67,7 +79,11 @@ final class JitRetryQueue {
     }
 
     void schedule(int node, long now, long due, long ticket) {
-        schedule(node, now, due, ticket, null, 0);
+        schedule(node, now, due, ticket, false, false);
+    }
+
+    void schedule(int node, long now, long due, long ticket, boolean split, boolean inline) {
+        schedule(node, now, due, ticket, null, 0, false, split, inline);
     }
 
     void schedule(int node, long now, long due, long ticket, Object pool, long score) {
@@ -75,28 +91,52 @@ final class JitRetryQueue {
     }
 
     void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery) {
-        Retry original = promoted.isEmpty() ? null : promoted.remove(node);
+        schedule(node, now, due, ticket, pool, score, delivery, false, false);
+    }
+
+    void schedulePool(int node, long now, long due, Object pool, long score, boolean delivery, boolean inline) {
+        schedule(node, now, due, 0, pool, score, delivery, false, inline);
+    }
+
+    private void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery,
+                          boolean split, boolean inline) {
+        var probe = promoted.isEmpty() ? null : promoted.remove(node);
+        Retry original = probe == null ? null : probe.alarm;
+        boolean follow = false;
         if (original != null && now < original.due) {
-            // A return can precede real provider readiness. Honor the old
-            // timer, and throttle only further speculative probes.
+            inline = false;
             misses++;
-            cooldowns.computeIfAbsent(node, ignored -> new Cooldown()).miss(original.due);
             due = Math.min(original.due, due);
-            ticket = 0;
-            pool = null;
+            // An explicit busy probe after an actual release may have lost
+            // the slot to another ready task. Rejoin the same pool for its
+            // next completion. Speculative or paired probes keep their own
+            // deadline and cooldown, as do vetoes and changed bindings.
+            if (pool == null || original.pool == null || pool != original.pool.token || probe.borrowed) {
+                cooldowns.computeIfAbsent(node, ignored -> new Cooldown()).miss(original.due);
+                // Parts from overlapping batches can complete the FIFO head while
+                // every machine is busy. The final owner can request one fresh
+                // capacity check. Keep the deadline and cooldown even if it fails.
+                follow = original.splitDispatch && ticket > original.ticket && now < due - 1;
+                if (!follow) ticket = 0;
+                pool = null;
+            }
         }
         if (ticket != 0) {
             var cooldown = cooldowns.isEmpty() ? null : cooldowns.get(node);
-            if (cooldown != null && now < cooldown.until || watching.containsKey(ticket)) ticket = 0;
+            if ((!follow && cooldown != null && now < cooldown.until) || watching.containsKey(ticket)) ticket = 0;
         }
-        if (pool != null && !cooldowns.isEmpty()) {
+        if ((pool != null || inline) && !cooldowns.isEmpty()) {
             var cooldown = cooldowns.get(node);
-            if (cooldown != null && now < cooldown.until) pool = null;
+            if (cooldown != null && now < cooldown.until) {
+                pool = null;
+                inline = false;
+            }
         }
         if (pool == null) {
-            var retry = new Retry(due, node, ticket, null);
+            var retry = new Retry(due, node, ticket, null, split && ticket != 0 && !follow);
             timers.add(retry);
             if (ticket != 0) watching.put(ticket, retry);
+            if (inline) arm(retry, now);
         } else {
             // A fresh explicit busy check covers all bindings on this resource.
             // Keep one alarm for the queue. Only the owner can renew it, by
@@ -106,9 +146,11 @@ final class JitRetryQueue {
             group.waiters.add(node, score);
             if (group.alarm == null || group.alarm.due < due) {
                 if (group.alarm != null) timers.remove(group.alarm);
-                group.alarm = new Retry(due, -1, 0, group);
+                if (inlineRetry == group.alarm) inlineRetry = null;
+                group.alarm = new Retry(due, -1, 0, group, false);
                 timers.add(group.alarm);
             }
+            if (inline) arm(group.alarm, now);
         }
         firstDue = timers.first().due;
     }
@@ -116,13 +158,33 @@ final class JitRetryQueue {
     // Match the exact shared alarm. A renewed deadline on the same
     // provider is a different decision and must not inherit the old rank.
     boolean releasedOnDuePool(int node) {
-        return dueAlarm != null && promoted.get(node) == dueAlarm;
+        return dueAlarm != null && alarmFor(node) == dueAlarm;
+    }
+
+    // Retain the original alarm. At most one speculative check across the
+    // job may move ahead on the next tick, after timers already due.
+    private void arm(Retry retry, long now) {
+        if (inlineRetry == null && now < retry.due - 1) {
+            inlineRetry = retry;
+            inlineAt = now + 1;
+        }
     }
 
     int due(long tick) {
         dueAlarm = null;
+        if (inlineRetry != null && tick >= inlineAt && tick < firstDue) {
+            var signal = inlineRetry;
+            inlineRetry = null;
+            if (tick < signal.due) {
+                if (signal.pool == null) return promote(signal);
+                if (signal.pool.alarm == signal && pools.get(signal.pool.token) == signal.pool) {
+                    return promote(signal.pool, new Probe(signal, true));
+                }
+            }
+        }
         if (tick < firstDue || timers.isEmpty()) return -1;
         var retry = timers.pollFirst();
+        if (inlineRetry == retry) inlineRetry = null;
         if (retry.pool != null) dueAlarm = retry;
         int node = retry.pool == null ? retry.node : take(retry.pool, true);
         firstDue = timers.isEmpty() ? Long.MAX_VALUE : timers.first().due;
@@ -132,9 +194,11 @@ final class JitRetryQueue {
 
     boolean watching() { return !watching.isEmpty(); }
 
+    boolean probing(int node) { return !promoted.isEmpty() && promoted.containsKey(node); }
+
     boolean watchingPools() { return !pools.isEmpty(); }
 
-    long nextDue() { return firstDue; }
+    long nextDue() { return inlineRetry == null ? firstDue : Math.min(firstDue, inlineAt); }
 
     int returned(long ticket) {
         return promote(watching.remove(ticket));
@@ -145,14 +209,14 @@ final class JitRetryQueue {
         // individual retry. That exact ticket still has first call.
         if (watching.containsKey(owner)) return -1;
         var group = pools.get(pool);
-        return group == null ? -1 : promote(group);
+        return group == null ? -1 : promote(group, new Probe(group.alarm, false));
     }
 
     // Only inspect the next binding of this release. No other pool or
     // waiter is scanned, and the original candidate keeps its own turn.
     int nextOnReleasedPool(int node) {
         if (promoted.isEmpty()) return -1;
-        var release = promoted.get(node);
+        var release = alarmFor(node);
         if (release == null || release.pool == null || release.pool.alarm != release) return -1;
         return release.pool.waiters.peek(true);
     }
@@ -161,7 +225,7 @@ final class JitRetryQueue {
     // original alarm, including time already spent waiting. On refusal or
     // a renewed alarm the first candidate keeps its immediate probe.
     boolean resumeAlarm(int node) {
-        var alarm = promoted.get(node);
+        var alarm = alarmFor(node);
         if (alarm == null || alarm.pool == null) return false;
         var group = alarm.pool;
         if (group.alarm != alarm) return false;
@@ -175,16 +239,19 @@ final class JitRetryQueue {
     }
 
     int promoteNext(int node) {
-        return promote(promoted.get(node).pool);
+        var borrowed = new Probe(alarmFor(node), true);
+        promoted.put(node, borrowed);
+        return promote(borrowed.alarm.pool, borrowed);
     }
 
-    private int promote(Provider group) {
+    private int promote(Provider group, Probe probe) {
         int node = take(group, false);
-        promoted.put(node, group.alarm);
+        promoted.put(node, probe);
         return node;
     }
 
     private int take(Provider group, boolean probe) {
+        if (group.alarm == inlineRetry) inlineRetry = null;
         // Rotate timer checks on a competing fork. Repeated failed
         // probes must not spend the priority turns of actual releases.
         int node = probe && group.delivery ? group.waiters.poll(false) : group.waiters.pollProvider();
@@ -199,14 +266,14 @@ final class JitRetryQueue {
     private int promote(Retry retry) {
         if (retry == null || !timers.remove(retry)) return -1;
         if (retry.due == firstDue) firstDue = timers.isEmpty() ? Long.MAX_VALUE : timers.first().due;
-        promoted.put(retry.node, retry);
+        promoted.put(retry.node, new Probe(retry, false));
         return retry.node;
     }
 
     void selected(int node, long now) {
         dueAlarm = null;
         if (promoted.isEmpty()) return;
-        var retry = promoted.get(node);
+        var retry = alarmFor(node);
         if (retry == null) return;
         if (now >= retry.due) promoted.remove(node);
         else early++;

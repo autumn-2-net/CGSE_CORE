@@ -412,8 +412,14 @@ final class CountPackingExchange implements AutoCloseable {
         final long flexible;
         int radius;
         final int[] costs;
+        private final boolean ranked;
         final PlanningBudget budget;
         Subsets(int start, int end, int radius, long flexible, PlanningBudget budget) {
+            this(start, end, radius, flexible, budget, false);
+        }
+
+        Subsets(int start, int end, int radius, long flexible, PlanningBudget budget, boolean ranked) {
+            this.ranked = ranked;
             this.flexible = flexible; this.radius = radius; this.budget = budget;
             chosen = new int[flexible == 0 ? radius : 32]; costs = new int[33];
             reset(start, end);
@@ -436,7 +442,7 @@ final class CountPackingExchange implements AutoCloseable {
         void skipChildren() { skip = true; }
 
         private long nextFlexible() {
-            // Enumerate subsets with unit-cost ordinary bits and zero-cost
+            // Enumerate subsets with nondecreasing paid costs and zero-cost
             // flexible bits. Retain the changed prefix for exact activity reuse.
             changed = count;
             int next = skip ? end : count == 0 ? start : chosen[count - 1] + 1, scans = 0;
@@ -444,14 +450,16 @@ final class CountPackingExchange implements AutoCloseable {
             for (;;) {
                 while (next < end) {
                     scans++;
-                    if (costs[count] == radius) {
+                    int cost = ranked ? next - start + 1 : 1;
+                    if (ranked) scans++;
+                    if (costs[count] + cost > radius) {
                         // No ordinary flips remain. Jump directly to the next free bit.
                         next = Long.numberOfTrailingZeros(flexible & (-1L << next));
                         scans += 2;
                         if (next >= end) break;
                     }
                     long bit = 1L << next;
-                    int cost = (flexible & bit) == 0 ? 1 : 0;
+                    if ((flexible & bit) != 0) cost = 0;
                     chosen[count] = next; costs[count + 1] = costs[count] + cost; count++;
                     previous |= bit;
                     budget.operations(PlanningBudget.Operation.SCAN, 0, scans + 3);

@@ -200,7 +200,7 @@ final class RegionCounts<K> implements AutoCloseable {
         }
         // Retain a concrete funded preview while refining its seed demand.
         // A later local limit must not discard an already verified program.
-        result = new RegionSelection.Choice<>(body, summary, BigInteger.ONE, Map.copyOf(reserve));
+        result = new RegionSelection.Choice<>(body, summary, BigInteger.ONE, PlanningInventory.orderedCopy(reserve));
         if (changed) {
             if (++refinements >= 4) return finish("seed_refinement_limit");
             close();
@@ -231,7 +231,7 @@ final class RegionCounts<K> implements AutoCloseable {
                     if (summary.required(key).compareTo(ExactAmounts.LONG_MAX) > 0) return null;
                     seeds.put(key, summary.required(key).longValueExact());
                 }
-        return Map.copyOf(seeds);
+        return PlanningInventory.orderedCopy(seeds);
     }
 
     @Override

@@ -64,7 +64,8 @@ final class QuantityAnalysis<K> {
     QuantityAnalysis(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
                      Map<K, Long> required, Set<String> excluded, PlanningBudget budget, boolean forceCraft) {
         this.compiler = compiler;
-        recipes = compiler.catalog().stream().filter(r -> !excluded.contains(r.id())).toList();
+        recipes = excluded.isEmpty() ? compiler.catalog() :
+                compiler.catalog().stream().filter(r -> !excluded.contains(r.id())).toList();
         this.stock = stock;
         this.external = external;
         this.excluded = excluded;

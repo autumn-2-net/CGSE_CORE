@@ -53,8 +53,9 @@ public final class GraphJobRuntime<K> {
          * Hosts that can distinguish energy, offline or ambiguous providers should veto it. */
         default boolean retryOnOutput() { return true; }
 
-        /** Optional identity token for the single direct provider just probed.
-         * Return the same opaque token for bindings sharing its slots, only on
+        /** Optional identity token for the exact pool of direct providers just probed.
+         * Use the same token only for identical sets of interchangeable slots;
+         * partial overlap cannot identify which capacity was released. Report it on
          * a positive grant or explicit machine busy. Change tokens on rebind.
          * Null for energy, offline, ambiguous or unsupported providers.
          * This token stays on the owner thread and never grants capacity. */
@@ -483,6 +484,12 @@ public final class GraphJobRuntime<K> {
         if (jit != null) jit.timing.tick(tick, intelligentScheduling());
         drainSurplus(adapter, workBudget);
         if (!canDispatch()) return 0;
+        // An owner tick with no dispatch credit can still receive the final output.
+        // Never poll a producer on this path. Permit one bounded settlement pass.
+        if (workBudget == 0) {
+            settleIfReady(adapter, 1);
+            return 0;
+        }
         int pushed = 0;
         long deadline = clock.getAsLong() + 2_000_000L;
         int checkBudget = (int) Math.min(4096L, Math.max(0L, workBudget) +
@@ -493,18 +500,7 @@ public final class GraphJobRuntime<K> {
             PlanStep.Batch step = jit != null ? jit.poll(tick, heldAmount, forecastAmount) :
                     dag == null ? pipeline.poll(tick, this::forecast, owned::get) : dag.poll(tick);
             if (step == null) {
-                if (expected.isEmpty() && deferredExternal.isEmpty() && (jit != null ? jit.finished() : dag == null ? pipeline.finished() : dag.finished())) {
-                    if (!seedsHeld()) {
-                        attention();
-                        reason = "RECOVERY_UNFUNDED";
-                        changed();
-                        break;
-                    }
-                    if (jit != null) jit.invalidateTemplate();
-                    state = State.SETTLING;
-                    changed();
-                    settle(adapter, workBudget - pushed);
-                }
+                settleIfReady(adapter, workBudget - pushed);
                 break;
             }
             GraphRecipe<K> recipe = plan.recipes().get(step.recipe());
@@ -594,11 +590,13 @@ public final class GraphJobRuntime<K> {
             if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
             Object providerPool = null;
             boolean probe = true;
+            boolean inline = false;
             if (selection != null && intelligentScheduling()) {
                 try {
                     providerPool = adapter.providerPool();
                     if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
-                    if (providerPool != null && batch == 0) probe = adapter.retryOnOutput();
+                    inline = selection.takeInline(recipe.id(), providerPool);
+                    if (batch == 0 && (providerPool != null || inline)) probe = adapter.retryOnOutput();
                 } catch (RuntimeException unavailable) {
                     providerPool = null;
                     probe = false;
@@ -611,12 +609,13 @@ public final class GraphJobRuntime<K> {
                 adaptive.blocked(recipe.id());
                 long due = tick + PROVIDER_RETRY_TICKS;
                 if (selection == null) retry(due);
-                else if (!probe) selection.providerBlocked(due, 0);
-                else if (providerPool != null) selection.retryPool(due, providerPool, requestedCapacity);
+                else if (!probe) selection.providerBlocked(due, 0, false);
+                else if (providerPool != null) selection.retryPool(due, providerPool, requestedCapacity, inline);
                 else {
-                    long ticket = retryTicket(recipe, adapter);
+                    // A recorded peer may still produce an earlier release.
+                    long ticket = retryTicket(recipe, adapter, inline);
                     if (staleGrant(ownerAtPoll, grantVersion, tick)) break;
-                    selection.providerBlocked(due, ticket);
+                    selection.providerBlocked(due, ticket, inline && ticket == 0);
                 }
                 continue;
             }
@@ -783,6 +782,7 @@ public final class GraphJobRuntime<K> {
             preparedInputs = null;
             synchronousReturns.clear();
             preparingOwner = 0;
+            boolean receivedHere = preparingReturned;
             preparingReturned = false;
             changed();
             try {
@@ -798,7 +798,7 @@ public final class GraphJobRuntime<K> {
                         selection.freeSpace(escrow.keySet(), this::allOutputsFit, heldAmount);
                     try {
                         if (outcome == Outcome.ACCEPTED && returns.isEmpty())
-                            selection.confirmed(recipe, expected, batch);
+                            selection.confirmed(recipe, expected, batch, receivedHere, providerPool);
                         // Older flights can finish even during a rejected push.
                         for (var key : synchronousExpectedReturns.keySet())
                             if (!expected.containsKey(key)) selection.timing.drained(key);
@@ -837,11 +837,11 @@ public final class GraphJobRuntime<K> {
         return true;
     }
 
-    private long retryTicket(GraphRecipe<K> recipe, Adapter<K> adapter) {
+    private long retryTicket(GraphRecipe<K> recipe, Adapter<K> adapter, boolean probeApproved) {
         if (!intelligentScheduling() || recipe.executionOutputs().isEmpty()) return 0;
         long ticket;
         if (recipe.executionOutputs().size() > 1) {
-            ticket = obligations.multiOutputProbeTicket(recipe, plan.executionGraph());
+            ticket = obligations.multiOutputProbeTicket(recipe, plan.executionGraph(), jit.probingProvider());
         } else {
             K key = recipe.dispatch().outputs().get(0).key();
             ticket = obligations.outputProbeTicket(key, recipe.id(), Long.MAX_VALUE, plan.executionGraph().singleSource(key));
@@ -850,7 +850,7 @@ public final class GraphJobRuntime<K> {
                 if (sibling != null) ticket = obligations.outputProbeTicket(sibling, null, Long.MAX_VALUE, true);
             }
         }
-        if (ticket == 0) return 0;
+        if (ticket == 0 || probeApproved) return ticket;
         try {
             return adapter.retryOnOutput() ? ticket : 0;
         } catch (RuntimeException unavailable) {
@@ -1077,6 +1077,20 @@ public final class GraphJobRuntime<K> {
         return true;
     }
 
+    private void settleIfReady(Adapter<K> adapter, int budget) {
+        if (!pendingWork.runs.isEmpty() || !expected.isEmpty() || !deferredExternal.isEmpty()) return;
+        if (!(jit != null ? jit.finished() : dag == null ? pipeline.finished() : dag.finished())) return;
+        if (!seedsHeld()) {
+            attention();
+            reason = "RECOVERY_UNFUNDED";
+            changed();
+            return;
+        }
+        if (jit != null) jit.invalidateTemplate();
+        state = State.SETTLING;
+        changed();
+        settle(adapter, budget);
+    }
     private void settle(Adapter<K> adapter, int budget) {
         if (budget <= 0) return;
         if (state == State.SETTLING && remainingDelivery > 0) {

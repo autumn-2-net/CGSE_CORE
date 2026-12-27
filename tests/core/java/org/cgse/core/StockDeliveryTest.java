@@ -38,12 +38,13 @@ public final class StockDeliveryTest {
                 recipe("supply", List.of(in(1, "raw")), out("E", 1))));
         Collections.shuffle(entries, new Random(49397 + seed));
         var stock = Map.of("A", 9 * unit, "R", (4 - gap) * unit, "raw", 21L, "D", 16L);
-        var b = new PlanningBudget(0, 8000, 8000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 8000, 8000, 8192, 32L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(entries).begin("T", 37, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (gap == 0 ? !plan.feasible() : !plan.conditionalPreview() ||
+            if (gap == 0 ? !plan.feasible() : plan.result() != GraphPlan.Result.MISSING_INPUT ||
+                    !work.originalProofComplete() ||
                     !plan.missingExact().equals(Map.of("R", BigInteger.valueOf(unit * gap))))
                 throw new AssertionError(seed + "/" + gap + " " + plan.missingExact() + " " + b.diagnostics());
             var funded = plan.fundedForVerification();
@@ -106,7 +107,7 @@ public final class StockDeliveryTest {
     }
 
     private static void notSink(List<CapturedCatalog.Entry<String>> rules) {
-        var b = new PlanningBudget(0, 8000, 8000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 8000, 8000, 8192, 8L << 20, () -> false, System::nanoTime);
         try (var walk = CapturedStockFrontier.begin(rules, rules.size(), i -> i,
                 Set.of("A", "Q", "T"), Map.of(), "T", 4, Map.of("A", 1L), Set.of(), Map.of(), true, b, 8000)) {
             while (!walk.step()) {}

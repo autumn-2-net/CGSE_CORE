@@ -109,6 +109,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private final IntUnaryOperator entryAt;
     private final StockLanes<K> lanes;
     private final long high, allowance;
+    private long settlement;
 
     // Null caps are stock-only. An empty map permits any representable
     // terminal debit. Otherwise each key is bounded by the count proposal.
@@ -131,7 +132,8 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private long mandatory;
 
     private long best, charge, rank;
-    private int pick;
+    private int pick, toolIndex = -1;
+    private long toolCost;
     private boolean early, priceDebt, completeProjection, stockExhausted;
     boolean stockExhausted() { return stockExhausted; }
 
@@ -316,13 +318,25 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     boolean assembling() { return winning != null; }
 
+    void settlementWindow(long remaining) {
+        if (early && fixed == null) settlement = remaining;
+    }
+
+    // Debt is an integral sum of borrowed lots. For a one-lot incumbent
+    // the only cheaper tier is the stock tier already in progress. Let
+    // it use the unused part of the owner's existing window. Stopping
+    // with that tier open still supplies no negative proof.
+    private boolean settlingStock() {
+        return completeProjection && paidGoal != null && paidGoal.price == 1 && work() < settlement;
+    }
+
     boolean step() {
         try (var visit = service.enter(budget)) { return advance(); }
     }
 
     private boolean advance() {
         for (int i = 0; i < 32 && !done; i++) {
-            if (winning == null && work() >= allowance) {
+            if (winning == null && work() >= allowance && !settlingStock()) {
                 if (paidGoal == null || early && (!stockExhausted || fixed != null)) return finish("yield");
                 accept(paidGoal);
             }
@@ -569,13 +583,35 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private long cost() {
         var in = recipe.inputs().get(slot);
         var option = in.candidates().get(candidate);
-        if (option.configuration() || option.reusable() || option.remaining() != null || option.family() != null ||
+        if (option.configuration() || option.reusable() || option.family() != null ||
                 in.multiplier() <= 0 || recipe.mixed(in) && in.multiplier() > 1 && in.candidates().size() > 1)
             return unsupported();
         var item = option.stack();
         if (item.amount() <= 0 || item.amount() > Long.MAX_VALUE / in.multiplier()) return unsupported();
         long amount = item.amount() * in.multiplier();
         long price = lanes.pack(item.what(), amount);
+        if (option.remaining() != null) {
+            // Return options outside this projection may still enable other firings.
+            // An exact self-return is a real input before it can be an output.
+            completeProjection = false;
+            if (price <= 0 || item.amount() != 1 || !item.what().equals(option.remaining())) return -1;
+            if (in.candidates().size() > 1) {
+                // In this partial projection prefer a tool covered by the
+                // existing stock, including simultaneous earlier charges.
+                // Other ingredients can still come from earlier firings.
+                if (toolIndex < 0) {
+                    budget.operations(PlanningBudget.Operation.INTEGER, Long.SIZE, 3);
+                    long due = sum(arc.cost, price, high);
+                    if (due >= 0 && (atLeast(lanes.initial - lanes.credit, due, high) & marker(price)) != 0) {
+                        toolIndex = candidate;
+                        toolCost = price;
+                    }
+                }
+                return -1;
+            }
+            budget.operation(PlanningBudget.Operation.INTEGER, Long.SIZE);
+            arc.credit = sum(arc.credit, price, high);
+        }
         if (price >= 0) {
             long mark = high ^ atLeast(0, price, high);
             individual |= price;
@@ -672,6 +708,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                 if (candidate == 0) {
                     if (!reserve(64L + 8L * n)) return;
                     arc.choices.add(new Options(n));
+                    toolIndex = -1;
                     arc.minimum = Long.MAX_VALUE;
                     arc.radixBits += Integer.SIZE - Integer.numberOfLeadingZeros(n - 1);
                     arc.terms += n;
@@ -686,6 +723,17 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                     arc.minimum = Math.min(arc.minimum, paid < 0 ? 0 : debt(paid));
                 }
                 if (++candidate == n) {
+                    // Do not replace ordinary choices. If the slot would
+                    // otherwise be empty, retain one stocked self-return with
+                    // its original physical digit. Prepay with fixed inputs.
+                    if (options.keys == 0 && toolIndex >= 0) {
+                        budget.operations(PlanningBudget.Operation.INTEGER, Long.SIZE, 2);
+                        arc.cost = sum(arc.cost, toolCost, high);
+                        arc.credit = sum(arc.credit, toolCost, high);
+                        options.debits[toolIndex] = 0;
+                        options.keys = marker(0);
+                        arc.uses |= marker(toolCost);
+                    }
                     // A set of slots with pairwise disjoint payment keys.
                     // Each must use a different nonempty field or borrow
                     // at least one unit. Ignore slots with a free option.

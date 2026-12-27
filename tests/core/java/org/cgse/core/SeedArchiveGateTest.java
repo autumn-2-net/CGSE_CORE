@@ -74,8 +74,9 @@ public final class SeedArchiveGateTest {
                         answer = w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT));
                         break;
                     }
-                    if (mode.startsWith("owner") && (funded ? paid(w) :
-                            b.diagnostics().contains("seed_material_tradeoffs"))) {
+                    // A complete bound can settle in the same call as the
+                    // child. Interrupt while that child still owns the union.
+                    if (mode.startsWith("owner") && paid(w)) {
                         limited = true;
                         answer = w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT));
                         break;

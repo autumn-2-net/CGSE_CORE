@@ -15,8 +15,9 @@ public final class StockViewFeedbackTest {
         productionCutoffIsInconclusive();
         cancellationAndClose();
         candidateMetrics();
-        largeCatalogOuterValidation(false);
-        largeCatalogOuterValidation(true);
+        largeCatalogOuterValidation(false, false);
+        largeCatalogOuterValidation(true, false);
+        largeCatalogOuterValidation(true, true);
         concurrentCandidateMetrics();
         System.out.println("Stock view feedback: retained siblings/source repair, proof cutoff, cancellation and candidate metrics passed");
     }
@@ -197,32 +198,48 @@ public final class StockViewFeedbackTest {
         }
     }
 
-    private static void largeCatalogOuterValidation(boolean pressure) {
+    private static void largeCatalogOuterValidation(boolean pressure, boolean inject) {
         List<GraphRecipe<String>> recipes = new ArrayList<>();
-        recipes.add(recipe("goal", Map.of("X", 10L), Map.of("C", 1L)));
+        // Keep a second input so the first-use walk cannot resolve the
+        // obligation before the stock-view portfolio gets its turn.
+        recipes.add(recipe("goal", Map.of("X", 10L, "frame", 1L), Map.of("C", 1L)));
         for (int i = 0; i < 8200; i++) recipes.add(recipe("unfunded" + i, Map.of("absent" + i, 1L), Map.of("X", 1L)));
         if (pressure) {
             recipes.add(2, recipe("funded", Map.of("Y", 1L), Map.of("X", 2L)));
             recipes.add(3, recipe("activate", Map.of("X", 1L, "ore", 1L), Map.of("Y", 1L)));
         } else recipes.add(2, recipe("funded", Map.of("ore", 1L), Map.of("X", 10L)));
-        var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
+        // A positive net target fold can now finish verification with no
+        // allocation. Exercise it with zero spare bytes, then separately
+        // force an over-limit request at the next validation checkpoint.
+        var failure = new PlanningBudget[1];
+        var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> {
+            if (failure[0] != null) {
+                var owner = failure[0];
+                failure[0] = null;
+                owner.reserve(owner.availableBytes() + 1);
+                throw new AssertionError("Accepted excess validation memory");
+            }
+            return false;
+        }, System::nanoTime);
         budget.enableMetrics();
-        var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "C", 1, Map.of("X", 1L, "ore", 20L), false, true, budget);
+        var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "C", 1, Map.of("X", 1L, "ore", 20L, "frame", 1L), false, true, budget);
         long occupied = 0;
         try {
             while (!work.step()) {
                 if (pressure && occupied == 0 && budget.candidates().origins().containsKey(PlanningBudget.CandidateOrigin.STOCK_VIEW)) {
-                    occupied = budget.availableBytes() - 512;
+                    occupied = budget.availableBytes();
                     budget.reserve(occupied);
+                    if (inject) failure[0] = budget;
                 }
             }
+            if (pressure) check(occupied > 0 && failure[0] == null, "Missed the pressure boundary");
             budget.release(occupied);
             occupied = 0;
             check(work.result().feasible(), "Stock continuation failed outside full-count admission: " + budget.diagnostics());
             verify(work.result(), budget);
             var counts = budget.candidates().origins().get(PlanningBudget.CandidateOrigin.STOCK_VIEW);
             check(counts != null && counts.accepted() == 1, "Outer validator lost stock-view origin: " + budget.candidates() + " " + budget.diagnostics());
-            if (pressure) check(budget.diagnostics().contains("released_for_final_validation"), "No final-validator memory handoff exercised");
+            if (inject) check(budget.diagnostics().contains("released_for_final_validation"), "No final-validator memory handoff exercised");
             check(budget.failureDetail().isEmpty(), "Recovered optional-memory failure left a terminal cause");
         } finally { work.close(); budget.release(occupied); }
         check(budget.reservedBytes() == 0, "Large stock-view validation leaked");

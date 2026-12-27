@@ -431,7 +431,17 @@ public final class GraphCompiler<K> {
                 budget.note("count_model", "skipped; closure_keys=" + keys.size() + "; local_limit=" + maxKeys);
                 return null;
             }
-            for (var recipe : producers(key)) {
+            var alternatives = producers(key);
+            // The index has at most one entry for a product per recipe.
+            // Even if all excluded ids are here, this row alone can make
+            // the closure too wide. No cross-product overlap assumption.
+            int atLeast = alternatives.size() - excluded.size();
+            if (atLeast > maxRecipes) {
+                rememberClosureLimit(scope, cacheable, keys.size(), atLeast);
+                budget.note("count_model", "skipped; closure_recipes=" + atLeast + "; local_limit=" + maxRecipes);
+                return null;
+            }
+            for (var recipe : alternatives) {
                 budget.compilationCheck();
                 if (excluded.contains(recipe.id()) || found.putIfAbsent(recipe.id(), recipe) != null) continue;
                 if (found.size() > maxRecipes) {

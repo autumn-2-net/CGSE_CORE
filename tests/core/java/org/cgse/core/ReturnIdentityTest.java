@@ -26,8 +26,17 @@ public final class ReturnIdentityTest {
                 true,budget)) {
             while(!search.step()) {}
             first=search.result();
+            // The portfolio now publishes the second paid return before
+            // this handoff. Verify it, then also exercise two separate words.
+            if(first.alternatives().size()!=1) throw new AssertionError("Lost the alternative return");
+            var option=first.alternatives().get(0);
+            if(!option.seeds().equals(second.seeds()) || !option.missingExact().equals(second.missingExact()) ||
+                    !option.steps().equals(second.steps()) || !option.alternatives().isEmpty())
+                throw new AssertionError("Changed return frontier");
+            PlanVerifier.verify(option.fundedForVerification());
+            if(!mode.contains("Archive")) first=first.withAlternatives(List.of());
         }
-        if(!first.seeds().equals(Map.of("A",1L)) || !first.alternatives().isEmpty())
+        if(!first.seeds().equals(Map.of("A",1L)) || (!mode.contains("Archive") && !first.alternatives().isEmpty()))
             throw new AssertionError("fixture changed " +first.seeds());
         var scope=new RefillWitnessCheck<>(compiler,stock,Set.of(),Map.of(),Set.of(),true,budget);
         for(var p:List.of(first,second)) {
@@ -58,7 +67,7 @@ public final class ReturnIdentityTest {
             throw new AssertionError("Collapsed physically distinct returns");
     }
     public static void main(String[] args) {
-        for(String mode : args.length==0 ? "whole wholeReverse paid paidReverse wholeCut paidCut".split(" ") : args)
+        for(String mode : args.length==0 ? "whole wholeReverse paid paidReverse wholeCut paidCut paidArchive paidArchiveReverse paidArchiveCut".split(" ") : args)
             run(mode);
     }
 }

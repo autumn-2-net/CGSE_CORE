@@ -13,7 +13,7 @@ import java.util.function.Consumer;
  * One order's solve, craft-less probes, retained feasible result and bounded
  * FULL/ACYCLIC primary solves. Catalog capture and host-specific plan assembly stay outside.
  */
-public final class RequestPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>>, PlanningSnapshot.Source<K> {
+public final class RequestPlanningWork<K> implements PlanningScheduler.Work<GraphPlan<K>> {
 
     /** Caller-owned, immutable handoff for one completed request, not a global cache. */
     public static final class ReuseCandidate<K> {
@@ -76,6 +76,9 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     /** Read the last admitted evidence without driving or finishing the search. */
     public PlanningSnapshot<K> latest() { return outcomes.latest(); }
+
+    /** Observe this channel without retaining the mutable search or its resources. */
+    public PlanningSnapshot.Source<K> updates() { return outcomes; }
 
     private final long amount;
     private final boolean craftLess;

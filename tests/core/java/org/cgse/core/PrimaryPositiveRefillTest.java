@@ -39,7 +39,25 @@ public final class PrimaryPositiveRefillTest {
             var b = budget(131072); var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "k0", amount, stock, true, true, b).catalysts(CatalystPolicy.MINIMAL);
             try {
                 while (!work.step()) {}
-                var p = work.result(); check(p.conditionalPreview(), "missing positive witness for original trial " + trial + ": " + p.result());
+                var answer = work.result();
+                var p = answer;
+                check((Long) get(b, "maxNodes") == 131072L, "positive turn changed search allowance");
+                if (p.feasible()) {
+                    // A later original-stock execution supersedes a verified bill.
+                    check(!p.conditionalPreview() && p.missingExact().isEmpty() && !work.originalProofComplete(),
+                            "funded execution retained a bill or an original-stock refutation");
+                    PlanVerifier.verify(p);
+                    PlanVerifier.verifyRuntimeInventory(p);
+                    physical(p);
+                    p.initialExact().forEach((key, count) -> check(count.compareTo(
+                            BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "unfunded execution"));
+                    @SuppressWarnings("unchecked") var earlier = (GraphPlan<String>) get(work, "positiveRefillVerified");
+                    p = earlier;
+                } else {
+                    check(b.remainingWork() == 0 && b.failureDetail().endsWith("/131072"),
+                            "positive turn renewed the global search allowance");
+                }
+                check(p != null && p.conditionalPreview(), "missing positive witness for original trial " + trial + ": " + answer.result());
                 check(p.result() == GraphPlan.Result.INCOMPLETE_MODEL, "undecided stock model acquired an infeasibility conclusion");
                 physical(p);
                 var keys = new HashSet<>(p.initialExact().keySet()); keys.addAll(p.missingExact().keySet());
@@ -49,8 +67,6 @@ public final class PrimaryPositiveRefillTest {
                     check(p.missingExact().getOrDefault(key, BigInteger.ZERO).equals(gap),
                             "conditional bill did not credit original stock: trial=" + trial + "; key=" + key);
                 }
-                check((Long) get(b, "maxNodes") == 131072L && b.remainingWork() == 0 && b.failureDetail().endsWith("/131072"),
-                        "positive turn renewed or changed the global search allowance");
                 // chargeTicks accounts before throwing. An existing optional
                 // owner can catch that throw, then one coordinator check is
                 // charged before terminal publication; no new allowance.
@@ -147,7 +163,7 @@ public final class PrimaryPositiveRefillTest {
             check(get(work, "result") == null, "optional quota ended primary search");
         } finally { executor.shutdownNow(); work.close(); }
         check(b.reservedBytes() == 0, "migrated positive turn leaked workspace");
-        b = budget(131072); work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe("make", Map.of("raw", 1L), Map.of("T", 1L)))), "T", 1, Map.of(), false, true, b).catalysts(CatalystPolicy.MINIMAL);
+        b = budget(131072); work = reserveOrder(b, GraphMode.FULL);
         try {
             while (get(work, "positiveRefill") == null) check(!work.step(), "ordinary request ended before positive turn");
             try { b.charge(b.remainingWork() + 1); } catch (PlanningBudget.Exhausted expected) { }
@@ -155,6 +171,13 @@ public final class PrimaryPositiveRefillTest {
             check(!work.result().conditionalPreview(), "unfinished positive turn published a supply bill");
         } finally { work.close(); }
         check(b.reservedBytes() == 0, "unfinished positive turn leaked workspace");
+    }
+    // A plain one-output DAG can settle before the optional refill search.
+    // A required coproduct keeps the intended fault-injection windows open.
+    private static GraphPlanningWork<String> reserveOrder(PlanningBudget b, GraphMode mode) {
+        var make = recipe("make", Map.of("raw", 1L), Map.of("T", 1L, "reserve", 1L));
+        return new GraphPlanningWork<>(new GraphCompiler<>(List.of(make)), "T", 1, Map.of(), Set.of(),
+                Map.of("reserve", 1L), true, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
     }
     private static void optionalMemoryDecline() throws Exception {
         var memory = new PlanningMemory(16L << 20);
@@ -166,8 +189,7 @@ public final class PrimaryPositiveRefillTest {
             else if (!optional && refused.get() && restored.compareAndSet(false, true)) memory.limit(16L << 20);
             return false;
         }, System::nanoTime).memory(memory);
-        var compiler = new GraphCompiler<>(List.of(recipe("make", Map.of("raw", 1L), Map.of("T", 1L))));
-        var work = new GraphPlanningWork<>(compiler, "T", 1, Map.of(), false, true, b).catalysts(CatalystPolicy.MINIMAL);
+        var work = reserveOrder(b, GraphMode.FULL);
         try {
             while (!work.step()) {}
             check(refused.get() && restored.get(), "optional memory refusal was not exercised");
@@ -296,8 +318,7 @@ public final class PrimaryPositiveRefillTest {
             if (comparing) timedOut.set(true);
             return timedOut.get() ? 2_000_000L : 0L;
         });
-        var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe("make", Map.of("raw", 1L), Map.of("T", 1L)))),
-                "T", 1, Map.of(), Set.of(), Map.of(), false, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
+        var work = reserveOrder(b, mode);
         try {
             while (!work.step()) {}
             check(timedOut.get(), "completed-refill comparison timeout was not exercised");

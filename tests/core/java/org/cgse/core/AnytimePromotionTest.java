@@ -29,7 +29,7 @@ public final class AnytimePromotionTest {
         var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
         var b = budget(4_000_000);
         var w = catalog.begin("T", 2, stock, preserve, true, b).conditionalPreviews(true);
-        var tracker = new Tracker(w, b, 2);
+        var tracker = new Tracker(w.updates(), b, 2);
         View frozen = null;
         GraphPlan<String> saved = null;
         boolean edge = false;

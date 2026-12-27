@@ -139,10 +139,17 @@ final class PlanRetention {
 
     /** An arbitrary Work returning a graph-shaped object has no verified publication contract. */
     static boolean published(PlanningScheduler.Work<?> owner, Object value) {
-        if (!(owner instanceof PlanningSnapshot.Source<?> source)) return false;
         if (value instanceof CapturedCatalog.Result<?> captured) value = captured.plan();
         if (!(value instanceof GraphPlan<?> plan)) return false;
-        var snapshot = source.latest();
+        // Only a channel owned by this exact continuation can authorize
+        // retention across cleanup. A foreign Work must not substitute
+        // another request's snapshot, even if it exposes the same API.
+        PlanningSnapshot<?> snapshot;
+        if (owner instanceof GraphPlanningWork<?> graph) snapshot = graph.latest();
+        else if (owner instanceof RequestPlanningWork<?> request) snapshot = request.latest();
+        else if (owner instanceof CatalystPlanningWork<?> seeds) snapshot = seeds.latest();
+        else if (owner instanceof CapturedCatalog<?>.Work capture) snapshot = capture.latest();
+        else return false;
         return snapshot.plan() == plan ||
                 plan.result() == GraphPlan.Result.INFEASIBLE && snapshot.originalInfeasible();
     }

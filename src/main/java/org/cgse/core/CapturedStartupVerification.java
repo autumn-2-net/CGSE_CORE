@@ -74,10 +74,8 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         this.entries = entries; this.producers = producers; this.plan = plan;
         this.stock = stock; this.external = external; this.budget = budget;
         this.stateFamilies = stateFamilies;
-        // NEXT visits finite ancestor edges, including alternative returns.
-        // Charge the order for those edges and keep room for another trial.
-        long remaining = budget.remainingWork() / 2;
-        allowance = remaining;
+        // Keep room for another trial if this word cannot start.
+        allowance = budget.remainingWork() / 2;
         computation = SummaryComputation.borrowed(plan.steps(), plan.recipes(), budget);
         if (stateFamilies) { stockKeys = stock.keySet().iterator(); wordRecipes = plan.recipes().values().iterator(); phase = -2; }
         if (!plan.preserveSeeds()) { accepted = done = true; reason = "ordinary_order"; }
@@ -86,7 +84,11 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
-        if (service.work() >= allowance) return decline("local_work_limit");
+        // The remaining search grant is the only local limit for a stock
+        // delivery. Its producer scans are already charged to compilation.
+        // A conditional alternative must still leave room for another trial.
+        long used = plan.feasible() ? service.search() : service.work();
+        if (used >= allowance) return decline("local_work_limit");
         try (var measured = service.enter(budget)) {
             budget.check();
             if (phase == -2) prepareStates();

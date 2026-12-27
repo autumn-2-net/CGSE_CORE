@@ -35,7 +35,7 @@ public final class AnytimeFactoryTest {
             children.add(child);
             return child;
         });
-        var tracker = new Tracker(owner, b);
+        var tracker = new Tracker(owner.updates(), b);
         String label = test + "/next=" + next;
         try {
             int turns = 0;

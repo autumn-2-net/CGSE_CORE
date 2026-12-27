@@ -48,6 +48,12 @@ final class JitGraphScheduler<K> {
     private final JitExecutionGraph<K> graph;
     private final Map<K, K> releasing = new HashMap<>();
     private int acceptedNode = -1;
+    private long splitTick;
+    private String splitRecipe;
+    private long inlineTick;
+    private String inlineRecipe;
+    private Object inlinePool, parallelPool;
+    private boolean inlineReady;
     private final List<JitExecutionGraph.Stage> stages = new ArrayList<>();
     private JitMaterialFrontier<K> material;
     private final Map<String, Integer> materialNodes = new HashMap<>();
@@ -445,9 +451,50 @@ final class JitGraphScheduler<K> {
         return priority;
     }
 
-    void confirmed(GraphRecipe<K> recipe, Map<K, Long> expected, long runs) {
+    // A fully synchronous batch has no future receipt to wake a busy provider.
+    // The next explicit busy check in this turn may spend one hint.
+    private boolean sameProvider(String recipe, Object pool) {
+        // A direct provider can omit its token until a second binding
+        // is observed. Without one only this very recipe can recheck.
+        return inlineRecipe != null && (pool == null ? inlineRecipe.equals(recipe) : pool == inlinePool);
+    }
+
+    boolean takeInline(String recipe, Object pool) {
+        if (inlineRecipe != null && inlineTick != lastPoll) {
+            inlineRecipe = null;
+            inlinePool = null;
+        }
+        if (!sameProvider(recipe, pool) || !inlineReady) return false;
+        inlineReady = false;
+        return true;
+    }
+
+    private void inlineReceipt(GraphRecipe<K> recipe, Map<K, Long> expected, Object pool) {
+        // Several grants to one shared pool in a turn indicate parallel
+        // slots. Remember only the latest such token. For repeated
+        // tokenless grants require a completely drained ledger.
+        if (pool != null) {
+            if (sameProvider(recipe.id(), pool)) parallelPool = pool;
+            if (pool == parallelPool) return;
+        } else if (sameProvider(recipe.id(), null) && !expected.isEmpty()) return;
+        for (var output : recipe.dispatch().outputs())
+            if (expected.containsKey(output.key()) || !graph.singleSource(output.key())) return;
+        inlineTick = lastPoll;
+        inlineRecipe = recipe.id();
+        inlinePool = pool;
+        inlineReady = true;
+    }
+
+    void confirmed(GraphRecipe<K> recipe, Map<K, Long> expected, long runs, boolean receivedHere, Object pool) {
         if (!timing.enabled()) return;
         var outputs = recipe.dispatch().outputs();
+        if (receivedHere) inlineReceipt(recipe, expected, pool);
+        if (outputs.size() > 1) {
+            // Permit a second release signal only for a wait registered
+            // in this dispatch tick. A later timer poll gets normal backoff.
+            splitRecipe = recipe.id();
+            splitTick = lastPoll;
+        }
         if (acceptedNode >= flowStart && outputs.size() == 1) {
             K output = outputs.get(0).key();
             if (graph.singleSource(output)) {
@@ -1119,9 +1166,9 @@ final class JitGraphScheduler<K> {
         return true;
     }
 
-    void providerBlocked(long tick, long ticket) {
+    void providerBlocked(long tick, long ticket, boolean inline) {
         if (active >= flowStart && active < ringStart) timing.busy(active - flowStart);
-        retry(tick, ticket);
+        retry(tick, ticket, inline);
     }
 
     void defer(long tick) {
@@ -1131,16 +1178,19 @@ final class JitGraphScheduler<K> {
         retry(tick);
     }
 
-    void retry(long tick) { retry(tick, 0); }
+    void retry(long tick) { retry(tick, 0, false); }
 
-    void retry(long tick, long ticket) {
+    private void retry(long tick, long ticket, boolean inline) {
         if (active < 0 || declineAdvance()) return;
         splitBlockedRing();
-        retries.schedule(active, lastPoll, tick, ticket);
+        boolean split = ticket != 0 && splitTick == lastPoll && offered.recipe().equals(splitRecipe);
+        retries.schedule(active, lastPoll, tick, ticket, split, inline);
         clear();
     }
 
     boolean watchingProvider() { return retries.watching(); }
+
+    boolean probingProvider() { return retries.probing(active); }
 
     void providerQueue(GraphRecipe.Dispatch<K> ports, Object token, boolean busy) {
         if (timing.hasDeliveries() && active >= materialStart && active < materialEnd)
@@ -1155,6 +1205,10 @@ final class JitGraphScheduler<K> {
     }
 
     void retryPool(long due, Object pool, long requested) {
+        retryPool(due, pool, requested, false);
+    }
+
+    void retryPool(long due, Object pool, long requested, boolean inline) {
         if (active < 0 || declineAdvance()) return;
         splitBlockedRing();
         // At a shared slot favor work that unlocks a long route, adjusted
@@ -1176,7 +1230,7 @@ final class JitGraphScheduler<K> {
             long weight = terminal ? 1 : (long) stage.depth() * (64 - Long.numberOfLeadingZeros(requested));
             score = JitShadowPlanner.times(weight, priority(active));
         }
-        retries.schedule(active, lastPoll, due, 0, pool, score, tail > 0);
+        retries.schedulePool(active, lastPoll, due, pool, score, tail > 0, inline);
         clear();
     }
 

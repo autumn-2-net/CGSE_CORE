@@ -15,6 +15,10 @@ import static org.cgse.core.PlanningBudget.Operation.SCAN;
  * incomplete neighborhood can only return a witness, never exclude a point.
  */
 final class CountPackingCells implements AutoCloseable {
+    static final int MAX_POINTS = 262144;
+    static final int PROBE_PAGE = 32;
+    // Use half a probe page for adjacent buckets, leaving room for collisions.
+    static final int RANKED_AXES = Integer.numberOfTrailingZeros(PROBE_PAGE / 2);
     private final PlanningBudget budget;
     private final int dimensions, stride, columns;
     private final long seed;
@@ -27,21 +31,29 @@ final class CountPackingCells implements AutoCloseable {
     private long right, solution;
     private boolean streaming, probing, feasible;
 
-    static CountPackingCells create(long[][] a, long[] b, long seed, long flexible,
-                                    long[] price, int radius, PlanningBudget budget) {
+    static CountPackingCells create(long[][] a, long[] b, long seed, long flexible, long[] price,
+                                    int radius, PlanningBudget budget, CountPackingSchedule.Ranked ranked) {
         int n = a[0].length, half = n / 2;
         // Prefix reuse requires the depth-first iterator, selected by a nonzero mask.
         if (flexible == 0 || n > 64 || n < 2 || (n & 1) != 0) return null;
         int free = Long.bitCount(flexible & ((1L << half) - 1));
-        int count = CountPackingExchange.combinations(half, radius, free, budget);
-        if (count > 262144) return null;
+        int count;
+        if (ranked == null) {
+            count = CountPackingExchange.combinations(half, radius, free, budget);
+        } else {
+            long prefix = (1L << free) - 1;
+            if (n != Long.SIZE || free != ranked.free() || flexible != (prefix | (prefix << half))) return null;
+            radius = ranked.radius();
+            count = ranked.points();
+        }
+        if (count > MAX_POINTS) return null;
         int slots = Integer.highestOneBit(count * 4);
         boolean packed = CountPackingValues.canPack(a, 0, half, budget);
         long bytes = 8192L + b.length * 1024L + 4L * slots +
                 (count + 1L) * (16 + (packed ? 4 : 8) * b.length);
         if (!budget.tryReserve(bytes)) return null;
         try {
-            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, packed);
+            var result = new CountPackingCells(a, b, seed, flexible, price, radius, budget, count, slots, packed, ranked);
             result.memory = bytes;
             bytes = 0;
             return result;
@@ -54,7 +66,8 @@ final class CountPackingCells implements AutoCloseable {
     }
 
     private CountPackingCells(long[][] a, long[] b, long seed, long flexible, long[] price, int radius,
-                              PlanningBudget budget, int count, int slots, boolean packed) {
+                              PlanningBudget budget, int count, int slots, boolean packed,
+                              CountPackingSchedule.Ranked ranked) {
         this.budget = budget;
         this.seed = seed;
         this.price = price;
@@ -89,7 +102,8 @@ final class CountPackingCells implements AutoCloseable {
         if (gap < 0) throw new ArithmeticException("Empty priced face");
         prefix[dimensions] = gap;
 
-        int size = Math.min(dimensions <= 6 ? 4 : 5, dimensions);
+        int size = Math.min(ranked != null ? RANKED_AXES : dimensions <= 6 ? 4 : 5, dimensions);
+        int splits = ranked != null ? ranked.free() : dimensions <= 6 ? 3 : 4;
         axes = new int[size];
         width = new long[size];
         for (int j = 0; j < size; j++) {
@@ -103,7 +117,7 @@ final class CountPackingCells implements AutoCloseable {
             if (axis < 0) throw new ArithmeticException("Insufficient priced axes");
             span[axis] = 0;
             axes[j] = axis;
-            width[j] = gap / price[axis] / (dimensions <= 6 ? 3 : 4) + 1;
+            width[j] = gap / price[axis] / splits + 1;
         }
         // Additive hash: all subsets of adjacent cells use the same precomputed shifts.
         delta = new int[1 << size];
@@ -116,7 +130,7 @@ final class CountPackingCells implements AutoCloseable {
         masks = new long[count + 1];
         hashes = new int[count + 1];
         values = new CountPackingValues((count + 1) * dimensions, packed);
-        subsets = new CountPackingExchange.Subsets(0, columns / 2, radius, flexible, budget);
+        subsets = new CountPackingExchange.Subsets(0, columns / 2, radius, flexible, budget, ranked != null);
     }
 
     boolean step() {
@@ -181,7 +195,7 @@ final class CountPackingCells implements AutoCloseable {
     private boolean probe() {
         int probes = 0, visits = 0, compared = 0;
         // One bounded page even when all points collide.
-        while (probes + visits < 32) {
+        while (probes + visits < PROBE_PAGE) {
             if (link == 0) {
                 if (bucket < 0) { probing = false; break; }
                 currentHash = hash - delta[bucket];

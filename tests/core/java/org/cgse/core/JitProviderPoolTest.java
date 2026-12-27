@@ -42,6 +42,8 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
         new JitProviderPoolTest(Hint.SHARED, 512).competition();
         fairness();
         alarms();
+        stolenSlot();
+        independentReleases();
         pausedSink(true);
         pausedSink(false);
         collision(true);
@@ -61,6 +63,60 @@ public final class JitProviderPoolTest implements GraphJobRuntime.Adapter<String
             queue.add(128 + i, 100);
         }
         check(queue.pollProvider() == 0, "oldest binding starved under sustained load");
+    }
+
+    private static void stolenSlot() {
+        var pool = new Object();
+        for (boolean same : new boolean[]{true, false}) {
+            var queue = new JitRetryQueue();
+            queue.schedule(3, 0, 5, 0, pool, 1);
+            check(queue.poolReturned(1, pool) == 3, "first completion");
+            queue.selected(3, 1);
+            var busy = same ? pool : new Object();
+            queue.schedule(3, 1, 6, 0, busy, 1);
+            check(queue.nextDue() == 5 && queue.due(2) == -1, "busy probe changed deadline");
+            if (same) {
+                check(queue.poolReturned(2, pool) == 3, "second completion lost after stolen slot");
+                queue.selected(3, 2);
+                queue.clear(3, true);
+                check(!queue.watchingPools() && queue.due(6) == -1, "duplicate timer after acceptance");
+            } else {
+                check(queue.poolReturned(2, pool) == -1 && queue.poolReturned(3, busy) == -1 &&
+                        queue.due(4) == -1 && queue.due(5) == 3, "rebound pool inherited an early probe");
+            }
+        }
+    }
+
+    private static void independentReleases() {
+        var pool = new Object();
+        for (boolean inline : new boolean[]{false, true}) {
+            var queue = new JitRetryQueue();
+            for (int node = 1; node <= 3; node++)
+                queue.schedulePool(node, 0, 5, pool, 1, false, inline);
+            int first = inline ? queue.due(1) : queue.poolReturned(1, pool);
+            check(first == 1, "first turn");
+            if (!inline) {
+                check(queue.promoteNext(first) == 2, "paired producer");
+                queue.clear(first, false);
+                first = 2;
+            }
+            queue.selected(first, 1);
+            queue.schedule(first, 1, 6, 0, pool, 1);
+            int peer = queue.poolReturned(2, pool);
+            check(peer == first + 1, "lost independent waiter");
+            queue.selected(peer, 2);
+            queue.schedule(peer, 2, 7, 0, pool, 5);
+            if (inline) {
+                int other = queue.poolReturned(3, pool);
+                check(other == 3 || other == peer, "third slot");
+                if (other == peer) peer = 3;
+                queue.clear(other, true);
+            }
+            check(queue.poolReturned(4, pool) == peer, "unrelated probe inherited a borrowed deadline");
+            queue.clear(peer, true);
+            check(queue.due(4) == -1 && queue.due(5) == first && queue.due(5) == -1,
+                    "speculative probe left its original alarm");
+        }
     }
 
     private static void alarms() {

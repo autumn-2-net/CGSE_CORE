@@ -6,6 +6,60 @@ package org.cgse.core;
 /** Request-local neighborhood coverage and capacity coupling. These observations
  * choose service order only; they neither remove values nor certify a conflict. */
 final class CountPackingSchedule {
+    enum Projection { NONE, ROUNDING, UNIFORM, RANKED }
+
+    // Choose the first projection once at the LP root. Favor radius
+    // enumeration when a bounded number of fractional coordinates fits.
+    // Otherwise move the ranked exchange into the unused first window.
+    static Projection projection(int columns, int fractional, int resources) {
+        if (columns < Long.SIZE || fractional == 0) return Projection.NONE;
+        if (fractional <= 10) {
+            if (columns > 2 * Long.SIZE && resources <= 10) return Projection.UNIFORM;
+            if (columns <= 2 * Long.SIZE && fractional >= 6) return Projection.ROUNDING;
+        }
+        return (fractional + 1) / 2 >= 4 ? Projection.RANKED : Projection.NONE;
+    }
+
+    /** Ordinal-distance exchange on a full mask. A four-flip window can
+     * spend every edit on LP rounding alone. Keep those choices free;
+     * charge other changes by their one-based position in each price list.
+     * This restriction guides discovery only. It cannot justify a cut. */
+    record Ranked(int radius, int points, int free) {}
+
+    static Ranked ranked(int columns, int fractional, int dimensions, long remaining, PlanningBudget budget) {
+        final int half = Long.SIZE / 2;
+        int free = (fractional + 1) / 2;
+        if (columns < Long.SIZE || free < 4 || free >= half) return null;
+        // One index and one streamed point, including both row updates and
+        // one probe page. This is a sizing estimate, not a new allowance.
+        int axes = CountPackingCells.RANKED_AXES;
+        long limit = Math.min(CountPackingCells.MAX_POINTS,
+                remaining / (2L * (dimensions + 1 + axes) + CountPackingCells.PROBE_PAGE));
+        if ((1L << free) > limit) return null;
+        int degree = half * (half + 1) / 2 - free * (free + 1) / 2;
+        long bytes = 64L + 8L * (degree + 1);
+        if (!budget.tryReserve(bytes)) return null;
+        try {
+            // Coefficients of 2^free * product(1 + t^rank). At most
+            // 2^32 assignments, even with an all-zero resource matrix.
+            long[] byCost = new long[degree + 1];
+            byCost[0] = 1L << free;
+            int end = 0;
+            for (int rank = free + 1; rank <= half; rank++) {
+                budget.operations(PlanningBudget.Operation.INTEGER, 64, end + 1);
+                for (int j = end; j >= 0; j--) byCost[j + rank] += byCost[j];
+                end += rank;
+            }
+            int radius = 0, points = (int) byCost[0];
+            while (radius < end && points + byCost[radius + 1] <= limit)
+                points += (int) byCost[++radius];
+            budget.operations(PlanningBudget.Operation.SCAN, 0, radius + 1);
+            return radius > free ? new Ranked(radius, points, free) : null;
+        } finally {
+            budget.release(bytes);
+        }
+    }
+
     record Expansion(boolean rotate, int leftPoints, int rightPoints) {}
 
     /** One extra ordinary change, concentrated on the streamed half. The

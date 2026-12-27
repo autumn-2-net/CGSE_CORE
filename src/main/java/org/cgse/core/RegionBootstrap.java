@@ -324,7 +324,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
         }
         int missing = missing(reserve), previous = missing(best.seeds());
         if (missing < previous || missing == previous && reserve.size() < best.seeds().size())
-            best = new RegionSelection.Choice<>(candidateProgram, summary, BigInteger.ONE, Map.copyOf(reserve));
+            best = new RegionSelection.Choice<>(candidateProgram, summary, BigInteger.ONE, PlanningInventory.orderedCopy(reserve));
     }
 
     private int missing(Map<K, Long> seeds) {

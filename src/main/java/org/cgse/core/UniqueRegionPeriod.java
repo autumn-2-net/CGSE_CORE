@@ -37,6 +37,27 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
     private BigInteger[] remaining, deficit, held, outputSize;
     private boolean cyclic, ratesOnly, stocked, multipleUnits;
     private RegionGainCycle<K> rate;
+    private int parallelism = 1;
+    private Map<K, Long> catalystStock;
+
+    UniqueRegionPeriod<K> parallel(CatalystPolicy policy, Map<K, Long> available) {
+        parallelism = (int) Math.min(policy.parallelism(), amount);
+        catalystStock = available;
+        return this;
+    }
+
+    // Only the real initial endowment can start a wider lap. A synthetic
+    // top-up or a retained final demand cannot provide extra working copies.
+    private BigInteger workingStock(int i) {
+        K key = output(i);
+        var free = held[i];
+        if (preserve) {
+            var retained = demand.getOrDefault(key, ZERO);
+            if (force && key.equals(target)) retained = retained.subtract(valueOf(amount)).max(ZERO);
+            free = free.subtract(retained);
+        }
+        return free.min(PlanningInventory.exactAmount(catalystStock, key)).min(ExactAmounts.LONG_MAX);
+    }
 
     UniqueRegionPeriod<K> ratesOnly(boolean only) {
         ratesOnly = only;
@@ -170,8 +191,9 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                     cursor = 0;
                     if (cyclic && !fixed && stocked && multipleUnits && (preserve || !ready.isEmpty())
                             && reserve(1024L + 1024L * recipes.size())) {
+                        int width = parallelism > 1 && reserve(512L * recipes.size()) ? parallelism : 1;
                         rate = new RegionGainCycle<>(recipes, producer, held, outputSize,
-                                minimumRuns, this::gap, budget);
+                                minimumRuns, this::gap, budget, width, this::workingStock);
                         phase = Phase.RATE;
                     } else if (ratesOnly) finish("skip");
                     else phase = Phase.PROPAGATE;
@@ -281,7 +303,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
                         if (phase == Phase.DONE) return;
                     }
                 } else {
-                    choice = new RegionSelection.Choice<>(body, replay.result(), repeats, Map.copyOf(seeds));
+                    choice = new RegionSelection.Choice<>(body, replay.result(), repeats, PlanningInventory.orderedCopy(seeds));
                     finish("proposed");
                 }
             }

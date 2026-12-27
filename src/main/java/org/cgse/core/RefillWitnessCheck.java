@@ -25,6 +25,7 @@ final class RefillWitnessCheck<K> {
     private SequenceSummary<K> fold;
     private long foldBytes;
     private int deficits;
+    private GraphRecipe<K> indexed;
     private GraphPlan<K> subject, reference;
     private boolean differentOpening;
     private boolean terminal, repriced, done, retired, accepted;
@@ -40,6 +41,22 @@ final class RefillWitnessCheck<K> {
         this.budget = budget;
     }
 
+    // Remember one exact compiler binding. All other recipes still pay
+    // the ordinary source membership check, including equal-looking copies.
+    void indexed(K key, int ordinal) {
+        indexed = compiler.producers(key).get(ordinal);
+    }
+
+    boolean checkOpening(GraphPlan<K> plan) { return step(plan, true, true); }
+
+    void fromAssembly(GraphPlan<K> plan, PlanVerification.Fold<K> paid) {
+        if (subject != null || fold != null || paid.word() != plan.steps() || paid.bindings() != plan.recipes())
+            throw new IllegalArgumentException("Different physical assembly");
+        assembled = plan;
+        fold = paid.summary();
+        foldBytes = paid.bytes();
+    }
+
     // This owner has already folded the immutable physical program. Reuse
     // just that arithmetic, not the inventory, source, seed or goal checks.
     void fromAssembly(AllocationSearch.Candidate<K> source) {
@@ -47,11 +64,8 @@ final class RefillWitnessCheck<K> {
                 source.witness != source.plan.steps() || source.summary == null) return;
         var summary = source.summary;
         long bytes = PlanVerification.Fold.bytesOf(summary);
-        if (fold == null && budget.tryReserve(bytes)) {
-            assembled = source.plan;
-            fold = summary;
-            foldBytes = bytes;
-        }
+        if (fold == null && budget.tryReserve(bytes))
+            fromAssembly(source.plan, new PlanVerification.Fold<>(source.witness, source.plan.recipes(), summary, bytes));
     }
 
     boolean step(GraphPlan<K> plan) {
@@ -132,7 +146,7 @@ final class RefillWitnessCheck<K> {
                 var entry = recipes.next();
                 recipe = entry.getValue();
                 if (excluded.contains(entry.getKey()) || !recipe.id().equals(entry.getKey())) return true;
-                sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
+                if (recipe != indexed) sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
             } else {
                 // A prior paid word survives repricing, never a change to
                 // the inventory check, obligations or physical recipe bindings.
@@ -155,7 +169,7 @@ final class RefillWitnessCheck<K> {
                 if (!replay.step()) return false;
                 if (!force ||
                         replay.verifiedDelta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0) {
-                plan.retainNetPrefix(replay);
+                    plan.retainNetPrefix(replay);
                     return confirm(plan);
                 }
                 proof = new ForceCraftProof<>(plan, replay, mandatory, budget);
@@ -228,7 +242,7 @@ final class RefillWitnessCheck<K> {
         initial = null;
         recipes = null;
         sources = null;
-        recipe = null;
+        recipe = indexed = null;
         deficits = 0;
         reference = subject = null;
         differentOpening = false;

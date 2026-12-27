@@ -507,7 +507,7 @@ public final class OutputObligations<K> {
     // A key already returned in full may be absent or point at a newer dispatch.
     // The oldest unfinished dispatch must head at least one remaining FIFO.
     // Inspect only this recipe's outputs, never the full in-flight ledger.
-    long multiOutputProbeTicket(GraphRecipe<K> recipe, JitExecutionGraph<K> graph) {
+    long multiOutputProbeTicket(GraphRecipe<K> recipe, JitExecutionGraph<K> graph, boolean lastOnly) {
         long oldest = Long.MAX_VALUE;
         for (K key : recipe.executionOutputs().keySet()) {
             if (!graph.singleSource(key) || external.containsKey(key)) return 0;
@@ -515,6 +515,9 @@ public final class OutputObligations<K> {
             if (head == null) continue;
             var ticket = head.owner;
             if (ticket.ambiguous || !ticket.choices.isEmpty() || !recipe.id().equals(ticket.recipe)) return 0;
+            // After a failed early check, require the same sole owner on
+            // every nonempty output queue before subscribing a second time.
+            if (lastOnly && (head.newer != head || oldest != Long.MAX_VALUE && oldest != ticket.id)) return 0;
             oldest = Math.min(oldest, ticket.id);
         }
         return oldest == Long.MAX_VALUE ? 0 : oldest;

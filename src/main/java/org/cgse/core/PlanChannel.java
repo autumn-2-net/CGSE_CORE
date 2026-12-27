@@ -14,7 +14,7 @@ import java.util.List;
  * parent only. No parent references a child or a live continuation. Parallel
  * workers may offer evidence, only the owning comparator selects improvements.
  */
-final class PlanChannel<K> {
+final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     enum Scope { EXACT, SUBSET, DELIVERY_ONLY }
 
     private volatile PlanningSnapshot<K> head;
@@ -43,7 +43,8 @@ final class PlanChannel<K> {
         head = new PlanningSnapshot<>(0, amount, null, false);
     }
 
-    PlanningSnapshot<K> latest() { return head; }
+    @Override
+    public PlanningSnapshot<K> latest() { return head; }
 
     /** Attach at creation or at a checked transfer of the same search. */
     synchronized void forward(PlanChannel<K> owner, Scope domain) {

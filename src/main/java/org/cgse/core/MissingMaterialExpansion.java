@@ -874,6 +874,10 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         if (diagnosticOrder == null) diagnosticOrder = order;
         if (diagnosticOrder == null) { result = terminalResult(result); return true; }
+        // A search cut after handoff leaves the owner its checked archive.
+        // Do not start a new display pass on that immutable result. An
+        // already admitted diagnostic keeps its independent allowance.
+        if (result == lastSelection && budget.remainingWork() == 0) return true;
         diagnostics = new RefillBoundaryDiagnostics<>(result, compiler, diagnosticOrder, budget);
         if (deferDiagnostics) {
             deferredOrder = diagnosticOrder;

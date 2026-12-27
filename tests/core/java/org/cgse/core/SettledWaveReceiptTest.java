@@ -21,19 +21,37 @@ public final class SettledWaveReceiptTest {
         final AtomicBoolean fired = new AtomicBoolean();
         final ThreadLocal<Integer> count = ThreadLocal.withInitial(() -> 0);
         PlanningBudget budget;
+        GraphPlanningWork<String> owner;
         volatile boolean paid;
         Clock(String mode) { this.mode = mode; }
 
         @Override public long getAsLong() {
             if (budget == null || fired.get()) return 1;
-            int call = count.get() + 1;
-            count.set(call);
-            if ((call & 7) != 0) return 1;
-            for (var e : Thread.currentThread().getStackTrace()) {
-                if (!e.getClassName().equals(GraphCompilation.class.getName()) ||
-                        !e.getMethodName().equals("collectEdges")) continue;
-                if (!fired.compareAndSet(false, true)) return 1;
-                paid = budget.diagnostics().contains("conditional_manufacturing_witness");
+            if (owner == null) return 1;
+            boolean worker = mode.startsWith("early") || mode.endsWith("Wave");
+            if (worker) {
+                int call = count.get() + 1;
+                count.set(call);
+                if ((call & 7) != 0) return 1;
+            }
+            var retained = owner.latest().plan();
+            boolean receipt = retained != null && retained.conditionalPreview();
+            if (!worker && !receipt) return 1;
+
+            // Fail a real parallel edge worker or the next coordinator
+            // dispatch. A local scratch refusal need not stop the search.
+            var type = worker ? GraphCompilation.class : PlanningBudget.class;
+            String operation = worker ? "collectEdges" : "dispatch";
+            boolean reached = false;
+            for (var frame : Thread.currentThread().getStackTrace()) {
+                if (frame.getClassName().equals(type.getName()) && frame.getMethodName().equals(operation)) {
+                    reached = true;
+                    break;
+                }
+            }
+            if (!reached) return 1;
+            if (fired.compareAndSet(false, true)) {
+                paid = receipt;
                 if (mode.startsWith("control")) return 1;
                 if (mode.startsWith("memory")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
                 if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("wave"));
@@ -53,18 +71,22 @@ public final class SettledWaveReceiptTest {
         var rows = new ArrayList<GraphRecipe<String>>();
         if (!mode.startsWith("early")) rows.add(row("direct","raw","T"));
         String prev = "ore";
-        for (int i = 1; i <= 520; i++) {
-            String next = i == 520 ? "T" : "m" + i;
+        // The short alternate is now found by the count projection.
+        // Use a separate uncached chain for the real exceptional join.
+        int stages = mode.endsWith("Wave") ? 17_000 : 520;
+        for (int i = 1; i <= stages; i++) {
+            String next = i == stages ? "T" : "m" + i;
             rows.add(row("p" + i,prev,next));
             prev = next;
         }
         var pool = new PlanningMemory(128L<<20);
         var clock = new Clock(mode);
-        var b = new PlanningBudget(1,2_000_000,2_000_000,8192,128L<<20,()->false,clock,mode.endsWith("Next")).memory(pool);
+        var b = new PlanningBudget(1,2_000_000,2_000_000,8192,128L<<20,()->false,clock).memory(pool);
         clock.budget = b;
         var compiler = new GraphCompiler<>(rows);
         var work = new GraphPlanningWork<>(compiler,"T",1,Map.of("ore",1L),false,true,b)
                 .catalysts(CatalystPolicy.MINIMAL);
+        clock.owner = work;
         try (var scheduler = new PlanningScheduler(2,1,128,2_000_000)) {
             GraphPlan<String> plan = scheduler.submit(work,b).get(15,TimeUnit.SECONDS);
             if (!clock.fired.get() || !clock.paid)
@@ -96,7 +118,7 @@ public final class SettledWaveReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "control fault wrapped memory early cancel fatal".split(" ");
+        if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
         for (String mode : args) test(mode);
     }
 }
