@@ -8,6 +8,7 @@ import java.util.*;
 /** Bounded structural count proposal with only true terminal purchases. The
  * existing bill remains live until the original physical word is verified. */
 final class RefillTerminalSearch<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final GraphCompiler<K> compiler;
     private final GraphPlan<K> original;
     private final Map<K, Long> stock;
@@ -51,7 +52,7 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork(); String failure = budget.failureDetail();
+        long before = budget.threadTicks(); String failure = budget.failureDetail();
         try {
             budget.checkpoint();
             if (work >= allowance || allowance < 32768) return finish();
@@ -117,10 +118,10 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             budget.failureDetail(failure);
             return finish();
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
-    private long remaining(long before) { return Math.max(0, allowance - work - (budget.threadWork() - before)); }
+    private long remaining(long before) { return Math.max(0, allowance - work - charges.pending(budget, before)); }
 
     private boolean finish() {
         done = true;

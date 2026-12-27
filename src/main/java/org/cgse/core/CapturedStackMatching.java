@@ -139,7 +139,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             var group = components.removeFirst();
             if (componentLimit < 0) componentLimit = remaining / 2;
             // Do not geometrically shrink the slice for later components.
-            long slice = budget.nextEnabled() ? Math.min(componentLimit, remaining) : remaining / 2;
+            long slice = Math.min(componentLimit, remaining);
             counts = new CapturedEdgeCounts<>(group, left, budget, slice);
         }
         if (counts != null) {
@@ -149,7 +149,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             declined = counts.declined();
             stockUnresolved |= counts.stockUnresolved();
             memory += counts.transferAssignments();
-            if (budget.nextEnabled() && declined == null && !components.isEmpty() && counts.settled()) {
+            if (declined == null && !components.isEmpty() && counts.settled()) {
                 previous = counts;
             } else counts.close();
             counts = null;

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 
+import static org.cgse.core.CapturedProof.Claim.*;
 import static org.cgse.core.CapturedRecipe.*;
 import static org.cgse.core.CapturedRecipeDomainTest.check;
 
@@ -33,6 +34,11 @@ public final class NextBindingSessionTest {
 
     private static CapturedCatalog.Result<String> solve(CapturedCatalog<String> catalog, GraphMode mode,
             Map<String, Long> stock, long n, boolean preview) {
+        return solve(catalog, mode, stock, n, preview, false);
+    }
+
+    private static CapturedCatalog.Result<String> solve(CapturedCatalog<String> catalog, GraphMode mode,
+            Map<String, Long> stock, long n, boolean preview, boolean shortage) {
         var b = budget();
         var work = catalog.begin("T", n, stock, false, true, b).graphMode(mode).conditionalPreviews(preview);
         try (work) { while (!work.step()) {} }
@@ -43,7 +49,9 @@ public final class NextBindingSessionTest {
                 .matcher(b.diagnostics());
         check(stats.find() && Long.parseLong(stats.group(1)) <= Long.parseLong(stats.group(2)),
                 "invalid trial accounting " + b.diagnostics());
-        check(!result.coverage().complete() && plan.result() != GraphPlan.Result.INFEASIBLE, b.diagnostics());
+        check(!result.coverage().complete(), b.diagnostics());
+        boolean proven = shortage && mode == GraphMode.FULL;
+        evidence(work, mode, proven, proven && preview);
         for (var domain : result.coverage().domains()) {
             if (domain.total().compareTo(BigInteger.ONE) > 0)
                 check(domain.expanded().signum() == 0, "enumerated a prefix " + domain);
@@ -51,11 +59,8 @@ public final class NextBindingSessionTest {
         if (plan.feasible()) {
             PlanVerifier.verify(plan);
             PlanVerifier.verifyRuntimeInventory(plan);
-            var replay = CapturedProof.verify(work.certificate(WORK, MEMORY), WORK, MEMORY);
-            check(replay.witnessPresent() && replay.execution() == CountProof.Verdict.VERIFIED &&
-                    replay.coverage() == CountProof.Verdict.VERIFIED, "unreplayable ordinal " + replay);
         }
-        if (plan.feasible() || plan.conditionalPreview()) {
+        if (plan.feasible() || !plan.missingExact().isEmpty()) {
             var need = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", n, plan.seeds());
             check(need.equals(plan.initialExact()), "initial mismatch");
             check(!plan.missingExact().containsKey("T"), "borrowed target");
@@ -100,8 +105,8 @@ public final class NextBindingSessionTest {
             for (var mode : GraphMode.values()) {
                 var paid = solve(catalog, mode, Map.of("x", 2L, "y", 5L, "z", 3L), 2, true).plan();
                 check(paid.feasible(), "two producers failed " + order);
-                var bill = solve(catalog, mode, Map.of("x", 2L, "y", 3L, "z", 2L), 2, true).plan();
-                check(bill.conditionalPreview() && !bill.missingExact().containsKey("S") &&
+                var bill = solve(catalog, mode, Map.of("x", 2L, "y", 3L, "z", 2L), 2, true, true).plan();
+                check(bill.conditionalPreview() == (mode == GraphMode.ACYCLIC) && !bill.missingExact().containsKey("S") &&
                         bill.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add)
                                 .equals(BigInteger.valueOf(3)), "shared three-unit bill " + bill.missingExact());
             }
@@ -149,10 +154,10 @@ public final class NextBindingSessionTest {
                 var plan = solve(catalog, mode, stock, 1, false).plan();
                 check(plan.feasible() && plan.initial().equals(stock), "stale binding " + key);
             }
-            var unpaid = solve(catalog, mode, Map.of(), 1, false).plan();
+            var unpaid = solve(catalog, mode, Map.of(), 1, false, true).plan();
             check(!unpaid.feasible() && unpaid.missingExact().isEmpty(), "silent loan");
-            var preview = solve(catalog, mode, Map.of(), 1, true).plan();
-            check(preview.conditionalPreview() && preview.missingExact().size() == 1 &&
+            var preview = solve(catalog, mode, Map.of(), 1, true, true).plan();
+            check(preview.conditionalPreview() == (mode == GraphMode.ACYCLIC) && preview.missingExact().size() == 1 &&
                     !preview.missingExact().containsKey("a{2}"), "borrowed intermediate");
         }
     }
@@ -177,6 +182,54 @@ public final class NextBindingSessionTest {
             }
             check(b.reservedBytes() == 0, "interrupted trial leak");
         }
+    }
+
+    // Replay uses its own limits, including after the session closes. A verified
+    // sparse coverage record says which bindings were used, not that they exhaust the order.
+    static CapturedProof.Replay replay(CapturedCatalog<String>.Work work, GraphMode mode) {
+        var b = work.ownerBudget();
+        long search = b.searchWork(), compilation = b.compilationWork(), reserved = b.reservedBytes();
+        var plan = work.result().plan();
+        var subject = work.proofTarget(WORK, MEMORY);
+        var archive = work.certificate(WORK, MEMORY);
+        var replay = CapturedProof.verifyAgainst(archive, subject, WORK, MEMORY);
+        var valid = CountProof.Verdict.VERIFIED;
+        var absent = CountProof.Verdict.INCOMPLETE;
+        var evidence = archive.evidence();
+        boolean bill = !plan.missingExact().isEmpty();
+        check(replay.anchored() && replay.coverage() == valid && archive.coverage().equals(work.result().coverage())
+                        && replay.evidence() == valid && evidence.mode() == mode
+                        && replay.checked().equals(evidence.claims()), "unverified capture " + replay);
+        check(replay.witnessPresent() == plan.feasible() && replay.execution() == (plan.feasible() ? valid : absent)
+                        && replay.conditional() == (bill ? valid : absent)
+                        && evidence.bill().values().stream().sorted().toList()
+                                .equals(plan.missingExact().values().stream().sorted().toList()),
+                "execution or refill mismatch " + replay + " " + plan.missingExact());
+        check(mode == GraphMode.FULL || replay.checked().isEmpty(), "restricted proof " + replay);
+        check(search == b.searchWork() && compilation == b.compilationWork() && reserved == b.reservedBytes(),
+                "export or replay charged the original order");
+        return replay;
+    }
+
+    static void evidence(CapturedCatalog<String>.Work work, GraphMode mode, boolean proven, boolean pareto) {
+        var plan = work.result().plan();
+        var claims = replay(work, mode).checked();
+        String detail = mode + " " + plan.result() + " " + plan.missingExact() + " " + claims;
+        check(work.originalProofComplete() == proven && work.latest().originalInfeasible() == proven &&
+                claims.contains(ORIGINAL_INFEASIBLE) == proven, "wrong full-stock conclusion " + detail);
+        if (!plan.missingExact().isEmpty()) {
+            check(!plan.feasible() && plan.conditionalPreview() != proven && plan.result() ==
+                    (proven ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL), detail);
+            if (proven && plan.missingExact().size() == 1)
+                check(claims.contains(REFILL_TYPES), "missing one-key lower bound " + detail);
+        } else {
+            check((plan.result() == GraphPlan.Result.INFEASIBLE) == proven, detail);
+        }
+        boolean types = claims.contains(REFILL_TYPES), quantities = claims.contains(REFILL_PARETO);
+        var optimum = plan.refillOptimality();
+        check((optimum != null) == (types || quantities) && (!pareto || quantities) &&
+                        (optimum == null || optimum.cardinalityProven() == types &&
+                                optimum.quantitiesParetoProven() == quantities), "wrong refill conclusion " + detail);
     }
 
     public static void main(String[] args) {

@@ -55,13 +55,17 @@ public final class NextSharedBatchTest {
                 if (d.signum() > 0) gap.put(k, d);
             });
             var twice = BigInteger.TWO;
-            if (plan.feasible() == shortOne || shortOne && !plan.conditionalPreview() ||
+            // Propagated prices pay for the two X in stock and
+            // only count spendable q-sized lots on the other raw keys.
+            boolean proven = shortOne && mode == GraphMode.FULL;
+            if (plan.feasible() == shortOne || plan.conditionalPreview() != (shortOne && !proven) ||
                     !gap.equals(plan.missingExact()) || !need.equals(plan.initialExact()) ||
                     gap.size() != (shortOne ? 1 : 0) || shortOne && !gap.containsValue(BigInteger.ONE) ||
                     !produced.equals(Map.of("X", twice, "T", twice, "U", twice, "V", twice)) ||
                     w.coverage().domains().stream().anyMatch(d ->
                             d.expanded().compareTo(BigInteger.ONE) > 0 || d.additional().size() > 2))
                 throw new AssertionError(plan.result() + " " + gap + " " + produced + " " + b.diagnostics());
+            NextBindingSessionTest.evidence(w, mode, proven, proven);
             PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("T", 2, false, plan.steps(), plan.recipes(),
                     need, plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
         } finally {

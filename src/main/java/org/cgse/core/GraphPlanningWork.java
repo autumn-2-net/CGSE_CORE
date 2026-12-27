@@ -135,7 +135,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean quantityDeferred;
     private boolean countBeforeQuantity;
     private long quickSearchStarted, quickSearchAllowance;
-    private long pausedSearchWork;
+    private long pausedSearchTicks;
     private boolean missingPreview = true;
     private int quantityResumePhase = -1;
     private Boolean quantityBlocked;
@@ -390,7 +390,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean drive(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         startedWork = true;
         var observation = phase == 4 ? candidateObservation : null;
-        long validationWork = observation == null ? 0 : budget.threadWork();
+        long validationWork = observation == null ? 0 : budget.threadTicks();
         long validationNanos = observation == null ? 0 : System.nanoTime();
         var validationOwner = phase == 4 && validatingStockProposal ? stockView : null;
         int validationView = validationOwner == null ? -1 : validationOwner.proposalView();
@@ -399,10 +399,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         try {
             // The optional annotation owns its cancellation/time check and
             // preserves the completed refill's failure detail on timeout.
-            if (display == null && !(phase == 21 && missingExpansion.diagnosing())) {
-                if (compilationActive()) budget.compilationCheck();
-                else budget.check();
-            }
+            if (display == null && !(phase == 21 && missingExpansion.diagnosing())) budget.dispatch();
             // Prepare the recipe domain before any reuse, count model, allocation or refill path.
             if (!domainPrepared) {
                 stepDomainPreparation();
@@ -445,7 +442,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             finishObservation(PlanningBudget.CandidateOutcome.INVALID);
             throw invalid;
         } finally {
-            if (observation != null) observation.step(validationWork, validationNanos);
+            if (observation != null) observation.visit(validationWork, validationNanos);
             if (validationOwner != null) validationOwner.validationTicks(validationView, budget.threadSearchTicks() - validationSearch);
         }
         return result != null;
@@ -510,7 +507,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (parkedCounts != null && !optionalQuantityTurn() && (phase == 0 || phase == 5 || phase == 6 || phase == 9 ||
                 // A recursive bootstrap on a provisional shortage can outlast
                 // the order. Resume a live count candidate on the same clock.
-                phase == 3 && budget.nextEnabled() && !candidate.feasible() && parkedCounts.hasCandidateProgress() ||
+                phase == 3 && !candidate.feasible() && parkedCounts.hasCandidateProgress() ||
                 phase == 19 && stockCountCredit() >= 32_768 ||
                 phase == 12 && quantities != null && quantities.heavyAnalysisActive() &&
                         (parkedCounts.hasScaledProgress() || parkedCounts.hasRetainedViews())) &&
@@ -576,8 +573,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // this is a missing-target preview, not a failed search.
             // Keep the whole requested amount missing; otherwise a
             // requester could keep "crafting" its existing stock.
+            budget.check();
             Map<K, BigInteger> initial = new LinkedHashMap<>(), missing = new LinkedHashMap<>();
             requiredSeeds.forEach((key, count) -> {
+                budget.check();
                 initial.put(key, BigInteger.valueOf(count));
                 long deficit = Math.max(0, count - stock.getOrDefault(key, 0L));
                 if (deficit != 0 && !external.contains(key)) missing.put(key, BigInteger.valueOf(deficit));
@@ -617,6 +616,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             phase = 9;
             return false;
         }
+        budget.check();
         choices = pending.removeFirst();
         queued.remove(choices);
         if (!seen.add(choices)) return false;
@@ -666,7 +666,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // A feedback component with competing sources can spend
         // most of its first pass trying to repair one bad mix.
         // Project all suppliers before committing to that mix.
-        if (budget.nextEnabled() && graphMode == GraphMode.FULL && sourceAttempts == 1 &&
+        if (graphMode == GraphMode.FULL && sourceAttempts == 1 &&
                 nesting == 0 && excluded.isEmpty() && budget.proofJournal() == null &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
             if (startOpening()) return false;
@@ -692,7 +692,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!solving.step()) return false;
         candidate = solving.result();
         releaseSourceFold();
-        boolean forced = budget.nextEnabled() && solving.forcedInputs() && graphMode == GraphMode.FULL &&
+        boolean forced = solving.forcedInputs() && graphMode == GraphMode.FULL &&
                 sourceAttempts == 1 && nesting == 0 && forceCraft && requiredSeeds.isEmpty() && choices.isEmpty() &&
                 compiler.catalog() == compiler.verificationCatalog() && budget.proofJournal() == null;
         // Retain only for the immediate handoff. Alternative and refill
@@ -711,7 +711,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             beginMissingPreview();
             return false;
         }
-        if (budget.nextEnabled() && graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
+        if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
                 excluded.isEmpty() && !candidate.missingExact().isEmpty() &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic) &&
                 candidate.missingExact().keySet().stream().allMatch(k -> {
@@ -806,12 +806,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 return false;
             }
         }
-        if (budget.nextEnabled() && graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
+        if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
                 !candidate.feasible() && excluded.isEmpty() && budget.proofJournal() == null &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1) &&
                 startOpening())
             return false;
-        if (budget.nextEnabled() && nesting == 0 && sourceAttempts == 1 && excluded.isEmpty() &&
+        if (nesting == 0 && sourceAttempts == 1 && excluded.isEmpty() &&
                 !candidate.feasible() && graph.regions().stream().noneMatch(GraphCompiler.Region::cyclic) &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             series = new SeriesBatchAllocation<>(compiler, target, amount, stock, requiredSeeds, external,
@@ -926,6 +926,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepSourceAlternatives() {
+        budget.check();
         if (repairs != null) {
             if (repairs.hasNext()) queueChoice(repairs.next());
             else {
@@ -1027,7 +1028,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 // suppliers and cycle boundaries are still real.
                 if (verifying != null) { verifying.close(); verifying = null; }
                 missingExpansion = new MissingMaterialExpansion<>(compiler, best, stock, external,
-                        excluded, forceCraft, false, budget).annotateVerified();
+                        excluded, forceCraft, false, budget).annotateVerified().publishTo(this::publishExpansion);
                 phase = 21;
                 return false;
             }
@@ -1070,9 +1071,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         boolean done;
         boolean optional = quantities.sparsePotential();
-        long before = optional ? budget.threadSearchWork() : 0;
+        long before = optional ? budget.threadSearchTicks() : 0;
         try { done = quantities.step(); }
-        finally { if (optional) suspendFrontierClocks(budget.threadSearchWork() - before); }
+        finally { if (optional) suspendFrontierClocks(budget.threadSearchTicks() - before); }
         if (!done) return false;
         if (quantities.blocked()) blockInventory();
         else if (quantityBlocked == null) quantityBlocked = false;
@@ -1241,7 +1242,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             budget.compilationCheck();
             batches.add(PlanStep.batch(entry.getKey(), entry.getValue()));
         }
-        flowStart = budget.searchWork();
+        flowStart = budget.searchTicks();
         flowAllowance = Math.min(32_768, budget.remainingWork() / 4);
         if (flowAllowance < 1024) return;
         try {
@@ -1311,7 +1312,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Inspect the integer floors once per order. Multiple small
         // components can be coupled through a shared resource, so use
         // the size of their reachable union, not the largest cycle.
-        if (budget.nextEnabled() && !supplyTried && graph != null && graph.recipes().size() > 192 &&
+        if (!supplyTried && graph != null && graph.recipes().size() > 192 &&
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) startSupplySearch(false);
         phase = step;
         return true;
@@ -1438,12 +1439,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 // The first source selection may be a tiny DAG that omits
                 // an entire feedback route. Count only reachable recipes
                 // already observed on this order, not the network catalog.
-                if (!supplyTried && budget.nextEnabled() && balance.discoveredRecipes() > 192)
+                if (!supplyTried && balance.discoveredRecipes() > 192)
                     startSupplySearch(false);
                 // A balanced vector may spend the final return before it
                 // exists. Preserve this scan and try an inventory split only
                 // after a repeated stall or a rejected physical order.
-                else if (!supplyTried && budget.nextEnabled() && balance.hasAlternatives() && balance.delayedOrder())
+                else if (!supplyTried && balance.hasAlternatives() && balance.delayedOrder())
                     startSupplySearch(true);
                 return;
             }
@@ -1457,8 +1458,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // here must not preempt the ordinary preview portfolio.
         boolean tight = balance.tight();
         boolean joint = balance.jointBill();
-        boolean split = plan == null && !supplyTried && budget.nextEnabled() && balance.hasAlternatives();
-        tryStockFirst = plan == null && phase == 31 && budget.nextEnabled() && !allocationAttempted &&
+        boolean split = plan == null && !supplyTried && balance.hasAlternatives();
+        tryStockFirst = plan == null && phase == 31 && !allocationAttempted &&
                 balance.stockSearchUseful();
         if (plan != null && !plan.feasible()) receiveShortage(plan, balance.assembly(), false);
         balance.close();
@@ -1560,7 +1561,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private void stepFlowReplay() {
         try {
-            if (budget.searchWork() - flowStart >= flowAllowance) { discardFlowReplay(); return; }
+            if (PlanningBudget.units(budget.searchTicks() - flowStart) >= flowAllowance) { discardFlowReplay(); return; }
             if (flowReplay == null) {
                 if (!flowAssembly.step()) return;
                 var plan = flowAssembly.plan;
@@ -1573,12 +1574,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 // zero-refill execution may update first-accepted timings.
                 if (plan.feasible()) flowObservation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
             }
-            long work = flowObservation == null ? 0 : budget.threadWork();
+            long work = flowObservation == null ? 0 : budget.threadTicks();
             long nanos = flowObservation == null ? 0 : System.nanoTime();
             try (var cost = budget.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.VERIFY)) {
                 if (!flowReplay.step(flowAssembly.plan)) return;
             } finally {
-                if (flowObservation != null) flowObservation.step(work, nanos);
+                if (flowObservation != null) flowObservation.visit(work, nanos);
             }
             if (flowObservation != null) {
                 flowObservation.finish(flowReplay.accepted() ? PlanningBudget.CandidateOutcome.ACCEPTED :
@@ -1605,6 +1606,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (flowAssembly != null) flowAssembly.close();
         flowAssembly = null;
         if (phase == 28) phase = result == null ? 0 : 8;
+    }
+
+    private void publishSeedWinner(GraphPlan<K> winner) {
+        if (productionApproved(winner) || seedOptimization.productionVerifiedResult(winner))
+            publishImprovement(winner);
+    }
+
+    private void publishImprovement(GraphPlan<K> plan) {
+        if (!plan.feasible() && (!missingPreview || !refillBoundaryReady(plan) ||
+                MissingMaterialExpansion.hasProducibleMissing(compiler, plan))) return;
+        outcomes.improve(plan, completeDomain());
     }
 
     private GraphPlan<K> takeSeedWinner() {
@@ -1687,6 +1699,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 (plan.initialExact().getOrDefault(target, BigInteger.ZERO).signum() > 0 || !plan.alternatives().isEmpty());
     }
 
+    private void publishExpansion(GraphPlan<K> plan) {
+        if (!missingExpansion.productionVerifiedResult(plan) ||
+                missingExpansionRequiresDeficits && targetStockRebaseRequired(plan)) return;
+        if (!plan.feasible()) {
+            if (!missingPreview || !PlanRetention.preview(plan)) return;
+            if (refillChoice != null && PlanRetention.interruptedRefill(refillChoice, plan, budget) != plan) return;
+        }
+        outcomes.improve(plan, completeDomain());
+    }
+
     private boolean stepMissingExpansion() {
         if (missingDeficits == null) {
             // When there is a competing bill, describe the winner. A view
@@ -1732,6 +1754,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (sharedCountsTried || graph == null || graph.recipes().size() < 2 || graph.recipes().size() > 8192 ||
                 budget.remainingWork() < 98_304 || !productionApproved(plan) ||
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) return false;
+        if (!plan.feasible()) publishImprovement(plan);
         sharedCountsTried = true;
         sharedCountsResume = resume; sharedCountsBase = plan;
         sharedCountsRecipes = graph.recipes().values().iterator();
@@ -1752,6 +1775,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             finishSharedCounts();
             if (accept) {
                 if (verifying != null) verifying.close(); verifying = null;
+                publishImprovement(proposal);
                 if (sharedCountsResume == 4) beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
                 else { best = proposal; approve(proposal); verifyMissing(); }
                 budget.note("shared_counts", "componentwise_improvement");
@@ -2037,13 +2061,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // A recursively manufactured seed is not the requested final witness.
         candidateObservation = nesting == 0 ? budget.observeCandidate(origin) : null;
         budget.note("candidate", "proposed; origin=" + origin);
-        long work = candidateObservation == null ? 0 : budget.threadWork();
+        long work = candidateObservation == null ? 0 : budget.threadTicks();
         long nanos = candidateObservation == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.valueOf(origin.name()) : null,
                 PlanningCostTrace.Stage.VERIFY)) {
             verifying = verifyWithAssembly(candidate);
         } finally {
-            if (candidateObservation != null) candidateObservation.step(work, nanos);
+            if (candidateObservation != null) candidateObservation.visit(work, nanos);
         }
     }
 
@@ -2136,11 +2160,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
     }
 
-    private boolean compilationActive() {
-        return !domainPrepared || phase == 1 && compiling != null || phase == 19 && stockView != null && stockView.compilationActive() ||
-                phase == 20 && outputView != null && outputView.compilationActive();
-    }
-
     private long stockResumeWait() {
         int currentMissing = candidate == null || candidate.missingExact().isEmpty() ?
                 Integer.MAX_VALUE : candidate.missingExact().size();
@@ -2227,7 +2246,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             refillBoundaryPending = true;
             missingExpansionRequiresDeficits = true;
             missingExpansion = MissingMaterialExpansion.fromRequest(compiler, target, amount, stock, external,
-                    requiredSeeds, excluded, preserve, forceCraft, budget).refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0);
+                    requiredSeeds, excluded, preserve, forceCraft, budget).refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0).publishTo(this::publishExpansion);
             budget.note("missing_preview", "order_proven_infeasible; from_goals; backward_requirements");
             phase = 21;
         }
@@ -2303,7 +2322,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         seedEntryApproved = productionApproved(plan) &&
                 (plan.alternatives().isEmpty() || alternativesApproved(plan));
         seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, excluded, forceCraft,
-                budget, budget.nextEnabled() ? verifying : null);
+                budget, verifying);
+        seedOptimization.publishTo(this::publishSeedWinner);
         phase = 17;
         return true;
     }
@@ -2337,19 +2357,19 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (candidate == null) return;
         boolean unresolved = candidate.missingExact().isEmpty() && unresolvedRegion != null;
         if (candidate.missingExact().isEmpty() && !unresolved) return;
-        long started = budget.threadWork();
+        long started = budget.threadTicks();
         long allowance = Math.min(262_144, budget.remainingWork() / 16);
         long scratch = 0;
         try {
             Map<K, List<K>> consumers = new LinkedHashMap<>();
             var counts = unresolved ? null : candidate.patternTimesExact();
             for (var entry : graph.selected().entrySet()) {
-                if (budget.threadWork() - started >= allowance) return;
+                if (budget.workSince(started) >= allowance) return;
                 budget.check();
                 var recipe = entry.getValue();
                 if (counts != null && !counts.containsKey(recipe.id())) continue;
                 for (K input : recipe.inputs().keySet()) {
-                    if (budget.threadWork() - started >= allowance) return;
+                    if (budget.workSince(started) >= allowance) return;
                     budget.check();
                     if (!budget.tryReserve(128)) return;
                     scratch += 128;
@@ -2364,7 +2384,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // or the consumers that impose its demand. No source is excluded,
             // and this local failure is never installed as a negative proof.
             if (unresolved) for (var recipe : unresolvedRegion.recipes()) for (K key : recipe.outputs().keySet()) {
-                if (budget.threadWork() - started >= allowance) return;
+                if (budget.workSince(started) >= allowance) return;
                 budget.check();
                 if (visited.add(key)) {
                     if (!budget.tryReserve(128)) return;
@@ -2373,7 +2393,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 }
             }
             for (K key : candidate.missingExact().keySet()) {
-                if (budget.threadWork() - started >= allowance) return;
+                if (budget.workSince(started) >= allowance) return;
                 budget.check();
                 if (!budget.tryReserve(128)) return;
                 scratch += 128;
@@ -2381,14 +2401,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 affected.add(key);
             }
             while (!affected.isEmpty()) {
-                if (budget.threadWork() - started >= allowance) return;
+                if (budget.workSince(started) >= allowance) return;
                 budget.check();
                 K key = affected.removeFirst();
                 if (graph.selected().containsKey(key) && compiler.producers(key).stream()
                         .filter(recipe -> !excluded.contains(recipe.id())).limit(2).count() > 1)
                     preferred.add(key);
                 for (K output : consumers.getOrDefault(key, List.of())) {
-                    if (budget.threadWork() - started >= allowance) return;
+                    if (budget.workSince(started) >= allowance) return;
                     budget.check();
                     if (visited.add(output)) {
                         if (!budget.tryReserve(128)) return;
@@ -2723,7 +2743,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                         // Both timers lend ordinary sources a head start.
                         // Yield at the earlier deadline so a stock handoff
                         // cannot interrupt the ensuing count/allocation turn.
-                        if (budget.nextEnabled() && quantityDeferred)
+                        if (quantityDeferred)
                             stockDelayAllowance = Math.min(stockDelayAllowance,
                                     Math.max(0, quickSearchAllowance - (stockDelayStarted - quickSearchStarted)));
                         budget.note("stock_view", "ordinary_source_headstart; allowance=" + stockDelayAllowance);
@@ -2744,7 +2764,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
-    private long frontierWork() { return budget.searchWork() - pausedSearchWork; }
+    private long frontierWork() { return PlanningBudget.units(budget.searchTicks() - pausedSearchTicks); }
 
     private long stockCountCredit() {
         return stockView == null ? 0 : Math.max(0, stockView.searchWork() / 4 - stockCountWork);
@@ -2754,13 +2774,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return phase == 12 && quantities != null && quantities.sparsePotential();
     }
 
-    private void suspendFrontierClocks(long work) {
+    private void suspendFrontierClocks(long ticks) {
         // The proof still consumes the shared request budget. It does not spend
         // a suspended bootstrap/source turn or make a parked view due again.
         // Otherwise a small optional analysis can evict a useful continuation
         // and cause many millions of units of repeated source exploration.
-        pausedSearchWork += work;
-        if (bootstrap != null && bootstrap.seedWork != null) bootstrap.seedWork.suspendFrontierClocks(work);
+        pausedSearchTicks += ticks;
+        if (bootstrap != null && bootstrap.seedWork != null) bootstrap.seedWork.suspendFrontierClocks(ticks);
     }
 
     private void resumeQuantityAnalysis(int resumePhase) {
@@ -2795,12 +2815,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean expandMissing(GraphPlan<K> plan) {
         if (!missingPreview || !MissingMaterialExpansion.needed(compiler, plan, nesting == 0)) return false;
-        var known = verifying != null && budget.nextEnabled() ? verifying.checkedFold(plan) : null;
+        var known = verifying != null ? verifying.checkedFold(plan) : null;
         if (verifying != null) { verifying.close(); verifying = null; }
         refillBoundaryPending = true;
         missingExpansionRequiresDeficits = false;
         missingExpansion = new MissingMaterialExpansion<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
-                .refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0).requestedSeeds(requiredSeeds);
+                .refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0).requestedSeeds(requiredSeeds).publishTo(this::publishExpansion);
         if (known != null) missingExpansion.reuseSuffix(plan, known);
         budget.note("missing_expansion", "start; verified_program_retained; initial_keys=" + plan.missingExact().size());
         phase = 21;

@@ -14,6 +14,7 @@ import java.util.*;
  * Component memo entries belong to this exact model and their interface values.
  */
 final class CountInterfaceSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
@@ -71,7 +72,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         if (complete || paused) return true;
         budget.checkpoint();
         if (retaining && work >= allowance) return paused = true;
-        stepStarted = budget.threadSearchWork();
+        stepStarted = budget.threadSearchTicks();
         try {
             charge();
             if (!prepared) {
@@ -163,7 +164,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         } catch (Stop stopped) {
             return finish("local_limit");
         } finally {
-            work += budget.threadSearchWork() - stepStarted;
+            work += charges.addSearch(budget, stepStarted);
         }
     }
 
@@ -433,7 +434,7 @@ final class CountInterfaceSearch implements AutoCloseable {
         cursor = 0;
         tupleStarted = false;
     }
-    private long used() { return work + budget.threadSearchWork() - stepStarted; }
+    private long used() { return work + charges.pendingSearch(budget, stepStarted); }
     private void charge() {
         budget.checkpoint();
         if (!retaining && used() >= allowance) throw new Stop();

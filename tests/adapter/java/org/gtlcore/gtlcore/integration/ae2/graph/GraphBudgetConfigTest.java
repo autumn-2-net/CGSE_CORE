@@ -93,22 +93,21 @@ final class GraphBudgetConfigTest {
                 shortOnly.ae.ae2JitGraphWorkers == 3,
                 "Advanced opt-out must leave short templates enabled");
         check(mixed.ae.ae2GraphIntelligentScheduling, "Existing YAML did not enable intelligent scheduling by default");
-        check(mixed.ae.ae2CgseNext && mixed.ae.ae2JitGraph && mixed.ae.ae2JitGraphTemplates,
+        check(mixed.ae.ae2JitGraph && mixed.ae.ae2JitGraphTemplates,
                 "Existing YAML did not receive the NEXT defaults");
         check(mixed.interaction.ae2CgseNextProgressMs == 500 && mixed.interaction.ae2CgseNextRateDelayMs == 500,
                 "NEXT progress defaults changed");
         var sync = load("sync-jit", migrate("ae2JitGraphTemplates: false\n"));
-        check(sync.ae.ae2CgseNext && sync.ae.ae2JitGraph && !sync.ae.ae2JitGraphTemplates,
+        check(sync.ae.ae2JitGraph && !sync.ae.ae2JitGraphTemplates,
                 "Migrating the flat template opt-out must keep synchronous JIT enabled");
         var reloaded = load("sync-reload", migrate(Files.readString(Path.of("budget-config", "sync-jit-roundtrip.yaml"))));
-        check(reloaded.ae.ae2CgseNext && reloaded.ae.ae2JitGraph && !reloaded.ae.ae2JitGraphTemplates,
+        check(reloaded.ae.ae2JitGraph && !reloaded.ae.ae2JitGraphTemplates,
                 "The template opt-out did not survive a YAML round trip");
         var nested = load("nested-sync", migrate("ae2JitGraphTemplates: true\nae:\n  ae2JitGraphTemplates: false\n"));
         check(!nested.ae.ae2JitGraphTemplates, "A flat value overrode the explicit AE template opt-out");
         var executorOff = load("next-only", migrate("ae2JitGraph: false\n"));
-        check(executorOff.ae.ae2CgseNext && !executorOff.ae.ae2JitGraph, "Cannot disable only the executor");
-        var original = load("original", "ae:\n  ae2CgseNext: false\n  ae2JitGraph: true\n");
-        check(!original.ae.ae2CgseNext && original.ae.ae2JitGraph, "Planner setting was not preserved");
+        check(!executorOff.ae.ae2JitGraph, "Cannot disable only the executor");
+        retiredPlannerSettings();
         check(mixed.ae.ae2GraphPlannerMaxSteps == 91000 && mixed.ae.ae2GraphPlannerThreads == 3 &&
                 mixed.ae.ae2GraphPlannerMaxRequests == 17 && mixed.ae.ae2GraphPlannerParallelWorkBudget &&
                 mixed.ae.ae2GraphPlannerTimeoutMs == 1900 && mixed.ae.ae2GraphPlannerMemoryMiB == 256 &&
@@ -141,6 +140,58 @@ final class GraphBudgetConfigTest {
         check(clamped.ae.ae2GraphCompilerMaxSteps == 0 && clamped.ae.ae2GraphCachePreparationMaxSteps == 0 &&
                 clamped.ae.ae2GraphFallbackMaxSteps == 1 && clamped.ae.ae2GraphFallbackMemoryMiB == 1024 &&
                 clamped.ae.ae2GraphFallbackTimeoutMs == 86400000, "Config ranges did not correct invalid inputs");
+    }
+
+    private static void retiredPlannerSettings() throws Exception {
+        String old = """
+                ae2CgseNext: false
+                custom-root: keep
+                ae2GraphPlannerNoticeAfterMs: 2000
+                ae2CgseNextUnitFlow: false
+                ae2CgseNextRateDelayMs: 410
+                ae2JitGraph: true
+                ae:
+                  ae2CgseNext: false
+                  third-party:
+                    ae2CgseNext: keep
+                  ae2JitGraph: false
+                  ae2CraftingEngine: LEGACY
+                performance:
+                  ae2CgseNext: true
+                  ae2GraphPlannerMaxSteps: 80000
+                interaction:
+                  ae2GraphPlannerNoticeAfterMs: 2500
+                  ae2CgseNextProgressMs: 700
+                  ae2CgseNextRateDelayMs: 0
+                plugin:
+                  ae2CgseNext: untouched
+                """;
+        String migrated = migrate(old);
+        check(!migrated.contains("ae2CgseNext: false") && !migrated.contains("ae2CgseNext: true") &&
+                !migrated.contains("ae2GraphPlannerNoticeAfterMs:"), "Retired planner options survived migration");
+        check(migrated.contains("custom-root: keep") && migrated.contains("third-party:\n    ae2CgseNext: keep") &&
+                migrated.contains("plugin:\n  ae2CgseNext: untouched"), "Removed an unrelated configuration key");
+        var settings = load("retired", migrated);
+        check(!settings.ae.ae2JitGraph && !settings.ae.ae2CgseNextUnitFlow &&
+                settings.ae.ae2CraftingEngine == org.gtlcore.gtlcore.config.AECraftingEngine.LEGACY &&
+                settings.ae.ae2GraphPlannerMaxSteps == 80000 && settings.interaction.ae2CgseNextProgressMs == 700 &&
+                settings.interaction.ae2CgseNextRateDelayMs == 0, "Migration changed an independent setting");
+        var budget = CraftingEngineRouter.planningBudget(1);
+        try { check(budget.nextEnabled() && !budget.acyclicUnitFlow(), "Retired toggle still selected a planner"); }
+        finally { budget.closeMemory(); }
+        var explicit = load("retired-jit", migrate("ae:\n  ae2CgseNext: false\n  ae2JitGraph: true\n"));
+        check(explicit.ae.ae2JitGraph && explicit.ae.ae2CgseNextUnitFlow, "Old planner selection disabled JIT or unit flow");
+        check(migrate("ae:\n  ae2CgseNext: false\ninteraction:\n  ae2GraphPlannerNoticeAfterMs: 25\n").isEmpty(),
+                "Retired settings left empty categories");
+        String anchored = "\uFEFF\"ae\": &automation # defaults\r\n    'ae2CgseNext': false\r\n" +
+                "    ae2JitGraph: false\r\nplugin:\r\n  policy: *automation\r\n";
+        check(migrate(anchored).equals("\uFEFF\"ae\": &automation # defaults\r\n  ae2JitGraph: false\r\n" +
+                "plugin:\r\n  policy: *automation\r\n"), "Edited category broke a YAML reference or line endings");
+        String empty = "interaction: &display\n  ae2GraphPlannerNoticeAfterMs: 30\nplugin:\n  copy: *display\n";
+        check(migrate(empty).equals("interaction: &display {}\nplugin:\n  copy: *display\n"),
+                "Retired scalar orphaned a YAML alias");
+        String inline = "ae: {ae2JitGraph: false, ae2CraftingEngine: LEGACY}\nae2GraphPlannerMaxSteps: 80000\n";
+        check(migrate(inline).equals(inline), "Unsupported inline category was overwritten by a legacy value");
     }
 
     private static void configuredAccounts() throws Exception {
@@ -202,8 +253,10 @@ final class GraphBudgetConfigTest {
         var cacheField = GtlPatternCatalog.class.getDeclaredField("cache"); cacheField.setAccessible(true);
         var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(owner);
         var roots = Class.forName(GtlPatternCatalog.class.getName() + "$Roots").getDeclaredConstructors()[0]; roots.setAccessible(true);
-        Object first = roots.newInstance(input, Set.of(), false, false), last = roots.newInstance(output, Set.of(), false, true);
-        check(!first.equals(roots.newInstance(input, Set.of(), false, true)), "NEXT and Graph shared a cache key");
+        Object first = roots.newInstance(input, Set.of(), false), last = roots.newInstance(output, Set.of(), false);
+        check(first.equals(roots.newInstance(input, Set.of(), false)) &&
+                !first.equals(roots.newInstance(input, Set.of(), true)) &&
+                !first.equals(roots.newInstance(input, Set.of(output), false)), "Capture cache lost discovery or recovery scope");
         var older = new CapturedPatternCatalog(List.of(), 0);
         var newer = new CapturedPatternCatalog(List.of(), 0);
         var bytes = CapturedPatternCatalog.class.getDeclaredField("retainedBytes"); bytes.setAccessible(true);
@@ -224,6 +277,7 @@ final class GraphBudgetConfigTest {
     private static void routedFallback(AEKey input, AEKey output, int fallbackWork) throws Exception {
         ConfigHolder.INSTANCE = new ConfigHolder();
         ConfigHolder.INSTANCE.diagnostics.ae2GraphDiagnosticLogging = false;
+        ConfigHolder.INSTANCE.ae.ae2JitGraph = fallbackWork == 1;
         ConfigHolder.INSTANCE.ae.ae2GraphFallbackTimeoutMs = 0;
         ConfigHolder.INSTANCE.ae.ae2GraphFallbackMaxSteps = fallbackWork;
         var tag = new CompoundTag(); var inputs = new ListTag(); var outputs = new ListTag();
@@ -232,7 +286,7 @@ final class GraphBudgetConfigTest {
         tag.put("in", inputs); tag.put("out", outputs);
         var binding = new AEProcessingPattern(AEItemKey.of(Items.PAPER, tag));
         long configuredWork = 10_000;
-        var budget = new PlanningBudget(0, configuredWork, 64L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, configuredWork, configuredWork, 8192, 64L << 20, () -> false, System::nanoTime, true);
         var recipe = new GraphRecipe<AEKey>("make", "binding", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var catalog = new CapturedPatternCatalog(List.of(), 1);
         var prepared = CapturedPatternCatalog.class.getDeclaredField("prepared"); prepared.setAccessible(true);
@@ -246,6 +300,7 @@ final class GraphBudgetConfigTest {
                 budget, null, true, new GraphPlanningRequest(budget), null);
         // Retired per-fallback settings cannot alter either primary configuration.
         ConfigHolder.INSTANCE.ae.ae2GraphFallbackMaxSteps = fallbackWork == 1 ? 10_000 : 1;
+        ConfigHolder.INSTANCE.ae.ae2JitGraph = fallbackWork != 1;
         var armed = new java.util.concurrent.atomic.AtomicBoolean();
         var fresh = new java.util.concurrent.atomic.AtomicReference<PlanningBudget>();
         var retiredWork = new java.util.concurrent.atomic.AtomicLong(-1);
@@ -291,10 +346,13 @@ final class GraphBudgetConfigTest {
             public ICraftingPlan limited(PlanningBudget.Exhausted limit) { return work.limited(limit); }
             public void close() { work.close(); }
         };
-        try (var scheduler = new PlanningScheduler(1, 2, 128, 2_000_000)) {
+        // Step one admission at a time. A short request can otherwise return
+        // its verified word during the same advance that creates the planner.
+        try (var scheduler = new PlanningScheduler(1, 2, 1, 2_000_000)) {
             var result = (AeGraphPlan) scheduler.submit(observing, budget).get(10, TimeUnit.SECONDS);
             check(armed.get() && fresh.get() != null && result.fallback() && !result.simulation(),
                     "Router did not resume an independent same-configuration primary call");
+            check(result.useJit() == (fallbackWork == 1), "An admitted request changed executor while solving");
             check(budget.searchWork() == retiredWork.get() && fresh.get().searchWork() > 0,
                     "Recovery work was charged to the retired primary account");
             check(result.graph().amount() == 1 && result.graph().patternTimes().equals(Map.of("make", 1L)),

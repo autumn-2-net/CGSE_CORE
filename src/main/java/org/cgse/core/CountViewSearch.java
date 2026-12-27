@@ -18,7 +18,9 @@ final class CountViewSearch implements AutoCloseable {
     private final List<Search> searches = new ArrayList<>();
     private final CountPortfolioPolicy policy = new CountPortfolioPolicy();
     private Search active;
-    private long work, until, compiledUntil;
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges shared = new PlanningBudget.Charges();
+    private long work, until, compiledUntil, packingService;
     private boolean infeasible;
     private BigInteger[] counts;
     private long candidateSequence;
@@ -50,6 +52,8 @@ final class CountViewSearch implements AutoCloseable {
         if (active != null && !active.scheduling.eligible) active = null;
     }
 
+    void commonSince(long started) { commonWork(shared.add(budget, started)); }
+
     void commonWork(long work) {
         if (work < 0) throw new IllegalArgumentException("Negative common work");
         commonWork = work > Long.MAX_VALUE - commonWork ? Long.MAX_VALUE : commonWork + work;
@@ -79,6 +83,7 @@ final class CountViewSearch implements AutoCloseable {
         BigInteger[] proposal;
         PlanningBudget proposalBudget;
         long proposalBytes;
+        final PlanningBudget.Charges charges = new PlanningBudget.Charges();
         long sliceWork, progress, work, candidates, verified, dead, unknown, downstreamWork;
         int repairCompletionObserved;
         int allocationCompletionObserved;
@@ -124,7 +129,8 @@ final class CountViewSearch implements AutoCloseable {
                 covering = true;
                 specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
             } else if (engine == Engine.PB) {
-                if (cdcl == null) cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
+                if (cdcl == null) cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget, quantum,
+                        CountCdcl.Branching.ACTIVITY, models.source(view)).retained();
                 else cdcl.resume(quantum);
                 int imported = models.importConflicts(view, importedConflicts, this, cdcl);
                 if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
@@ -133,7 +139,7 @@ final class CountViewSearch implements AutoCloseable {
                 else jump.resume(quantum);
             } else {
                 if (solver == null) {
-                    solver = new CountLcg(view.rows(), domains.lower(), domains.upper(), budget, quantum);
+                    solver = new CountLcg(view.rows(), domains.lower(), domains.upper(), budget, quantum, models.source(view));
                     if (models.sharesCuts(view)) solver.shareRows();
                     if (engine == Engine.LOCKS) solver.lockBranching();
                     if (engine == Engine.INTEGER_LP) solver.integerRelaxation();
@@ -241,7 +247,7 @@ final class CountViewSearch implements AutoCloseable {
     void resumeCompiled(long allowance) {
         long remaining = budget.remainingWork();
         resume(allowance);
-        if (!budget.nextEnabled() || models.reduced() == null ||
+        if (models.reduced() == null ||
                 policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return;
         // Keep the ordinary handoff when a dense elimination of the
         // remaining coordinates looks affordable. Its cubic work estimate
@@ -256,22 +262,39 @@ final class CountViewSearch implements AutoCloseable {
      * The initial handoff uses the normal quarter-request ceiling. */
     boolean startResourceFlow() {
         var view = models.original();
-        if (!budget.nextEnabled() || budget.proofJournal() != null || !view.shape().singleResource()) return false;
+        if (budget.proofJournal() != null || !view.shape().singleResource()) return false;
         addSearch(view, Engine.RESOURCE_FLOW);
         until = saturatedAdd(work, budget.remainingWork() / 4);
         return true;
+    }
+
+    // An advertised completion must fit the same grant that resume() can
+    // actually open. Otherwise the owner can requeue an unchanged view
+    // forever with the last few work units still unspent.
+    private long continuationGrant(long allowance) {
+        return Math.min(allowance, budget.remainingWork() / 4);
+    }
+
+    private long completionGrant(long opportunity) {
+        return continuationGrant(Math.min(262144, opportunity));
     }
 
     void resume(long allowance) {
         if (allowance <= 0 || infeasible) throw new IllegalStateException("Invalid view search continuation");
         counts = null;
         compiledUntil = 0;
-        until = saturatedAdd(work, Math.min(allowance, budget.remainingWork() / 4));
+        until = saturatedAdd(work, continuationGrant(allowance));
+        long before = budget.threadTicks();
+        try { prepareViews(); }
+        finally { commonSince(before); }
+    }
+
+    private void prepareViews() {
         // An adopted specialist must not suppress the proving engines' first
         // visit. Once those exist, do not rescan domains at every handoff.
         for (var view : models.available()) if (searches.stream().noneMatch(search -> search.view == view && search.engine == Engine.LCG)) {
             boolean binary = binary(view);
-            if (budget.nextEnabled() && budget.proofJournal() == null && view.shape().resourceRow() >= 0 &&
+            if (budget.proofJournal() == null && view.shape().resourceRow() >= 0 &&
                     view == models.original())
                 addSearch(view, Engine.RESOURCE_FLOW);
             addSearch(view, Engine.LCG);
@@ -288,9 +311,7 @@ final class CountViewSearch implements AutoCloseable {
         addGroupedPartition();
         // Once the compiler exposes finite original domains, a small packing
         // core need not wait for every unrelated representation to stall twice.
-        long packingStarted = budget.threadWork();
-        try { addPackingCore(); }
-        finally { commonWork(budget.threadWork() - packingStarted); }
+        addPackingCore();
     }
 
     /** Observe an already owned, eligible frontier; do not construct a new scout. */
@@ -351,7 +372,7 @@ final class CountViewSearch implements AutoCloseable {
         // Packing/LP neighborhoods still need their existing interleaved
         // service: running their repair alone can delay useful competing cuts.
         for (Search search : searches) if (pendingAllocationCompletion(search))
-            return Math.min(262144, Math.min(search.continuationLimit - search.work, budget.remainingWork()));
+            return completionGrant(search.continuationLimit - search.work);
         return 0;
     }
 
@@ -360,7 +381,7 @@ final class CountViewSearch implements AutoCloseable {
     long roundingCompletionQuantum() {
         for (Search search : searches) if (!search.done && search.scheduling.eligible &&
                 search.specialist instanceof CountPackingCore packing && packing.roundingContinuationWork() > 0)
-            return Math.min(262144, Math.min(packing.roundingContinuationWork(), budget.remainingWork()));
+            return completionGrant(packing.roundingContinuationWork());
         return 0;
     }
 
@@ -373,59 +394,56 @@ final class CountViewSearch implements AutoCloseable {
     /** A single captured opportunity for a narrow equality candidate, never a renewed grant. */
     long messageCompletionQuantum() {
         for (Search search : searches) if (pendingMessageCompletion(search))
-            return Math.min(262144, Math.min(search.continuationLimit - search.work, budget.remainingWork()));
+            return completionGrant(search.continuationLimit - search.work);
         return 0;
     }
 
     private void addGroupedPartition() {
         if (groupedPartitionAttempted || policy.mode() == CountPortfolioPolicy.Mode.PROOF) return;
-        long before = budget.threadWork();
-        try {
-            for (var view : models.available()) {
-                // Capacity groups are often clearer before substitution. Keep
-                // that original representation eligible before compilation,
-                // while allowing a later new view one admission check too.
-                var last = partitionViews.get(view);
-                long version = budget.proofJournal() == null ? models.boundVersion() : 0;
-                if (last != null && (version <= last.version() || last.fixed() >= view.shape().unfixed())) continue;
-                // Root coordinates can use the publisher's count directly. In
-                // an affine view x=2y, x<=1 can fix y even with x still free.
-                int fixed = models.fixedColumns();
-                if (last != null && view.substitution() == null && fixed <= last.fixed()) continue;
-                var domains = models.domains(view);
-                if (domains.version() == 0) fixed = 0;
-                else if (view.substitution() != null) {
-                    fixed = 0;
-                    for (int i = 0; i < domains.lower().length; i++) {
-                        budget.check();
-                        if (!view.lower()[i].equals(view.upper()[i]) &&
-                                domains.lower()[i].equals(domains.upper()[i])) fixed++;
-                    }
+        for (var view : models.available()) {
+            // Capacity groups are often clearer before substitution. Keep
+            // that original representation eligible before compilation,
+            // while allowing a later new view one admission check too.
+            var last = partitionViews.get(view);
+            long version = budget.proofJournal() == null ? models.boundVersion() : 0;
+            if (last != null && (version <= last.version() || last.fixed() >= view.shape().unfixed())) continue;
+            // Root coordinates can use the publisher's count directly. In
+            // an affine view x=2y, x<=1 can fix y even with x still free.
+            int fixed = models.fixedColumns();
+            if (last != null && view.substitution() == null && fixed <= last.fixed()) continue;
+            var domains = models.domains(view);
+            if (domains.version() == 0) fixed = 0;
+            else if (view.substitution() != null) {
+                fixed = 0;
+                for (int i = 0; i < domains.lower().length; i++) {
+                    budget.check();
+                    if (!view.lower()[i].equals(view.upper()[i]) &&
+                            domains.lower()[i].equals(domains.upper()[i])) fixed++;
                 }
-                partitionViews.put(view, new PartitionCheck(version, fixed));
-                // Tightenings coalesce until this handoff. Only a change in
-                // the free columns can re-open a declined structural probe.
-                if (last != null && fixed <= last.fixed()) continue;
-                CountContinuation partition = wideAllocationViews.contains(view) ?
-                        CountGroupedPartition.createWide(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM) :
-                        CountGroupedPartition.createMultiway(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
-                // Vector allocation requires single-sign rows and at least four
-                // capacity groups after fixed terms are removed. The compiler
-                // already visits those terms: do not copy/reduce an inapplicable model to
-                // rediscover that fact before the ordinary engines' first turn.
-                // New shared bounds may fix the offending coordinates, so a
-                // hint from the declared domains cannot reject that new scope.
-                if (partition == null && (view.shape().vectorAllocation() || domains.version() != 0)) partition = CountVectorPartition.create(
-                        view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
-                if (partition == null) continue;
-                Search search = new Search(view, policy.add(view.shape().cost(), Engine.GROUPED_PARTITION), Engine.GROUPED_PARTITION);
-                search.specialist = partition;
-                search.scope = domains;
-                searches.add(search);
-                groupedPartitionAttempted = true;
-                return;
             }
-        } finally { commonWork(budget.threadWork() - before); }
+            partitionViews.put(view, new PartitionCheck(version, fixed));
+            // Tightenings coalesce until this handoff. Only a change in
+            // the free columns can re-open a declined structural probe.
+            if (last != null && fixed <= last.fixed()) continue;
+            CountContinuation partition = wideAllocationViews.contains(view) ?
+                    CountGroupedPartition.createWide(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM) :
+                    CountGroupedPartition.createMultiway(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
+            // Vector allocation requires single-sign rows and at least four
+            // capacity groups after fixed terms are removed. The compiler
+            // already visits those terms: do not copy/reduce an inapplicable model to
+            // rediscover that fact before the ordinary engines' first turn.
+            // New shared bounds may fix the offending coordinates, so a
+            // hint from the declared domains cannot reject that new scope.
+            if (partition == null && (view.shape().vectorAllocation() || domains.version() != 0)) partition = CountVectorPartition.create(
+                    view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
+            if (partition == null) continue;
+            Search search = new Search(view, policy.add(view.shape().cost(), Engine.GROUPED_PARTITION), Engine.GROUPED_PARTITION);
+            search.specialist = partition;
+            search.scope = domains;
+            searches.add(search);
+            groupedPartitionAttempted = true;
+            return;
+        }
     }
 
     /** Do not displace cheap compilation or existing engines' initial visits with another LCG. */
@@ -438,7 +456,7 @@ final class CountViewSearch implements AutoCloseable {
             long limit = Math.min(16384, budget.remainingWork() / 32);
             if (limit < 4096) return false;
             var domains = models.domains(view);
-            long started = budget.threadWork();
+            long started = budget.threadTicks();
             try (var probe = new CountIntegerLpLearning();
                  var result = probe.solve(view.rows(), domains.lower(), domains.upper(), -1, budget, limit)) {
                 if (result == null) return false;
@@ -447,7 +465,7 @@ final class CountViewSearch implements AutoCloseable {
                 // Checking it consumes the scout's existing allowance, and the
                 // one-shot proposal cannot prove infeasibility or restart LCG.
                 if (policy.mode() != CountPortfolioPolicy.Mode.PROOF)
-                    added = retainLpProposal(view, domains, result.integerPoint, limit - (budget.threadWork() - started));
+                    added = retainLpProposal(view, domains, result.integerPoint, limit - (budget.workSince(started)));
                 if (result.cut != null && !view.rows().contains(result.cut.row())) {
                     addSearch(view, Engine.INTEGER_LP);
                     models.publishCuts(view, List.of(result.cut), 0, this);
@@ -464,9 +482,9 @@ final class CountViewSearch implements AutoCloseable {
     private boolean retainLpProposal(CountModelViews.View view, CountModelViews.Domains domains,
                                      BigInteger[] suggested, long limit) {
         if (suggested == null || suggested.length != domains.lower().length || limit <= 0) return false;
-        long started = budget.threadWork(), bytes = 256L + 8L * suggested.length;
+        long started = budget.threadTicks(), bytes = 256L + 8L * suggested.length;
         for (int i = 0; i < suggested.length; i++) {
-            if (budget.threadWork() - started >= limit) return false;
+            if (budget.workSince(started) >= limit) return false;
             budget.check();
             var value = suggested[i] == null ? domains.lower()[i] : suggested[i];
             bytes += 48L + (value.bitLength() + 7L) / 8;
@@ -475,18 +493,18 @@ final class CountViewSearch implements AutoCloseable {
         try {
             var point = suggested.clone();
             for (int i = 0; i < point.length; i++) {
-                if (budget.threadWork() - started >= limit) return false;
+                if (budget.workSince(started) >= limit) return false;
                 budget.check();
                 if (point[i] == null) point[i] = domains.lower()[i];
                 if (point[i].compareTo(domains.lower()[i]) < 0 ||
                         domains.upper()[i] != null && point[i].compareTo(domains.upper()[i]) > 0) return false;
             }
             for (var row : view.rows()) {
-                if (budget.threadWork() - started >= limit) return false;
+                if (budget.workSince(started) >= limit) return false;
                 budget.check();
                 var total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    if (budget.threadWork() - started >= limit) return false;
+                    if (budget.workSince(started) >= limit) return false;
                     budget.check();
                     var value = point[term.getKey()];
                     budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), term.getValue().bitLength()));
@@ -508,13 +526,13 @@ final class CountViewSearch implements AutoCloseable {
 
     /** One complementary arm, admitted by bounded row support rather than the whole LP matrix. */
     private boolean integerLp(CountModelViews.View view) {
-        long start = budget.threadWork(), limit = Math.min(16384, budget.remainingWork() / 64);
+        long start = budget.threadTicks(), limit = Math.min(16384, budget.remainingWork() / 64);
         if (limit < 1024 || budget.remainingWork() < 65536) return false;
         for (var row : view.rows()) {
             if (row.terms().size() < 2 || row.terms().size() > 128) continue;
             boolean bounded = row.upper().bitLength() <= 1024, integer = false, weighted = false;
             for (var term : row.terms().entrySet()) {
-                if (budget.threadWork() - start >= limit) return false;
+                if (budget.workSince(start) >= limit) return false;
                 budget.check();
                 int id = term.getKey();
                 var high = view.upper()[id];
@@ -635,11 +653,11 @@ final class CountViewSearch implements AutoCloseable {
             until = compiledUntil;
             budget.note("count_view_continuation", "productive_lcg; remaining=" + (until - work));
         }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         boolean completedSlice = false;
         boolean rejectedRestoration = false;
         long gained = 0;
-        long integerScoutWork = 0;
+        long scoutTicks = 0;
         try {
             if (active == null) {
                 active = select();
@@ -663,11 +681,7 @@ final class CountViewSearch implements AutoCloseable {
                     // Another worker can consume the shared last unit between
                     // parent handoffs. Report budget exhaustion, not an invalid
                     // resume(0) on a retained solver.
-                    budget.check();
-                    active = null;
-                    return true;
-                }
-                if (!active.started() && Math.min(quantum, until - work) < 1024) {
+                    budget.requireSearchRoom();
                     active = null;
                     return true;
                 }
@@ -676,7 +690,7 @@ final class CountViewSearch implements AutoCloseable {
                 active.resume(quantum, budget, models);
                 active.batchPending = true;
             }
-            if (!active.step()) return false;
+            if (!stepActive()) return false;
             long progress = active.progress();
             gained = Math.max(0, progress - active.progress);
             active.progress = progress;
@@ -694,9 +708,9 @@ final class CountViewSearch implements AutoCloseable {
                 active.publish(models);
             }
             if (candidate != null) {
-                long restoreStarted = budget.threadWork();
+                long restoreStarted = budget.threadTicks();
                 counts = models.restoreAndCheck(active.view, candidate);
-                restorationWork = budget.threadWork() - restoreStarted;
+                restorationWork = budget.workSince(restoreStarted);
                 if (counts != null) {
                     candidateMode = active.scheduling.selectedMode;
                     candidateSource = active;
@@ -730,19 +744,19 @@ final class CountViewSearch implements AutoCloseable {
             // compete with that lead. Keep other scouts on their usual turn.
             boolean equations = visits == 1 && policy.selections(active.scheduling) > 1 &&
                     active.engine == Engine.LCG && policy.mode() == CountPortfolioPolicy.Mode.FIRST_WITNESS &&
-                    budget.nextEnabled() && !sampledEqualityMessage && models.reduced() != null;
+                    !sampledEqualityMessage && models.reduced() != null;
             if ((sampled || equations) && counts == null && !infeasible) {
-                long scoutStarted = budget.threadWork();
+                long scoutStarted = budget.threadTicks();
                 boolean added;
                 try {
                     added = sampled && (addIntegerLp() || addRelaxationNeighborhood() || addPackingCore() ||
                             addEqualitySupport(false) || addEqualitySupport(true));
                     if (!added) added = addEqualityMessage();
+                    if (added || (sampled && addIntegerJump())) stalled = false;
                 } finally {
-                    integerScoutWork = budget.threadWork() - scoutStarted;
-                    commonWork(integerScoutWork);
+                    scoutTicks = budget.threadTicks() - scoutStarted;
+                    commonWork(shared.addTicks(scoutTicks));
                 }
-                if (added || (sampled && addIntegerJump())) stalled = false;
             }
             // An owned allocation completion opportunity can cross a quiet
             // phase (for example, kernel search before box enumeration). The
@@ -753,13 +767,14 @@ final class CountViewSearch implements AutoCloseable {
             if (stalled && searches.stream().anyMatch(this::pendingMessageCompletion)) stalled = false;
             return counts != null || infeasible || stalled;
         } finally {
-            long spent = budget.threadWork() - before;
-            work += spent;
+            long ticks = budget.threadTicks() - before;
+            work += charges.addTicks(ticks);
             if (active != null) {
                 // A new engine's admission/proof preparation is common work,
                 // not a cost penalty on the engine whose slice just completed.
-                active.work += spent - integerScoutWork;
-                active.sliceWork += spent - integerScoutWork;
+                long service = active.charges.addTicks(ticks - scoutTicks);
+                active.work += service;
+                active.sliceWork += service;
                 if (completedSlice) policy.feedback(active.scheduling, active.sliceWork, gained);
                 // Include the decisive solver step; publishing before this
                 // accounting made a one-step proof appear to cost no work.
@@ -818,7 +833,7 @@ final class CountViewSearch implements AutoCloseable {
         // taken their first slices. Probe a sparse coupled model once,
         // without waiting for the later exact domain support checkpoint.
         boolean probe = early && !earlyEqualityMessage;
-        if (probe && (!budget.nextEnabled() || work == 0 || sampledEqualityMessage)) return false;
+        if (probe && (work == 0 || sampledEqualityMessage)) return false;
         if (probe) sampledEqualityMessage = true;
         earlyEqualityMessage = false;
         if (!early) equalityMessageAttempted = true;
@@ -1025,6 +1040,16 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     /** Charged work in completed or retained portfolio steps. */
+    // A requested companion turn can serve another arm (including a proof
+    // task after a mode switch). Only debit service delivered to the owner.
+    private boolean stepActive() {
+        if (!(active.specialist instanceof CountPackingCore core)) return active.step();
+        long before = core.work();
+        try { return active.step(); }
+        finally { packingService += core.work() - before; }
+    }
+
+    long packingService() { return packingService; }
     long work() { return work; }
 
     BigInteger[] counts() {
@@ -1080,6 +1105,10 @@ final class CountViewSearch implements AutoCloseable {
 
     boolean infeasible() {
         return infeasible;
+    }
+
+    boolean resumable(long allowance) {
+        return continuationGrant(allowance) > 0 && retained();
     }
 
     boolean retained() {

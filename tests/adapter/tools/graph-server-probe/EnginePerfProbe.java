@@ -58,7 +58,7 @@ public final class EnginePerfProbe implements ICraftingProvider {
     public static void start(IGrid grid, Level level, IActionSource source, AEKey paper) throws Exception {
         if (active != null) throw new IllegalStateException("Benchmark active");
         active = new EnginePerfProbe(grid, level, source, paper);
-        System.out.println("[Engine Perf] START head=40e59a2f default_work=20000000 fallback_work=131072 fallback_ms=250 serial=true");
+        System.out.println("[Engine Perf] START engine="+EngineInfo.version()+" default_work=20000000 acyclic_control_work=131072 acyclic_control_ms=250 serial=true");
     }
     public static void tick() {
         if (active == null) return;
@@ -214,15 +214,31 @@ public final class EnginePerfProbe implements ICraftingProvider {
         var snapshotFuture=new CompletableFuture<GtlPatternCatalog.Snapshot>();
         GraphSnapshots.enqueue(capture,budget,snapshotFuture,t->{});
         long setup=System.nanoTime()-start;
-        return snapshotFuture.thenCompose(snap->fallbackScheduler.submit(snap.structure().catalog().build(budget),budget).thenApply(prepared->{
-            long began=System.nanoTime();var quick=new PlanningBudget(250,131_072,16L<<20,()->false,System::nanoTime);
-            ICraftingPlan plan=null;Throwable error=null;
-            try{var p=GraphFallback.plan(prepared.compiler(),key(fixture.target),fixture.amount,snap.stock(),snap.emitable(),Map.of(),true,true,quick);
-                plan=new AeGraphPlan(p,prepared.bindings(),snap.emitable(),snap.stock(),true);
-            }catch(Throwable t){error=t;}
-            long run=System.nanoTime()-began;var ns=budget.metrics().activeNanos();
-            return sample("FALLBACK_ONLY",start,setup,run,ns.getOrDefault(PlanningBudget.Phase.SNAPSHOT,0L),ns.values().stream().mapToLong(Long::longValue).sum()+run,quick.nodes(),0,plan,error);
-        })).exceptionally(error->sample("FALLBACK_ONLY",start,setup,0,0,0,0,0,null,error));
+        return snapshotFuture.thenCompose(snap -> fallbackScheduler.submit(snap.structure().catalog().build(budget), budget)
+                .thenCompose(prepared -> {
+                    long began = System.nanoTime();
+                    // Preserve the historical short control for comparing old performance traces.
+                    // Production ACYCLIC retries use a fresh copy of the primary limits.
+                    var quick = new PlanningBudget(250, 131_072, 131_072, 8192, 16L << 20, () -> false, System::nanoTime, true);
+                    var target = key(fixture.target);
+                    CompletableFuture<GraphPlan<AEKey>> answer;
+                    if (prepared.candidates() != null) {
+                        var work = prepared.candidates().begin(target, fixture.amount, snap.stock(), snap.emitable(),
+                                Map.of(), true, true, quick).graphMode(GraphMode.ACYCLIC);
+                        answer = fallbackScheduler.submit(work, quick).thenApply(CapturedCatalog.Result::plan);
+                    } else {
+                        var work = new GraphPlanningWork<>(prepared.compiler(), target, fixture.amount, snap.stock(),
+                                snap.emitable(), Map.of(), true, true, quick, GraphMode.ACYCLIC);
+                        answer = fallbackScheduler.submit(work, quick);
+                    }
+                    return answer.thenApply(p -> new AeGraphPlan(p, prepared.bindings(), snap.emitable(), snap.stock(), true))
+                            .handle((plan, error) -> {
+                                long run = System.nanoTime() - began;
+                                var ns = budget.metrics().activeNanos();
+                                return sample("FALLBACK_ONLY", start, setup, run, ns.getOrDefault(PlanningBudget.Phase.SNAPSHOT, 0L),
+                                        ns.values().stream().mapToLong(Long::longValue).sum() + run, quick.nodes(), 0, plan, error);
+                            });
+                })).exceptionally(error -> sample("FALLBACK_ONLY", start, setup, 0, 0, 0, 0, 0, null, error));
     }
     private void report(Sample s){
         var row=new LinkedHashMap<String,Object>();

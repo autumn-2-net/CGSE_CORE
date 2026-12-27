@@ -13,6 +13,7 @@ import java.util.*;
  * negative conclusion or a learned clause about the unrestricted model.
  */
 final class CountDomainSearch implements CountContinuation.WithProof {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> original;
     private final BigInteger[] lower, upper;
@@ -76,7 +77,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             return;
         }
         memory = bytes;
-        long before = budget.threadSearchWork();
+        long before = budget.threadSearchTicks();
         try {
             List<ExactLinearProgram.Constraint> encoded = new ArrayList<>();
             for (int i = 0; i < lower.length; i++) for (int k = 1; k <= width[i]; k++) {
@@ -112,14 +113,14 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
-        } finally { work += budget.threadSearchWork() - before; }
+        } finally { work += charges.addSearch(budget, before); }
     }
 
     public boolean step() {
         if (complete || paused) return true;
-        long before = budget.threadSearchWork();
+        long before = budget.threadSearchTicks();
         try { return advance(); }
-        finally { work += budget.threadSearchWork() - before; }
+        finally { work += charges.addSearch(budget, before); }
     }
 
     private boolean advance() {

@@ -28,7 +28,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     private record ReuseScope<K>(K target, long amount, boolean preserve, boolean craftLess, String strategy,
                                  CatalystPolicy catalysts, boolean forceCraft, boolean replanning,
-                                 boolean fallbackEnabled, boolean boundedAlternatives, boolean nextEnabled, GraphMode firstMode,
+                                 boolean fallbackEnabled, boolean boundedAlternatives, GraphMode firstMode,
                                  Set<K> external, Map<K, Long> requiredSeeds) {}
 
     public record FallbackReport<K>(K target, long amount, GraphPlan.Result trigger,
@@ -180,7 +180,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
 
     private void updateReuseScope() {
         requestScope = new ReuseScope<>(target, amount, preserve, craftLess, strategy, catalysts,
-                checkpoint == null && !directEmission, checkpoint != null, fallbackEnabled, boundedAlternatives, budget.nextEnabled(), firstMode,
+                checkpoint == null && !directEmission, checkpoint != null, fallbackEnabled, boundedAlternatives, firstMode,
                 this.emitable, recoverySeeds);
     }
 
@@ -409,7 +409,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
                 @Override public CompletableFuture<?> waitingFor() { return captured.waitingFor(); }
                 @Override public void close() { captured.close(); }
                 private GraphPlan<K> consume(CapturedCatalog.Result<K> result) {
-                    currentIncomplete = !result.coverage().complete();
+                    currentIncomplete = !result.coverage().complete() && !captured.originalProofComplete();
                     if (count == amount) {
                         if (!currentIncomplete) originalInventoryProof |= captured.originalProofComplete();
                         if (firstLimit == null) firstLimit = captured.requestStop();

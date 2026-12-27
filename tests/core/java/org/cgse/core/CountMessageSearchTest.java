@@ -89,14 +89,27 @@ public final class CountMessageSearchTest {
         check(budget.reservedBytes() == 0, "Admission refusal leaked");
     }
 
-    private static void limits() {
+    private static void limits() throws Exception {
         Model m = model(0, false);
         var hi = m.high.clone(); hi[0] = m.low[0].add(BigInteger.valueOf(16)); refused(new Model(m.rows, m.low, hi));
         hi[0] = null; refused(new Model(m.rows, m.low, hi));
-        var unpaired = new ArrayList<>(m.rows); unpaired.remove(0); refused(new Model(unpaired, m.low, m.high));
+        // One remaining side of a paired row is an ordinary inequality.
+        // The result must still meet that side and every other original bound.
+        var unpaired = new ArrayList<>(m.rows);
+        unpaired.remove(0);
+        var half = new Model(unpaired, m.low, m.high);
+        verify(half, solve(half, 4096, false));
         var oversized = new ArrayList<ExactLinearProgram.Constraint>();
         pair(oversized, Map.of(0, BigInteger.valueOf(Integer.MIN_VALUE), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
-        refused(new Model(oversized, m.low, m.high));
+        // The high limb splits off exactly. On these bounds the first
+        // two coordinates must both vanish, even for the most negative int.
+        var split = new Model(oversized, m.low, m.high);
+        var values = solve(split, 1, true);
+        verify(split, values);
+        check(values[0].signum() == 0 && values[1].signum() == 0, "Split integer residual");
+        var tooWide = new ArrayList<ExactLinearProgram.Constraint>();
+        pair(tooWide, Map.of(0, BigInteger.ONE.shiftLeft(1025), 1, BigInteger.valueOf(3)), BigInteger.ZERO);
+        refused(new Model(tooWide, m.low, m.high));
         var budget = new PlanningBudget(0, 60_000_000, 1, () -> false, System::nanoTime);
         check(CountMessageSearch.create(m.rows, m.low, m.high, budget, 4096) == null && budget.reservedBytes() == 0, "Low-memory admission leaked");
         budget = new PlanningBudget(0, 60_000_000, 64L << 20, () -> false, System::nanoTime);

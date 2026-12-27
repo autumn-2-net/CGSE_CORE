@@ -52,9 +52,9 @@ public final class PreparedCatalog<K> {
                 return true;
             }
             budget.phase(PlanningBudget.Phase.BUILD);
-            while (slice.nextCompilation()) {
+            while (slice.nextUncharged()) {
                 for (int batch = 0; batch < 32; batch++) {
-                    budget.compilationCheck();
+                    if (indexing == null) budget.compilationCheck();
                     if (cursor < recipes.size()) {
                         var recipe = recipes.get(cursor++);
                         buckets.computeIfAbsent(priorities.getOrDefault(recipe.binding(), Integer.MIN_VALUE), ignored -> new ArrayList<>()).add(recipe);

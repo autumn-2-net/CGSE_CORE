@@ -106,12 +106,13 @@ public final class CapturedInputAllocationTest {
         PlanVerifier.verify(result.plan());
         var coverage = result.coverage().domains().get(0);
         var total = BigInteger.valueOf(300).pow(12);
-        check(coverage.total().equals(total) && coverage.expanded().intValueExact() == 256 &&
+        check(result.plan().initial().equals(stock), "huge-domain binding did not use all physical slots");
+        check(coverage.total().equals(total) && coverage.expanded().signum() == 0 &&
                 coverage.additional().equals(List.of(total.subtract(BigInteger.ONE))), "sparse domain falsely claimed full coverage");
         check(!result.coverage().complete() && result.plan().patternTimes().getOrDefault("r#" + total.subtract(BigInteger.ONE), 0L) == 1,
                 "canonical variant restoration");
         check(budget.reservedBytes() == 0 && budget.nodes() < 200_000, "factorized view enumerated Cartesian domain");
-        System.out.println("wide domain=" + total + " instantiated=257 work=" + budget.nodes() + " peakBytes=" + budget.peakBytes());
+        System.out.println("wide domain=" + total + " instantiated=" + coverage.additional().size() + " work=" + budget.nodes() + " peakBytes=" + budget.peakBytes());
     }
 
     private static void indivisibleAndConfiguration() {

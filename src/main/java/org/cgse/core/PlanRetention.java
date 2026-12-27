@@ -75,6 +75,27 @@ final class PlanRetention {
         return saved;
     }
 
+    /** Join independent evidence for one immutable physical word in the
+     * recipient's domain. Neither an alternative nor a different funding
+     * assumption can contribute a bound for this objective. */
+    static <K> GraphPlan<K> join(GraphPlan<K> primary, GraphPlan<K> other) {
+        if (primary == other || !sameWitness(primary, other)) return primary;
+        var a = primary.seedOptimality();
+        var b = other.seedOptimality();
+        if (b != null && !b.equals(a)) {
+            if (a == null) primary = primary.withSeedOptimality(b);
+            else if (a.types() == b.types() && a.fundedPreview() == b.fundedPreview() &&
+                    a.baseMaterialTradeoff() == b.baseMaterialTradeoff()) {
+                var both = new GraphPlan.SeedOptimality(Math.max(a.lowerTypeBound(), b.lowerTypeBound()),
+                        a.types(), a.cardinalityProven() || b.cardinalityProven(),
+                        a.quantitiesParetoProven() || b.quantitiesParetoProven(),
+                        a.fundedPreview(), a.baseMaterialTradeoff());
+                if (!a.equals(both)) primary = primary.withSeedOptimality(both);
+            }
+        }
+        return primary.withRefillOptimality(other.refillOptimality());
+    }
+
     /** Compare certificates, never transplant them to a different word.
      * An early goal-only refill can have the same physical cost but no
      * automatic seed annotations. An empty annotation is not a cheaper proof. */
@@ -160,21 +181,27 @@ final class PlanRetention {
         try {
             work.close();
         } catch (Throwable cleanup) {
-            Throwable closing = cause(cleanup);
-            Throwable primary = cause(failure);
-            if (primary == null) {
-                if (closing instanceof RuntimeException fault && severity(closing) == 0 && published(work, value))
-                    secondaryFailure(budget, "cleanup", fault);
-                else return cleanup;
-            } else if (primary != closing) {
-                // Ordinary cleanup faults remain secondary even on queue refusal.
-                if (severity(closing) > severity(primary) &&
-                        (!(closing instanceof CancellationException) || primary instanceof PlanningBudget.Exhausted)) {
-                    closing.addSuppressed(primary);
-                    return cleanup;
-                }
-                primary.addSuppressed(closing);
+            return cleanupFailure(work, budget, value, failure, cleanup);
+        }
+        return failure;
+    }
+
+    static Throwable cleanupFailure(PlanningScheduler.Work<?> work, PlanningBudget budget, Object value,
+                                    Throwable failure, Throwable cleanup) {
+        Throwable closing = cause(cleanup);
+        Throwable primary = cause(failure);
+        if (primary == null) {
+            if (closing instanceof RuntimeException fault && severity(closing) == 0 && published(work, value))
+                secondaryFailure(budget, "cleanup", fault);
+            else return cleanup;
+        } else if (primary != closing) {
+            // Ordinary cleanup faults remain secondary even on queue refusal.
+            if (severity(closing) > severity(primary) &&
+                    (!(closing instanceof CancellationException) || primary instanceof PlanningBudget.Exhausted)) {
+                closing.addSuppressed(primary);
+                return cleanup;
             }
+            primary.addSuppressed(closing);
         }
         return failure;
     }

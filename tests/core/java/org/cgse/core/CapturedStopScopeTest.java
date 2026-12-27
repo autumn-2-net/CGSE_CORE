@@ -12,23 +12,26 @@ import java.util.Map;
  * Reflection observes which continuation is active. No search state is injected.
  */
 public final class CapturedStopScopeTest {
-    private static CapturedCatalog<String> capture() {
+    private static CapturedCatalog<String> capture(boolean complete) {
         var slot = new CapturedRecipe.Input<>(1, List.of(
                 new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("red", 1), null, false),
                 new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("green", 1), null, false)));
         var recipe = new CapturedRecipe<>(List.of(slot), List.of(new CapturedRecipe.Amount<>("part", 1)), true, false);
-        return new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), true);
+        return new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
     }
 
     public static void main(String[] args) throws Exception {
         for (String name : args.length == 0 ? new String[]{"handoff", "unknown", "inline"} : args) {
-            for (var mode : GraphMode.values()) run(name, mode);
+            for (var mode : GraphMode.values()) {
+                run(name, mode, false);
+                run(name, mode, true);
+            }
         }
     }
 
-    private static void run(String test, GraphMode mode) throws Exception {
+    private static void run(String test, GraphMode mode, boolean complete) throws Exception {
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
-        try (var w = capture().begin("part", 1, Map.of(), false, true, b).graphMode(mode).conditionalPreviews(false)) {
+        try (var w = capture(complete).begin("part", 1, Map.of(), false, true, b).graphMode(mode).conditionalPreviews(false)) {
             var child = w.getClass().getDeclaredField("solving");
             var symbolic = w.getClass().getDeclaredField("symbolic");
             child.setAccessible(true);
@@ -46,7 +49,7 @@ public final class CapturedStopScopeTest {
                     if (b.lastObservedLimit() != PlanningBudget.Limit.SEARCH_LIMIT) throw new AssertionError("No compilation stop");
                 }
                 case "unknown" -> {
-                    wanted = GraphPlan.Result.UNKNOWN;
+                    wanted = complete && mode == GraphMode.FULL ? GraphPlan.Result.INFEASIBLE : GraphPlan.Result.UNKNOWN;
                     while (!w.step()) {}
                 }
                 default -> throw new IllegalArgumentException(test);
@@ -54,7 +57,11 @@ public final class CapturedStopScopeTest {
             var answer = w.result();
             var plan = answer.plan();
             System.out.println(test + " " + mode + " " + plan.result() + " " + b.failureDetail());
-            if (answer.coverage().complete() || w.originalProofComplete() || !plan.missingExact().isEmpty()
+            boolean proved = wanted == GraphPlan.Result.INFEASIBLE;
+            var replay = CapturedProof.verifyAgainst(w.certificate(100_000, 1 << 20),
+                    w.proofTarget(100_000, 1 << 20), 100_000, 1 << 20);
+            if (answer.coverage().complete() || w.originalProofComplete() != proved || w.latest().originalInfeasible() != proved ||
+                    replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE) != proved || !plan.missingExact().isEmpty()
                     || plan.feasible() || plan.result() != wanted) throw new AssertionError("Wanted " + wanted);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked reservation " + b.reservedBytes());

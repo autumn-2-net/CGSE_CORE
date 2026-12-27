@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Exact count propagation and compressed scheduling within one selected SCC. */
 final class RegionCounts<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<GraphRecipe<K>> recipes;
     private final Map<K, BigInteger> demand, goals;
@@ -52,7 +53,7 @@ final class RegionCounts<K> implements AutoCloseable {
 
     RegionCounts(List<GraphRecipe<K>> recipes, Map<K, BigInteger> demand, Map<K, Long> stock,
                  Set<K> external, K target, long amount, boolean force, boolean preserve, PlanningBudget budget) {
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         this.recipes = recipes;
         this.demand = new LinkedHashMap<>(demand);
         this.goals = new LinkedHashMap<>(this.demand);
@@ -68,20 +69,20 @@ final class RegionCounts<K> implements AutoCloseable {
         this.budget = budget;
         allowance = Math.min(262_144, budget.remainingWork() / 4);
         recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
-        work = budget.threadWork() - before;
+        work = charges.add(budget, before);
     }
 
     boolean step() {
-        stepStarted = budget.threadWork();
+        stepStarted = budget.threadTicks();
         try {
             return advance();
         } finally {
-            work += budget.threadWork() - stepStarted;
+            work += charges.add(budget, stepStarted);
         }
     }
 
     private long currentWork() {
-        return work + budget.threadWork() - stepStarted;
+        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean advance() {
@@ -99,7 +100,7 @@ final class RegionCounts<K> implements AutoCloseable {
                 demandBlocked = refinements == 0 && !raisedTarget;
                 return finish("selected_counts_blocked");
             }
-            if (budget.nextEnabled() && refinements == 0) {
+            if (refinements == 0) {
                 if (returns == null) returns = new ReturnedStockBounds<>(model);
                 if (!returns.step()) return false;
             }

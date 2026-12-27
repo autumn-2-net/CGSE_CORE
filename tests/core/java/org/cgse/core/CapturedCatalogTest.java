@@ -46,13 +46,11 @@ public final class CapturedCatalogTest {
         var result = catalog.plan("out", 1, stock, false, true, budget);
         feasible(result, stock);
         check(result.plan().patternTimes().getOrDefault("r#399", 0L) == 1, "late ordinal not restored");
-        check(result.coverage().revision() == 2 && !result.coverage().complete(), "delayed expansion boundary");
-        check(result.coverage().domains().get(0).expanded().intValueExact() == 256 &&
-                result.coverage().domains().get(0).additional().equals(List.of(BigInteger.valueOf(399))), "sparse coverage count");
+        sparse(result, 400, 399);
         check(budget.reservedBytes() == 0, "late combination memory leak");
         var first = catalog.plan("out", 1, Map.of("a0", 1L, "b0", 1L), false, true, budget());
         feasible(first, Map.of("a0", 1L, "b0", 1L));
-        check(first.coverage().revision() == 1 && !first.coverage().complete(), "successful first window unnecessarily expanded");
+        sparse(first, 400, 0);
         check(first.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && first.plan().seedOptimality() == null,
                 "restricted seed optimum escaped");
     }
@@ -89,9 +87,10 @@ public final class CapturedCatalogTest {
         var recipe = captured(List.of(new CapturedRecipe.Input<>(1, a), new CapturedRecipe.Input<>(1, b)), "out");
         var catalog = new CapturedCatalog<>(List.of(entry("r", recipe)));
         var insufficient = catalog.plan("out", 1, Map.of("shared", 1L), false, true, budget());
-        check(!insufficient.plan().feasible() && insufficient.coverage().complete(), "one physical resource counted once per slot");
+        shortage(insufficient, Map.of("shared", 1L), 1);
         var enough = catalog.plan("out", 1, Map.of("shared", 2L), false, true, budget());
         feasible(enough, Map.of("shared", 2L));
+        sparse(enough, 400, 399);
     }
 
     private static void coverageAndRefresh() {
@@ -125,22 +124,23 @@ public final class CapturedCatalogTest {
         var laterStock = Map.of("a298", 1L, "a299", 1L);
         var later = catalog.plan("out", 2, laterStock, false, true, budget());
         feasible(later, laterStock);
-        check(!later.coverage().complete() && later.coverage().domains().get(0).additional().size() == 2,
-                "joint sparse allocation unnecessarily enumerated the remaining prefix");
+        sparse(result, 300, 0, 299);
+        sparse(later, 300, 298, 299);
         var produced = new CapturedCatalog<>(List.of(entry("r", captured(List.of(input("a", 300, 1)), "out")),
                 entry("supply", captured(List.of(single("raw", 1)), "a298"))));
         var upstreamStock = Map.of("raw", 1L, "a299", 1L);
         var caughtUp = produced.plan("out", 2, upstreamStock, false, true, budget());
         feasible(caughtUp, upstreamStock);
-        check(!caughtUp.coverage().complete(), "upstream flow recovery needlessly enumerated the full prefix");
+        sparse(caughtUp, 300, 298, 299);
         var dispatchSupply = new CapturedRecipe<>(List.of(new CapturedRecipe.Input<>(1,
                 List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("raw", 1), null, true)))),
                 List.of(new CapturedRecipe.Amount<>("a298", 1)), true, false);
         var dispatched = new CapturedCatalog<>(List.of(entry("r", captured(List.of(input("a", 300, 1)), "out")), entry("supply", dispatchSupply)))
                 .plan("out", 2, upstreamStock, false, true, budget());
         feasible(dispatched, upstreamStock);
-        check(dispatched.coverage().complete() && dispatched.coverage().domains().stream().allMatch(d -> d.additional().isEmpty()),
-                "declined dispatch flow lost sparse-to-prefix absorption");
+        sparse(dispatched, 300, 298, 299);
+        check(dispatched.plan().patternTimes().getOrDefault("supply#0", 0L) == 1 &&
+                dispatched.plan().initial().equals(upstreamStock), "dispatch did not pay for the missing variant");
         for (long amount : new long[]{1, 1000, Long.MAX_VALUE}) {
             var stocked = Map.of("a299", amount);
             var large = catalog.plan("out", amount, stocked, false, true, budget());
@@ -161,7 +161,7 @@ public final class CapturedCatalogTest {
         for (int trial = 0; trial < 120; trial++) {
             var inputs = new ArrayList<CapturedRecipe.Input<String>>();
             var stock = new java.util.LinkedHashMap<String, Long>();
-            long capacity = Long.MAX_VALUE;
+            long capacity = Long.MAX_VALUE, totalAvailable = 0;
             for (String side : List.of("a", "b")) {
                 var candidates = new ArrayList<>(input(side, 20, 1).candidates());
                 Collections.shuffle(candidates, random);
@@ -174,6 +174,7 @@ public final class CapturedCatalogTest {
                     total += available;
                 }
                 capacity = Math.min(capacity, total);
+                totalAvailable += total;
             }
             long requested = 1 + random.nextInt(6);
             var main = entry("r", captured(inputs, "out"));
@@ -182,7 +183,7 @@ public final class CapturedCatalogTest {
             var result = catalog.plan("out", requested, stock, false, true, budget());
             check(result.plan().feasible() == (requested <= capacity), "order/joint supply mismatch " + trial + ": " + result.plan().result());
             if (result.plan().feasible()) feasible(result, stock);
-            else check(result.coverage().complete(), "definitive negative without exhaustive relevant domain");
+            else shortage(result, stock, requested - capacity + Math.max(0L, requested - (totalAvailable - capacity)));
         }
     }
 
@@ -191,7 +192,12 @@ public final class CapturedCatalogTest {
         for (int cap : new int[]{1, 16, 128, 1024}) {
             var budget = new PlanningBudget(0, cap, 16L << 20, () -> false, System::nanoTime);
             var result = catalog.plan("out", 1, Map.of("a19", 1L, "b19", 1L), false, true, budget);
-            check(result.plan().result() == GraphPlan.Result.SEARCH_LIMIT, "small work falsely concluded missing: " + cap + "/" + result.plan().result());
+            if (result.plan().feasible()) {
+                feasible(result, Map.of("a19", 1L, "b19", 1L));
+                sparse(result, 400, 399);
+            } else check(result.plan().result() == GraphPlan.Result.SEARCH_LIMIT,
+                    "small work falsely concluded missing: " + cap + "/" + result.plan().result());
+            check(budget.searchWork() <= cap, "exceeded work cap " + cap);
             check(budget.reservedBytes() == 0, "small-work ownership: " + cap);
         }
         var small = new PlanningBudget(0, 1_000_000, 4096, () -> false, System::nanoTime);
@@ -199,7 +205,8 @@ public final class CapturedCatalogTest {
         check(small.reservedBytes() == 0, "memory refusal ownership");
         var cancelled = budget();
         try (var work = catalog.begin("out", 1, Map.of(), false, true, cancelled)) {
-            for (int i = 0; i < 100; i++) work.step();
+            while (work.coverage().revision() == 0)
+                check(!work.step(), "cancel cut did not reach discovered choices");
             cancelled.cancel();
             expect(CancellationException.class, work::step);
         }
@@ -209,7 +216,7 @@ public final class CapturedCatalogTest {
             var budget = budget();
             var result = scheduler.submit(catalog.begin("out", 1, stock, false, true, budget), budget).get(60, TimeUnit.SECONDS);
             feasible(result, stock);
-            check(result.coverage().revision() == 2, "scheduler coverage");
+            sparse(result, 400, 399);
         }
     }
 
@@ -223,6 +230,31 @@ public final class CapturedCatalogTest {
 
     private static CapturedCatalog.Entry<String> entry(String id, CapturedRecipe<String> recipe) {
         return new CapturedCatalog.Entry<>(id, "binding-" + id, recipe);
+    }
+
+    private static void sparse(CapturedCatalog.Result<String> result, int size, int... selected) {
+        var domain = result.coverage().domains().stream().filter(d -> d.id().equals("r")).findFirst().orElseThrow();
+        check(!result.coverage().complete() && domain.captureComplete() && domain.total().equals(BigInteger.valueOf(size)) &&
+                domain.expanded().signum() == 0 && domain.additional().size() == selected.length, "wrong sparse coverage " + domain);
+        for (int ordinal : selected)
+            check(domain.additional().contains(BigInteger.valueOf(ordinal)) &&
+                    result.plan().patternTimes().getOrDefault("r#" + ordinal, 0L) == 1, "missing funded ordinal " + ordinal);
+    }
+
+    private static void shortage(CapturedCatalog.Result<String> result, Map<String, Long> stock, long minimum) {
+        var plan = result.plan();
+        check(!result.coverage().complete() && plan.result() == GraphPlan.Result.MISSING_INPUT &&
+                plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven() && plan.seedOptimality() == null,
+                "expected exact material gap proof despite sparse execution: " + plan.result() + " " + plan.missingExact() + " " + result.coverage());
+        var funded = plan.fundedForVerification();
+        PlanVerifier.verify(funded);
+        check(plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(minimum)),
+                "incorrect shortage " + plan.missingExact() + " for stock " + stock + " expected " + minimum);
+        for (var need : funded.initialExact().entrySet()) {
+            var available = BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L));
+            check(available.add(plan.missingExact().getOrDefault(need.getKey(), BigInteger.ZERO)).compareTo(need.getValue()) >= 0,
+                    "shared inventory paid twice for " + need.getKey());
+        }
     }
 
     private static void feasible(CapturedCatalog.Result<String> result, Map<String, Long> stock) {

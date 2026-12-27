@@ -12,6 +12,7 @@ import java.util.*;
  * must still prove all inputs, joint outputs and retained seeds.
  */
 final class RegionBootstrap<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private record Introduction<K>(GraphRecipe<K> recipe, Set<K> outputs) {}
 
@@ -68,7 +69,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             charge();
             if (work >= allowance) return finish("work_limit");
@@ -274,7 +275,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
             }
             return false;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

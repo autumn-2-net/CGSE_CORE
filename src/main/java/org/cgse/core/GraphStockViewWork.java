@@ -78,7 +78,6 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     }
 
     private void check() {
-        budget.checkpoint();
         budget.check();
     }
 
@@ -105,8 +104,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         String previousFailure = budget.failureDetail();
         try (var visit = service.enter(budget)) {
             if (done) return true;
-            if (compiling != null) budget.compilationCheck();
-            else check();
+            if (compiling == null) check();
             if (!initialized) {
                 // Admission precedes copying inventory boundaries or exclusions.
                 // All of these sets are private to this positive proposal.

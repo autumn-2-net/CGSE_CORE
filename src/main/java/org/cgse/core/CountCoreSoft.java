@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Implicit weighted hitting sets of independently checked unsatisfiable soft cores. */
 final class CountCoreSoft implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> hard;
     private final List<BitSet> cores = new ArrayList<>();
@@ -50,7 +51,7 @@ final class CountCoreSoft implements AutoCloseable {
 
     boolean step(boolean firstWitness) {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish();
@@ -114,7 +115,7 @@ final class CountCoreSoft implements AutoCloseable {
             probe = null;
             return false;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

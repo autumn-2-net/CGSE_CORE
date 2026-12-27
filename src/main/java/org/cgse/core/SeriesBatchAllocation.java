@@ -262,7 +262,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         if (recipe.inputs().size() > 1) severalInputs = true;
         budget.compilationCheck();
         if (recipe.outputs().size() == 2 && recipe.inputs().size() == 1 && sources.size() == 1 &&
-                compiler.mode() == GraphMode.FULL && budget.nextEnabled()) {
+                compiler.mode() == GraphMode.FULL) {
             if (!reserve(1024)) return;
             var key = recipe.inputs().keySet().iterator().next();
             var pool = pools.get(key);

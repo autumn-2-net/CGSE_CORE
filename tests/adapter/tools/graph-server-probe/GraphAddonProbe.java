@@ -78,7 +78,7 @@ public final class GraphAddonProbe {
                 encoder.of(capturedEight).equals(PatternFingerprint.of(eight)), "Detached ADD values changed the fingerprint");
         var stock = Map.<AEKey,Long>of(input, 30_000_000_000L, container, 10L);
         var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe)), product, 8, stock, true, true,
-                new PlanningBudget(5000, 1_000_000, () -> false));
+                new PlanningBudget(5000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         while (!work.step()) {}
         check(work.result().feasible(), "Final effective FOA pattern did not plan");
         PlanVerifier.verify(work.result());
@@ -108,9 +108,7 @@ public final class GraphAddonProbe {
     }
 
     private static GraphRecipe<AEKey> normalize(IPatternDetails pattern, Level level) throws Exception {
-        Method normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
-        return ((List<GraphRecipe<AEKey>>) normalize.invoke(null, pattern, PatternFingerprint.of(pattern), new KeyCounter(), level)).get(0);
+        return GraphFixtureDump.probeRecipes(pattern, PatternFingerprint.of(pattern), level).get(0);
     }
 
     private static void check(boolean condition, String message) {

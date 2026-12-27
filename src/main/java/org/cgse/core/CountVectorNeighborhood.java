@@ -8,6 +8,8 @@ import java.util.*;
 
 /** Finite LP/interior-guided repairs of a wide allocation bin; failure proves nothing. */
 final class CountVectorNeighborhood implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges relaxationCharges = new PlanningBudget.Charges();
     private static final long REPAIR_WORK = 786432;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -67,7 +69,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) return paused = true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (centered && !centerReady) return center();
@@ -76,11 +78,11 @@ final class CountVectorNeighborhood implements CountContinuation {
                 long grant = Math.min(32768, Math.min(262144 - lpWork, maximumWork - work));
                 if (grant < 1024) return finish("relaxation_limit");
                 var admission = new CountLpHint.Attempt();
-                long started = budget.threadWork();
+                long started = budget.threadTicks();
                 try (var result = relaxation.pending() ? relaxation.resume(grant, admission) :
                         relaxation.start(rows, lower, upper, budget, grant, admission)) {
                     if (result == null) {
-                        if (!relaxation.pending() || budget.threadWork() == started) return finish("no_relaxation");
+                        if (!relaxation.pending() || budget.threadTicks() == started) return finish("no_relaxation");
                         return false;
                     }
                     point = result.point.clone();
@@ -94,26 +96,26 @@ final class CountVectorNeighborhood implements CountContinuation {
                     completedProgress++;
                     if (valid(seed)) { counts = seed.clone(); return finish("rounded_candidate"); }
                     return false;
-                } finally { lpWork += budget.threadWork() - before; }
+                } finally { lpWork += relaxationCharges.add(budget, before); }
             }
             if (repair == null && !beginRepair()) return finish("unsupported_core");
             if (counts != null) return finish("rounded_candidate");
             boolean done = repair.step();
             if (done && repair.paused()) {
                 long grant = Math.min(32768, Math.min(maximumWork - work,
-                        REPAIR_WORK - (work - trialStarted))) - (budget.threadWork() - before);
+                        REPAIR_WORK - (work - trialStarted))) - charges.pending(budget, before);
                 if (grant > 0) { repair.resume(grant); return false; }
             } else if (done && repair.counts() != null) {
                 var local = repair.counts();
                 for (int i = 0; i < free.length; i++) { budget.check(); seed[free[i]] = local[i]; }
                 if (valid(seed)) { counts = seed.clone(); return finish("verified_candidate"); }
             }
-            if (done || work + budget.threadWork() - before - trialStarted >= REPAIR_WORK) {
+            if (done || work + charges.pending(budget, before) - trialStarted >= REPAIR_WORK) {
                 completedProgress += repair.progress(); repair.close(); repair = null;
                 if (++attempt == (centered ? 2 : 3)) return finish("cores_unresolved");
             }
             return false;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private boolean center() {

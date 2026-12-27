@@ -15,16 +15,20 @@ Use `--work 40000000` or `--work 20000000` for matched historical comparisons.
 Pinned boundaries and individual tests retain their own explicit limits;
 raising the mainline budget does not relax those existing regression gates.
 
-Run historical graph inputs with NEXT enabled using the same model order,
-budgets and independent witness checks as the default path.
+Historical graph cases, fixtures and pinned boundaries use one planner.
+Each suite keeps its existing input order, budgets and independent witness
+checks. Recompile after upgrading before reusing classes with `--no-compile`.
 
 ```text
-python tests/run.py --java-home <jdk17> --suite corpus --next --work 60000000 --keep-going --output build/tests-next-corpus
-python tests/run.py --java-home <jdk17> --suite fixtures --next --work 60000000 --keep-going --output build/tests-next-fixtures
+python tests/run.py --java-home <jdk17> --suite corpus --work 60000000 --keep-going --output build/tests-corpus
+python tests/run.py --java-home <jdk17> --suite fixtures --work 60000000 --keep-going --output build/tests-fixtures
 ```
 
-The flag applies to graph budgets in these two suites. Integer models retain
-their selected model engine. The corpus batches 32 inputs per JVM by default.
+For comparison with archived runs, `results.json` keeps the `next_graphs`
+field. New runs record `true`. Preserve the value recorded by each historical
+run. Integer models retain their selected model engine.
+
+The corpus batches 32 inputs per JVM by default.
 Use `--corpus-batch-size` to adjust JVM startup overhead and allow enough
 process time for each batch. An unresolved order stays inconclusive.
 
@@ -33,7 +37,8 @@ consecutive wear states, unbreakable tools and an uncertified repair rule.
 It also covers one-tool policy, stocked parallel tools and a 1,000-unit
 checkpoint with two finished units and 998 operations still to perform.
 `RequestRecoveryEntryTest` also checks that a supply preview can be reviewed
-after either solver hits a limit and still observes cancellation and cleanup.
+after a FULL or ACYCLIC attempt hits a limit and still observes cancellation
+and cleanup.
 
 `JitAsyncExecutionTest` exercises a real worker, delayed and rejected tasks,
 authorization shrinkage, cancellation and replacement of a suffix.
@@ -42,7 +47,7 @@ and tests a partially authorized folded period across a saved residual.
 `JitExecutionComparisonTest` compares logical ticks under controlled grants.
 These tests do not measure server TPS.
 
-The NEXT dual-mode checks run as individual Java main classes.
+The FULL and ACYCLIC checks run as individual Java main classes.
 `DualModeRefillTest` covers exact per-key bills, input order and interrupted
 request routing. `RequestDualModeTest` checks the initial domain, quantity
 probes and per-attempt counters. `AcyclicOrientationTest` exercises general

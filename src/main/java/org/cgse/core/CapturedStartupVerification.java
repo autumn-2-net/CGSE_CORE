@@ -11,7 +11,6 @@ import java.util.*;
  * An unfinished check declines this proposal; it is never a negative proof.
  */
 final class CapturedStartupVerification<K> implements AutoCloseable {
-    private static final int MAX_VARIANTS = 2048, MAX_SOURCES = 256, MAX_PORTS = 32768;
     private final List<CapturedCatalog.Entry<K>> entries;
     private final Map<K, List<Integer>> producers;
     private final GraphPlan<K> plan;
@@ -59,8 +58,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private SequenceSummary<K> summary;
     private Iterator<K> roots;
     private List<Integer> sources = List.of();
-    private int source, variants, phase;
-    private long ports;
+    private int source, phase;
     private CapturedRecipeDomain<K> domain;
     private CapturedCatalog.Entry<K> entry;
     private Iterator<K> dependencies;
@@ -78,7 +76,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         // NEXT visits finite ancestor edges, including alternative returns.
         // Charge the order for those edges and keep room for another trial.
         long remaining = budget.remainingWork() / 2;
-        allowance = budget.nextEnabled() ? remaining : Math.min(131072, remaining);
+        allowance = remaining;
         computation = SummaryComputation.borrowed(plan.steps(), plan.recipes(), budget);
         if (stateFamilies) { stockKeys = stock.keySet().iterator(); wordRecipes = plan.recipes().values().iterator(); phase = -2; }
         if (!plan.preserveSeeds()) { accepted = done = true; reason = "ordinary_order"; }
@@ -213,7 +211,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
 
     private void remember(K key) {
         if (key == null || known.contains(key)) return;
-        if (!budget.nextEnabled() && known.size() == MAX_PORTS || !reserve(96)) { decline("state_boundary_limit"); return; }
+            if (!reserve(96)) { decline("state_boundary_limit"); return; }
         known.add(key);
     }
 
@@ -317,11 +315,9 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         } else if (domain != null) {
             // NEXT handles all multi-choice ancestors as slot domains below.
             if (domain.hasNext()) {
-                if (!budget.nextEnabled() && ++variants > MAX_VARIANTS) { decline("variant_limit"); return; }
                 BigInteger ordinal = domain.coveredPrefix();
                 var value = domain.next();
-                ports += value.slots().size() + value.outputs().size();
-                if (!budget.nextEnabled() && ports > MAX_PORTS || !reserve(256L + 64L * (value.slots().size() + value.outputs().size()))) {
+                if (!reserve(256L + 64L * (value.slots().size() + value.outputs().size()))) {
                     decline("port_limit"); return;
                 }
                 var recipe = new GraphRecipe<>(entry.id() + "#startup#" + ordinal, entry.binding(), value.slots(), value.outputs());
@@ -332,9 +328,6 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
             int index = sources.get(source++);
             if (!selected.add(index)) return;
             if (!reserve(96)) return;
-            if (!budget.nextEnabled() && selected.size() > MAX_SOURCES) {
-                decline("source_limit"); return;
-            }
             entry = entries.get(index);
             var captured = entry.recipe();
             if (stateChoices.containsKey(index)) {
@@ -349,7 +342,7 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                 }
                 captured = new CapturedRecipe<>(inputs, captured.outputs(), captured.external(), true);
             }
-            if (budget.nextEnabled() && captured.size() > 1) {
+            if (captured.size() > 1) {
                 // Discover even inaccessible choices. Omitting an alternative
                 // producer here could classify a spent seed as raw supply.
                 long edges = captured.outputs().size();
@@ -358,16 +351,12 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
                     edges += input.candidates().size();
                 }
                 if (!reserve(256L + 96L * edges)) return;
-                ports += edges;
                 alternatives.add(captured);
                 dependencies = captured.candidateDependencies();
                 entry = null;
                 return;
             }
             domain = captured.domain(budget); retained.add(domain);
-            if (!budget.nextEnabled() && domain.size().compareTo(BigInteger.valueOf(MAX_VARIANTS - variants)) > 0) {
-                decline("variant_limit"); return;
-            }
         } else if (wearBoundary != null) {
             if (!wearBoundary.step()) return;
             boolean safe = wearBoundary.certified(); wearBoundary.close(); wearBoundary = null;

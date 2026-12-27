@@ -36,8 +36,12 @@ public final class CapturedWordTransferTest {
         boolean force=mode.contains("force"), preserve=mode.contains("guard"), next=mode.startsWith("next") || from == From.FORWARD, control=mode.contains("control");
         var state = new CapturedRecipe.Input<>(1,List.of(new CapturedRecipe.Candidate<>(
             new CapturedRecipe.Amount<>("tool:8",1),"tool:7",false,false,new Wear())),CapturedRecipe.InputMode.INDIVISIBLE);
+        // A read slot makes the graph handoff observable even when the
+        // symbolic stock-forward witness would solve an ordinary finish.
+        var last = from == From.GRAPH ? new CapturedRecipe.Input<>(1,List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool:6",1),null,true,true)),CapturedRecipe.InputMode.INDIVISIBLE) : ordinary("tool:6");
         var e = List.of(entry("use",List.of(state,ordinary("raw")),"part"),
-                entry("finish",List.of(ordinary("tool:6")),"product"));
+                entry("finish",List.of(last),"product"));
         var stock = new LinkedHashMap<String,Long>(); stock.put("raw",2L); stock.put("tool:8",1L);
         var b=budget(next); b.enableMetrics();
         boolean childSeen=false, ended=false, cut=false;
@@ -96,7 +100,7 @@ public final class CapturedWordTransferTest {
                 }
             }
             if (!childSeen || control && (!ended || !owner.result().plan().feasible()))
-                throw new AssertionError("no verified finite child "+b.diagnostics());
+                throw new AssertionError("no verified finite child "+from+" "+mode+" "+b.diagnostics());
         }
         if (b.reservedBytes()!=0) throw new AssertionError("retained "+b.reservedBytes());
     }

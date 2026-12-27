@@ -14,6 +14,7 @@ import java.util.*;
  * parent only if every non-fixed coordinate has actually been released.
  */
 final class CountLpCoreSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final int MAX_CORE = 32, MAX_RELEASED = 16;
     private static final long MAX_WORK = 4_194_304;
 
@@ -45,7 +46,7 @@ final class CountLpCoreSearch implements AutoCloseable {
                 rows.isEmpty() || rows.size() > 64 || allowance < 262144) return null;
         long bytes = 2048L + 256L * n + 32L * rows.size();
         if (!budget.tryReserve(bytes)) return null;
-        long started = budget.threadWork();
+        long started = budget.threadTicks();
         try {
             var fractional = new ArrayList<Integer>();
             var integral = new ArrayList<Integer>();
@@ -74,7 +75,7 @@ final class CountLpCoreSearch implements AutoCloseable {
                 return x.abs().compareTo(y.abs());
             });
             var result = new CountLpCoreSearch(rows, lower, upper, seed, fractional, integral, budget,
-                    allowance, bytes, budget.threadWork() - started);
+                    allowance, bytes, budget.threadTicks() - started);
             bytes = 0;
             return result;
         } finally { budget.release(bytes); }
@@ -82,7 +83,7 @@ final class CountLpCoreSearch implements AutoCloseable {
 
     private CountLpCoreSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                BigInteger[] seed, List<Integer> fractional, List<Integer> integral,
-                               PlanningBudget budget, long allowance, long memory, long work) {
+                               PlanningBudget budget, long allowance, long memory, long preparationTicks) {
         original = List.copyOf(rows);
         this.lower = lower.clone();
         this.upper = upper.clone();
@@ -92,7 +93,7 @@ final class CountLpCoreSearch implements AutoCloseable {
         this.budget = budget;
         this.allowance = allowance;
         this.memory = memory;
-        this.work = work;
+        this.work = charges.addTicks(preparationTicks);
         maximumReleased = Math.min(MAX_RELEASED, Math.min(integral.size(), MAX_CORE - fractional.size()));
         released = Math.min(8, maximumReleased);
     }
@@ -100,7 +101,7 @@ final class CountLpCoreSearch implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         budget.checkpoint();
-        visitStarted = budget.threadWork();
+        visitStarted = budget.threadTicks();
         try {
             check();
             if (projected == null && !beginCore()) return finish("workspace_declined");
@@ -157,7 +158,7 @@ final class CountLpCoreSearch implements AutoCloseable {
             return false;
         } catch (Stop stopped) {
             return finish("work_limit");
-        } finally { work += budget.threadWork() - visitStarted; }
+        } finally { work += charges.add(budget, visitStarted); }
     }
 
     private boolean beginCore() {
@@ -198,7 +199,7 @@ final class CountLpCoreSearch implements AutoCloseable {
         return true;
     }
 
-    private long spent() { return work + budget.threadWork() - visitStarted; }
+    private long spent() { return work + charges.pending(budget, visitStarted); }
     private void check() { if (spent() >= allowance) throw new Stop(); budget.check(); }
     private void integer(int bits) { if (spent() >= allowance) throw new Stop(); budget.operation(PlanningBudget.Operation.INTEGER, bits); }
     private boolean finish(String detail) {

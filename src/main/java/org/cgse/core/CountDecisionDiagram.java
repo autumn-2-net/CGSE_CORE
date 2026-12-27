@@ -228,6 +228,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                 sink.markIncomplete();
                 return;
             }
+            if (!sink.prepare(rows.size() + 3L * lower.length + created, 352L * rows.size())) return;
             sink.add(new CountProof.Diagram("integer_decision_diagram", lower.length,
                     rows.stream().map(CountProof::row).toList(), Arrays.asList(lower), Arrays.asList(upper),
                     Arrays.stream(order).boxed().toList(), proofLayers));

@@ -13,6 +13,7 @@ import java.util.*;
  * exclusion is replayed by the independent integer certificate checker.
  */
 final class CountProbing implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> base;
@@ -63,7 +64,7 @@ final class CountProbing implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish("work_limit");
@@ -120,7 +121,7 @@ final class CountProbing implements AutoCloseable {
             propagating = new CountBounds(lower.length, input, budget, start, seed);
             return false;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

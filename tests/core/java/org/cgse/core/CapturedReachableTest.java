@@ -69,7 +69,9 @@ public final class CapturedReachableTest {
                 if (key.startsWith("wear")) consumed.merge(key, count.getValue(), BigInteger::add);
         for (int d = 0; d < amount; d++) check(BigInteger.ONE.equals(consumed.get("wear" + d)), "Wrong wear transition " + d);
         check(consumed.size() == amount, "Tool transitions were repeated");
-        check(b.searchWork() < 2_000_000 && b.peakBytes() < (16L << 20), "Sparse support regressed into full Cartesian expansion");
+        check(b.searchWork() < 2_000_000 && b.peakBytes() < (16L << 20),
+                "Sparse support exceeded its budget for amount=" + amount + "; reverse=" + reverse + "; last=" + last +
+                        "; search=" + b.searchWork() + "; peak=" + b.peakBytes() + "; " + b.diagnostics());
         check(b.reservedBytes() == 0, "Captured request retained workspace");
         check(b.candidates().firstVerifiedSearchWork() > 0, "Reachable witness missing from candidate feedback");
         PlanningCostTraceTest.conserved(b);

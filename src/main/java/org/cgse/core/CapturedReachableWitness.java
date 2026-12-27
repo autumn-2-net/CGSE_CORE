@@ -87,7 +87,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         var observed = observation;
-        long observedWork = observed == null ? 0 : budget.threadWork();
+        long observedWork = observed == null ? 0 : budget.threadTicks();
         long observedNanos = observed == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(PlanningCostTrace.Origin.ALLOCATION,
                 !indexed ? PlanningCostTrace.Stage.PREPARE : assembly == null ? PlanningCostTrace.Stage.SEARCH : PlanningCostTrace.Stage.VERIFY)) {
@@ -114,11 +114,11 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
                 }
             } else if (goalsReached()) {
                 observation = budget.observeCandidate(PlanningBudget.CandidateOrigin.ALLOCATION);
-                long work = budget.threadWork(), nanos = System.nanoTime();
+                long work = budget.threadTicks(), nanos = System.nanoTime();
                 try {
                     assembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(steps), recipes, target, amount, stock,
                             seeds, external, preserve, force, false, budget, started);
-                } finally { if (observation != null) observation.step(work, nanos); }
+                } finally { if (observation != null) observation.visit(work, nanos); }
             } else choose();
             return done;
         } catch (PlanningBudget.Exhausted failure) {
@@ -127,7 +127,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         } catch (ArithmeticException overflow) {
             return stop("unrepresentable_candidate");
         } finally {
-            if (observed != null) observed.step(observedWork, observedNanos);
+            if (observed != null) observed.visit(observedWork, observedNanos);
         }
     }
 
@@ -148,7 +148,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             var value = input.candidates().get(discoverCandidate++);
             if (value.configuration() || value.reusable()) declined.add(discovering);
             discover(value.stack().what());
-            if (budget.nextEnabled() && !done) {
+            if (!done) {
                 if (value.remaining() != null && input.candidates().size() > 1 &&
                         alternativeReturns.computeIfAbsent(discovering, k -> new HashSet<>()).add(value.remaining()) &&
                         !reserve(256)) return;
@@ -229,7 +229,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         BigInteger total = needed.getOrDefault(value.what(), BigInteger.ZERO).add(quantity);
         if (!supplied(value.what()) && !funded(value.what(), total, true)) {
             boolean split = input.multiplier() > 1 && recipe.mixed(input) && input.candidates().size() > 1;
-            if (budget.nextEnabled() && !repairable && (split || needed.containsKey(value.what())) &&
+            if (!repairable && (split || needed.containsKey(value.what())) &&
                     funded(value.what(), split ? BigInteger.valueOf(value.amount()) : quantity, true))
                 repairable = true;
             return;
@@ -252,7 +252,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
     }
 
     private void next() {
-        if (budget.nextEnabled() && prefix < 0) blocked.set(cursor);
+        if (prefix < 0) blocked.set(cursor);
         cursor = blocked.nextClearBit(cursor + 1);
         slot = candidate = 0; repairable = false; needed.clear(); choices.clear();
     }
@@ -310,7 +310,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         steps.add(PlanStep.batch(id, runs));
         checkGoals = true;
         uses.merge(id, 1, Integer::sum);
-        if (budget.nextEnabled() && !canExchange && entries.get(entry).recipe().size() > 1) {
+        if (!canExchange && entries.get(entry).recipe().size() > 1) {
             repairFrom = steps.size() - 1;
             canExchange = true;
         }
@@ -325,14 +325,14 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
             }
         }
         slot = candidate = 0; repairable = false; needed.clear(); choices.clear();
-        if (budget.nextEnabled() && repeated && !capacityChecked && !done && !supplied(target) &&
+        if (repeated && !capacityChecked && !done && !supplied(target) &&
                 have(target).compareTo(targetGoal) < 0) {
             capacityChecked = true;
             if (belowGoal()) { stalled("target_ceiling"); return; }
         }
         // Distinct bindings on a long state chain need no tracking. Start
         // observing only after binding reuse outside a variable target batch.
-        if (budget.nextEnabled() && !done && !disabled &&
+        if (!done && !disabled &&
                 (prefix >= 0 || repeated && !targetBatch)) progress(targetBatch);
         // A periodic trace must observe the rejected candidates too.
         if (prefix >= 0) blocked.clear();
@@ -570,7 +570,7 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
 
     private void stalled(String reason) {
         long bytes = 2048L + (order.size() + 7L) / 4;
-        if (budget.nextEnabled() && canExchange && steps.size() > repairFrom && budget.tryReserve(bytes))
+        if (canExchange && steps.size() > repairFrom && budget.tryReserve(bytes))
             exchange = new Exchange(reason, bytes);
         else stop(reason);
     }
@@ -950,8 +950,13 @@ final class CapturedReachableWitness<K> implements AutoCloseable {
         }
     }
 
+    private PlanChannel<K> publisher;
+
+    void publishTo(PlanChannel<K> owner) { publisher = owner; }
+
     private void acceptWitness() {
         result = assembly.plan; done = true;
+        if (publisher != null && !preserve && result.feasible()) publisher.witness(result, false);
         finishObservation(PlanningBudget.CandidateOutcome.ACCEPTED);
         budget.note("candidate_reachable", "verified_execution; variants=" + variants.size() + "; batches=" + steps.size() +
                 "; work=" + (budget.nodes() - workStarted));

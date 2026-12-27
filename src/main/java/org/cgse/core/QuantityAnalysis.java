@@ -152,7 +152,7 @@ final class QuantityAnalysis<K> {
         if (phase == 7) {
             if (!startup.step()) return false;
             if (startup.blocked()) return finish(true);
-            if (budget.nextEnabled() && compiler.mode() == GraphMode.FULL) returns = new ReturnedStockBounds<>(model);
+            if (compiler.mode() == GraphMode.FULL) returns = new ReturnedStockBounds<>(model);
             phase = 10;
         }
         if (phase == 10) {

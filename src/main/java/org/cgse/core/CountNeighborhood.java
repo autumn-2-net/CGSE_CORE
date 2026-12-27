@@ -13,6 +13,7 @@ import java.util.*;
  * escape; failure of a restricted neighborhood proves nothing about the order.
  */
 final class CountNeighborhood implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -46,7 +47,7 @@ final class CountNeighborhood implements AutoCloseable {
     /** Candidate-only neighborhoods of a failed executable ordering, in the caller's coordinates. */
     CountNeighborhood failureRegion(BitSet region) {
         if (complete) return this;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             failureRegion = (BitSet) region.clone();
             failureRegion.clear(lower.length, Math.max(lower.length, failureRegion.length()));
@@ -65,7 +66,7 @@ final class CountNeighborhood implements AutoCloseable {
             close();
             throw failure;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
@@ -116,7 +117,7 @@ final class CountNeighborhood implements AutoCloseable {
             return;
         }
         memory = bytes;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             int[] connections = new int[lower.length];
             for (var row : rows) {
@@ -144,14 +145,14 @@ final class CountNeighborhood implements AutoCloseable {
             close();
             throw failure;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
     private boolean initializeStep(long started) {
         // Building a dense neighborhood is part of its local allowance, not
         // free preprocessing before the first cooperative search step.
-        if (budget.threadWork() - started >= allowance) {
+        if (budget.workSince(started) >= allowance) {
             complete = true;
             return false;
         }
@@ -162,7 +163,7 @@ final class CountNeighborhood implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         boolean completedStep = false;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish("neighborhoods_unresolved");
@@ -182,7 +183,7 @@ final class CountNeighborhood implements AutoCloseable {
             completedStep = true;
             return complete;
         } finally {
-            long spent = budget.threadWork() - before;
+            long spent = charges.add(budget, before);
             work += spent;
             if (activeArm != null) {
                 sliceWork += spent;
@@ -199,7 +200,7 @@ final class CountNeighborhood implements AutoCloseable {
 
     private boolean repairFailure() {
         if (failureSearch == null) {
-            long started = budget.threadWork();
+            long started = budget.threadTicks();
             if (repairMove >= Math.min(16, repairMoves.size()) || repairCandidates >= 4 || allowance - work < 1024)
                 return finish("failure_region_unresolved; moves=" + repairMove);
             BigInteger[] low = lower.clone(), high = upper.clone();
@@ -221,7 +222,7 @@ final class CountNeighborhood implements AutoCloseable {
             int released = CountRepairDomains.widen(rows, lower, upper, low, high, fixed, budget,
                     Math.min(8192, Math.max(0, allowance - work) / 8));
             if (released != 0) budget.note("count_repair_domains", "released=" + released + "; scope=restricted_candidate");
-            long remaining = allowance - work - (budget.threadWork() - started);
+            long remaining = allowance - work - charges.pending(budget, started);
             if (remaining < 1024) return finish("failure_region_repair_limit");
             failureSearch = new CountLcg(rows, low, high, budget, Math.min(8192, remaining));
         }

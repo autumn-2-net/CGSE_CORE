@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -53,7 +54,10 @@ public final class NextSubstitutionTest {
                     stock.put("bolt", missing == 2 ? 1L : 2L);
                     for (int i = 0; i < 288 - Math.min(1, missing); i++)
                         stock.merge("ore" + (i % 128), 1L, Long::sum);
-                    check(catalog, stock, missing, reversed);
+                    // One absent bolt blocks the sole join. The one-ore deficit alone
+                    // still has all rows individually enabled in this wide capture.
+                    // One price on every ore and nine on every leaf cuts 287 < 288.
+                    check(catalog, stock, missing, reversed, missing != 0, missing != 0, "shared mixed=" + mixed);
                 }
             }
         }
@@ -87,7 +91,8 @@ public final class NextSubstitutionTest {
                 for (var key : keys) demand -= stock.get(key).intValue();
                 deficit = Math.max(deficit, demand);
             }
-            check(new CapturedCatalog<>(List.of(make("T", inputs))), stock, deficit, sample % 2 == 0);
+            check(new CapturedCatalog<>(List.of(make("T", inputs))), stock, deficit, sample % 2 == 0,
+                    deficit > 0, deficit > 0, "Hall sample=" + sample);
         }
     }
 
@@ -97,18 +102,22 @@ public final class NextSubstitutionTest {
         var target = make("T", Collections.nCopies(9, input(options, 1)));
         var source = make("ore63", List.of(input(List.of("raw"), 1)));
         // A candidate with an upstream producer must stay in the count model.
-        check(new CapturedCatalog<>(List.of(target, source)), Map.of("raw", 9L), 0, false);
+        check(new CapturedCatalog<>(List.of(target, source)), Map.of("raw", 9L), 0, false, false, false, "competing");
     }
 
-    private static void check(CapturedCatalog<String> catalog, Map<String, Long> stock, int deficit, boolean tagged) {
+    private static void check(CapturedCatalog<String> catalog, Map<String, Long> stock, int deficit,
+                              boolean tagged, boolean proven, boolean pareto, String label) {
         var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
                 () -> false, System::nanoTime, true);
         if (tagged) b.unitCompatibility((left, right) -> false);
         try (var work = catalog.begin("T", 1, stock, true, true, b).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (plan.feasible() != (deficit == 0) || plan.conditionalPreview() != (deficit > 0) ||
-                    work.originalProofComplete() || work.coverage().complete()) throw new AssertionError(b.diagnostics());
+            String detail = label + " deficit=" + deficit + " tagged=" + tagged + " peak=" + b.peakBytes();
+            if (plan.feasible() != (deficit == 0) || plan.conditionalPreview() != (deficit > 0 && !proven) ||
+                    work.originalProofComplete() != proven || work.coverage().complete())
+                throw new AssertionError(detail + " " + b.diagnostics());
+            NextBindingSessionTest.evidence(work, GraphMode.FULL, proven, pareto);
             if (plan.feasible()) PlanVerifier.verify(plan);
             var cost = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", 1, plan.seeds());
             var actual = new HashMap<String, BigInteger>();
@@ -122,7 +131,8 @@ public final class NextSubstitutionTest {
             for (var scope : work.coverage().domains())
                 if (scope.expanded().compareTo(BigInteger.ONE) > 0 || scope.additional().size() > 1)
                     throw new AssertionError("Unexpected concrete expansion " + scope);
-            if (b.peakBytes() > 8L << 20) throw new AssertionError("Excessive reservation " + b.peakBytes());
+            if (b.peakBytes() > 8L << 20) throw new AssertionError("Excessive reservation " + detail + " " + b.diagnostics());
+            if (label.startsWith("shared")) System.out.println(detail);
             orders++;
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Reservation leak " + b.reservedBytes());

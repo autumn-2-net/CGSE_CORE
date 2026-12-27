@@ -10,11 +10,15 @@ import static org.cgse.core.PlanningCostTrace.Stage.*;
 public final class NextMeteringTest {
     public static void main(String[] args) {
         var legacy = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
-        check(!legacy.nextEnabled() && !legacy.metricsEnabled(), "legacy opt-in");
+        check(legacy.metricsEnabled(), "default attribution");
+        for (boolean historical : java.util.List.of(false, true)) {
+            var abi = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, historical);
+            check(abi.metricsEnabled() && abi.acyclicUnitFlow() == legacy.acyclicUnitFlow(), "binary constructor");
+        }
         legacy.enableMetrics();
         legacy.phase(PlanningBudget.Phase.SNAPSHOT);
         legacy.compilationCheck();
-        check(legacy.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, OTHER))
+        check(legacy.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, SNAPSHOT))
                 .compilationTicks() == 16, "legacy attribution");
         var budget = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, true);
         budget.phase(PlanningBudget.Phase.SNAPSHOT);
@@ -41,7 +45,7 @@ public final class NextMeteringTest {
         check(result.lastLimit().context().stage() == SCHEDULE && result.peakReservedBytes() == 64 &&
                 result.firstVerifiedElapsedNanos() == -1, "schedule exit");
         var retry = budget.independentSolve(() -> false);
-        check(retry.nextEnabled() && retry.nodes() == 0 && retry.nextMetrics().lastLimit() == null, "retry");
+        check(retry.metricsEnabled() && retry.nodes() == 0 && retry.nextMetrics().lastLimit() == null, "retry");
         try (var counts = retry.trace(INTEGER_COUNTS, SEARCH)) {
             retry.charge(2);
             throw new AssertionError("expected count exhaustion");

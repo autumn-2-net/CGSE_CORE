@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Bounded private LCG search with exact short-equality supports. No proof export. */
 final class CountSupportedSearch implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final long LIMIT = 1_048_576, EXPAND_AFTER = LIMIT / 4;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -34,7 +35,7 @@ final class CountSupportedSearch implements CountContinuation {
         // format. Proof tasks retain the existing independently checked arms.
         if (budget.proofJournal() != null || quantum < 1024 || budget.remainingWork() < 16384) return null;
         var result = new CountSupportedSearch(rows, lower, upper, budget);
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             result.support = CountEqualitySupport.create(rows, lower, upper, budget);
             if (result.support == null) return null;
@@ -48,7 +49,7 @@ final class CountSupportedSearch implements CountContinuation {
         } catch (RuntimeException | Error failure) {
             result.close();
             throw failure;
-        } finally { result.work += budget.threadWork() - before; }
+        } finally { result.work += result.charges.add(budget, before); }
     }
 
     @Override public boolean step() {
@@ -56,7 +57,7 @@ final class CountSupportedSearch implements CountContinuation {
         budget.checkpoint();
         if (work >= LIMIT) { complete = true; close(); return true; }
         if (work >= allowance) return paused = true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (search.paused()) search.resume(Math.max(1, allowance - work));
             if (!search.step()) return false;
@@ -65,7 +66,7 @@ final class CountSupportedSearch implements CountContinuation {
             complete = true;
             close();
             return true;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     @Override public boolean paused() { return paused; }
@@ -75,11 +76,11 @@ final class CountSupportedSearch implements CountContinuation {
         // work. Keep phase checks out of the common atomic step. Capping the
         // first grant also makes one large grant observe the same transition.
         if (expandPending && work >= EXPAND_AFTER) {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try {
                 expandPending = false;
                 search.expandEqualityDomains();
-            } finally { work += budget.threadWork() - before; }
+            } finally { work += charges.add(budget, before); }
         }
         allowance = Math.min(expandPending ? EXPAND_AFTER : LIMIT, CountContinuation.deadline(work, quantum, budget));
         paused = false;

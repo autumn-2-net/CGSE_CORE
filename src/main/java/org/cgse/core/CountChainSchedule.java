@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Repeat funded chains without expanding their primitive count vector. Witness only. */
 final class CountChainSchedule<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Call<K>(List<Integer> word, SequenceSummary<K> summary, PlanStep program) {}
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
@@ -63,7 +64,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         }
         long entries = model.recipes.stream().mapToLong(r -> (long) r.inputs().size() + r.outputs().size()).sum();
         if (!reserve(2048L + 192L * counts.length + 640L * entries)) return;
-        long before = sliceStarted = budget.threadWork();
+        long before = sliceStarted = budget.threadTicks();
         try {
             for (int i = 0; i < counts.length; i++) {
                 tick();
@@ -91,12 +92,12 @@ final class CountChainSchedule<K> implements AutoCloseable {
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     boolean step() {
         if (complete) return true;
-        long before = sliceStarted = budget.threadWork();
+        long before = sliceStarted = budget.threadTicks();
         try {
             tick();
             if (work >= allowance) { complete = true; return true; }
@@ -106,7 +107,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         } catch (Stop exhausted) {
             complete = true;
             return true;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private void discover() {
@@ -245,7 +246,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
     }
 
     private void tick() {
-        if (work + budget.threadWork() - sliceStarted >= allowance) throw new Stop();
+        if (work + charges.pending(budget, sliceStarted) >= allowance) throw new Stop();
         budget.check();
     }
 

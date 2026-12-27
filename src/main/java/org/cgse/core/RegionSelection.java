@@ -15,6 +15,7 @@ import java.util.Set;
 
 /** Resumable local sequence/ratio search; feasibility is checked by a separate witness verifier. */
 public final class RegionSelection<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     public record Choice<K>(PlanStep body, SequenceSummary<K> summary, BigInteger runs, Map<K, Long> seeds) {}
 
@@ -98,7 +99,7 @@ public final class RegionSelection<K> implements AutoCloseable {
 
     public RegionSelection(GraphCompiler.Region<K> region, Map<K, BigInteger> demand, Map<K, Long> stock,
                            K target, long amount, boolean preserve, boolean forceTarget, Set<K> external, PlanningBudget budget) {
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         this.region = region;
         this.demand = demand;
         this.stock = stock;
@@ -109,7 +110,7 @@ public final class RegionSelection<K> implements AutoCloseable {
         this.forceTarget = forceTarget;
         this.budget = budget;
         this.external = external;
-        work = budget.threadWork() - before;
+        work = charges.add(budget, before);
     }
 
     RegionSelection<K> allowTargetSeedConsumption(boolean allow) {
@@ -119,16 +120,16 @@ public final class RegionSelection<K> implements AutoCloseable {
     }
 
     public boolean step() {
-        stepStarted = budget.threadWork();
+        stepStarted = budget.threadTicks();
         try {
             return advance();
         } finally {
-            work += budget.threadWork() - stepStarted;
+            work += charges.add(budget, stepStarted);
         }
     }
 
     private long currentWork() {
-        return work + budget.threadWork() - stepStarted;
+        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean advance() {
@@ -171,7 +172,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                         multipleUnits |= recipe.outputs().values().iterator().next() > 1;
                 } else {
                     // Preserve recovery contracts and partial region scouts.
-                    if (budget.nextEnabled() && !triedPeriod && region.cyclic() && !regionScout &&
+                    if (!triedPeriod && region.cyclic() && !regionScout &&
                             seedCredits.isEmpty() && recipes.size() > 1 && recipes.size() <= 1024 &&
                             (recipes.size() > 6 || multipleUnits && !stock.isEmpty())) {
                         triedPeriod = true;
@@ -362,7 +363,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                 } else {
                     consider(new Choice<>(body, summary, runs, Map.copyOf(reserve)));
                     if (missing == 0) phase = 8;
-                    else if (budget.nextEnabled() && region.cyclic() && recipes.size() > 2 && recipes.size() <= 6 &&
+                    else if (region.cyclic() && recipes.size() > 2 && recipes.size() <= 6 &&
                             !triedReturnCounts && !regionScout && (!preserve || catalystPolicy.maxExtraCopies() == 0) &&
                             produced.stream().anyMatch(k -> stock.getOrDefault(k, 0L) > 0)) {
                         triedReturnCounts = true;
@@ -383,7 +384,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             case 9 -> {
                 if (ordering.step()) {
                     preferredOrder = ordering.result();
-                    if (budget.nextEnabled() && preferredOrder == null && recipes.size() <= 6)
+                    if (preferredOrder == null && recipes.size() <= 6)
                         blockedSupport = ordering.blockedSupport();
                     ordering.close();
                     ordering = null;
@@ -655,7 +656,7 @@ public final class RegionSelection<K> implements AutoCloseable {
         budget.check();
         if (permutations.size() + region.recipes().size() >= 128) return;
         if (at == values.size()) {
-            if (budget.nextEnabled() && triedOrder(values)) return;
+            if (triedOrder(values)) return;
             long bytes = 64L + 8L * values.size();
             budget.reserve(bytes);
             permutationBytes += bytes;

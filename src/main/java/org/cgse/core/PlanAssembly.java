@@ -53,7 +53,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                  Map<K, Long> seeds, Map<K, Long> stock, Set<K> external, GraphCompiler.Compiled<K> graph, PlanningBudget budget, long started, CatalystPolicy catalystPolicy, GraphMode mode, boolean orderedBatches) {
         try (var costs = budget.trace(PlanningCostTrace.Stage.ASSEMBLE)) {
             this.mode = mode;
-            forcedInputs = mode == GraphMode.FULL && budget.nextEnabled();
+            forcedInputs = mode == GraphMode.FULL;
             this.target = target;
             this.amount = amount;
             this.preserve = preserve;
@@ -70,7 +70,7 @@ final class PlanAssembly<K> implements AutoCloseable {
             this.budget = budget;
             this.started = started;
             this.catalystPolicy = catalystPolicy;
-            computation = new SummaryComputation<>(this.steps, recipes, budget, budget.nextEnabled());
+            computation = new SummaryComputation<>(this.steps, recipes, budget, true);
         }
     }
 
@@ -108,7 +108,8 @@ final class PlanAssembly<K> implements AutoCloseable {
     }
 
     private boolean stepMeasured() {
-        budget.check();
+        // Summary, startup and execution counts each own their work.
+        // Charge this frame only when it visits a material or a region.
         switch (phase) {
             case 0 -> {
                 if (!computation.step()) return false;
@@ -121,6 +122,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                     phase = 2;
                     return false;
                 }
+                budget.check();
                 K key = keys.next();
                 BigInteger goal = BigInteger.valueOf(seeds.getOrDefault(key, 0L));
                 if (key.equals(target)) goal = goal.add(BigInteger.valueOf(amount));
@@ -143,6 +145,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                     phase = 3;
                     return false;
                 }
+                budget.check();
                 var region = graph.regions().get(regionIndex);
                 if (forcedInputs && !uniqueOutput(region)) forcedInputs = false;
                 if (!region.cyclic() || recipeIndex == region.recipes().size()) {
@@ -202,6 +205,7 @@ final class PlanAssembly<K> implements AutoCloseable {
             }
             case 5 -> {
                 if (amounts != null && amounts.hasNext()) {
+                    budget.check();
                     var input = amounts.next();
                     if (!current.configurationInputs().containsKey(input.getKey()) &&
                             current.outputs().getOrDefault(input.getKey(), 0L) >= input.getValue()) {
@@ -216,6 +220,7 @@ final class PlanAssembly<K> implements AutoCloseable {
                     // Shared returned tools can join several recipes into one
                     // region. Their verified count program still benefits from
                     // working stock even when it only needs one startup seed.
+                    budget.check();
                     current = workingRecipes.next();
                     if (current.hasInputReturns() && times.containsKey(current.id())) {
                         amounts = current.inputs().entrySet().iterator();

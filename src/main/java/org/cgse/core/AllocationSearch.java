@@ -160,7 +160,7 @@ final class AllocationSearch<K> {
                 requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
                 expansion = new DemandExpansion<>(relevant, held, required, budget).externallySupplied(external);
                 phase = 4;
-                if (budget.nextEnabled() && compiler.mode() == GraphMode.FULL && budget.proofJournal() == null)
+                if (compiler.mode() == GraphMode.FULL && budget.proofJournal() == null)
                     walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),
                             target, amount, stock, external, requiredSeeds, force, budget);
             }
@@ -437,7 +437,7 @@ final class AllocationSearch<K> {
 
     // Let an in-flight witness reach physical verification before a local
     // handoff. The global order budget and cancellation still apply.
-    boolean verifying() { return budget.nextEnabled() && (checking != null || walk != null && walk.assembling()); }
+    boolean verifying() { return (checking != null || walk != null && walk.assembling()); }
 
     /** Retain the compiled frontier while another bounded strategy tries its counts. */
     boolean readyForCountSearch() { return phase == 2 && checking == null; }
@@ -754,7 +754,7 @@ final class AllocationSearch<K> {
                         // Cache counts only while folding the final word. A
                         // nested word stays on the ordinary counting path.
                         long bytes = 256L * used.size();
-                        boolean batches = !preview && budget.nextEnabled() &&
+                        boolean batches = !preview &&
                                 witness instanceof PlanStep.Sequence && budget.tryReserve(bytes);
                         if (batches) foldBytes = bytes;
                         computation = new SummaryComputation<>(witness, used, budget, batches);
@@ -772,9 +772,7 @@ final class AllocationSearch<K> {
                 // integer schedules after the count model already found them.
                 // Admit positive-gain candidates to the same final production
                 // proof as regional plans; gross turnover alone is insufficient.
-                if (force && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0 &&
-                        (preview || summary.delta(target).signum() <= 0))
-                    return true;
+                if (force && summary.delta(target).signum() <= 0) return true;
                 if (preserve && mode == GraphMode.FULL)
                     checkStartup |= used.size() != relevant.size() || startupRoot(target);
                 keys = summary.required().keySet().iterator();
@@ -850,7 +848,11 @@ final class AllocationSearch<K> {
                     if (scheduleFold != null && scheduleFold.counts() != null) proposed.retainCounts(scheduleFold.counts());
                 else if (computation != null) proposed.retainBatches(computation, used);
                     if (force && summary.delta(target).compareTo(BigInteger.valueOf(amount)) < 0) {
-                        verifying = new PlanVerification<>(proposed, budget, this);
+                        // Replay this exact word with its deficits funded. The
+                        // resulting receipt applies to the bill, never to the
+                        // original stock unless the order is already funded.
+                        verifying = proposed.feasible() ? new PlanVerification<>(proposed, budget, this) :
+                                PlanVerification.folded(proposed.fundedForVerification(), budget, witness, summary);
                         stage = 5;
                         return false;
                     }

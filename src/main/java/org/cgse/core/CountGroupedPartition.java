@@ -13,6 +13,7 @@ import java.util.*;
  * proof about the original model. The complete candidate is checked exactly.
  */
 final class CountGroupedPartition implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final int MAX_RANGE = 8_388_608;
     static final int MAX_CAPACITY = 64;
     private record Group(int[] variables, BigInteger capacity) {}
@@ -411,7 +412,7 @@ final class CountGroupedPartition implements CountContinuation {
     }
 
     private void stepScalar() {
-        long before = budget.threadWork(), previousWork = work;
+        long before = budget.threadTicks(), previousWork = work;
         try {
             if (!scalar.step()) return;
             if (scalar.paused()) {
@@ -431,7 +432,7 @@ final class CountGroupedPartition implements CountContinuation {
             }
             signatures++;
             clearTable(); bin++;
-        } finally { work = previousWork + budget.threadWork() - before; }
+        } finally { work = previousWork + charges.add(budget, before); }
     }
 
     private void retry() {

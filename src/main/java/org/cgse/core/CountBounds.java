@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Work-queue integer bound propagation over joint material and branch constraints. */
 final class CountBounds implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final int MAX_ELIMINATION_TERMS = 16;
 
@@ -713,7 +714,7 @@ final class CountBounds implements AutoCloseable {
     }
 
     private boolean advanceRatios() {
-        long start = budget.threadWork();
+        long start = budget.threadTicks();
         try {
             if (work < allowance && candidate != null) {
                 // A complete count witness can skip slow fixed-point waves.
@@ -754,7 +755,7 @@ final class CountBounds implements AutoCloseable {
             ratioMemory = 0;
             return false;
         } finally {
-            work += budget.threadWork() - start;
+            work += charges.add(budget, start);
         }
     }
 
@@ -885,13 +886,13 @@ final class CountBounds implements AutoCloseable {
         // A large surrounding DAG must not hide a small conversion cycle.
         // Bound the sparse elimination work, rather than rejecting every
         // pending component as soon as their combined variable count is large.
-        long started = budget.threadWork();
+        long started = budget.threadTicks();
         Set<ExactLinearProgram.Constraint> known = new HashSet<>(rows);
         int added = 0;
         for (int round = 0; round < 3; round++) {
             int before = added;
             for (int variable : variables) {
-                if (budget.threadWork() - started >= 65_536) return added > 0;
+                if (budget.workSince(started) >= 65_536) return added > 0;
                 List<Integer> positive = new ArrayList<>(), negative = new ArrayList<>();
                 for (int edge : affected.get(variable)) {
                     int row = edge < 0 ? ~edge : edge;

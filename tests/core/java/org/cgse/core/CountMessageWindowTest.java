@@ -27,7 +27,7 @@ public final class CountMessageWindowTest {
     }
 
     /** Full polynomial convolution, with no target windows or clipped reads. */
-    private static double[][] dense(Factor f, int[] widths, int[] masks, double[][] incoming, double[][] previous) {
+    private static double[][] dense(Factor f, int[] widths, int[] masks, double[][] incoming) {
         int n = f.ids.length; int[] spans = new int[n + 1];
         double[][] prefix = new double[n + 1][];
         prefix[0] = new double[]{1};
@@ -50,7 +50,6 @@ public final class CountMessageWindowTest {
                 }
             }
             normalize(result[k]);
-            for (int v = 0; v < result[k].length; v++) result[k][v] = .35 * previous[k][v] + .65 * result[k][v];
             adjoint = next;
         }
         return result;
@@ -77,6 +76,11 @@ public final class CountMessageWindowTest {
             tuples(f, widths, masks, incoming, at + 1, sum + Math.abs(f.coefficients[at]) *
                     (f.coefficients[at] > 0 ? v : widths[i] - v), values, counts);
         }
+    }
+
+    private static double update(double old, double probability, boolean geometric) {
+        double value = geometric ? StrictMath.log(Math.max(1e-100, probability)) : probability;
+        return .35 * old + .65 * value;
     }
 
     private static void run(int seed) throws Exception {
@@ -109,12 +113,17 @@ public final class CountMessageWindowTest {
                 if (search.paused()) search.resume(1);
                 check(!search.step() || search.paused(), "Lost constructive input before first factor");
             }
-            for (int sweep = 0; sweep < 3; sweep++) {
+            sweeps: for (int sweep = 0; sweep < 3; sweep++) {
                 int[] widths = ((int[]) field(search, "widths")).clone(), masks = ((int[]) field(search, "masks")).clone();
                 Object[] raw = (Object[]) field(search, "factors");
+                // These small factors use simultaneous updates. The numerical
+                // representation can change when the rounding pass retires.
+                boolean geometric = field(search, "rounding") != null;
+                check(!geometric || !(boolean) field(search, "sequential"), "Expected simultaneous messages");
+                String channel = geometric ? "logMessages" : "messages";
                 var previous = new ArrayList<double[][]>(); var cavities = new ArrayList<double[][]>();
                 for (Object object : raw) {
-                    double[][] messages = (double[][]) field(object, "messages");
+                    double[][] messages = (double[][]) field(object, channel);
                     previous.add(Arrays.stream(messages).map(double[]::clone).toArray(double[][]::new));
                     cavities.add(new double[messages.length][]);
                 }
@@ -145,18 +154,18 @@ public final class CountMessageWindowTest {
                             else if (Math.abs(first - cavity[v]) > 1e-12) { nonuniformCavities++; break; }
                         }
                     }
-                    double[][] expected = dense(factor, widths, masks, cavities.get(r), previous.get(r));
+                    double[][] expected = dense(factor, widths, masks, cavities.get(r));
                     double[][] counts = new double[factor.ids.length][];
                     for (int k = 0; k < counts.length; k++) counts[k] = new double[widths[factor.ids[k]] + 1];
                     tuples(factor, widths, masks, cavities.get(r), 0, 0, new int[counts.length], counts);
-                    double[][] actual = (double[][]) field(raw[r], "messages");
+                    double[][] actual = (double[][]) field(raw[r], channel);
                     for (int k = 0; k < actual.length; k++) {
                         double count = Arrays.stream(counts[k]).sum(); check(count > 0, "No local tuple for constructive equations");
                         for (int v = 0; v < actual[k].length; v++) {
                             messageChecks++;
-                            check(Double.doubleToLongBits(actual[k][v]) == Double.doubleToLongBits(expected[k][v]),
+                            check(Double.doubleToLongBits(actual[k][v]) == Double.doubleToLongBits(update(previous.get(r)[k][v], expected[k][v], geometric)),
                                     "Clipping changed dense floating result: seed=" + seed + "; sweep=" + sweep + "; row=" + r + "; term=" + k + "; value=" + v);
-                            double enumerated = .35 * previous.get(r)[k][v] + .65 * counts[k][v] / count;
+                            double enumerated = update(previous.get(r)[k][v], counts[k][v] / count, geometric);
                             check(Math.abs(actual[k][v] - enumerated) < 1e-13, "Message disagrees with independent weighted tuples");
                         }
                     }
@@ -164,7 +173,11 @@ public final class CountMessageWindowTest {
                 if ((int) field(search, "phase") == 5) break; // Candidate verification follows; no further sweep.
                 while ((int) field(search, "phase") != 2) {
                     if (search.paused()) search.resume(1);
-                    check(!search.step() || search.paused(), "Lost continuation before next factor");
+                    if ((int) field(search, "phase") == 5) break sweeps;
+                    if (search.step() && !search.paused()) {
+                        check(search.counts() != null, "Lost constructive model between sweeps");
+                        break sweeps;
+                    }
                 }
             }
         }

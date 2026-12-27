@@ -11,7 +11,7 @@ import static org.cgse.core.CheckedAmounts.quotient;
 /** Reduced rationals for bounded analyses; never round a long-sized deficit. */
 final class ExactRational implements Comparable<ExactRational> {
 
-    private static final int MAX_BITS = 2048;
+    static final int MAX_BITS = 2048;
     private final BigInteger numerator, denominator;
 
     static final ExactRational ZERO = new ExactRational(BigInteger.ZERO, BigInteger.ONE);

@@ -18,7 +18,7 @@ public final class CapturedProposalRepairTest {
     private static int checks, requests;
 
     public static void main(String[] args) {
-        manufacturing(); currentSemantics(); restrictedFailure(); limits();
+        manufacturing(); currentSemantics(); sparseSupport(); restrictedFailure(); limits();
         System.out.println("CapturedProposalRepairTest: requests=" + requests + "; assertions=" + checks);
     }
 
@@ -63,6 +63,41 @@ public final class CapturedProposalRepairTest {
                 Map.of("raw", Long.MAX_VALUE), Set.of(), Map.of(), false, false) == null, "Narrowed a mathematical lower bound");
     }
 
+    private static void sparseSupport() {
+        var returned = new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool", 1), "tool", false)), CapturedRecipe.InputMode.INDIVISIBLE);
+        for (boolean reverse : List.of(false, true)) {
+            String first = reverse ? "b" : "a", second = reverse ? "a" : "b";
+            var choice = new CapturedRecipe.Input<>(1, List.of(candidate(first, 1), candidate(second, 1)),
+                    CapturedRecipe.InputMode.INDIVISIBLE);
+            var prior = Map.of("use#0", BigInteger.ONE);
+            var entries = List.of(entry("use", List.of(choice), Map.of("out", 1L)));
+            var both = run(entries, prior, 2, Map.of("a", 1L, "b", 1L), Set.of(), Map.of(), false, true);
+            check(both != null && both.patternTimesExact().equals(Map.of("use#0", BigInteger.ONE, "use#1", BigInteger.ONE)),
+                    "The original choice hid the other funded firing");
+
+            // The old lower bound is only one firing. The cheapest remaining
+            // choice is still #0 after one debit, but it cannot pay all three.
+            var tools = List.of(entry("use", List.of(choice, returned), Map.of("out", 1L)));
+            var bulk = run(tools, prior, 3, Map.of(first, 2L, second, 1L, "tool", 1L), Set.of(), Map.of(), false, true);
+            check(bulk != null && bulk.patternTimesExact().equals(Map.of("use#0", BigInteger.TWO, "use#1", BigInteger.ONE)),
+                    "Lost the split or consumed a returned tool permanently");
+            check(run(tools, prior, 3, Map.of(first, 2L, second, 1L), Set.of(), Map.of(), false, true) == null,
+                    "A returned tool funded its own first use");
+
+            // Only the two supported bindings need to be decoded. The exact
+            // domain has 2^72 choices and the source ID contains its own '#'.
+            var wide = List.of(entry("use#7", Collections.nCopies(72, choice), Map.of("out", 1L)));
+            String last = "use#7#" + BigInteger.ONE.shiftLeft(72).subtract(BigInteger.ONE);
+            var widePrior = Map.of("use#7#0", BigInteger.ONE);
+            var widePlan = run(wide, widePrior, 2, Map.of("a", 72L, "b", 72L), Set.of(), Map.of(), false, true);
+            check(widePlan != null && widePlan.patternTimesExact().equals(Map.of("use#7#0", BigInteger.ONE, last, BigInteger.ONE)),
+                    "Late funded ordinal was not recovered");
+            check(run(wide, widePrior, 2, Map.of("a", 71L, "b", 72L), Set.of(), Map.of(), false, true) == null,
+                    "Wide support invented one unit");
+        }
+    }
+
     private static void restrictedFailure() {
         var choice = new CapturedRecipe.Input<String>(1, List.of(candidate("a", 1), candidate("b", 1)), CapturedRecipe.InputMode.INDIVISIBLE);
         var entries = List.of(entry("use", List.of(choice), Map.of("out", 1L)));
@@ -77,8 +112,16 @@ public final class CapturedProposalRepairTest {
         var options = new ArrayList<CapturedRecipe.Candidate<String>>();
         for (int i = 0; i < 129; i++) options.add(candidate("k" + i, 1));
         var wide = List.of(entry("use", List.of(new CapturedRecipe.Input<>(1, options, CapturedRecipe.InputMode.INDIVISIBLE)), Map.of("out", 1L)));
-        check(run(wide, Map.of("use#0", BigInteger.ONE), 1, Map.of("k0", 1L), Set.of(), Map.of(), false, false) == null,
-                "Expanded past the optional scout admission");
+        var funded = run(wide, Map.of("use#0", BigInteger.ONE), 1, Map.of("k0", 1L), Set.of(), Map.of(), false, false);
+        check(funded != null && funded.patternTimesExact().equals(Map.of("use#0", BigInteger.ONE)),
+                "Domain size excluded a funded sparse support");
+        var oversized = new LinkedHashMap<String, BigInteger>();
+        for (int i = 0; i < 129; i++) oversized.put("use#" + i, BigInteger.ONE);
+        var limited = budget(1_000_000, 16L << 20);
+        try (var repair = CapturedProposalRepair.create(wide, oversized, "out", 129, Map.of(), Set.of(), Map.of(),
+                false, true, limited)) {
+            check(repair == null && limited.reservedBytes() == 0, "Accepted an oversized support");
+        }
         var overflow = new CapturedRecipe.Input<String>(Long.MAX_VALUE, List.of(candidate("unused", 2)), CapturedRecipe.InputMode.INDIVISIBLE);
         var irrelevant = List.of(entry("use", List.of(input("b", 1)), Map.of("out", 1L)), entry("irrelevant", List.of(overflow), Map.of("unneeded", 1L)));
         check(run(irrelevant, Map.of("use#0", BigInteger.ONE), 1, stock, Set.of(), Map.of(), false, false) == null,

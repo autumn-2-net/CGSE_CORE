@@ -14,6 +14,7 @@ import java.util.*;
  * checked with mathematical integers. No learned constraint escapes this search.
  */
 final class CountJump implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     // Earn the optional probe after sixteen times its grant in ordinary work.
     // A short successful walk should finish before this additional search.
@@ -241,7 +242,7 @@ final class CountJump implements AutoCloseable {
                     if (binary(id)) cacheBytes += 64L + (term.getValue().bitLength() + 7L) / 8;
                 }
                 // Small gains are cheaper to recompute than to retain.
-                if ((!budget.nextEnabled() || scale.bitLength() > 52) && budget.tryReserve(cacheBytes)) {
+                if (scale.bitLength() > 52 && budget.tryReserve(cacheBytes)) {
                     // Refusing this optional cache keeps the same arithmetic
                     // and candidate order, without retaining gain objects.
                     cacheGains[r] = true;
@@ -260,7 +261,7 @@ final class CountJump implements AutoCloseable {
             }
             if (initialized == rows.size()) {
                 dirty.or(movable);
-                if (budget.nextEnabled() && retained && !wideDomains && !compoundEligible) {
+                if (retained && !wideDomains && !compoundEligible) {
                     long bytes = 320L + 8L * values.length + 24L * ((values.length + 63L) >>> 6);
                     if (budget.tryReserve(bytes)) {
                         memory += bytes;
@@ -444,7 +445,7 @@ final class CountJump implements AutoCloseable {
             charge();
             int r = term.row();
             if (frontier != null && frontier.deferred == r) continue;
-            if (budget.nextEnabled() && binary(variable) && scales[r].bitLength() <= 52) {
+            if (binary(variable) && scales[r].bitLength() <= 52) {
                 score += weights[r] * smallGain(term);
                 continue;
             }
@@ -548,7 +549,7 @@ final class CountJump implements AutoCloseable {
                 continue;
             }
             // All possible flips stayed on the same linear piece.
-            if (budget.nextEnabled() && !wideDomains && old.signum() == residual[r].signum() &&
+            if (!wideDomains && old.signum() == residual[r].signum() &&
                     old.abs().compareTo(scales[r]) >= 0 && residual[r].abs().compareTo(scales[r]) >= 0) continue;
             for (Term entry : neighbors.get(r)) {
                 charge();
@@ -559,7 +560,7 @@ final class CountJump implements AutoCloseable {
                 }
                 if (dirty.get(id)) continue;
                 if (binary(id) && jumps[id] != null) {
-                    if (budget.nextEnabled() && scales[r].bitLength() <= 52) {
+                    if (scales[r].bitLength() <= 52) {
                         long change = flip(entry);
                         long diff = hinge(change, residual[r]) - hinge(change, old);
                         if (diff != 0) {
@@ -592,7 +593,7 @@ final class CountJump implements AutoCloseable {
                 int id = entry.variable;
                 if (dirty.get(id)) continue;
                 if (binary(id) && jumps[id] != null) {
-                    if (budget.nextEnabled() && scales[r].bitLength() <= 52) {
+                    if (scales[r].bitLength() <= 52) {
                         scores[id] += smallGain(entry);
                         if (frontier != null) frontier.scoreChanged(id);
                         continue;
@@ -624,7 +625,7 @@ final class CountJump implements AutoCloseable {
     private boolean beginTransferScout() {
         if (scoutAttempted || !retained || !wideDomains || work < TRANSFER_AFTER || budget.remainingWork() < 65536) return false;
         scoutAttempted = true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         CountJumpTransfers directions = null;
         try {
             directions = CountJumpTransfers.create(rows, lower, upper, budget);
@@ -644,15 +645,15 @@ final class CountJump implements AutoCloseable {
             return true;
         } finally {
             if (directions != null) directions.close();
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
     private boolean scoutStep() {
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         boolean done;
         try { done = scout.step(); }
-        finally { work += budget.threadWork() - before; }
+        finally { work += charges.add(budget, before); }
         if (!done) return false;
         counts = scout.counts();
         transferMoves += scout.transferMoves;
@@ -670,9 +671,9 @@ final class CountJump implements AutoCloseable {
         if (!transferScout || !retained || !wideDomains) return false;
         if (!transfersAttempted) {
             transfersAttempted = true;
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try { transfers = CountJumpTransfers.create(rows, lower, upper, budget); }
-            finally { work += budget.threadWork() - before; }
+            finally { work += charges.add(budget, before); }
         }
         if (transfers == null) return false;
         transferCursor = 0; transferBest = -1; transferScore = -1e-12;

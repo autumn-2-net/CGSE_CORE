@@ -201,7 +201,7 @@ final class CountMessagePaths {
             layers[n][hiWord] &= -1L >>> (63 - (target & 63));
         }
         int changed = 0;
-        boolean index = layers == live && budget.nextEnabled();
+        boolean index = layers == live;
         for (int k = n - 1; k >= 0; k--) {
             int i = ids[k], supported = 0;
             long[] prev = layers[k], next = layers[k + 1];

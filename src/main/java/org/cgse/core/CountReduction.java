@@ -821,6 +821,12 @@ final class CountReduction implements AutoCloseable {
         return List.copyOf(proof);
     }
 
+    /** A completed exact substitution with no remaining free coordinate
+     * represents just its offset. No expansion or new search work is needed. */
+    boolean fixes(BigInteger[] point) {
+        return complete && !infeasible && representatives.length == 0 && Arrays.equals(offset, point);
+    }
+
     int variables() {
         return representatives.length;
     }

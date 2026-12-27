@@ -10,6 +10,7 @@ import java.util.*;
  * implication. Neither a failed projection nor a rejected execution proves that
  * either alternative is empty. The ordinary owner retains its original domain. */
 final class CountRefinedProjection<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Path(List<ExactLinearProgram.Constraint> extra, long bytes) {}
 
     private static final int MAX_BRANCHES = 64;
@@ -73,7 +74,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.checkpoint();
             if (work >= allowance) return finish();
@@ -134,7 +135,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
                     remaining, expressionLimit, wide);
             if (reuseStockChoices) projection.reuseStockChoices();
             return false;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private boolean stepBare() {

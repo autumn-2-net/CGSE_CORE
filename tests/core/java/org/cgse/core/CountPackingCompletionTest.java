@@ -52,9 +52,9 @@ public final class CountPackingCompletionTest {
                 budget, branch.started, branch.current);
         pending.addLast(sibling);
         check(pending.size() + deferred.size() > 1, "Fixture must retain ordinary competing branches");
-        long afterScan = budget.nodes(), memory = budget.reservedBytes();
+        long afterScan = budget.nodes(), memory = budget.reservedBytes(), service = budget.serviceTicks();
         for (int i = 0; i < 10; i++) check(search.activePackingCompletion() == null, "Discovery ignored its cooldown");
-        check(budget.nodes() == afterScan && budget.reservedBytes() == memory, "Repeated discovery charged or allocated");
+        check(budget.nodes() == afterScan && budget.serviceTicks() == service && budget.reservedBytes() == memory, "Repeated discovery charged or allocated");
 
         // An observation is not ownership: removal from both queues invalidates it.
         pending.remove(branch); deferred.remove(branch);
@@ -112,9 +112,10 @@ public final class CountPackingCompletionTest {
 
     private static CountPackingCore rescan(IntegerCountSearch<?> search, PlanningBudget budget) {
         budget.charge(65_536);
-        long before = budget.nodes();
+        long before = budget.nodes(), service = budget.serviceTicks();
         var result = search.activePackingCompletion();
-        check(budget.nodes() > before, "Eligible owner scan was uncharged");
+        check(budget.serviceSince(service) > 0, "Eligible owner scan was uncharged");
+        check(budget.nodes() == before, "Owner discovery consumed search or compilation work");
         return result;
     }
 

@@ -9,6 +9,7 @@ import java.util.*;
  * shared inputs. Optional terminal goals are never missing-material or UNSAT
  * evidence, and the resulting word is checked against the original request. */
 final class CountCyclicStockSearch<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final GraphCompiler<K> compiler;
     private final K target;
     private final long amount, started, allowance;
@@ -94,7 +95,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         String detail = budget.failureDetail();
         try {
             budget.checkpoint();
@@ -212,7 +213,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 // from this integer point before rebuilding the projection.
                 // Rejection of either the point or its physical order leaves
                 // the original projection and unmodified counts available.
-                if (physicalSupply == null && budget.nextEnabled()) {
+                if (physicalSupply == null) {
                     budget.note("count_cyclic_stock", "restore_existing_balances");
                     return adjust(originalCounts, Math.max(0, allowance - work) / 8);
                 }
@@ -257,7 +258,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             }
             close(); budget.failureDetail(detail);
             return finish();
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private boolean beginProjection() {

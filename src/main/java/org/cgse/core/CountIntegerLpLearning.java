@@ -24,16 +24,16 @@ final class CountIntegerLpLearning implements AutoCloseable {
     /** Cheap admission for the integer portfolio, not a claim that the LP is feasible. */
     static boolean hasBoundedIntegerSupport(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                             BigInteger[] high, PlanningBudget budget) {
-        long started = budget.threadWork(), limit = Math.min(16384, budget.remainingWork() / 64);
+        long started = budget.threadTicks(), limit = Math.min(16384, budget.remainingWork() / 64);
         if (limit < 1024 || budget.remainingWork() < 65536 || low.length != high.length ||
                 low.length < 2 || low.length > 8192 || rows.size() > 32768) return false;
         for (var row : rows) {
-            if (budget.threadWork() - started >= limit) return false;
+            if (budget.workSince(started) >= limit) return false;
             budget.check();
             if (row.terms().size() < 2 || row.terms().size() > MAX_COLUMNS) continue;
             boolean finite = row.upper().bitLength() <= 1024, integer = false, weighted = false;
             for (var term : row.terms().entrySet()) {
-                if (budget.threadWork() - started >= limit) return false;
+                if (budget.workSince(started) >= limit) return false;
                 budget.check();
                 int id = term.getKey();
                 if (id < 0 || id >= low.length || !bounded(low[id], high[id]) || term.getValue().bitLength() > 1024) {
@@ -60,7 +60,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
             // continuation without changing the established small-model arm.
             numerical = new CountLpLearning.Session(true, low.length > MAX_COLUMNS);
         }
-        started = budget.threadWork();
+        started = budget.threadTicks();
         allowance = Math.min(maximumWork, budget.remainingWork());
         checkLimit = allowance / 3;
         if (allowance < 2048 || low.length != high.length || low.length > 8192 || rows.size() > 32768) return null;
@@ -233,7 +233,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
         return high != null && low.compareTo(high) <= 0 && low.bitLength() <= 1024 && high.bitLength() <= 1024;
     }
 
-    private long spent() { return budget.threadWork() - started; }
+    private long spent() { return budget.workSince(started); }
     private void check() {
         if (spent() >= checkLimit) throw new Stop();
         budget.check();

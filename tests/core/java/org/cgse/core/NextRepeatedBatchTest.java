@@ -26,7 +26,7 @@ public final class NextRepeatedBatchTest {
     // Rebuild the bill from the original ordinals, independent of the planner's inventory and deficit maps.
     private static void check(GraphPlan<String> p, CapturedCatalog.Entry<String> source, long amount, long runs,
                               Map<String, Long> stock, Map<String, Long> reserve, long shortage,
-                              CapturedCatalog.DomainCoverage scope) {
+                              CapturedCatalog.DomainCoverage scope, GraphMode mode) {
         var bill = new LinkedHashMap<String, BigInteger>();
         reserve.forEach((k, n) -> bill.put(k, BigInteger.valueOf(n)));
         var count = BigInteger.ZERO;
@@ -56,7 +56,8 @@ public final class NextRepeatedBatchTest {
                 !count.equals(BigInteger.valueOf(runs)) || bill.containsKey("T") || !reserve.equals(p.seeds()) ||
                 !bill.equals(p.initialExact()) || !gap.equals(p.missingExact()) ||
                 !gap.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(shortage)) ||
-                (shortage == 0 ? !p.feasible() : !p.conditionalPreview()))
+                (shortage == 0 ? !p.feasible() : p.feasible() || p.result() !=
+                        (mode == GraphMode.FULL ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.INCOMPLETE_MODEL)))
             throw new AssertionError(p.result() + " runs=" + count + " delivered=" + delivered + " bill=" + bill +
                     " gap=" + gap + " reported=" + p.missingExact());
         // Supply only the independently calculated deficits before verifying a preview.
@@ -91,9 +92,11 @@ public final class NextRepeatedBatchTest {
         try (var scheduler = new PlanningScheduler(workers, 96, 4096, 2_000_000)) {
             var p = scheduler.submit(w, b).get();
             var a = w.attempts();
-            if (a.primary() == null || a.primary().mode() != mode || a.primary().fullInfeasibilityProven() ||
+            boolean proven = mode == GraphMode.FULL && funded < 18;
+            if (a.primary() == null || a.primary().mode() != mode || a.primary().fullInfeasibilityProven() != proven ||
+                    w.latest().originalInfeasible() != proven || a.primary().refill() != (funded < 18 ? p.result() : null) ||
                     a.fallback() != null) throw new AssertionError(label + " " + a);
-            check(p, source, 2, 2 / perRun, stock, Map.of(), 18 - funded, null);
+            check(p, source, 2, 2 / perRun, stock, Map.of(), 18 - funded, null, mode);
             System.out.println(label + " " + p.result() + " gap=" + p.missingExact() + " peak=" + b.peakBytes());
         } finally {
             w.close();
@@ -112,10 +115,12 @@ public final class NextRepeatedBatchTest {
             var d = result.coverage().domains().get(0);
             // At most one binding per slot/candidate pair, independent of the run count.
             int limit = (int) Math.min(runs, source.recipe().inputs().stream().mapToInt(s -> s.candidates().size()).sum());
-            if (w.originalProofComplete() || result.coverage().complete() || d.expanded().compareTo(BigInteger.ONE) > 0 ||
+            boolean proven = shortage > 0 && mode == GraphMode.FULL;
+            if (w.originalProofComplete() != proven || result.coverage().complete() || d.expanded().compareTo(BigInteger.ONE) > 0 ||
                     d.additional().size() > limit || result.plan().patternTimesExact().size() > limit)
                 throw new AssertionError(mode + " runs=" + runs + " " + d);
-            check(result.plan(), source, runs, runs, stock, reserve, shortage, d);
+            check(result.plan(), source, runs, runs, stock, reserve, shortage, d, mode);
+            NextBindingSessionTest.evidence(w, mode, proven, proven);
             return result.plan();
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("repeated batch workspace leak");
@@ -144,6 +149,7 @@ public final class NextRepeatedBatchTest {
                 var p = w.result().plan();
                 if (p.feasible() || p.patternTimesExact().size() > 1 || w.originalProofComplete())
                     throw new AssertionError("ACYCLIC used a production cycle " + p.patternTimesExact());
+                NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
             }
             if (b.reservedBytes() != 0) throw new AssertionError("cycle workspace leak");
         }
@@ -175,6 +181,7 @@ public final class NextRepeatedBatchTest {
                 }
                 if (!declined || p.feasible() || used.size() > 1 || w.originalProofComplete())
                     throw new AssertionError("Wide production cycle " + p.patternTimesExact() + " " + b.diagnostics());
+                NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
             }
             if (b.reservedBytes() != 0) throw new AssertionError("wide cycle workspace leak");
         }
@@ -193,9 +200,11 @@ public final class NextRepeatedBatchTest {
             while (!w.step()) {}
             var result = w.result();
             var scope = result.coverage().domains().get(0);
-            if (scope.expanded().compareTo(BigInteger.ONE) > 0 || w.originalProofComplete())
+            boolean proven = mode == GraphMode.FULL;
+            if (scope.expanded().compareTo(BigInteger.ONE) > 0 || w.originalProofComplete() != proven)
                 throw new AssertionError("Unexpected expansion with unrelated inventory " + scope);
-            check(result.plan(), source, 2, 2, stock, Map.of(), 1, scope);
+            check(result.plan(), source, 2, 2, stock, Map.of(), 1, scope, mode);
+            NextBindingSessionTest.evidence(w, mode, proven, proven);
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("unrelated inventory workspace leak");
         }

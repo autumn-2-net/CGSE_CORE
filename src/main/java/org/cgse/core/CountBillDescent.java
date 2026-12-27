@@ -247,7 +247,7 @@ final class CountBillDescent<K> implements AutoCloseable {
     private void trim() {
         if (variable < 0) {
             if (tail != null && tail.preparing()) return;
-            if (!tried && reductions >= order.length && !pending.isEmpty() && budget.nextEnabled()) {
+            if (!tried && reductions >= order.length && !pending.isEmpty()) {
                 tried = true;
                 long bytes = CountTailOrder.bytes(size, materials.size());
                 if (budget.tryReserve(bytes)) {

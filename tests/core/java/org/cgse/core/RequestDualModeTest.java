@@ -45,7 +45,7 @@ public final class RequestDualModeTest {
     private static void settings() {
         var b = budget();
         check(b.acyclicUnitFlow() && b.sameUnit("x", "y") && !b.sameUnit(1L, 2L), "default units");
-        check(!new PlanningBudget(0, WORK, () -> false).acyclicUnitFlow(), "legacy default");
+        check(new PlanningBudget(0, WORK, () -> false).acyclicUnitFlow(), "common default");
         check(!budget().acyclicUnitFlow(false).independentSolve(() -> false).acyclicUnitFlow(), "disabled retry");
         b.acyclicUnitFlow(true).unitCompatibility((x, y) -> x instanceof Long && y instanceof Long);
         var child = budget().shareMemory(b);

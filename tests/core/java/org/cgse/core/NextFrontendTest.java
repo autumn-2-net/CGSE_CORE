@@ -57,7 +57,8 @@ public final class NextFrontendTest {
             funded++;
         } else if (!possible) {
             if (plan.missingExact().isEmpty() || !result.coverage().complete() &&
-                    !(next && plan.conditionalPreview() && result.coverage().domains().stream().allMatch(
+                    !((plan.conditionalPreview() || plan.result() == GraphPlan.Result.MISSING_INPUT) &&
+                        result.coverage().domains().stream().allMatch(
                             d -> d.total().equals(BigInteger.ONE) || d.expanded().signum() == 0)))
                 throw new AssertionError("Lost covered refill " + name);
             var needed = PlanVerifier.initialExact(plan.steps(), plan.recipes(), plan.target(), plan.amount(), plan.seeds());
@@ -77,7 +78,7 @@ public final class NextFrontendTest {
     private void summary(String label, int expected) {
         System.out.println("NEXT=" + next + " " + label + " funded=" + funded + " missed=" + missed +
                 " falseNegative=" + wrong + " proofs=" + proof + " nodes=" + work + " outcomes=" + outcomes);
-        if (wrong != 0 || next && funded != expected) throw new AssertionError(label);
+        if (wrong != 0 || funded != expected) throw new AssertionError(label);
     }
 
     private void startup(boolean reverse) {

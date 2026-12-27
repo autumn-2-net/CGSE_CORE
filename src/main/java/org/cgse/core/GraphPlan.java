@@ -19,6 +19,7 @@ public final class GraphPlan<K> {
     private final Map<K, Long> seeds;
     private final Result result;
     private final SeedOptimality seedOptimality;
+    private final RefillOptimality refillOptimality;
     private volatile boolean netProductionVerified;
     private volatile boolean netPrefixVerified;
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
@@ -61,7 +62,7 @@ public final class GraphPlan<K> {
 
     /** Prepare only the selected plan. A cache miss cannot discard a verified answer. */
     void prepareExecutionGraph(PlanningBudget budget) {
-        if (jitGraph != null || !feasible() || !budget.nextEnabled()) return;
+        if (jitGraph != null || !feasible()) return;
         long reserved = 0;
         try {
             if (exactTimes == null) {
@@ -186,6 +187,12 @@ public final class GraphPlan<K> {
     }
 
     private GraphPlan(GraphPlan<K> original, SeedOptimality proof, Result status, long work, long nanos) {
+        this(original, proof, original.refillOptimality, status, work, nanos);
+    }
+
+    private GraphPlan(GraphPlan<K> original, SeedOptimality proof, RefillOptimality refill, Result status,
+                      long work, long nanos) {
+        refillOptimality = refill;
         target = original.target; amount = original.amount; preserveSeeds = original.preserveSeeds;
         steps = original.steps; recipes = original.recipes; initial = original.initial;
         seeds = original.seeds; missing = original.missing; result = status;
@@ -219,6 +226,23 @@ public final class GraphPlan<K> {
 
     public Result result() {
         return result;
+    }
+
+    /** Number of distinct purchased keys, and nondominance under componentwise
+     * comparison. Neither flag asserts a sum or a common unit for unlike keys. */
+    public record RefillOptimality(boolean cardinalityProven, boolean quantitiesParetoProven) {}
+
+    public RefillOptimality refillOptimality() { return refillOptimality; }
+
+    GraphPlan<K> withRefillOptimality(RefillOptimality proof) {
+        if (proof == null || proof.equals(refillOptimality)) return this;
+        if (missing.isEmpty()) throw new IllegalStateException("Empty refill objective");
+        if (refillOptimality != null) {
+            proof = new RefillOptimality(proof.cardinalityProven() || refillOptimality.cardinalityProven(),
+                    proof.quantitiesParetoProven() || refillOptimality.quantitiesParetoProven());
+            if (proof.equals(refillOptimality)) return this;
+        }
+        return new GraphPlan<>(this, seedOptimality, proof, result, searchNodes, planningNanos);
     }
 
     /** Other material/operation objectives may remain unproven even when this is certified. */
@@ -304,6 +328,7 @@ public final class GraphPlan<K> {
         this.missing = ExactAmounts.copy(missing);
         this.result = result;
         this.seedOptimality = null;
+        this.refillOptimality = null;
         this.searchNodes = searchNodes;
         this.planningNanos = planningNanos;
     }
@@ -362,6 +387,7 @@ public final class GraphPlan<K> {
         this.missing = missing == original.missing ? missing : Collections.unmodifiableMap(missing);
         this.result = result;
         this.seedOptimality = null;
+        this.refillOptimality = null;
         this.searchNodes = searchNodes;
         this.planningNanos = nanos;
         // Only a pure result/deficit annotation keeps the physical proof.

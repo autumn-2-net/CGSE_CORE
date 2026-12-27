@@ -62,7 +62,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
         if (complete) { budget.checkCancellation(); return true; }
         if (phase == 0 && observation == null) observation = budget.observeCandidate(PlanningBudget.CandidateOrigin.PLAN_REUSE);
         var observing = observation;
-        long work = observing == null ? 0 : budget.threadWork();
+        long work = observing == null ? 0 : budget.threadTicks();
         long nanos = observing == null ? 0 : System.nanoTime();
         try (var costs = budget.trace(PlanningCostTrace.Origin.PLAN_REUSE, PlanningCostTrace.Stage.VERIFY)) {
             budget.check();
@@ -152,7 +152,7 @@ final class PlanReuseVerification<K> implements AutoCloseable {
             close();
             throw failure;
         } finally {
-            if (observing != null) observing.step(work, nanos);
+            if (observing != null) observing.visit(work, nanos);
         }
     }
 

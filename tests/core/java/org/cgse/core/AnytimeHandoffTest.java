@@ -83,7 +83,7 @@ public final class AnytimeHandoffTest {
         PlanningSnapshot<String> paid=null;
         var first=r.latest();
         var last=first;
-        boolean injected=false;
+        boolean injected=false, observed=false;
         try {
             require(last.revision()==0 && last.plan()==null && !last.originalInfeasible(),"new");
             for(int i=0; i<400000; i++) {
@@ -113,6 +113,23 @@ public final class AnytimeHandoffTest {
                     last=event;
                 }
                 if(done) break;
+                if (kind==Kind.BILL && !observed && field.get(r)!=null) {
+                    // A fast order can publish and retire the child in one advance.
+                    // Yield just before result(), without fabricating an event.
+                    var inner=(PlanningScheduler.Work<GraphPlan<String>>)field.get(r);
+                    field.set(r,new PlanningScheduler.Work<GraphPlan<String>>() {
+                        boolean complete;
+                        public boolean advance(PlanningScheduler.Slice slice) {
+                            if(complete)return true;
+                            complete=inner.advance(slice);
+                            return false;
+                        }
+                        public GraphPlan<String> result(){return inner.result();}
+                        public GraphPlan<String> limited(PlanningBudget.Exhausted l){return inner.limited(l);}
+                        public void close(){inner.close();}
+                    });
+                    observed=true;
+                }
                 if(paid!=null||!cut(kind,event)) continue;
                 paid=event;
                 if(failure==Signal.RUN) continue;
@@ -154,7 +171,7 @@ public final class AnytimeHandoffTest {
         int errors=0;
         for(Kind k:Kind.values())for(boolean next:List.of(false,true)) for(boolean bounded:List.of(false,true))
             for(Signal s:Signal.values()) {
-                if (bounded && k==Kind.PROOF || k==Kind.PROOF && s==Signal.RUN || k==Kind.BILL && next || k==Kind.PROOF && !next) continue;
+                if (bounded && k==Kind.PROOF || k==Kind.PROOF && s==Signal.RUN) continue;
                 try {run(k,s,next,bounded);}
                 catch(AssertionError|RuntimeException error){
                     errors++;

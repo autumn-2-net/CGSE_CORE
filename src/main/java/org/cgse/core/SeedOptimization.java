@@ -8,6 +8,8 @@ import java.util.*;
 
 /** Global source/order search for returned startup loans, with explicit optimality bounds. */
 final class SeedOptimization<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges pricingCharges = new PlanningBudget.Charges();
 
     private final GraphCompiler<K> compiler;
     private final GraphPlan<K> original;
@@ -79,22 +81,32 @@ final class SeedOptimization<K> implements AutoCloseable {
         lowerBound = mandatory.size();
     }
 
+    private java.util.function.Consumer<GraphPlan<K>> improvements;
+
+    void publishTo(java.util.function.Consumer<GraphPlan<K>> owner) {
+        improvements = owner;
+    }
+
+    private void improved() {
+        if (improvements != null) improvements.accept(result());
+    }
+
     void reuse(PlanVerification<K> verified) {
         if (phase != 0) throw new IllegalStateException("Seed search already started");
         summary = verified.checkedFold(original);
     }
 
     boolean step() {
-        stepStarted = budget.threadWork();
+        stepStarted = budget.threadTicks();
         try {
             return advance();
         } finally {
-            work += budget.threadWork() - stepStarted;
+            work += charges.add(budget, stepStarted);
         }
     }
 
     private long usedWork() {
-        return work + budget.threadWork() - stepStarted;
+        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean advance() {
@@ -163,7 +175,10 @@ final class SeedOptimization<K> implements AutoCloseable {
                 int bestFree = (int) best.seeds().keySet().stream().filter(key -> !mandatory.containsKey(key)).count();
                 if (cardinality >= bestFree) {
                     cardinalityProven = unresolvedCardinality >= bestFree || supportLowerBound >= bestFree;
-                    if (cardinalityProven) lowerBound = best.seeds().size();
+                    if (cardinalityProven) {
+                        lowerBound = best.seeds().size();
+                        improved();
+                    }
                     quantityKeys = new ArrayList<>(best.seeds().keySet());
                     phase = 5;
                     return quantityKeys.isEmpty() && finish("searched");
@@ -288,8 +303,6 @@ final class SeedOptimization<K> implements AutoCloseable {
                     if (verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                         candidate.markNetProductionVerified();
                     best = checkedBest = candidate;
-                    verifying.close();
-                    verifying = null;
                     if (quantityKeys != null) {
                         if (!best.seeds().containsKey(quantityKeys.get(quantityIndex))) {
                             quantityKeys = new ArrayList<>(best.seeds().keySet());
@@ -299,6 +312,9 @@ final class SeedOptimization<K> implements AutoCloseable {
                             lowerBound = Math.min(lowerBound, best.seeds().size());
                         } else high = BigInteger.valueOf(best.seeds().get(quantityKeys.get(quantityIndex)));
                     }
+                    improved();
+                    verifying.close();
+                    verifying = null;
                     phase = quantityKeys == null ? 2 : 5;
                     if (phase == 5 && quantityKeys.isEmpty()) return finish("searched");
                     if (phase == 5 && low != null && low.compareTo(high) >= 0) return nextQuantity();
@@ -390,7 +406,10 @@ final class SeedOptimization<K> implements AutoCloseable {
         if (count <= supportLowerBound) return;
         supportLowerBound = count;
         lowerBound = Math.max(lowerBound, mandatory.size() + count);
-        if (mandatory.size() + count == best.seeds().size()) cardinalityProven = true;
+        if (!cardinalityProven && mandatory.size() + count == best.seeds().size()) {
+            cardinalityProven = true;
+            improved();
+        }
     }
 
     private void addSupportCut(BitSet cut) {
@@ -432,14 +451,14 @@ final class SeedOptimization<K> implements AutoCloseable {
             pricedSupports = supportCuts.size();
             var weights = new BigInteger[choices.size()];
             Arrays.fill(weights, BigInteger.ONE);
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try {
                 supportPricing = new CountHittingSet(List.copyOf(supportCuts), weights, budget, Math.min(4096, allowance - supportPricingWork));
             } finally {
-                supportPricingWork += budget.threadWork() - before;
+                supportPricingWork += pricingCharges.add(budget, before);
             }
         }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (!supportPricing.step()) return true;
             supportBound(supportPricing.lowerBound().intValueExact());
@@ -447,7 +466,7 @@ final class SeedOptimization<K> implements AutoCloseable {
             supportPricing = null;
             return false;
         } finally {
-            supportPricingWork += budget.threadWork() - before;
+            supportPricingWork += pricingCharges.add(budget, before);
         }
     }
 
@@ -516,6 +535,7 @@ final class SeedOptimization<K> implements AutoCloseable {
         if (!detail.equals("searched")) amountsProven = false;
         complete = true;
         best = certified(amountsProven);
+        improved();
         budget.note("global_seeds", detail + "; types=" + original.seeds().size() + "->" + best.seeds().size() +
                 "; lower_bound=" + lowerBound + "; cardinality_proven=" + cardinalityProven + "; amounts_proven=" + amountsProven +
                 "; all_source_recipes=" + recipes.size() + "; trials=" + trials + "; work=" + usedWork());

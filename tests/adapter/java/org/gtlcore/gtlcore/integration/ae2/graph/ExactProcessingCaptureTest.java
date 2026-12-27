@@ -1,6 +1,5 @@
 package org.gtlcore.gtlcore.integration.ae2.graph;
 
-import org.cgse.core.GraphRecipe;
 import org.cgse.core.PlanningBudget;
 
 import net.minecraft.nbt.CompoundTag;
@@ -15,7 +14,6 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.crafting.pattern.AEProcessingPattern;
 
-import java.util.List;
 
 final class ExactProcessingCaptureTest {
 
@@ -64,16 +62,11 @@ final class ExactProcessingCaptureTest {
                 return true;
             }
         };
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class,
-                KeyCounter.class, Level.class, PlanningBudget.class);
-        normalize.setAccessible(true);
         String binding = PatternFingerprint.of(pattern);
         var exactBudget = new PlanningBudget(0, 128, () -> false);
-        @SuppressWarnings("unchecked")
-        var exact = (List<GraphRecipe<AEKey>>) normalize.invoke(null, pattern, binding, inventory, null, exactBudget);
+        var exact = CapturedPatternCatalogTest.normalize(pattern, binding, inventory, null, exactBudget);
         var genericBudget = new PlanningBudget(0, 100_000, () -> false);
-        @SuppressWarnings("unchecked")
-        var full = (List<GraphRecipe<AEKey>>) normalize.invoke(null, generic, binding, inventory, null, genericBudget);
+        var full = CapturedPatternCatalogTest.normalize(generic, binding, inventory, null, genericBudget);
         if (!exact.equals(full) || exact.size() != 1 || exact.get(0).inputs().get(input) != 3_000_000_000L)
             throw new AssertionError("Exact processing capture differs from full template validation");
         if (genericBudget.nodes() < 8192 || exactBudget.nodes() >= 128)

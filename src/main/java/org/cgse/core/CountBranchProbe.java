@@ -14,6 +14,7 @@ import java.util.*;
  * integral point still needs scheduling and a physical replay.
  */
 final class CountBranchProbe implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> rows;
@@ -98,7 +99,7 @@ final class CountBranchProbe implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance || cursor >= Math.min(4, candidates.size())) return finish();
@@ -186,7 +187,7 @@ final class CountBranchProbe implements AutoCloseable {
             acceptGain(id, gain);
             return false;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

@@ -13,6 +13,7 @@ import java.util.*;
  * nothing about another decomposition.
  */
 final class CountVectorPartition implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final int FIRST_BIN_ENUMERATION_GROUPS = 32;
     private record Group(int[] variables, BigInteger capacity) {}
     private static final class Interval {
@@ -74,9 +75,9 @@ final class CountVectorPartition implements CountContinuation {
         CountVectorPartition result = null;
         try {
             result = new CountVectorPartition(rows, lower, upper, budget, bytes);
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try { result.prepare(); }
-            finally { result.work += budget.threadWork() - before; }
+            finally { result.work += result.charges.add(budget, before); }
             result.until = CountContinuation.deadline(result.work, quantum, budget);
             budget.note("count_vector_partition", "admitted; groups=" + result.groups.size() +
                     "; bins=" + result.bins.size() + "; dimensions=" + result.dimensions.size());
@@ -95,7 +96,7 @@ final class CountVectorPartition implements CountContinuation {
         this.rows = List.copyOf(rows); this.lower = lower.clone(); this.upper = upper.clone();
         this.budget = budget; memory = bytes;
         maximumWork = Math.min(8_388_608, budget.remainingWork() / 4);
-        prepareStarted = budget.threadWork();
+        prepareStarted = budget.threadTicks();
     }
 
     private void prepare() {
@@ -216,7 +217,7 @@ final class CountVectorPartition implements CountContinuation {
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) { paused = true; return true; }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         boolean repairVisit = repairing;
         try {
             budget.check();
@@ -282,7 +283,7 @@ final class CountVectorPartition implements CountContinuation {
             }
             if (!(neighborhood != null ? neighborhood.step() : matching == null ? affine.step() : matching.step())) return false;
             if (childPaused()) {
-                long available = Math.min(maximumWork, until) - work - (budget.threadWork() - before);
+                long available = Math.min(maximumWork, until) - work - charges.pending(budget, before);
                 if (available > 0) resumeChild(Math.min(262144, available));
                 return false;
             }
@@ -339,7 +340,7 @@ final class CountVectorPartition implements CountContinuation {
             }
             bin++; completedProgress++; return false;
         } finally {
-            long spent = budget.threadWork() - before;
+            long spent = charges.add(budget, before);
             work += spent;
             if (repairVisit || repairing) alternativeRemaining -= spent;
         }
@@ -491,7 +492,7 @@ final class CountVectorPartition implements CountContinuation {
         residualKey = null;
     }
     private void prepareCheck() {
-        budget.check(); if (budget.threadWork() - prepareStarted > 32768) throw new Declined();
+        budget.check(); if (budget.workSince(prepareStarted) > 32768) throw new Declined();
     }
     private void integer(BigInteger... values) {
         int bits = 1; for (var value : values) bits = Math.max(bits, value.bitLength());

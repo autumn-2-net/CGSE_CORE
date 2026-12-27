@@ -103,19 +103,18 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
 
     private void rememberWithinBudget(BigInteger[] counts, PlanStep program) {
         if (!sequential || budget.availableBytes() < budget.reservedBytes()) return;
+        if (!budget.tryCacheCharge(counts.length)) return;
         List<BigInteger> key = List.copyOf(Arrays.asList(counts));
         if (witnesses.containsKey(key)) return;
         long bytes = 256 + counts.length * 64L;
         for (var count : counts) {
-            budget.check();
             bytes += (count.bitLength() + 7L) / 8;
         }
         Deque<PlanStep> pending = new ArrayDeque<>();
         pending.add(program);
         int nodes = 0;
         while (!pending.isEmpty()) {
-            budget.check();
-            if (++nodes > 4096) return;
+            if (++nodes > 4096 || !budget.tryCacheCharge(1)) return;
             PlanStep next = pending.removeLast();
             bytes += 128;
             if (next instanceof PlanStep.Sequence s) {

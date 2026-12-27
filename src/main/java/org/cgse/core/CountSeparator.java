@@ -12,6 +12,7 @@ import java.util.*;
  * admitted by induced domain product; large domains never expand per unit.
  */
 final class CountSeparator implements CountContinuation.WithProof {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
 
@@ -43,6 +44,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     private final List<Bucket> buckets = new ArrayList<>();
     private final List<CountConflict> proofSteps = new ArrayList<>();
     private boolean recordingLost;
+    private long recordedBytes;
     private int[] domains, assignment;
     private BigInteger[] counts;
     private long memory, work, states, completedTuples;
@@ -74,10 +76,10 @@ final class CountSeparator implements CountContinuation.WithProof {
         try {
             charge();
             if (interfaceSearch != null) {
-                long before = budget.threadSearchWork();
+                long before = budget.threadSearchTicks();
                 boolean done;
                 try { done = interfaceSearch.step(); }
-                finally { work += budget.threadSearchWork() - before; }
+                finally { work += charges.addSearch(budget, before); }
                 if (!done) return false;
                 if (interfaceSearch.paused()) return paused = true;
                 counts = interfaceSearch.counts();
@@ -320,20 +322,29 @@ final class CountSeparator implements CountContinuation.WithProof {
     }
 
     private void record(Bucket bucket, boolean includeVariable) {
-        var journal = budget.proofJournal();
-        if (journal == null) { recordingLost = true; return; }
         if (recordingLost) return;
-        long bytes = 128L + 384L * (bucket.separator.length + (includeVariable ? 1L : 0L));
+        var journal = budget.proofJournal();
+        int variables = bucket.separator.length + (includeVariable ? 1 : 0);
+        long bytes = 128L + 384L * variables;
         try {
-            if (!budget.tryReserve(bytes)) recordingLost = true;
+            // A partial tuple list is not a certificate. Keep the support
+            // tables and drop only the private recording when it cannot fit.
+            recordingLost = journal == null || proofSteps.size() >= CountProof.MAX_PROOFS ||
+                    !journal.canRecordCertificate(recordedBytes + bytes) ||
+                    !budget.tryProofScans(1L + 2L * variables) || !budget.tryReserve(bytes);
         } catch (RuntimeException failure) {
             PlanRetention.secondaryFailure(budget, "separator_journal", failure);
             recordingLost = true;
         }
         if (recordingLost) {
-            journal.markIncomplete();
+            if (journal != null) journal.markIncomplete();
+            proofSteps.clear();
+            budget.release(recordedBytes);
+            memory -= recordedBytes;
+            recordedBytes = 0;
             return;
         }
+        recordedBytes += bytes;
         memory += bytes;
         List<ExactLinearProgram.Constraint> fixed = new ArrayList<>();
         for (int id : bucket.separator) fix(fixed, id);
@@ -352,12 +363,14 @@ final class CountSeparator implements CountContinuation.WithProof {
         infeasible = impossible;
         budget.exportProof(sink -> {
             if (recordingLost) { sink.markIncomplete(); return; }
+            if (!sink.prepareCertificate(lower.length, original.size(), proofSteps.size(),
+                    original.size() + 2L * lower.length)) return;
             var scope = new ArrayList<>(original);
             for (int i = 0; i < lower.length; i++) {
                 scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
                 if (upper[i] != null) scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), upper[i]));
             }
-            sink.add(CountProof.certificate("separator:" + reason, lower.length, scope, proofSteps, null, impossible));
+            sink.addCertificate("separator:" + reason, lower.length, scope, proofSteps, null, impossible);
         });
         budget.note("count_separator", reason + "; width=" + maxSeparator + "; projected_states=" + states + "; work=" + work);
         return true;

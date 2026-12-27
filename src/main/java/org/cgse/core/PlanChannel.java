@@ -54,12 +54,26 @@ final class PlanChannel<K> {
 
     /** The physical word alone pays for neither its options nor its optimality. */
     void witness(GraphPlan<K> plan, boolean completeDomain) {
+        offer(plan, completeDomain, false);
+    }
+
+    /** Same verification as a witness. Only the owning comparator can replace
+     * an equal-quantity incumbent. Keep its already approved sibling archive. */
+    void improve(GraphPlan<K> plan, boolean completeDomain) {
+        offer(plan, completeDomain, true);
+    }
+
+    private void offer(GraphPlan<K> plan, boolean completeDomain, boolean chosen) {
         if (!PlanRetention.usable(plan)) return;
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
         var status = plan.feasible() ? PlanRetention.interruptedStatus(plan) : GraphPlan.Result.INCOMPLETE_MODEL;
         if (completeDomain && status != plan.result())
             plan = plan.reportedInDomain(status, plan.searchNodes(), plan.planningNanos());
-        commit(plan, false, completeDomain, token, false);
+        var old = head.plan();
+        if (chosen && old != null && !old.alternatives().isEmpty() &&
+                old.target() == plan.target() && PlanRetention.sameWitness(old, plan))
+            plan = plan.withAlternatives(old.alternatives());
+        commit(plan, false, completeDomain, token, chosen);
     }
 
     /** An owner has chosen a new physical primary in a restricted domain.
@@ -98,6 +112,7 @@ final class PlanChannel<K> {
         var previous = old.plan();
         boolean blocked = proof || old.originalInfeasible();
         var next = previous;
+        boolean adopted = false;
         if (candidate != null && candidate != previous) {
             long amount = old.requestedAmount();
             if (candidate.amount() > amount) throw new IllegalStateException("Wrong publication amount");
@@ -112,17 +127,18 @@ final class PlanChannel<K> {
                         candidate : candidate.restrictedChoice();
                 if (!exact && !candidate.alternatives().isEmpty())
                     next = next.withAlternatives(candidate.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
-                // A metadata-only replacement cannot erase a certificate
-                // established here for the exact same inventory and program.
-                if (previous != null && previous.target() == next.target() &&
-                        PlanRetention.strongerSeedEvidence(previous, next) && PlanRetention.sameWitness(previous, next))
-                    next = next.withSeedOptimality(previous.seedOptimality());
+                next = PlanRetention.join(next, previous);
+                adopted = true;
+            } else if (exact && !partial && previous != null) {
+                // A second worker can contribute a bound without taking over
+                // the incumbent or changing who selects its improvements.
+                next = PlanRetention.join(previous, candidate);
             }
         }
         if (previous == next && old.originalInfeasible() == blocked) return;
         if (blocked && next != null && next.feasible() && next.amount() == old.requestedAmount())
             throw new Conflict();
-        if (previous != next) author = source;
+        if (adopted) author = source;
         head = new PlanningSnapshot<>(old.revision() + 1, old.requestedAmount(), next, blocked);
         if (parent != null) relay();
     }

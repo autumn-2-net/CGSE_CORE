@@ -12,6 +12,7 @@ import java.util.List;
 
 /** Optional divisible-count witness. Failure never restricts the original integer domain. */
 final class CountScale implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> rows;
@@ -162,11 +163,11 @@ final class CountScale implements AutoCloseable {
 
     boolean step() {
         if (search == null || paused) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             return advance();
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

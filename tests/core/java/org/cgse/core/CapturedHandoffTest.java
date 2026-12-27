@@ -4,6 +4,7 @@
 package org.cgse.core;
 
 import java.lang.reflect.Field;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,7 @@ public final class CapturedHandoffTest {
     public static void main(String[] args) throws Exception {
         for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
             completedCanonicalProof(limit);
-            incompletePrefix(limit);
+            incompleteSubset(limit);
             incompleteCapture(limit);
             unfinishedProof(limit);
             unprovedMissingPreview(limit);
@@ -69,22 +70,31 @@ public final class CapturedHandoffTest {
         }
     }
 
-    private static void incompletePrefix(PlanningBudget.Limit limit) throws Exception {
-        var catalog = alternatives();
+    private static void incompleteSubset(PlanningBudget.Limit limit) throws Exception {
+        // Reproduce the historical omitted-candidate boundary explicitly.
+        // The restricted child really has all 256 unfunded columns, while
+        // the full 300-choice capture still has the funded final binding.
+        var omitted = new ArrayList<CapturedCatalog.Entry<String>>();
+        for (int i = 0; i < 256; i++) {
+            var fixed = entry("r:" + i, "raw" + i);
+            omitted.add(new CapturedCatalog.Entry<>(fixed.id(), "r", fixed.recipe()));
+        }
+        var catalog = new CapturedCatalog<>(omitted, false);
         var stock = Map.of("raw299", 1L);
         var clock = new AtomicLong();
         var budget = timedBudget(clock);
         try (var work = catalog.begin("out", 1, stock, false, true, budget)) {
             awaitProof(work);
-            check(!work.coverage().complete() && work.coverage().domains().get(0).expanded().intValueExact() == 256,
-                    "test did not reach the incomplete 256-prefix");
+            check(!work.coverage().complete() && work.coverage().domains().size() == omitted.size() &&
+                    work.coverage().domains().stream().allMatch(d -> d.expanded().equals(BigInteger.ONE) && d.additional().isEmpty()),
+                    "test did not reach the fixed restricted capture");
             check(child(work).limited(new PlanningBudget.Exhausted(limit)).result() == GraphPlan.Result.INFEASIBLE,
-                    "prefix should have a real completed local proof");
-            check(!budget.failureDetail().startsWith("PROVEN_INFEASIBLE"), "Limited prefix published a global failure detail");
-            assertLimit(work.limited(exhaust(budget, clock, limit)), limit, "incomplete prefix");
+                    "sparse should have a real completed local proof");
+            check(!budget.failureDetail().startsWith("PROVEN_INFEASIBLE"), "Limited sparse published a global failure detail");
+            assertLimit(work.limited(exhaust(budget, clock, limit)), limit, "incomplete sparse");
         }
-        clean(budget, "prefix");
-        var complete = catalog.plan("out", 1, stock, false, true, budget());
+        clean(budget, "sparse");
+        var complete = alternatives().plan("out", 1, stock, false, true, budget());
         check(complete.plan().feasible() && complete.plan().patternTimes().containsKey("r#299"), "omitted witness is not executable");
         PlanVerifier.verify(complete.plan());
     }
@@ -118,28 +128,38 @@ public final class CapturedHandoffTest {
         clean(budget, "unfinished");
     }
 
-    private static void verifiedWitness(PlanningBudget.Limit limit, boolean prefix) throws Exception {
-        var catalog = prefix ? alternatives() : new CapturedCatalog<>(List.of(entry("r", "raw")));
-        var stock = Map.of(prefix ? "raw0" : "raw", 1L);
+    private static void verifiedWitness(PlanningBudget.Limit limit, boolean sparse) throws Exception {
+        var catalog = sparse ? alternatives() : new CapturedCatalog<>(List.of(entry("r", "raw")));
+        var stock = Map.of(sparse ? "raw0" : "raw", 1L);
         var clock = new AtomicLong();
         var budget = timedBudget(clock);
         try (var work = catalog.begin("out", 1, stock, false, true, budget)) {
-            // Advance the actual child directly to its publication boundary;
-            // the parent has not yet had its next turn to accept the witness.
-            var child = awaitChild(work);
-            while (!child.step()) { }
-            check(child.result().feasible(), "child did not verify its witness");
+            GraphPlan<?> paid;
+            if (sparse) {
+                var symbolic = awaitSymbolic(work);
+                for (int i = 0; i < 200_000 && read(symbolic, "verified") == null; i++)
+                    check(!work.step(), "published before the symbolic verification handoff");
+                paid = (GraphPlan<?>) read(symbolic, "verified");
+            } else {
+                var child = awaitChild(work);
+                while (!child.step()) { }
+                paid = child.result();
+                check(paid.result() == GraphPlan.Result.FEASIBLE, "expected settled child");
+            }
+            check(paid != null && paid.feasible(), "child did not verify its witness");
             var result = work.limited(exhaust(budget, clock, limit));
-            // This child has fully published the only recipe of its domain.
-            // Only a prefix loses the authority to carry its status through.
-            var paid = child.result();
-            check(paid.result() == GraphPlan.Result.FEASIBLE, "expected settled child");
-            check(result.plan().result() == (prefix ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : paid.result()),
+            check(result.plan().result() == (sparse ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : paid.result()),
                     "wrong scope on completed witness");
-            check(Objects.equals(result.plan().seedOptimality(), prefix ? null : paid.seedOptimality()),
+            check(Objects.equals(result.plan().seedOptimality(), sparse ? null : paid.seedOptimality()),
                     "wrong seed proof scope");
             check(result.plan().patternTimesExact().equals(paid.patternTimesExact()), "changed recipe counts");
-            check(result.coverage().complete() != prefix, "witness scope changed");
+            check(result.coverage().complete() != sparse, "witness scope changed");
+            if (sparse) {
+                var scope = result.coverage().domains().get(0);
+                check(scope.total().equals(BigInteger.valueOf(300)) && scope.expanded().signum() == 0 &&
+                        scope.additional().equals(List.of(BigInteger.ZERO)) &&
+                        result.plan().patternTimesExact().equals(Map.of("r#0", BigInteger.ONE)), "lost paid sparse ordinal");
+            }
             PlanVerifier.verify(result.plan());
             check(result.plan().initial().equals(stock), "witness inventory changed during handoff");
             work.close();
@@ -167,7 +187,8 @@ public final class CapturedHandoffTest {
     private static void restrictedAllocationProof() throws Exception {
         var clock = new AtomicLong();
         var budget = timedBudget(clock);
-        try (var work = alternatives().begin("out", 1, Map.of("raw299", 1L), Set.of(), Map.of("raw299", 1L), false, true, budget)) {
+        try (var work = alternatives().begin("out", 1, Map.of("raw299", 1L), Set.of(), Map.of("raw299", 1L), false, true, budget)
+                .conditionalPreviews(false)) {
             for (int i = 0; i < 200000; i++) {
                 if (child(work) != null && Boolean.TRUE.equals(read(work, "allocationView"))) break;
                 if (work.step()) throw new AssertionError("allocation support handoff not reached");
@@ -197,13 +218,21 @@ public final class CapturedHandoffTest {
                 new CapturedCatalog.Entry<>("supply", "supply", supply)));
         var clock = new AtomicLong();
         var budget = timedBudget(clock);
-        try (var work = catalog.begin("out", 1, Map.of(), false, true, budget)) {
+        try (var work = catalog.begin("out", 1, Map.of(), false, true, budget).conditionalPreviews(false)) {
+            // Startup presolve can reject the empty ring before restoration.
+            // Submit its independently balanced counts to the production
+            // restoring child. Two r firings and one supply yield one net out.
+            var symbolic = awaitSymbolic(work);
+            var restore = symbolic.getClass().getDeclaredMethod("restore", List.class, Map.class);
+            restore.setAccessible(true);
+            restore.invoke(symbolic, List.of(
+                    new CapturedFlowAllocation.Variant(0, BigInteger.valueOf(299), BigInteger.TWO),
+                    new CapturedFlowAllocation.Variant(1, BigInteger.ZERO, BigInteger.ONE)), Map.of());
             for (int i = 0; i < 200000; i++) {
-                if (read(work, "flowWitness") != null) break;
+                if (read(symbolic, "witness") != null) break;
                 if (work.step()) throw new AssertionError("restricted flow handoff not reached");
             }
-            @SuppressWarnings("unchecked")
-            var flow = (CapturedFlowWitness<String>) read(work, "flowWitness");
+            var flow = (CapturedFlowWitness<?>) read(symbolic, "witness");
             check(flow != null && Boolean.TRUE.equals(read(work, "allocationView")), "not a recovered flow view");
             while (!flow.step()) { }
             check(flow.result() == null, "startup-free flow falsely executed");
@@ -251,6 +280,15 @@ public final class CapturedHandoffTest {
                 throw new AssertionError("child finished without the expected quantity proof: " + child.result().result());
         }
         throw new AssertionError("proof boundary not reached");
+    }
+
+    private static Object awaitSymbolic(CapturedCatalog<String>.Work work) throws Exception {
+        for (int i = 0; i < 200_000; i++) {
+            var owner = read(work, "symbolic");
+            if (owner != null) return owner;
+            if (work.step()) throw new AssertionError("outer completed before sparse assignment");
+        }
+        throw new AssertionError("sparse assignment not reached");
     }
 
     private static GraphPlanningWork<String> awaitChild(CapturedCatalog<String>.Work work) throws Exception {

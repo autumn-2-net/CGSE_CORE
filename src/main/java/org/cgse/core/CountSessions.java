@@ -143,12 +143,8 @@ final class CountSessions {
             }
             // Every retained parent matches a COMPLETE current row. A new
             // producer changes that row's left side and cannot be ignored.
-            budget.exportProof(sink -> {
-                long effort = matched.assumptions.size() + (long) matched.conflicts.size();
-                if (budget.remainingWork() < effort) { sink.markIncomplete(); return; }
-                budget.charge(effort);
-                sink.add(certificate("reused_count_support", model.recipes.size(), matched.assumptions, matched.conflicts));
-            });
+            budget.exportProof(sink -> sink.addCertificate("reused_count_support", model.recipes.size(),
+                    matched.assumptions, matched.conflicts, null, false));
             budget.note("count_session", "reused_cores=" + matched.conflicts.size() + "; assumptions_rechecked; support=" + entry.columns.size());
             return matched.conflicts;
         }

@@ -67,7 +67,7 @@ final class CountStockReachability<K> implements AutoCloseable {
         this.budget = budget;
         this.rows = rows;
         this.stock = stock;
-        if (reserve(512L + 160L * size + (budget.nextEnabled() ? 144L : 16L) * rows.size())) {
+        if (reserve(512L + 160L * size + 144L * rows.size())) {
             columns = (Column<K>[]) new Column<?>[size];
             reached = new BitSet(rows.size());
             phase = Phase.BUILD;
@@ -150,7 +150,7 @@ final class CountStockReachability<K> implements AutoCloseable {
         var m = rows.get(item);
         if (arc == null) {
             arc = m.terms.entrySet().iterator();
-            product = budget.nextEnabled() && !m.raw && !m.perPush ? new Product() : null;
+            product = !m.raw && !m.perPush ? new Product() : null;
         }
         if (!arc.hasNext()) {
             if (product != null) product.required = item == 0 || m.requiredPeak.signum() > 0 &&

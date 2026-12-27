@@ -8,8 +8,8 @@ import java.util.*;
 
 /** Two bounded sources split between complementary weighted demands. */
 public final class WidePairAllocationTest {
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) {
@@ -34,7 +34,7 @@ public final class WidePairAllocationTest {
                 new GraphRecipe.Slot<>("left", left), new GraphRecipe.Slot<>("right", right),
                 new GraphRecipe.Slot<>("usedb", b)), Map.of("goal", 1L)));
         if (reversed) Collections.reverse(recipes);
-        var budget = budget(true);
+        var budget = budget();
         var stock = new LinkedHashMap<String, Long>();
         stock.put("a", a);
         stock.put("b", b);
@@ -63,17 +63,21 @@ public final class WidePairAllocationTest {
         var target = BigInteger.valueOf(100L * 100_003 + 9000);
         var rows = List.of(new ExactLinearProgram.Constraint(weights, target),
                 new ExactLinearProgram.Constraint(opposite, target.negate()));
-        var budget = budget(true);
+        var budget = budget();
         try (var reduction = new CountReduction(rows, low, high, budget)) {
             while (!reduction.step()) {}
-            try (var legacy = CountDiophantine.wideBalanceScout(reduction, budget(false))) {
-                if (legacy != null) throw new AssertionError("Changed legacy dispatch");
+            var shortGrant = new PlanningBudget(0, CountPortfolioPolicy.MAX_QUANTUM - 1, () -> false);
+            try (var scout = CountDiophantine.wideBalanceScout(reduction, shortGrant)) {
+                if (scout != null) throw new AssertionError("Scout entered below the admission threshold");
             }
+            if (shortGrant.reservedBytes() != 0) throw new AssertionError("Declined scout leaked");
+            long owner = budget.reservedBytes();
             try (var scout = CountDiophantine.wideBalanceScout(reduction, budget)) {
                 if (scout == null) throw new AssertionError("Expected bounded residue search");
                 while (!scout.step()) {}
                 if (scout.counts() != null) throw new AssertionError("Unexpected early candidate");
             }
+            if (budget.reservedBytes() != owner) throw new AssertionError("Scout changed the owner reservation");
             try (var full = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained()) {
                 for (;;) {
                     while (!full.step()) {}
@@ -81,7 +85,8 @@ public final class WidePairAllocationTest {
                     full.resume(4096);
                 }
                 var point = reduction.expand(full.counts());
-                if (point == null || !point[2].equals(BigInteger.valueOf(7400)))
+                if (!Arrays.equals(point, new BigInteger[] {
+                        BigInteger.ZERO, BigInteger.valueOf(100), BigInteger.valueOf(7400)}))
                     throw new AssertionError("Lost later candidate " + Arrays.toString(point));
             }
         }

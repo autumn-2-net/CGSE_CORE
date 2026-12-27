@@ -15,6 +15,7 @@ import static java.math.BigInteger.*;
  * Boundary inputs remain visible to upstream planning in the forward fold.
  */
 final class UniqueRegionPeriod<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private enum Phase { INDEX, INPUTS, RETURNS, RATE, PROPAGATE, GCD, END_STOCK, UNDO, REPLAY, SEEDS, CHECK, DONE }
     private Phase phase = Phase.INDEX;
     private final List<GraphRecipe<K>> recipes;
@@ -71,7 +72,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         allowance = Math.min(1L << 20, budget.remainingWork() / 8);
         // A short repeated component often needs just one pass per stage.
         // Size admission by the actual width, keeping the same work share.
-        if (!budget.nextEnabled() || n < 2 || n > 1024 || allowance < 4L * n || !reserve(4096L + 2048L * n)) {
+        if (n < 2 || n > 1024 || allowance < 4L * n || !reserve(4096L + 2048L * n)) {
             phase = Phase.DONE;
             return;
         }
@@ -133,10 +134,10 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
 
     boolean step() {
         if (phase == Phase.DONE) return true;
-        long start = budget.threadWork();
+        long start = budget.threadTicks();
         try {
             for (int i = 0; i < 16 && phase != Phase.DONE; i++) {
-                if (work + (budget.threadWork() - start) >= allowance || budget.remainingWork() < 1024) {
+                if (work + charges.pending(budget, start) >= allowance || budget.remainingWork() < 1024) {
                     finish("quota");
                     break;
                 }
@@ -146,7 +147,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
             }
             return phase == Phase.DONE;
         } finally {
-            work += budget.threadWork() - start;
+            work += charges.add(budget, start);
         }
     }
 

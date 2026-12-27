@@ -9,6 +9,7 @@ import java.util.*;
 /** Optional affine source projection. Every result is checked against the original
  * integer rows; an equality choice, floating point result or cutoff proves nothing. */
 final class CountDemandProjection implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Edge(int row, BigInteger coefficient) {}
     private static final class Limit extends RuntimeException {}
     private static final int MAX_VARIABLES = 8192, MAX_TERMS = 65536, MAX_EXPRESSION = 128;
@@ -98,7 +99,7 @@ final class CountDemandProjection implements AutoCloseable {
         this.variables = variables; original = proposal = rows; roundingGuard = active != null;
         this.budget = budget; this.allowance = Math.max(0, allowance);
         if (variables <= 0 || variables > MAX_VARIABLES || rows.size() > 8192 || allowance <= 0) { done = true; return; }
-        visitStart = budget.threadWork();
+        visitStart = budget.threadTicks();
         try {
             long terms = 0;
             for (var row : rows) {
@@ -158,7 +159,7 @@ final class CountDemandProjection implements AutoCloseable {
             }
         } catch (Limit ignored) { done = true; }
         catch (RuntimeException | Error error) { close(); throw error; }
-        finally { work += budget.threadWork() - visitStart; }
+        finally { work += charges.add(budget, visitStart); }
     }
 
     /** Preserve hints within this funded search only. A priced refill
@@ -170,7 +171,7 @@ final class CountDemandProjection implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        visitStart = budget.threadWork(); String detail = budget.failureDetail();
+        visitStart = budget.threadTicks(); String detail = budget.failureDetail();
         try {
             if (roundingRetry != null) {
                 if (roundingRetry.step()) {
@@ -278,7 +279,7 @@ final class CountDemandProjection implements AutoCloseable {
                             memory += bytes;
                             sweep = new ForcedSweep();
                         }
-                    } else if (repairOrder != null && !tailTried && updates >= variables && budget.nextEnabled()) {
+                    } else if (repairOrder != null && !tailTried && updates >= variables) {
                         tailTried = true;
                         long bytes = CountTailOrder.bytes(variables, original.size());
                         if (budget.tryReserve(bytes)) {
@@ -313,7 +314,7 @@ final class CountDemandProjection implements AutoCloseable {
         } catch (Limit | ExactRational.PrecisionLimit ignored) {
             budget.failureDetail(detail);
             if (comparing || !retryRounding()) done = true;
-        } finally { work += budget.threadWork() - visitStart; }
+        } finally { work += charges.add(budget, visitStart); }
         return done;
     }
 
@@ -1166,7 +1167,7 @@ final class CountDemandProjection implements AutoCloseable {
      * No old bound, balance, row price or activation is assumed valid. */
     CountDemandProjection repairFrom(BigInteger[] seed) {
         if (done) return this;
-        visitStart = budget.threadWork();
+        visitStart = budget.threadTicks();
         try {
             if (phase != 0 || seed.length != variables) throw new IllegalArgumentException("Invalid repair origin");
             adjusting = true;
@@ -1183,7 +1184,7 @@ final class CountDemandProjection implements AutoCloseable {
             phase = 5;
         } catch (Limit ignored) { done = true; }
         catch (RuntimeException | Error error) { close(); throw error; }
-        finally { work += budget.threadWork() - visitStart; }
+        finally { work += charges.add(budget, visitStart); }
         return this;
     }
 
@@ -1509,7 +1510,7 @@ final class CountDemandProjection implements AutoCloseable {
         else if (!queued.get(row)) { queued.set(row); queue.addLast(row); }
     }
     private int pop() { int row = queue.removeFirst(); queued.clear(row); return row; }
-    private long remaining() { return allowance - work - (budget.threadWork() - visitStart); }
+    private long remaining() { return allowance - work - charges.pending(budget, visitStart); }
     private void hit() {
         if (remaining() <= 0) { budget.checkpoint(); throw new Limit(); }
         budget.check();

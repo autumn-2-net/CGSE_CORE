@@ -5,22 +5,13 @@ package org.cgse.core;
 
 import java.util.*;
 import static org.cgse.core.AnytimeCaptureChecks.*;
-import static org.cgse.core.CapturedRecipe.*;
 
 /** A saved bill survives a new trial. Only a guarded, funded word can improve it. */
 public final class AnytimePromotionTest {
     private enum Cut { SAVED, WAITING_FOR_STARTUP, FUNDED, COMPLETE }
 
-    private static Input<String> legacy(String... keys) {
-        return new Input<>(1, Arrays.stream(keys).map(k -> new Candidate<>(new Amount<>(k, 1), null, false)).toList());
-    }
-
-    private static CapturedCatalog.Entry<String> entry(String id, List<Input<String>> ports) {
-        return new CapturedCatalog.Entry<>(id, id, new CapturedRecipe<>(ports, List.of(new Amount<>("T", 1)), false, false));
-    }
-
     private static void sameWord(GraphPlan<String> snapshot, GraphPlan<String> selected, Map<String, Long> stock) {
-        replay(snapshot, stock, "T");
+        replay(snapshot, stock, "T", 2);
         require(snapshot.preserveSeeds() == selected.preserveSeeds() &&
                 snapshot.feasible() == selected.feasible() &&
                 snapshot.initialExact().equals(selected.initialExact()) &&
@@ -34,14 +25,11 @@ public final class AnytimePromotionTest {
 
     @SuppressWarnings("unchecked")
     private static void run(Cut cut, boolean preserve) throws Exception {
-        // Same capture order as CapturedSavedBillHandoffTest. D is a configuration input.
-        var d = new Input<>(1, List.of(new Candidate<>(new Amount<>("D", 1), null, true, false)));
-        var catalog = new CapturedCatalog<>(List.of(entry("P", List.of(legacy("A", "B"), d)),
-                entry("Q", List.of(legacy("Z", "Y")))));
-        var stock = Map.of("A", 1L, "D", 1L);
+        var catalog = new CapturedCatalog<>(CapturedSavedBillHandoffTest.turnover(false));
+        var stock = Map.of("A", 1L, "D", 1L, "T", 2L);
         var b = budget(4_000_000);
-        var w = catalog.begin("T", 1, stock, preserve, true, b).conditionalPreviews(true);
-        var tracker = new Tracker(w, b);
+        var w = catalog.begin("T", 2, stock, preserve, true, b).conditionalPreviews(true);
+        var tracker = new Tracker(w, b, 2);
         View frozen = null;
         GraphPlan<String> saved = null;
         boolean edge = false;
@@ -54,7 +42,7 @@ public final class AnytimePromotionTest {
                 if (saved == null && field(symbolic, "savedPreview") != null) {
                     saved = (GraphPlan<String>) field(symbolic, "savedPreview");
                     require(saved.conditionalPreview(), "first receipt not conditional");
-                    replay(saved, stock, "T");
+                    replay(saved, stock, "T", 2);
                     frozen = tracker.previous;
                     sameWord(frozen.plan(), saved, stock);
                 }
@@ -85,7 +73,7 @@ public final class AnytimePromotionTest {
             boolean funded = cut == Cut.FUNDED || cut == Cut.COMPLETE;
             require(result.feasible() == funded, "premature upgrade or lost funded result " + cut);
             if (!funded) sameWord(result, saved, stock);
-            else replay(result, stock, "T");
+            else replay(result, stock, "T", 2);
             tracker.restricted();
             sameWord(tracker.previous.plan(), result, stock);
             if (funded) require(tracker.previous.revision() > frozen.revision(), "no revision for funded upgrade");

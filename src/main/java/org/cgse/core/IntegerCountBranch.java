@@ -80,7 +80,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
     int coverRounds;
     CountQuickSolve sourceFace;
-    long sourceFaceWork;
     int sourceFaceAttempt;
     boolean compileRecovery = true;
     CountMeetInMiddle matching;
@@ -89,7 +88,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     ExactRational[] repairPoint;
     ExactRational[] uncutRepairPoint;
     int repairAttempts;
-    long repairWork;
     CountBoolean binary;
     boolean earlyBinary, triedBinary;
     CountDomainSearch cdcl;
@@ -167,7 +165,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private CountViewSearch.CandidateOrigin candidateOrigin;
     private long candidateStarted, runStarted, observedWork;
     private boolean measuringRun;
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges scheduleCharges = new PlanningBudget.Charges();
+    private long unmergedTicks, faceTicks, repairTicks;
     long memory, workspace, work, schedulingWork;
+
+    /** Only the owner of a completed wave can consume this outbox. */
+    long drainWorkTicks() {
+        long ticks = unmergedTicks;
+        unmergedTicks = work = 0;
+        return ticks;
+    }
     int globalRows, checkedChoices;
     final Set<CountConflict> usedChoices = new LinkedHashSet<>();
 
@@ -211,11 +219,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         Objects.requireNonNull(goal);
         if (goal == CountPortfolioPolicy.Mode.IMPROVEMENT && incumbent == null)
             throw new IllegalArgumentException("Plan improvement requires an executable incumbent");
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
+        long turn = budget.serviceTicks();
         runStarted = before;
         measuringRun = true;
         try {
-            if (state != State.OPEN) return;
+            if (state != State.OPEN || stopped.getAsBoolean()) return;
             if (proofTask && incumbent != null) {
                 // The original-domain feasibility question is already settled.
                 // Preserve witnesses completed by other members of the wave.
@@ -268,7 +277,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     acceptConflict();
                     return;
                 }
-                if (budget.nextEnabled() && auxiliaryMode == 0 && current.isEmpty() && !proofTask)
+                if (auxiliaryMode == 0 && current.isEmpty() && !proofTask)
                     propagating.enableCandidates();
                 if (inheritedBounds != null) {
                     inheritedBounds.close();
@@ -277,17 +286,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             if (propagating != null) propagating.learn(choices);
             do {
-                if (stopped.getAsBoolean()) return;
-                if (auxiliaryMode != 0 && auxiliaryWork + budget.threadWork() - before >= auxiliaryUntil) {
+                // Queued work checked the owner before setup. Poll again
+                // after charged setup and each visit, never twice at entry.
+                if (budget.serviceTicks() != turn && stopped.getAsBoolean()) return;
+                if (auxiliaryMode != 0 && auxiliaryWork + charges.pending(budget, before) >= auxiliaryUntil) {
                     state = State.UNRESOLVED;
                     return;
                 }
-                budget.check();
+                budget.dispatch();
                 if (incumbent != null && lowerCost != null && lowerCost.cannotImprove(incumbent)) {
                     state = State.PRUNED;
                     return;
                 }
-                long scheduleBefore = budget.threadWork();
+                long scheduleBefore = budget.threadTicks();
                 boolean inSchedule = scheduling != null;
                 if (budget.metricsEnabled()) {
                     String strategy = activeStrategy();
@@ -295,10 +306,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     try {
                         advance(before, quantum, stopped);
                     } finally {
-                        budget.strategy(strategy, budget.threadWork() - scheduleBefore, System.nanoTime() - start);
+                        budget.strategyTicks(strategy, budget.threadTicks() - scheduleBefore, System.nanoTime() - start);
                     }
                 } else advance(before, quantum, stopped);
-                if (inSchedule) schedulingWork += budget.threadWork() - scheduleBefore;
+                if (inSchedule) schedulingWork += scheduleCharges.add(budget, scheduleBefore);
                 // When all domains are singletons there is no other vector
                 // to scout. Keep advancing this schedule in normal slices.
                 if (scheduling != null && speculativeCandidate() && schedulingWork >= 8192 &&
@@ -312,14 +323,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     partitionCounts();
                     return;
                 }
-            } while (state == State.OPEN && budget.threadWork() - before < quantum);
+            } while (state == State.OPEN && budget.serviceSince(turn) < quantum);
         } catch (ExactRational.PrecisionLimit precision) {
             if (state == State.OPEN) state = State.UNRESOLVED;
         } catch (PlanningBudget.Exhausted exhausted) {
             limit = exhausted;
             if (state == State.OPEN) state = State.UNRESOLVED;
         } finally {
-            long spent = budget.threadWork() - before;
+            long ticks = budget.threadTicks() - before;
+            unmergedTicks += ticks;
+            long spent = charges.addTicks(ticks);
             work += spent;
             observedWork += spent;
             measuringRun = false;
@@ -392,14 +405,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (scheduling != null) {
-            if (!scheduling.step()) return;
+            try {
+                if (!scheduling.step()) return;
+            } finally {
+                // The physical scheduler can disprove a whole branch only if
+                // its exact multiset is forced. Drain even on a diagnostic or
+                // cleanup failure after the terminal transition.
+                if (scheduling.result() == CountSchedule.Result.DEAD && !candidateOnly &&
+                        (lower != null && Arrays.equals(lower, counts) && Arrays.equals(upper, counts) ||
+                                compiled && reduction.fixes(counts)))
+                    closeContradiction();
+            }
             CountSchedule.Result status = scheduling.result();
-            // A dead multiset closes this branch only if propagation already
-            // fixed every original count to that exact value. Publish before
-            // optional conflict learning or feedback can consume the last turn.
-            if (status == CountSchedule.Result.DEAD && !candidateOnly && lower != null &&
-                    Arrays.equals(lower, counts) && Arrays.equals(upper, counts)) {
-                closeContradiction();
+            if (assumptionsClosed) {
                 candidateFeedback(CountViewSearch.CandidateOutcome.SCHEDULE_DEAD);
                 scheduling.close();
                 scheduling = null;
@@ -542,10 +560,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (viewStage != 0) {
-            long before = viewSearch.work();
+            long before = viewSearch.packingService();
             boolean done;
             try { done = viewSearch.step(); }
-            finally { if (viewStage == 10) packingServiceCredit += viewSearch.work() - before; }
+            finally {
+                if (viewStage == 10)
+                    packingServiceCredit += Math.min(viewSearch.packingService() - before, Long.MAX_VALUE - packingServiceCredit);
+            }
             if (!done) return;
             int continuation = viewStage;
             viewStage = 0;
@@ -628,12 +649,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (sourceFace != null) {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             boolean complete;
             try {
-                complete = sourceFaceWork >= 262_144 || sourceFace.step();
+                complete = PlanningBudget.units(faceTicks) >= 262_144 || sourceFace.step();
             } finally {
-                sourceFaceWork += budget.threadWork() - before;
+                faceTicks += budget.threadTicks() - before;
             }
             if (!complete) return;
             counts = reduction.expand(sourceFace.counts());
@@ -643,7 +664,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (counts != null) beginScheduling();
             else {
                 if (sourceFaceAttempt++ == 1) {
-                    sourceFaceWork = 0;
+                    faceTicks = 0;
                     sourceFace = CountQuickSolve.sourceFace(reduction.rows(), reduction.lower(), reduction.upper(), budget, true);
                 }
                 if (sourceFace == null) packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -959,7 +980,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // Yield at the original worker quantum and auxiliary allowance.
             long allowance = auxiliaryMode == 0 ? quantum : Math.min(quantum, auxiliaryUntil - auxiliaryWork);
             while (!auxiliaryLcg.step()) {
-                if (stopped.getAsBoolean() || budget.threadWork() - runStart >= allowance) return;
+                if (stopped.getAsBoolean() || budget.workSince(runStart) >= allowance) return;
             }
             counts = reduction.expand(auxiliaryLcg.counts());
             boolean impossible = auxiliaryLcg.infeasible();
@@ -1038,12 +1059,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (repair != null) {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             boolean repaired;
             try {
                 repaired = repair.step();
             } finally {
-                repairWork += budget.threadWork() - before;
+                repairTicks += budget.threadTicks() - before;
             }
             if (!repaired) return;
             counts = reduction.expand(repair.counts());
@@ -1057,7 +1078,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 repairAttempts = 4;
                 neighborhoodPoint = repairPoint;
                 ExactRational[] local = Arrays.stream(reduction.representatives()).mapToObj(i -> repairPoint[i]).toArray(ExactRational[]::new);
-                neighborhood = new CountNeighborhood(reduction.rows(), reduction.lower(), reduction.upper(), local, budget).pump(repairWork < 262144);
+                neighborhood = new CountNeighborhood(reduction.rows(), reduction.lower(), reduction.upper(), local, budget).pump(PlanningBudget.units(repairTicks) < 262144);
                 repairPoint = null;
             }
             return;
@@ -1085,9 +1106,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (!compiled) {
-            long reductionStarted = budget.threadWork();
+            long reductionStarted = budget.threadTicks();
             boolean reduced = reduction.step();
-            if (viewSearch != null) viewSearch.commonWork(budget.threadWork() - reductionStarted);
+            if (viewSearch != null) viewSearch.commonSince(reductionStarted);
             if (!reduced) return;
             if (reduction.infeasible()) {
                 learnContradiction();
@@ -1110,8 +1131,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch.mode(CountPortfolioPolicy.Mode.PROOF);
                 // This task owns its root propagation/reduction; charge that
                 // cost once rather than recharging order-wide compilation.
-                viewSearch.commonWork(observedWork + budget.threadWork() - runStarted);
-                viewSearch.resume(Math.max(1, auxiliaryUntil - auxiliaryWork - (budget.threadWork() - runStarted)));
+                viewSearch.commonWork(measuredWork());
+                viewSearch.resume(Math.max(1, auxiliaryUntil - auxiliaryWork - charges.pending(budget, runStarted)));
                 viewStage = 6;
             } else if (auxiliaryMode == 1) cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 131072, CountCdcl.Branching.LEARNING_RATE).retained();
             else if (auxiliaryMode >= 2) {
@@ -1452,10 +1473,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
         }
         if (modelViews != null) {
-            long compilationStarted = budget.threadWork();
+            long compilationStarted = budget.threadTicks();
             modelViews.compileLight();
             modelViews.addReduced(reduction);
-            viewSearch.commonWork(budget.threadWork() - compilationStarted);
+            viewSearch.commonSince(compilationStarted);
             if (!CountBoolean.preferred(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
                 viewSearch.resumeCompiled(262144);
                 viewStage = 2;
@@ -1544,7 +1565,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // Retain the uncut relaxation for lattice repair and primal
             // neighborhoods first. An equally valid, stronger relaxation can
             // put those heuristics on a much harder face of the polytope.
-            if (current.isEmpty() && !gomoryTried && sharedBasis != null && repairWork < 262144) {
+            if (current.isEmpty() && !gomoryTried && sharedBasis != null && PlanningBudget.units(repairTicks) < 262144) {
                 gomoryTried = true;
                 ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(ExactRational[]::new) : point;
                 var cuts = CountGomory.separate(sharedBasis, local, budget);
@@ -1558,7 +1579,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // In small recycle regions inference exposes seed competition;
             // objective probes often favor a cheaper but unstartable count
             // vector. Leave the original inference search its opportunity.
-            if (current.isEmpty() && !obbtTried && !feedbackRegion && repairWork < 262144) {
+            if (current.isEmpty() && !obbtTried && !feedbackRegion && PlanningBudget.units(repairTicks) < 262144) {
                 obbtTried = true;
                 obbtPoint = point;
                 ExactRational[] local = Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(ExactRational[]::new);
@@ -1696,6 +1717,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginScheduling() {
+        scheduleCharges.reset();
         schedulingWork = 0;
         PlanStep reused = scheduleContinuations.witness(counts);
         if (reused != null) {
@@ -1750,13 +1772,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         verifying = null;
         plan = null;
         preference = null;
+        scheduleCharges.reset();
         schedulingWork = 0;
     }
 
     private long measuredWork() {
         // The coordinator drains work after each slice. Observations need a
         // separate lifetime clock across those handoffs, including worker moves.
-        return observedWork + (measuringRun ? budget.threadWork() - runStarted : 0);
+        return observedWork + (measuringRun ? charges.pending(budget, runStarted) : 0);
     }
 
     private void candidateFeedback(CountViewSearch.CandidateOutcome outcome) {
@@ -1930,7 +1953,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // full domain; this continuation must never create the same children
         // again or make a local cutoff invalidate their coverage.
         if (proofTask) {
-            if (limit != null || auxiliaryWork >= auxiliaryUntil || viewSearch == null || !viewSearch.retained()) return false;
+            if (limit != null || viewSearch == null || !viewSearch.resumable(auxiliaryUntil - auxiliaryWork)) return false;
             clearCandidate();
             counts = null;
             viewCandidateStage = 0;
@@ -1953,11 +1976,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return true;
         }
         if (limit == null && parkedScaling != null && (preferScaleResume || parkedStructural == null &&
-                (lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.retained()))) {
+                (lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.resumable(262144)))) {
             return resumeScaling();
         }
         if (limit == null && parkedStructural != null &&
-                (preferStructureResume || (lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.retained()))) {
+                (preferStructureResume || (lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.resumable(262144)))) {
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
             counts = null;
@@ -1967,12 +1990,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             structural.resume(262144);
             structureResuming = true;
             preferStructureResume = false;
-            if ((lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.retained())) preferScaleResume = true;
+            if ((lpSearch == null || !lpSearch.retained()) && (viewSearch == null || !viewSearch.resumable(262144))) preferScaleResume = true;
             state = State.OPEN;
             return true;
         }
         if (limit == null && lpSearch != null && lpSearch.retained() &&
-                (preferLpResume || viewSearch == null || !viewSearch.retained())) {
+                (preferLpResume || viewSearch == null || !viewSearch.resumable(262144))) {
             clearCandidate();
             jumpCandidate = neighborhoodCandidate = domainCandidate = separatorCandidate = structuralCandidate = false;
             viewCandidateStage = 0;
@@ -1981,11 +2004,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             lpActive = lpResuming = true;
             preferLpResume = false;
             preferStructureResume = true;
-            if (viewSearch == null || !viewSearch.retained()) preferScaleResume = true;
+            if (viewSearch == null || !viewSearch.resumable(262144)) preferScaleResume = true;
             state = State.OPEN;
             return true;
         }
-        if (limit == null && viewSearch != null && viewSearch.retained()) {
+        if (limit == null && viewSearch != null && viewSearch.resumable(262144)) {
             // Other strategies have had their turn. Continue the same model
             // searches rather than silently closing their unfinished domains.
             // A rejected assembly must not run again ahead of the resumed view.

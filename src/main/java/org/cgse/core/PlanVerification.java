@@ -138,9 +138,8 @@ public final class PlanVerification<K> implements AutoCloseable {
     }
 
     private boolean stepMeasured() {
-        // The batched key loop charges each visit itself. Yield boundaries do
-        // not add another arithmetic unit on top of those material checks.
-        if (phase != 1) budget.check();
+        // Summary, key and count iterators own their charges. Only the
+        // per-output reconstruction below runs directly in this frame.
         budget.phase(PlanningBudget.Phase.VERIFY);
         switch (phase) {
             case 0 -> {
@@ -152,16 +151,18 @@ public final class PlanVerification<K> implements AutoCloseable {
             case 1 -> verifyKeys();
             case 2 -> {
                 if (counts.step(budget)) {
-                    if (budget.nextEnabled()) plan.retainCounts(counts);
+                    plan.retainCounts(counts);
                     beginProduction(counts.result());
                     counts = null;
                 }
             }
             case 3 -> {
                 if (outputs != null && outputs.hasNext()) {
+                    budget.check();
                     var output = outputs.next();
                     totals.merge(output.getKey(), runs.multiply(BigInteger.valueOf(output.getValue())), BigInteger::add);
                 } else if (patterns.hasNext()) {
+                    budget.check();
                     var pattern = patterns.next();
                     runs = pattern.getValue();
                     outputs = plan.recipes().get(pattern.getKey()).executionOutputs().entrySet().iterator();

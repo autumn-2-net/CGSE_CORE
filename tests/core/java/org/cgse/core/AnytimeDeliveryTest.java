@@ -10,13 +10,13 @@ import static org.cgse.core.AnytimeCaptureChecks.*;
 
 /** Stop at actual publication boundaries, without a step number or a synthetic child result. */
 public final class AnytimeDeliveryTest {
-    private enum Cut { COMPLETE, SEARCH, LAST_ROW, CANCEL }
+    private enum Cut { COMPLETE, SEARCH, LAST_ROW, EXACT_CAP, CANCEL }
 
     @SuppressWarnings("unchecked")
     private static void run(GraphMode mode, boolean funded, boolean reverse, Cut cut) throws Exception {
         var stock = funded ? Map.of("spare", 1L, "raw", 1L) : Map.of("spare", 1L);
         var b = budget(1_000_000);
-        var work = new CapturedCatalog<>(chain(reverse)).begin("G", 1, stock, false, true, b)
+        var work = new CapturedCatalog<>(chain(reverse), false).begin("G", 1, stock, false, true, b)
                 .graphMode(mode).catalysts(CatalystPolicy.MINIMAL).conditionalPreviews(true);
         var tracker = new Tracker(work, b);
         var name = mode + "/" + (funded ? "funded" : "bill") + "/" + cut + "/reverse=" + reverse;
@@ -50,13 +50,19 @@ public final class AnytimeDeliveryTest {
                     return;
                 }
             }
-            if (cut == Cut.COMPLETE) {
+            if (cut == Cut.COMPLETE || cut == Cut.EXACT_CAP) {
+                if (cut == Cut.EXACT_CAP) {
+                    b.compilationCharge(b.remainingCompilationWork());
+                    b.charge(b.remainingWork());
+                }
+                long before = b.threadTicks();
                 int steps = 0;
                 while (!work.step()) {
                     require(++steps < GUARD, name + " no completion");
                     tracker.restricted();
                 }
                 answer = work.result();
+                require(b.threadTicks() == before, name + " coverage charged the solve twice");
             } else {
                 PlanningBudget.Exhausted stop;
                 if (cut == Cut.LAST_ROW) {
@@ -65,8 +71,10 @@ public final class AnytimeDeliveryTest {
                     tracker.restricted();
                     b.compilationCharge(b.remainingCompilationWork());
                     try {
-                        work.step();
-                        throw new AssertionError(name + " second row escaped compilation cap");
+                        // A competing task consumes the next unit after the first
+                        // coverage row. Delivery still owes both bindings.
+                        b.compilationCheck();
+                        throw new AssertionError(name + " competing task escaped compilation cap");
                     } catch (PlanningBudget.Exhausted exhausted) {
                         stop = exhausted;
                         require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, name + " unexpected compilation stop");
@@ -106,6 +114,6 @@ public final class AnytimeDeliveryTest {
 
     public static void main(String[] args) throws Exception {
         for (var mode : GraphMode.values()) for (boolean funded : List.of(false, true))
-            for (var cut : Cut.values()) run(mode, funded, cut == Cut.LAST_ROW, cut);
+            for (var cut : Cut.values()) run(mode, funded, cut == Cut.LAST_ROW || cut == Cut.EXACT_CAP, cut);
     }
 }

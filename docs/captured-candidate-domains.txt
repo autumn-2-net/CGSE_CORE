@@ -1,6 +1,14 @@
 Captured candidate domains, 2026-10-11
 =====================================
 
+Historical implementation and measurements
+-------------------------------------------
+The sections on prefix growth, trial windows and adapter limitations
+describe the 2026-10-11 implementation. The production planner now keeps
+the original slot domains and materializes selected bindings. See
+cgse-next.txt for the planner and symbolic-proof-replay.txt for the current
+proof scope, file formats and continuation API.
+
 Problem
 -------
 CapturedRecipe.expand() and dependencies() describe the same first 256 concrete
@@ -22,9 +30,8 @@ The host must supply the complete captured provider catalog, including providers
 for candidate inputs beyond the initial window. No worker reads live inventories
 or pattern callbacks. A host snapshot that already discarded those providers or
 alternatives cannot recover them by changing only the core jar. Mark such a
-capture incomplete. Existing GTL CapturedPatternCatalog still flattens captures
-before planning; adopting this entry point requires an adapter update in GTLCore.
-This change does not silently change that host's capture or integration APIs.
+capture incomplete. Earlier GTL adapters flattened captures before planning.
+See captured-host-integration.txt for the current adapter boundary.
 
 Per-slot input meaning
 ----------------------
@@ -234,17 +241,18 @@ remain eligible for ordinary planning. Accepted witnesses, validation work and
 first-verified latency enter the existing candidate metrics; construction,
 search and restoration costs are attributed to allocation in the cost trace.
 
-New upstream domains can enter coverage through sparse ordinals without first
-instantiating their unrelated 256-prefix. They remain incomplete until canonical
-coverage catches up. Only concrete restored variants enter the result and CGD
-replay, never abstract slot-choice variables or a cross-view infeasibility claim.
+New upstream domains can enter physical coverage through sparse ordinals.
+The execution witness records the concrete choices. A bound on all symbolic
+choices is a separate obligation with its own replay.
 
 Portable coverage and execution replay
 --------------------------------------
-After a CapturedCatalog.Work has a result (including after close()), call:
+Capture the trusted input independently. Export a receipt after publication.
 
+  var input = work.proofTarget(20_000_000, 128L << 20);
   var proof = work.certificate(20_000_000, 128L << 20);
   CapturedProof.write(Path.of("request.cgd"), proof);
+  var replay = CapturedProof.verifyAgainst(proof, input, 20_000_000, 128L << 20);
 
 The export explicitly bounds work and cumulative retained allocations. Refusal
 throws CapturedProof.Limit without modifying the computed plan or its budget.
@@ -254,30 +262,28 @@ alternatives, returns, request stock, external supply, required seeds, domain
 coverage and the optional serial witness are included. This is a mathematical
 snapshot, not a live AE key codec or a claim that the host captured every provider.
 
-The versioned CGD2 codec preserves per-slot input modes and bounds file size,
+The versioned CGD codec preserves per-slot input modes and bounds file size,
 collections, integer lengths and decoded allocations; it rejects duplicate map
 keys, truncation and trailing data. Existing CGD1 archives remain readable with
-their original LEGACY input semantics; new writers emit CGD2.
+their original LEGACY input semantics. Writers select a compatible format
+for the evidence, including projections over pooled slot variables.
 The witness is a flat backward-referencing DAG. Shared steps, deeply nested
 programs and Long.MAX_VALUE repetitions never expand into individual firings.
 
-  java -cp cgse-core-0.1.0-SNAPSHOT.jar org.cgse.core.CapturedProof request.cgd
+  java -cp <engine.jar> org.cgse.core.CapturedProof request.cgd
 
 The checker independently recomputes domain cardinalities, unpacks weak
 composition ordinals, checks concrete slots/returns against the capture and
 checks exact serial prefix requirements against the archived inventory. A
 complete coverage claim additionally checks provider closure through every
 candidate and physical return. It calls no candidate expander, graph compiler,
-planner or integer solver. Public verify() reports coverage and execution
-separately; no witness means execution INCOMPLETE, not UNSAT. A verified witness
-certifies delivery and explicit seed goals, not automatic seed optimality.
-
-Proof limits remain explicit. Orders that consume target seeds and have positive
-net gain below the requested amount require the planner's stronger turnover
-minimality proof; the independent execution checker returns INCOMPLETE for that
-case. The captured codec does not serialize that extra proof, whole-order infeasibility, or
-assumption-transfer links from arbitrary earlier CGP count journals. Restricted
-count archives consequently retain their existing incomplete marker.
+planner or integer solver. Public verify() checks the enclosed model. For a
+claim about a caller's request use verifyAgainst and check anchored. Inspect
+execution, conditional and checked separately. A missing word leaves execution
+INCOMPLETE. An original-stock exclusion can coexist with a verified conditional
+word. Replaying turnover can use the program counts and first-use bounds.
+Inconclusive replay leaves that obligation open. Earlier CGP entries retain
+their own local assumptions.
 
 Validation
 ----------
@@ -383,8 +389,8 @@ verifier reserves two raws and rejects a one-raw witness. The regression checks
 that distinction; it is NOT a verified feasible-order counterexample. Supporting
 that optimization would require a stronger dispatch contract as well as recovery,
 not simply relaxing the stock row. The per-firing flow model declines it.
-Likewise this change does not provide whole-order negative CGD certificates or
-connect the GTL adapter to the captured-domain entry point.
+At that revision the archive carried no whole-order negative certificates and
+the GTL adapter had yet to adopt the captured-domain entry point.
 
 Validation: all 90 standard programs/batches and all 732 fixed fixture/order
 cases pass. The seven Captured programs also pass after adding the final

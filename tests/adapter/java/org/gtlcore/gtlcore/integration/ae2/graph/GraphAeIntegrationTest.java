@@ -116,7 +116,7 @@ public final class GraphAeIntegrationTest {
         long amount = 9_007_199_254_740_993L;
         var recipe = new GraphRecipe<AEKey>("test", "test", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var plan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, amount, Map.of(input, amount),
-                true, true, new PlanningBudget(5000, 10000, () -> false));
+                true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         if (!plan.feasible()) throw new AssertionError(plan.result());
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         CompoundTag saved = GraphJobCodec.write(runtime.snapshot());
@@ -158,12 +158,14 @@ public final class GraphAeIntegrationTest {
         GraphFuzzySnapshotTest.run();
         GraphAeAdapterTest.run();
         JitTemplateServiceTest.run();
-        if (args.length == 1 && args[0].equals("--next-integration")) return;
+        if (args.length == 1 && args[0].equals("--next-integration")) {
+            CapturedPatternCatalogTest.run();
+            CapturedPatternExpansionTest.captureCallbacks();
+            GraphFuzzyStockCacheTest.run();
+            return;
+        }
         wideQuantity(input, output, actualPattern);
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var variants = (List<GraphRecipe<AEKey>>) normalize.invoke(null, actualPattern, PatternFingerprint.of(actualPattern), new KeyCounter(), null);
+        var variants = CapturedPatternCatalogTest.normalize(actualPattern, PatternFingerprint.of(actualPattern), new KeyCounter(), null);
         if (variants.size() != 1 || !variants.get(0).inputs().equals(Map.of(water, 1000L, input, 2L))) throw new AssertionError("Real processing template units/multipliers changed");
         System.out.println("Actual AE processing-pattern normalization and fluid NBT/long tests passed");
         confirmationViews(variants.get(0), actualPattern, water, input, output);
@@ -227,7 +229,7 @@ public final class GraphAeIntegrationTest {
     private static void wideQuantity(AEKey input, AEKey output, IPatternDetails pattern) {
         var recipe = new GraphRecipe<AEKey>("wide", "wide", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var graph = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, () -> false));
+                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         var view = new AeGraphPlan(graph, Map.of("wide", pattern), Set.of(), Map.of(input, Long.MAX_VALUE));
         if (view.bytes() != Long.MAX_VALUE || view.usedItems().get(input) != Long.MAX_VALUE || view.simulation())
             throw new AssertionError("AE byte estimate must saturate without truncating material");
@@ -235,7 +237,7 @@ public final class GraphAeIntegrationTest {
             throw new AssertionError("CPU admission lost the full storage charge");
         recipe = new GraphRecipe<>("wide", "wide", List.of(new GraphRecipe.Slot<>(input, 32)), Map.of(output, 1L));
         graph = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, () -> false));
+                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         for (boolean fallback : List.of(false, true)) {
             boolean refused = false;
             try {
@@ -253,7 +255,7 @@ public final class GraphAeIntegrationTest {
             throw new AssertionError("Missing view must subtract exact totals before bounding display");
         var exactStock = PlanningInventory.exactSnapshot(Map.of(input, java.math.BigInteger.valueOf(Long.MAX_VALUE).multiply(java.math.BigInteger.valueOf(32))));
         var exactPlan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                exactStock, true, true, new PlanningBudget(5000, 10000, () -> false));
+                exactStock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         var exactView = new AeGraphPlan(exactPlan, Map.of("wide", pattern), Set.of(), exactStock);
         if (!exactPlan.feasible() || exactView.simulation() || !exactView.missingItems().isEmpty() ||
                 !exactPlan.initialExact().get(input).equals(PlanningInventory.exactAmount(exactStock, input)))
@@ -503,7 +505,7 @@ public final class GraphAeIntegrationTest {
                                           AEKey water, AEKey input, AEKey output) {
         var planner = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe)));
         var stock = Map.of(water, 1000L, input, 2L);
-        var missing = planner.plan(output, 4, stock, true, true, new PlanningBudget(5000, 10000, () -> false));
+        var missing = planner.plan(output, 4, stock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         var nativePlan = new AeGraphPlan(missing, Map.of(recipe.binding(), pattern), Set.of(), stock);
         var display = nativePlan.summaryView();
         if (!display.simulation() || display.usedItems().get(water) != 1000 || display.usedItems().get(input) != 2 ||
@@ -517,7 +519,7 @@ public final class GraphAeIntegrationTest {
         if (nativePlan.graph() != missing || nativePlan.graph().feasible()) throw new AssertionError("Display replaced execution ownership");
 
         var available = Map.of(water, 4000L, input, 8L);
-        var feasible = planner.plan(output, 4, available, true, true, new PlanningBudget(5000, 10000, () -> false));
+        var feasible = planner.plan(output, 4, available, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         var mutableBindings = new java.util.LinkedHashMap<String, IPatternDetails>();
         mutableBindings.put(recipe.binding(), pattern);
         var executable = new AeGraphPlan(feasible, mutableBindings, Set.of(), available);
@@ -599,10 +601,7 @@ public final class GraphAeIntegrationTest {
                 } };
             }
         };
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var variants = (List<GraphRecipe<AEKey>>) normalize.invoke(null, pattern, PatternFingerprint.of(pattern), new KeyCounter(), null);
+        var variants = CapturedPatternCatalogTest.normalize(pattern, PatternFingerprint.of(pattern), new KeyCounter(), null);
         var mixed = variants.stream().filter(recipe -> recipe.inputs().equals(Map.of(oak, 2L, birch, 2L))).findFirst().orElseThrow();
         if (mixed.slots().stream().anyMatch(slot -> slot.inputSlot() != 0)) throw new AssertionError("Condensed slot routing changed");
         if (mixed.outputs().get(bucket) != 2 || mixed.outputs().get(bottle) != 2) throw new AssertionError("Returns not bound to selected inputs");

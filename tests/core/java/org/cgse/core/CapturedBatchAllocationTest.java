@@ -102,15 +102,21 @@ public final class CapturedBatchAllocationTest {
             PlanVerifier.verify(result.plan());
             for (var initial : result.plan().initialExact().entrySet())
                 check(initial.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(initial.getKey(), 0L))) <= 0, "shared stock exceeded");
-            check(result.coverage().domains().get(0).expanded().intValueExact() == 256 && result.coverage().domains().get(0).additional().size() == 2,
-                    "batch repair enumerated Cartesian product");
+            var scope = result.coverage().domains().get(0);
+            check(!result.coverage().complete() && scope.total().equals(BigInteger.valueOf(300).pow(12)) &&
+                    scope.expanded().signum() == 0 && scope.additional().size() == 2 &&
+                    result.plan().patternTimesExact().size() == 2 && result.plan().initial().equals(stock),
+                    "split supply did not retain exactly two physical bindings: " + scope);
+            for (var ordinal : scope.additional())
+                check(BigInteger.valueOf(1000).equals(result.plan().patternTimesExact().get("r#" + ordinal)),
+                        "sparse ordinal does not identify its funded batch: " + ordinal);
             check(result.plan().result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL && result.plan().seedOptimality() == null, "support optimum escaped");
             check(result.plan().patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(2000)), "batch production lost");
             check(budget.reservedBytes() == 0 && budget.nodes() < 150_000, "batch repair ownership or work regression");
             var proof = work.certificate(20_000_000, 128L << 20);
             var replay = CapturedProof.verify(proof, 20_000_000, 128L << 20);
             check(replay.coverage() == CountProof.Verdict.VERIFIED && replay.execution() == CountProof.Verdict.VERIFIED, "independent batch replay failed");
-            if (trial == 0) System.out.println("split-stock wide domain: work=" + budget.nodes() + "; peakBytes=" + budget.peakBytes() + "; instantiated=258");
+            if (trial == 0) System.out.println("split-stock wide domain: work=" + budget.nodes() + "; peakBytes=" + budget.peakBytes() + "; instantiated=" + scope.additional().size());
         }
     }
 

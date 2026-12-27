@@ -317,7 +317,7 @@ final class ExactLinearProgram implements AutoCloseable {
         // Propagation often repeats the original unary upper bounds. Retain
         // the first occurrence so these equal rows do not double the basis.
         if (variables < 64 || variables > 128 || rows.size() > 1024) return rows;
-        long allowance = Math.min(16384, budget.remainingWork() / 64), started = budget.threadWork();
+        long allowance = Math.min(16384, budget.remainingWork() / 64), started = budget.threadTicks();
         long bytes = 128L + 96L * rows.size();
         if (allowance < 1024 || !budget.tryReserve(bytes)) return rows;
         try {
@@ -326,7 +326,7 @@ final class ExactLinearProgram implements AutoCloseable {
                 budget.check();
                 for (var ignored : row.terms().entrySet()) {
                     budget.check();
-                    if (budget.threadWork() - started >= allowance) return rows;
+                    if (budget.workSince(started) >= allowance) return rows;
                 }
                 distinct.add(row);
             }
@@ -663,7 +663,7 @@ final class ExactLinearProgram implements AutoCloseable {
         }
         if (value == Result.UNKNOWN && startPricing()) return false;
         if (value == Result.INFEASIBLE && certificate != null)
-            budget.exportProof(sink -> sink.add(CountProof.certificate("rational_relaxation", variables, constraints, List.of(), certificate, true)));
+            budget.exportProof(sink -> sink.addCertificate("rational_relaxation", variables, constraints, List.of(), certificate, true));
         result = value;
         if (keepBasis && value == Result.OPTIMAL && Arrays.stream(basic).noneMatch(id -> id == -1)) {
             releaseFactor();

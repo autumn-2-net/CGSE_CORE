@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Exact reduced-cost fixing, scoped to an explicit incumbent objective cutoff. */
 final class CountReducedCost implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>(), cuts = new ArrayList<>();
     private final BigInteger[] lower, upper, cost;
@@ -48,7 +49,7 @@ final class CountReducedCost implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish();
@@ -137,7 +138,7 @@ final class CountReducedCost implements AutoCloseable {
         } catch (ExactRational.PrecisionLimit limit) {
             return finish();
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

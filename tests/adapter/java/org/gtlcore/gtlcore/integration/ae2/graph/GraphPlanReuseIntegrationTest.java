@@ -81,7 +81,7 @@ final class GraphPlanReuseIntegrationTest {
     @SuppressWarnings("unchecked")
     private static Run solve(AEKey input, AEKey output, IPatternDetails binding, long stock, Set<AEKey> external,
                              long amount, CalculationStrategy strategy, Object handle) throws Exception {
-        var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
         budget.enableMetrics();
         String id = PatternFingerprint.of(binding);
         var recipe = new GraphRecipe<AEKey>("make", id, List.of(new GraphRecipe.Slot<>(input, 2, 0)), Map.of(output, 1L));

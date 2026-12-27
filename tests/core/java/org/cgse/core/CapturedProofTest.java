@@ -48,7 +48,8 @@ public final class CapturedProofTest {
         var domain = proof.coverage().domains().get(0);
         invalidCoverage(replace(proof, new CapturedCatalog.Coverage(2, proof.coverage().domains(), true), proof.witness()));
         invalidCoverage(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), domain.expanded(), domain.total().add(BigInteger.ONE), domain.additional(), true)), proof.witness()));
-        invalidCoverage(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), domain.expanded(), domain.total(), List.of(BigInteger.ONE), true)), proof.witness()));
+        invalidCoverage(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), domain.expanded(), domain.total(), List.of(domain.total()), true)), proof.witness()));
+        invalidCoverage(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), BigInteger.TWO, domain.total(), List.of(BigInteger.ONE), true)), proof.witness()));
         invalidCoverage(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), domain.expanded(), domain.total(), List.of(BigInteger.valueOf(399), BigInteger.valueOf(399)), true)), proof.witness()));
         invalidExecution(replace(proof, coverage(new CapturedCatalog.DomainCoverage(domain.id(), domain.expanded(), domain.total(), List.of(), true)), proof.witness()));
         var concrete = proof.witness().recipes().values().iterator().next();
@@ -119,12 +120,24 @@ public final class CapturedProofTest {
         var work = new CapturedCatalog<>(List.of(main, later, noise)).begin("out", 1, Map.of(), false, true, budget());
         try (work) { while (!work.step()) {} }
         var proof = work.certificate(WORK, MEMORY);
-        check(proof.witness() == null && proof.coverage().complete(), "complete missing preview must export scope only");
-        var replay = CapturedProof.verify(proof, WORK, MEMORY);
-        check(replay.coverage() == CountProof.Verdict.VERIFIED && replay.execution() == CountProof.Verdict.INCOMPLETE && !replay.witnessPresent(), "missing preview claimed a theorem");
-        invalidCoverage(replace(proof, new CapturedCatalog.Coverage(1, proof.coverage().domains().stream().filter(d -> !d.id().equals("upstream")).toList(), true), null));
+        check(proof.witness() == null && !proof.coverage().complete(), "unexpected stock witness or complete materialization");
+        var replay = CapturedProof.verifyAgainst(proof, work.proofTarget(WORK, MEMORY), WORK, MEMORY);
+        check(replay.coverage() == CountProof.Verdict.VERIFIED && replay.execution() == CountProof.Verdict.INCOMPLETE &&
+                !replay.witnessPresent() && replay.conditional() == CountProof.Verdict.VERIFIED &&
+                replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE), "missing independent cut " + replay);
+        // The historical fully materialized scope remains verifiable. Removing a
+        // provider reachable only through a later choice invalidates it.
+        var domains = proof.coverage().domains().stream().map(d ->
+                new CapturedCatalog.DomainCoverage(d.id(), d.total(), d.total(), List.of(), true)).toList();
+        var complete = new CapturedCatalog.Coverage(1, domains, true);
+        var legacy = replace(proof, complete, null);
+        var historical = CapturedProof.verify(legacy, WORK, MEMORY);
+        check(historical.coverage() == CountProof.Verdict.VERIFIED && historical.checked().isEmpty(),
+                "historical coverage gained mathematical authority");
+        invalidCoverage(replace(proof, new CapturedCatalog.Coverage(1, domains.stream()
+                .filter(d -> !d.id().equals("upstream")).toList(), true), null));
         var snapshot = new CapturedProof.Snapshot(proof.snapshot().resources(), proof.snapshot().patterns(), false);
-        invalidCoverage(new CapturedProof.Certificate(snapshot, proof.request(), proof.coverage(), null));
+        invalidCoverage(new CapturedProof.Certificate(snapshot, proof.request(), complete, null));
         // A provider known only through a late physical container return is relevant.
         var returnCandidate = new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("filled", 1), "out", false);
         var returning = entry("drain", new CapturedRecipe<>(List.of(new CapturedRecipe.Input<>(1, List.of(returnCandidate))), List.of(new CapturedRecipe.Amount<>("bonus", 1)), true, false));
@@ -175,7 +188,9 @@ public final class CapturedProofTest {
                 List.of(new CapturedRecipe.Amount<>("a", 3)), true, false);
         var graph = new GraphRecipe<>("r#0", "binding-r", List.of(new GraphRecipe.Slot<>("a", 2, 0)), Map.of("a", 3L));
         var proof = synthetic(List.of(entry("r", captured)), "a", 3, Map.of("a", 2L), false, true, graph, new PlanStep.Batch("r#0", 1), Map.of("a", 2L), Map.of(), Map.of());
-        check(CapturedProof.verify(proof, WORK, MEMORY).execution() == CountProof.Verdict.INCOMPLETE, "gross turnover approved without stronger force proof");
+        // Gross 3 and net 1 are indispensable by the same gain inequality
+        // with a stocked seed as with the emitted seed below.
+        good(proof);
         var mandatory = synthetic(List.of(entry("r", captured)), "a", 1, Map.of("a", 2L), true, true, graph, new PlanStep.Batch("r#0", 1), Map.of("a", 2L), Map.of(), Map.of("a", 3L));
         invalidExecution(mandatory);
         var noRuns = synthetic(List.of(entry("r", captured)), "a", 1, Map.of("a", 2L), false, true, graph, new PlanStep.Batch("r#0", 0), Map.of("a", 2L), Map.of(), Map.of());

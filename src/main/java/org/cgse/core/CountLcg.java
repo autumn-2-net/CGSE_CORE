@@ -250,7 +250,8 @@ final class CountLcg implements AutoCloseable {
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
     private boolean complete, infeasible, paused, differenceChecked;
-    private final boolean retainProof;
+    private final boolean retainProof, ownCertificate;
+    private final CountProof.Source proofSource;
     private CountProof.Certificate certificate;
     private CountProof.Certificate differenceProof;
     private boolean lockBranching;
@@ -427,7 +428,12 @@ final class CountLcg implements AutoCloseable {
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget, long maximumWork, boolean retainProof) {
-        this(rows, lower, upper, budget, maximumWork, retainProof, false);
+        this(rows, lower, upper, budget, maximumWork, retainProof, false, null);
+    }
+
+    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+             PlanningBudget budget, long maximumWork, CountProof.Source source) {
+        this(rows, lower, upper, budget, maximumWork, false, false, source);
     }
 
     static long workspaceBytes(int variables, int rows, long terms) {
@@ -446,16 +452,20 @@ final class CountLcg implements AutoCloseable {
 
     static CountLcg capturedFlow(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                                  PlanningBudget budget, long maximumWork) {
-        return new CountLcg(rows, lower, upper, budget, maximumWork, false, true);
+        return new CountLcg(rows, lower, upper, budget, maximumWork, false, true, null);
     }
 
     private CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                     PlanningBudget budget, long maximumWork, boolean retainProof, boolean capturedFlow) {
+                     PlanningBudget budget, long maximumWork, boolean retainProof, boolean capturedFlow,
+                     CountProof.Source source) {
         this.rows = rows;
         originalRows = rows.size();
         this.budget = budget;
         this.flowBranching = capturedFlow;
-        this.retainProof = retainProof || budget.proofJournal() != null;
+        var journal = budget.proofJournal();
+        this.ownCertificate = retainProof;
+        this.retainProof = retainProof || journal != null;
+        proofSource = source != null && source.journal() == journal ? source : null;
         allowance = Math.min(maximumWork, searchAllowance(budget));
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         // Small flow models can finish inside a sub-1024 slice. The loops
@@ -2092,16 +2102,28 @@ final class CountLcg implements AutoCloseable {
         memory += bytes;
     }
 
+    private List<ExactLinearProgram.Constraint> proofScope() {
+        var scope = new ArrayList<>(rows.subList(0, originalRows));
+        for (int i = 0; i < low.length; i++) {
+            scope.add(new Literal(i, true, rootLow[i]).row());
+            if (rootHigh[i] != null) scope.add(new Literal(i, false, rootHigh[i]).row());
+        }
+        return scope;
+    }
+
     private boolean finish(String detail) {
         if (!complete && retainProof) {
-            var scope = new ArrayList<>(rows.subList(0, originalRows));
-            for (int i = 0; i < low.length; i++) {
-                scope.add(new Literal(i, true, rootLow[i]).row());
-                if (rootHigh[i] != null) scope.add(new Literal(i, false, rootHigh[i]).row());
-            }
-            certificate = differenceProof != null ? differenceProof :
-                    CountProof.certificate("lcg:" + detail, low.length, scope, proofSteps, null, infeasible, derivedRows);
-            budget.exportProof(sink -> sink.add(certificate));
+            // An internal proof consumer needs the actual object, even without
+            // a journal. A diagnostic sink never needs a copy on each pause.
+            if (ownCertificate) certificate = differenceProof != null ? differenceProof :
+                    CountProof.certificate("lcg:" + detail, low.length, proofScope(), proofSteps, null, infeasible, derivedRows);
+            if (!paused) budget.exportProof(sink -> {
+                if (differenceProof != null) sink.add(differenceProof);
+                else if (certificate != null) sink.add(certificate);
+                else if (sink.prepare(originalRows + 2L * low.length, 128L + 64L * originalRows + 768L * low.length))
+                    sink.addCertificate("lcg:" + detail, low.length, proofScope(), proofSteps,
+                            null, infeasible, derivedRows, proofSource);
+            });
         }
         complete = true;
         budget.note("count_lcg", detail + "; decisions=" + decisions + "; conflicts=" + conflicts + "; backjumps=" + jumps +

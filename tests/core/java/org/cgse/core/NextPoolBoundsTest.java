@@ -54,7 +54,12 @@ public final class NextPoolBoundsTest {
                 PlanVerifier.verify(p);
                 PlanVerifier.verifyRuntimeInventory(p);
             } else {
-                check(p.conditionalPreview() && !w.originalProofComplete(), b.diagnostics());
+                // An absent catalyst has no possible first producer.
+                // For a supply deficit without a replayable global cut, the
+                // proposal remains conditional even when it can be executed.
+                boolean certified = expected.containsKey("catalyst");
+                check(w.originalProofComplete() == certified && p.conditionalPreview() != certified, b.diagnostics());
+                NextBindingSessionTest.evidence(w, GraphMode.FULL, certified, certified);
                 PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("target", 10, false, p.steps(), p.recipes(),
                         p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
             }

@@ -137,20 +137,7 @@ public final class CountAffineProof {
     }
 
     static long bytes(Certificate p) {
-        long bytes = 512;
-        for (var rows : List.of(p.originalAxioms, p.source.axioms(), p.sourceMapping, p.targetAxioms, p.targetMapping,
-                List.of(p.originalCut, p.targetCut)))
-            for (var row : rows) {
-                bytes += 160L + 96L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
-                for (var c : row.terms().values()) bytes += (c.bitLength() + 7L) / 8;
-            }
-        for (var step : p.source.steps()) {
-            bytes += 256L + 192L * step.parents().size() + 192L * step.consequence().terms().size();
-            for (var c : step.parents().values()) bytes += (c.bitLength() + 7L) / 8;
-            for (var c : step.consequence().terms().values()) bytes += (c.bitLength() + 7L) / 8;
-            bytes += (step.divisor().bitLength() + step.consequence().upper().bitLength() + 14L) / 8;
-        }
-        return bytes;
+        return CountProof.ArchiveSize.MANUAL.affineCut(p);
     }
 
     static void write(DataOutputStream out, Certificate p) throws IOException {
@@ -174,7 +161,7 @@ public final class CountAffineProof {
     static Certificate read(DataInputStream in) throws IOException {
         int originalVariables = CountProof.length(in, 1024);
         var axioms = CountProof.rows(in);
-        String scope = in.readUTF();
+        String scope = CountProof.text(in);
         int sourceVariables = CountProof.length(in, 1024);
         var sourceRows = CountProof.rows(in);
         var steps = new ArrayList<CountProof.Combination>();

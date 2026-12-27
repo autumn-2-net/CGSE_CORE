@@ -14,6 +14,7 @@ import java.util.*;
  * Domain offsets and weighted propagation use mathematical integers.
  */
 final class CountCdcl implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     enum Branching {
         ACTIVITY,
@@ -114,6 +115,7 @@ final class CountCdcl implements AutoCloseable {
     private int repairedReasons;
     private long allowance;
     private List<ExactLinearProgram.Constraint> proofScope;
+    private CountProof.Source proofSource;
     private int[] conflict;
     private BigInteger[] counts;
     private int cursor, head, level, decisions, conflicts, restarts, nextRestart = 32, removed, minimized;
@@ -134,6 +136,12 @@ final class CountCdcl implements AutoCloseable {
 
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, long maxWork, Branching branching) {
+        this(rows, lower, upper, budget, maxWork, branching, null);
+    }
+
+    /** Only an owner of the original coordinates may bind this particular Boolean model. */
+    CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+              PlanningBudget budget, long maxWork, Branching branching, CountProof.Source source) {
         this.original = rows;
         this.lower = lower.clone();
         this.upper = upper.clone();
@@ -176,12 +184,16 @@ final class CountCdcl implements AutoCloseable {
             watches.add(new ArrayList<>());
             watches.add(new ArrayList<>());
         }
-        if (budget.proofJournal() != null) {
+        var journal = budget.proofJournal();
+        if (journal != null) {
             proofScope = new ArrayList<>(rows);
+            boolean bind = source != null && source.journal() == journal;
             for (int i = 0; i < lower.length; i++) {
+                if (bind && lower[i].signum() < 0) bind = false;
                 proofScope.add(bound(i, lower[i], true));
                 proofScope.add(bound(i, upper[i], false));
             }
+            if (bind) proofSource = source;
         }
     }
 
@@ -944,8 +956,8 @@ final class CountCdcl implements AutoCloseable {
         if (!complete && proofScope != null) {
             // Strengthened rows are derived from this exact domain. Recording
             // them as additional axioms would only certify a restricted model.
-            budget.exportProof(sink -> sink.add(CountProof.certificate("cdcl:" + detail,
-                    values.length, proofScope, proofSteps, null, infeasible, weightedSteps)));
+            budget.exportProof(sink -> sink.addCertificate("cdcl:" + detail,
+                    values.length, proofScope, proofSteps, null, infeasible, weightedSteps, proofSource));
         }
         complete = true;
         budget.note("count_cdcl", detail + "; variables=" + values.length + "; decisions=" + decisions + "; conflicts=" + conflicts +
@@ -984,8 +996,8 @@ final class CountCdcl implements AutoCloseable {
             return compared != 0 ? compared : Long.compare(b.used, a.used);
         };
         var best = new PriorityQueue<Clause>(Math.max(1, masks.length), order.reversed());
-        long started = budget.threadWork();
-        for (int at = clauses.size() - 1; at >= 0 && budget.threadWork() - started < 8192; at--) {
+        long started = budget.threadTicks();
+        for (int at = clauses.size() - 1; at >= 0 && budget.workSince(started) < 8192; at--) {
             budget.check();
             var clause = clauses.get(at);
             if (!clause.learned || clause.deleted || masks.length == 0) continue;
@@ -994,9 +1006,9 @@ final class CountCdcl implements AutoCloseable {
         }
         // Binary implications live directly in the watch lists, not in the
         // clause database. Visit each pair once despite watch-order swaps.
-        for (int literal = 0; literal < watches.size() && budget.threadWork() - started < 8192; literal++) {
+        for (int literal = 0; literal < watches.size() && budget.workSince(started) < 8192; literal++) {
             for (var entry : watches.get(literal)) {
-                if (budget.threadWork() - started >= 8192) break;
+                if (budget.workSince(started) >= 8192) break;
                 budget.check();
                 if (!(entry instanceof int[] pair) || literal != Math.min(pair[0], pair[1]) || masks.length == 0)
                     continue;
@@ -1052,11 +1064,11 @@ final class CountCdcl implements AutoCloseable {
                 axioms.add(CountProof.row(bound(i, lower[i], true)));
                 axioms.add(CountProof.row(bound(i, upper[i], false)));
             }
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             var proof = CountAffineConflictProof.clause(values.length, axioms,
                     value.assumptions().stream().map(CountProof::row).toList());
             var verdict = CountProof.verify(proof, Math.min(16384, budget.remainingWork() / 32), budget::charge);
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
             if (verdict != CountProof.Verdict.VERIFIED) return false;
         }
         long bytes = 256L + 512L * value.assumptions().size();

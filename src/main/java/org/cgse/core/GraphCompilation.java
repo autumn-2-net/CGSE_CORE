@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
@@ -52,6 +51,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     private List<GraphRecipe<K>> members;
     private int componentSize;
     private CompletableFuture<List<EdgeBatch>> parallelEdges;
+    private PlanningScheduler.Slice edgeOwner;
     private List<EdgeBatch> merging;
     private int mergeBatch, mergeNode, mergeEdge;
     private GraphCompiler.Compiled<K> result;
@@ -67,7 +67,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     private boolean indexedSelection;
     private long indexedMemory;
     private long memory;
-    private boolean closed;
+    private volatile boolean closed;
     private final List<GraphCatalogIndex.Ports> ports = new ArrayList<>();
     private Ints[] packedOutputs;
     private int[] firstProducers;
@@ -123,6 +123,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 partitions.add(() -> collectEdges(start, end));
                 next = end;
             }
+            edgeOwner = slice;
             parallelEdges = slice.fork(partitions);
             cursor = next;
             return false;
@@ -169,6 +170,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
             }
             merging = parallelEdges.join();
             parallelEdges = null;
+            edgeOwner = null;
             mergeBatch = mergeNode = mergeEdge = 0;
         }
         budget.compilationCheck();
@@ -517,21 +519,22 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     }
 
     private EdgeBatch collectEdges(int start, int end) {
+        if (closed) return EdgeBatch.RETIRED;
         int[][] edges = new int[end - start][];
         for (int index = start; index < end; index++) {
+            if (closed) return EdgeBatch.RETIRED;
             Ints targets = new Ints();
             if (packedTargets != null) {
                 if (nodes.get(index) == null) {
                     for (int producer : packedHubs.get(index)) {
-                        budget.compilationCheck();
-                        reserve(24);
+                        if (!reserveEdge()) return EdgeBatch.RETIRED;
                         targets.add(producer);
                     }
                 } else for (int input : ports.get(index).inputs()) {
+                    if (closed) return EdgeBatch.RETIRED;
                     budget.compilationCheck();
                     for (int producer : packedTargets(input)) {
-                        budget.compilationCheck();
-                        reserve(24);
+                        if (!reserveEdge()) return EdgeBatch.RETIRED;
                         targets.add(producer);
                     }
                 }
@@ -540,18 +543,17 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
             }
             if (nodes.get(index) == null) {
                 for (int producer : resourceHubs.get(index)) {
-                    budget.compilationCheck();
-                    reserve(24);
+                    if (!reserveEdge()) return EdgeBatch.RETIRED;
                     targets.add(producer);
                 }
                 edges[index - start] = targets.array();
                 continue;
             }
             for (K input : nodes.get(index).inputs().keySet()) {
+                if (closed) return EdgeBatch.RETIRED;
                 budget.compilationCheck();
                 for (int producer : outputIds.getOrDefault(input, List.of())) {
-                    budget.compilationCheck();
-                    reserve(24);
+                    if (!reserveEdge()) return EdgeBatch.RETIRED;
                     targets.add(producer);
                 }
             }
@@ -664,18 +666,22 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         if (nodes.get(id) != null) members.add(nodes.get(id));
     }
 
-    private record EdgeBatch(int start, int[][] edges) {}
+    private record EdgeBatch(int start, int[][] edges) {
+        // Only a terminal compiler can return this. A local retirement is
+        // not cancellation of the shared request or a sibling compiler.
+        static final EdgeBatch RETIRED = new EdgeBatch(0, new int[0][]);
+    }
 
     @Override
     public synchronized void close() {
         if (closed) return;
         closed = true;
-        if (parallelEdges != null && !parallelEdges.isDone())
-            parallelEdges.whenComplete((edges, failure) -> release());
+        if (parallelEdges != null) edgeOwner.releaseAfter(parallelEdges, this::release);
         else release();
     }
 
     private synchronized void release() {
+        edgeOwner = null;
         if (indexing != null) indexing.close();
         indexing = null;
         rebinding = null;
@@ -684,13 +690,18 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         memory = 0;
     }
 
-    private synchronized void reserve(long bytes) {
-        // Edge partitions may still be unwinding after their owner is closed.
-        // Do not let them add reservations after the final release.
-        if (closed) {
-            budget.checkCancellation();
-            throw new CancellationException("Graph compilation closed");
+    private boolean reserveEdge() {
+        if (closed) return false;
+        budget.compilationCheck();
+        synchronized (this) {
+            if (closed) return false;
+            reserve(24);
+            return true;
         }
+    }
+
+    private synchronized void reserve(long bytes) {
+        if (closed) throw new IllegalStateException("Graph compilation retired");
         budget.reserve(bytes);
         memory += bytes;
     }

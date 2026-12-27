@@ -24,7 +24,7 @@ final class CountGomory {
 
     static List<ExactLinearProgram.Constraint> separate(ExactLinearProgram.Basis basis, ExactRational[] point, PlanningBudget budget) {
         if (basis == null || basis.table == null && basis.revised == null || point == null || basis.variables > 128 || basis.constraints.size() > 512) return List.of();
-        long allowance = Math.min(basis.revised == null ? 32768 : 131072, budget.remainingWork() / 32), started = budget.threadWork();
+        long allowance = Math.min(basis.revised == null ? 32768 : 131072, budget.remainingWork() / 32), started = budget.threadTicks();
         if (allowance < 2048) return List.of();
         long bytes = 1024L + 512L * (basis.variables + basis.constraints.size());
         if (basis.revised != null) bytes += 128L * basis.constraints.stream().mapToLong(row -> row.terms().size()).sum();
@@ -33,7 +33,7 @@ final class CountGomory {
         ExactSparseFactor factor = null;
         Runnable charge = () -> {
             budget.check();
-            if (budget.threadWork() - started >= allowance) throw new Stop();
+            if (budget.workSince(started) >= allowance) throw new Stop();
         };
         try {
             if (basis.revised != null) {
@@ -53,11 +53,11 @@ final class CountGomory {
                     int column = positions[term.getKey()];
                     if (column >= 0) columns.get(column).put(r, ExactRational.of(term.getValue()));
                 }
-                factor = ExactSparseFactor.build(columns, budget, allowance - (budget.threadWork() - started));
+                factor = ExactSparseFactor.build(columns, budget, allowance - (budget.workSince(started)));
                 if (factor == null) return List.of();
             }
             int[] basic = basis.revised == null ? basis.basic : basis.revised;
-            for (int r = 0; r < basic.length && result.size() < 4 && budget.threadWork() - started < allowance; r++) {
+            for (int r = 0; r < basic.length && result.size() < 4 && budget.workSince(started) < allowance; r++) {
                 charge.run();
                 if (basis.revised == null ? basic[r] < 0 || basis.table[r][basis.variables + 1].integral() : basic[r] >= basis.variables || point[basic[r]].integral()) continue;
                 ExactRational[] fractions = new ExactRational[basis.constraints.size()];
@@ -119,6 +119,11 @@ final class CountGomory {
                 var published = cut;
                 var scale = divisor;
                 budget.exportProof(sink -> {
+                    if (!sink.prepare(basis.constraints.size() + 2L * basis.variables,
+                            352L * (basis.constraints.size() + (long) basis.variables))) return;
+                    long arity = published.terms().size();
+                    for (var row : basis.constraints) arity += row.terms().size();
+                    if (!sink.prepare(arity, 176L * arity)) return;
                     List<CountProof.Row> axioms = new ArrayList<>(basis.constraints.stream().map(CountProof::row).toList());
                     for (int id = 0; id < basis.variables; id++) {
                         axioms.add(new CountProof.Row(Map.of(id, BigInteger.ONE.negate()), BigInteger.ZERO));
@@ -135,7 +140,7 @@ final class CountGomory {
             if (factor != null) factor.close();
             budget.release(bytes);
         }
-        if (!result.isEmpty()) budget.note("count_gomory", "violated_tableau_cuts=" + result.size() + "; work=" + (budget.threadWork() - started));
+        if (!result.isEmpty()) budget.note("count_gomory", "violated_tableau_cuts=" + result.size() + "; work=" + (budget.workSince(started)));
         return result;
     }
 

@@ -357,8 +357,7 @@ public final class SummaryComputation<K> implements AutoCloseable {
     // additional retention across siblings. If the table fills, prefer the
     // enclosing fold to its old subexpressions, reusing the paid capacity.
     private void remember(PlanStep step, SequenceSummary<K> value, long bytes) {
-        if (!budget.nextEnabled()) budget.reserve(bytes);
-        else if (!budget.tryReserve(bytes)) {
+        if (!budget.tryReserve(bytes)) {
             if (shared == null || bytes > sharedBytes && !budget.tryReserve(bytes - sharedBytes)) return;
             if (bytes < sharedBytes) budget.release(sharedBytes - bytes);
             shared = null;

@@ -42,6 +42,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private long compilationWork;
     private final AtomicBoolean stopped = new AtomicBoolean(), released = new AtomicBoolean();
     private volatile CompletableFuture<List<IntegerCountBranch<K>>> running;
+    private PlanningScheduler.Slice waveOwner;
     private List<IntegerCountBranch<K>> dispatched = List.of();
     private Incumbent<K> best;
     // One obligation for each admitted ordinary domain, including those
@@ -70,7 +71,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private IntegerCountBranch<K> reachabilityProbe;
     private long reachabilityWork, reachabilityAllowance, reachabilityMaximum;
     private boolean reachabilityProofGranted;
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges shellCharges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges reachabilityCharges = new PlanningBudget.Charges();
     private long work, improvementUntil = Long.MAX_VALUE, firstWitnessWork = -1, firstWitnessNanos;
+    // Unsigned ticks, not rounded visits. Each bucket is a subset of
+    // the two request clocks and is drained exactly once per wave.
     private long frontierWork, continuationWork;
     private IntegerCountBranch<K> packingCompletionBranch;
     private CountPackingCore packingCompletionOwner;
@@ -115,11 +121,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.started = started;
             allowance = Math.min(2_000_000, budget.remainingWork() / 4);
             preprocessingAllowance = Math.min(16_000_000, budget.remainingWork() / 5 * 4);
-            long compilationStarted = budget.threadWork();
+            long compilationStarted = budget.threadTicks();
             model = RecipeCountModel.create(compiler, target, amount, this.stock, this.seeds, this.external, excluded, force, budget);
             try {
                 execution = model == null ? null : CountExecution.deferred(model, budget);
-                compilationWork = budget.threadWork() - compilationStarted;
+                compilationWork = budget.workSince(compilationStarted);
                 if (model == null) {
                     complete = true;
                     close();
@@ -294,7 +300,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             harvest(true);
         }
         if (partitionComplete()) return finish(true);
-        budget.check();
+        budget.requireSearchRoom();
+        budget.dispatch();
         // Keep useful component work and its downstream candidate pipeline
         // alive for another bounded slice of the same order budget, instead of
         // discarding it at the branch-search quota and redoing sources.
@@ -337,10 +344,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted &&
                 work >= 32768 && allowance - work >= 16384 && budget.remainingWork() >= 32768) {
             executionScoutAssessed = true;
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             boolean smallPopulation;
             try { smallPopulation = compileRecovery && CountReachability.smallClosedPopulation(model); }
-            finally { work += budget.threadWork() - before; }
+            finally { work += charges.add(budget, before); }
             if (smallPopulation) {
                 prepareReachability();
                 // Optional admission failure must not suppress the older
@@ -351,20 +358,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (best == null && !reachabilityAttempted && work >= 32768 &&
                 (executionBlocked || unresolved && pending.isEmpty() && deferred.isEmpty())) prepareReachability();
         if (reachability != null) return stepReachability();
-        if (best == null) enqueueSchedule();
-        if (pending.isEmpty() && deferred.isEmpty()) {
-            if (unresolved && best == null && !portfolioScheduled) enqueuePortfolio();
-            if (pending.isEmpty()) return finish(!unresolved && best == null);
-        }
-        // Tiny count models benefit from immediate sibling feedback. Issuing
-        // many simultaneous branches delays that feedback and can spend the
-        // entire order budget before reaching the cheap sequential witness.
-        // Keep their search grain serial; the scheduler still runs other orders
-        // and larger independent models on the shared worker pool.
         int width = slice == null || model.recipes.size() <= 16 ? 1 : Math.min(16, slice.parallelism());
-        if (!scouting && best == null && !portfolioScheduled && work >= 131072 && width > 1 && !hasSpecializedWork())
-            enqueuePortfolio();
-        if (best == null && !repairScheduled && work >= 32_768) enqueueRepair();
+        long setup = budget.threadTicks();
+        try {
+            prepareDispatch(width);
+        } finally {
+            work += charges.add(budget, setup);
+        }
+        if (pending.isEmpty() && deferred.isEmpty()) return finish(!unresolved && best == null);
         int batchWidth = width == 1 ? 1 : width * 2;
         int residentLimit = Math.max(4, batchWidth);
         List<IntegerCountBranch<K>> wave = take(batchWidth, residentLimit);
@@ -401,6 +402,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         });
         rounds++;
         if (slice != null && wave.size() > 1) {
+            waveOwner = slice;
             running = slice.forkStealing(PlanningBudget.Phase.SOLVE, partitions);
             return false;
         }
@@ -464,15 +466,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             return branch.state == IntegerCountBranch.State.OPEN && !branch.proofTask && branch.viewSearch != null &&
                     branch.viewSearch.activePackingCompletion() == packingCompletionOwner ? packingCompletionOwner : null;
         }
-        if (budget.nodes() < packingCompletionProbeAfter) return null;
+        // A queue scan consumes the service slice, never its own cooldown.
         long probeStarted = budget.nodes();
+        if (probeStarted < packingCompletionProbeAfter) return null;
         packingCompletionProbeAfter = probeStarted + Math.min(65_536, Long.MAX_VALUE - probeStarted);
-        budget.charge((long) pending.size() + deferred.size());
-        // Inspecting a large frontier must not itself make the next inspection
-        // immediately due. Preserve the ordinary deadline for small queues.
-        long probeFinished = budget.nodes();
-        if (probeFinished >= packingCompletionProbeAfter)
-            packingCompletionProbeAfter = probeFinished + Math.min(65_536, Long.MAX_VALUE - probeFinished);
+        budget.dispatch((long) pending.size() + deferred.size());
         packingCompletionObserved = uniquePackingCompletionBranch();
         return packingCompletionObserved == null ? null : packingCompletionObserved.viewSearch.activePackingCompletion();
     }
@@ -580,12 +578,13 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
             clearPackingCompletion();
         }
+        budget.dispatch((long) pending.size() + deferred.size());
         long resident = pending.stream().filter(branch -> branch.initialized).count() +
                 deferred.stream().filter(branch -> branch.initialized).count();
         // Reserve a quarter of completed effort for continuations. Atomic LP
         // or compilation steps can exceed a worker quantum, so counting turns
         // alone does not actually preserve that share of the request budget.
-        if (!deferred.isEmpty() && continuationWork <= frontierWork / 3) selected.add(deferred.removeFirst());
+        if (!deferred.isEmpty() && Long.compareUnsigned(continuationWork, Long.divideUnsigned(frontierWork, 3)) <= 0) selected.add(deferred.removeFirst());
         int scanned = pending.size();
         while (selected.size() < width && scanned-- > 0) {
             var branch = pending.removeFirst();
@@ -606,6 +605,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void harvest(boolean continueSearch) {
         var future = running;
         running = null;
+        waveOwner = null;
         try {
             if (future.isCompletedExceptionally()) {
                 // allOf completes only after every child has stopped. Recover
@@ -682,16 +682,31 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Commit every paid conclusion before feedback, child setup or
         // another sibling can hit the request limit.
         for (var branch : wave) {
-            work += branch.work;
             // Captured extra service is charged to raw work and request budget,
             // but creates no debt in the ordinary continuation/frontier ratio.
+            long ticks = branch.drainWorkTicks();
             if (branch == packingCompletionDispatched) packingCompletionDispatched = null;
-            else if (branch.deferredVisit) continuationWork += Math.min(branch.work, Long.MAX_VALUE - continuationWork);
-            else frontierWork += Math.min(branch.work, Long.MAX_VALUE - frontierWork);
-            branch.work = 0;
+            else if (branch.deferredVisit) continuationWork += ticks;
+            else frontierWork += ticks;
+            // Branch and coordinator can run on different workers. Merge the
+            // exact visit once, rounding after all branches have contributed.
+            work += charges.addTicks(ticks);
             if (branch.choicePruned) choicePrunes++;
         }
-        collectSettled(wave);
+        // All worker debits above come from branch-owned receipts,
+        // including the inline worker. Only now start a coordinator visit:
+        // conflict implications, child propagation and repair setup also
+        // belong to this scout. Never start its clock before inline run().
+        long before = budget.threadTicks();
+        try {
+            collectSettled(wave);
+            consumeBranches(wave, continueSearch);
+        } finally {
+            work += charges.add(budget, before);
+        }
+    }
+
+    private void consumeBranches(List<IntegerCountBranch<K>> wave, boolean continueSearch) {
         for (var branch : wave) {
             if (!continueSearch || !sameOrder(branch)) {
                 if (branch.ownsPartition && branch.state != IntegerCountBranch.State.FOUND) unresolved = true;
@@ -806,12 +821,27 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return false;
     }
 
+    private void prepareDispatch(int width) {
+        if (best == null) enqueueSchedule();
+        if (pending.isEmpty() && deferred.isEmpty()) {
+            if (unresolved && best == null && !portfolioScheduled) enqueuePortfolio();
+            if (pending.isEmpty()) return;
+        }
+        // Tiny count models benefit from immediate sibling feedback. Issuing
+        // many simultaneous branches delays that feedback and can spend the
+        // entire order budget before reaching the cheap sequential witness.
+        // Keep their search grain serial; the scheduler still runs other orders
+        // and larger independent models on the shared worker pool.
+        if (!scouting && best == null && !portfolioScheduled && work >= 131072 && width > 1 && !hasSpecializedWork())
+            enqueuePortfolio();
+        if (best == null && !repairScheduled && work >= 32_768) enqueueRepair();
+    }
+
     private void enqueueSchedule() {
         if (!scheduleContinuations.hasPending()) return;
-        long before = budget.threadWork();
         IntegerCountBranch<K> branch = null;
         try {
-            budget.charge((long) pending.size() + deferred.size());
+            budget.dispatch((long) pending.size() + deferred.size());
             if (pending.stream().filter(value -> value.autonomousSchedule).count() +
                     deferred.stream().filter(value -> value.autonomousSchedule).count() >= 4) return;
             branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
@@ -826,7 +856,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             branches++;
         } finally {
             if (branch != null) branch.close();
-            work += budget.threadWork() - before;
         }
     }
 
@@ -884,7 +913,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         // Small models already have cheap propagation. Optional program views
         // must not recursively start another structural probe of their own.
         if (!compileRecovery || model.recipes.size() < 16) return;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             shell = CountShellCompilation.create(model, target);
             if (shell == null) return;
@@ -904,12 +933,12 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 if (shellProposal == null) closeShell();
             } else shellSearch = new CountShellSearch<>(model, shell);
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
     private boolean stepShell() {
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (shellProbe == null) {
                 if (shellProposal != null ? shellProposal.step(shellAllowance - shellWork) : shellSearch.step()) {
@@ -935,9 +964,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             } else shellProbe.run(Math.max(1, Math.min(4096, shellAllowance - shellWork)), List.of(), List.of(),
                     List.of(), null, CountPortfolioPolicy.Mode.FIRST_WITNESS, stopped::get);
         } finally {
-            long spent = budget.threadWork() - before;
-            shellWork += spent;
-            work += spent;
+            shellWork += shellCharges.add(budget, before);
+            work += charges.add(budget, before);
         }
         boolean found = shellProbe != null && shellProbe.state == IntegerCountBranch.State.FOUND;
         if (found) retain(shellProbe);
@@ -969,19 +997,20 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void prepareReachability() {
         reachabilityAttempted = true;
         if (!compileRecovery) return;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             reachabilityMaximum = Math.min(524288, budget.remainingWork() / 16);
             reachabilityAllowance = Math.min(32768, Math.min(budget.remainingWork() / 32, allowance - work));
             reachability = CountReachability.create(model, reachabilityAllowance);
             if (reachability != null) reachability.retained();
         } finally {
-            accountReachability(budget.threadWork() - before);
+            accountReachability(before);
         }
     }
 
-    private void accountReachability(long spent) {
-        reachabilityWork += spent;
+    private void accountReachability(long before) {
+        reachabilityWork += reachabilityCharges.add(budget, before);
+        long spent = charges.add(budget, before);
         work += spent;
         // This separately bounded side task must not evict a nearly completed
         // primary branch from its current turn. Preserve that branch's grant;
@@ -992,7 +1021,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private boolean stepReachability() {
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (reachabilityProbe == null) {
                 if (reachability.step()) {
@@ -1014,8 +1043,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             } else reachabilityProbe.run(Math.max(1, Math.min(4096, reachabilityAllowance - reachabilityWork)),
                     List.of(), List.of(), List.of(), null, CountPortfolioPolicy.Mode.FIRST_WITNESS, stopped::get);
         } finally {
-            long spent = budget.threadWork() - before;
-            accountReachability(spent);
+            accountReachability(before);
         }
         boolean found = reachabilityProbe != null && reachabilityProbe.state == IntegerCountBranch.State.FOUND;
         if (found) retain(reachabilityProbe);
@@ -1061,7 +1089,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private void enqueueRepair() {
         repairScheduled = true;
         if (model.keys.size() > 16 || model.recipes.size() > 32) return;
-        long before = budget.threadWork();
         var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external, preserve, force, budget, started, List.of()).shareSchedules(scheduleContinuations);
         branch.compileRecovery = compileRecovery;
         try {
@@ -1078,7 +1105,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             branch = null;
         } finally {
             if (branch != null) branch.close();
-            work += budget.threadWork() - before;
         }
     }
 
@@ -1267,9 +1293,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     @Override
     public void close() {
-        stopped.set(true);
+        if (!stopped.compareAndSet(false, true)) return;
         CompletableFuture<?> future = running;
-        if (future != null && !future.isDone()) future.whenComplete((value, failure) -> release());
+        if (future != null && waveOwner != null) waveOwner.releaseAfter(future, this::release);
         else release();
     }
 
@@ -1283,6 +1309,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             catch (RuntimeException failure) { recordSignal(failure); }
         }
         running = null;
+        waveOwner = null;
         clearPackingCompletion();
         packingCompletionDispatched = null;
         closeShell();

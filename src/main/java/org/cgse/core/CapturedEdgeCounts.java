@@ -83,7 +83,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             else return restore(false);
         }
         if (trialBytes != 0) return false;
-        if (budget.nextEnabled() && commonUnit && lower.signum() > 0 && !settled()) improve();
+        if (commonUnit && lower.signum() > 0 && !settled()) improve();
         if (upper.equals(lower)) return restore(true);
         long remaining = allowance - (budget.nodes() - started);
         if (remaining < 1024L + 8L * edges + 4L * available.size()) return restore(false);
@@ -208,7 +208,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             previous.close();
             if (reused) return true;
         }
-        if (budget.nextEnabled() && groups.size() > 1 && edges <= 2L * available.size()) {
+        if (groups.size() > 1 && edges <= 2L * available.size()) {
             long space = 1536L + 384L * edges + 512L * available.size() + 512L * groups.size();
             if (budget.tryReserve(space)) {
                 try {
@@ -225,7 +225,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         }
         best = new BigInteger[edges];
         Arrays.fill(best, ZERO);
-        if (budget.nextEnabled() && forced && flexible && !blocked && lower.signum() == 0 &&
+        if (forced && flexible && !blocked && lower.signum() == 0 &&
                 reserveForced()) return true;
         // A complete compressed assignment is useful even if the integer
         // solver cannot admit the component. Prefer large stacks first.
@@ -243,12 +243,12 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
         }
         upper = deficit(best);
-        if (budget.nextEnabled() && !blocked && groups.size() > 1 && lower.signum() == 0 &&
+        if (!blocked && groups.size() > 1 && lower.signum() == 0 &&
                 upper.signum() > 0 && tryRelativeCost(spare)) return true;
         if (groups.size() == 2 && lower.signum() == 0 && upper.signum() > 0)
             tryPair(groups.get(0), groups.get(1), available, null);
         if (repeated && groups.size() > 1 && upper.compareTo(lower) > 0) tryProportional();
-        if (groups.size() > 1 && !settled() && (lower.signum() == 0 || budget.nextEnabled())) {
+        if (groups.size() > 1 && !settled()) {
             long scratch = 512L + 320L * available.size() + 512L * groups.size() + 128L * edges;
             long remaining = allowance - (budget.nodes() - started);
             if (remaining >= 16L * edges && budget.tryReserve(scratch)) {
@@ -256,7 +256,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 // stall or leave split stacks. Preserve the old unpriced slice.
                 flow = new ScaledFlow(scratch);
                 long general = 1024L + 8L * edges + 4L * available.size();
-                long slice = budget.nextEnabled() ? Math.max(remaining / 4, remaining - general) : remaining / 4;
+                long slice = Math.max(remaining / 4, remaining - general);
                 if (!flow.prepare(slice)) {
                     flow.close();
                     flow = null;
@@ -582,12 +582,10 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 work -= budget.nodes() - at;
                 if (work <= 0) return false;
             }
-            if (budget.nextEnabled()) {
-                long space = 128L + 144L * capacity.size();
-                if (budget.tryReserve(space)) {
-                    bytes += space;
-                    grain = new LinkedHashMap<>(capacity);
-                }
+            long space = 128L + 144L * capacity.size();
+            if (budget.tryReserve(space)) {
+                bytes += space;
+                grain = new LinkedHashMap<>(capacity);
             }
             // The scale for a key is gcd(prices) / gcd(weights). Count
             // whole physical quanta first, then convert to flow units.

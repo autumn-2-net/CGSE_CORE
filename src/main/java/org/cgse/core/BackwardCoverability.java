@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Exact backward antichain; budgets return UNKNOWN, a checked fixpoint proves absence. */
 final class BackwardCoverability<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     enum Result {
         WITNESS,
@@ -67,7 +68,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         this.budget = budget;
         this.allowance = allowance;
         this.witnessOnly = witnessOnly;
-        stepStarted = budget.threadWork();
+        stepStarted = budget.threadTicks();
         Set<K> all = new LinkedHashSet<>(stock.keySet());
         all.addAll(goals.keySet());
         for (var recipe : recipes) {
@@ -94,21 +95,21 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // A throwing constructor cannot be closed by its caller.
             close(); throw failure;
         } finally {
-            work += budget.threadWork() - stepStarted;
+            work += charges.add(budget, stepStarted);
         }
     }
 
     boolean step() {
-        stepStarted = budget.threadWork();
+        stepStarted = budget.threadTicks();
         try {
             return advance();
         } finally {
-            work += budget.threadWork() - stepStarted;
+            work += charges.add(budget, stepStarted);
         }
     }
 
     private long usedWork() {
-        return work + budget.threadWork() - stepStarted;
+        return work + charges.pending(budget, stepStarted);
     }
 
     private boolean advance() {
@@ -322,6 +323,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
             pdr = null;
         }
         if (value == Result.CLOSED) budget.exportProof(sink -> {
+            long cells = (long) keys.size() * (2L * recipes.size() + 2 + basis.size());
+            if (!sink.prepare(cells + recipes.size() + basis.size(), 96L * cells)) return;
             List<List<BigInteger>> inputs = new ArrayList<>(), outputs = new ArrayList<>();
             for (var recipe : recipes) {
                 inputs.add(keys.stream().map(key -> BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L))).toList());

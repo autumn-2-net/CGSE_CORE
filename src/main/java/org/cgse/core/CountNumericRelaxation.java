@@ -48,7 +48,7 @@ final class CountNumericRelaxation {
                 clear();
                 this.budget = budget;
             }
-            long started = budget.threadWork();
+            long started = budget.threadTicks();
             try {
                 budget.checkpoint();
                 if (!admissible(variables, rows, costs, maximumWork, wideProjection)) {
@@ -62,7 +62,7 @@ final class CountNumericRelaxation {
                     // RHS. It is not a completed basis for a different branch.
                     if (matching) {
                         boolean wasWarm = warmPending;
-                        solver.resetWork(Math.max(1, maximumWork - (budget.threadWork() - started)));
+                        solver.resetWork(Math.max(1, maximumWork - (budget.workSince(started))));
                         Result result = null;
                         try {
                             if (warmPending) {
@@ -103,7 +103,7 @@ final class CountNumericRelaxation {
                 }
                 if (solver != null) {
                     if (matching) {
-                        solver.resetWork(Math.max(1, (maximumWork - (budget.threadWork() - started)) / 2));
+                        solver.resetWork(Math.max(1, (maximumWork - (budget.workSince(started))) / 2));
                         Result result = null;
                         try {
                             solver.beginWarm();
@@ -134,7 +134,7 @@ final class CountNumericRelaxation {
                         park();
                     }
                 }
-                long remaining = maximumWork - (budget.threadWork() - started);
+                long remaining = maximumWork - (budget.workSince(started));
                 if (remaining <= 0) return null;
                 long terms = 0;
                 for (var row : rows) terms += row.terms().size();
@@ -198,7 +198,7 @@ final class CountNumericRelaxation {
             // repeated row scan is needed to prove an unchanged pending scope.
             if (sameBounds && matrix == rows) return true;
             for (int r = 0; r < rows.size(); r++) {
-                if (budget.threadWork() - started >= allowance) return false;
+                if (budget.workSince(started) >= allowance) return false;
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 if (sameBounds && !matrix.get(r).upper().equals(rows.get(r).upper())) return false;
                 var old = matrix.get(r).terms();
@@ -206,7 +206,7 @@ final class CountNumericRelaxation {
                 if (old == next) continue;
                 if (old.size() != next.size()) return false;
                 for (var term : old.entrySet()) {
-                    if (budget.threadWork() - started >= allowance) return false;
+                    if (budget.workSince(started) >= allowance) return false;
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
                     if (!term.getValue().equals(next.get(term.getKey()))) return false;
                 }
@@ -216,7 +216,7 @@ final class CountNumericRelaxation {
 
         private Result accounted(Result result, long started) {
             return new Result(result.point(), result.dual(), result.phaseOneInfeasible(),
-                    budget.threadWork() - started, result.pivots());
+                    budget.workSince(started), result.pivots());
         }
 
         long reused() {

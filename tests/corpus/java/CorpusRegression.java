@@ -54,6 +54,12 @@ public final class CorpusRegression {
                         case FEASIBLE, FEASIBLE_NOT_PROVEN_OPTIMAL, MISSING_INPUT, MISSING_SEED, INFEASIBLE -> true;
                         default -> false;
                     };
+                    // A conditional bill has a paid physical witness but
+                    // settles neither feasibility nor infeasibility of the order.
+                    if (plan.feasible() || !plan.missingExact().isEmpty())
+                        checkWitness(plan, target, amount, preserve, force, stock, external, primitives);
+                    for (var option : plan.alternatives())
+                        checkWitness(option, target, amount, preserve, force, stock, external, primitives);
                     if (!conclusion) {
                         unresolved++;
                         System.out.println(name + "\tUNRESOLVED\t" + plan.result() + "\twork=" + budget.nodes());
@@ -62,29 +68,6 @@ public final class CorpusRegression {
                     if (expected.equals("CONFLICT")) throw new AssertionError("Conflicting historical oracle labels");
                     if (expected.equals("SAT") && !plan.feasible() || expected.equals("UNSAT") && plan.feasible())
                         throw new AssertionError("Expected " + expected + ", obtained " + plan.result());
-                    if (plan.feasible() || !plan.missingExact().isEmpty()) {
-                        var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());
-                        var funded = new HashMap<String, BigInteger>();
-                        stock.forEach((key, value) -> funded.put(key, BigInteger.valueOf(value)));
-                        plan.missingExact().forEach((key, value) -> funded.merge(key, value, BigInteger::add));
-                        for (var entry : summary.need().entrySet()) {
-                            if (!external.contains(entry.getKey()) && funded.getOrDefault(entry.getKey(), BigInteger.ZERO).compareTo(entry.getValue()) < 0)
-                                throw new AssertionError("Unfunded primitive prefix " + entry);
-                            if (plan.initialExact().getOrDefault(entry.getKey(), BigInteger.ZERO).compareTo(entry.getValue()) < 0)
-                                throw new AssertionError("Reservation below primitive prefix " + entry);
-                        }
-                        if (plan.feasible() && force && !external.contains(target) &&
-                                (summary.delta().getOrDefault(target, BigInteger.ZERO).signum() <= 0 ||
-                                        GraphFixtureRegression.production(plan.steps(), target, primitives, new IdentityHashMap<>()).compareTo(BigInteger.valueOf(amount)) < 0))
-                            throw new AssertionError("Order reused existing target inventory");
-                        if (!external.contains(target) && funded.getOrDefault(target, BigInteger.ZERO)
-                                .add(summary.delta().getOrDefault(target, BigInteger.ZERO)).compareTo(BigInteger.valueOf(amount)) < 0)
-                            throw new AssertionError("Funded preview does not deliver the requested target");
-                        for (var seed : plan.seeds().entrySet())
-                            if (!external.contains(seed.getKey()) && funded.getOrDefault(seed.getKey(), BigInteger.ZERO)
-                                    .add(summary.delta().getOrDefault(seed.getKey(), BigInteger.ZERO)).compareTo(BigInteger.valueOf(seed.getValue())) < 0)
-                                throw new AssertionError("Required seed not restored");
-                    }
                     solved++;
                     System.out.println(name + "\tPASS\t" + plan.result() + "\twork=" + budget.nodes());
                 } catch (PlanningBudget.Exhausted limit) {
@@ -101,5 +84,44 @@ public final class CorpusRegression {
         System.out.println("SUMMARY solved=" + solved + " unresolved=" + unresolved + " failed=" + failed);
         if (failed != 0) System.exit(1);
         if (unresolved != 0) System.exit(2);
+    }
+    private static void checkWitness(GraphPlan<String> plan, String target, long amount, boolean preserve,
+                                     boolean force, Map<String, Long> stock, Set<String> external,
+                                     Map<String, GraphRecipe<String>> primitives) {
+        if (!target.equals(plan.target()) || plan.amount() != amount || plan.preserveSeeds() != preserve)
+            throw new AssertionError("Witness belongs to a different request");
+        if (plan.feasible() != plan.missingExact().isEmpty())
+            throw new AssertionError("Incorrect scope of funded result " + plan.result());
+        if (!plan.feasible() && !plan.conditionalPreview() && plan.result() != GraphPlan.Result.MISSING_INPUT &&
+                plan.result() != GraphPlan.Result.MISSING_SEED)
+            throw new AssertionError("Unverified shortage status " + plan.result());
+        for (var e : plan.recipes().entrySet())
+            if (!e.getValue().equals(primitives.get(e.getKey())))
+                throw new AssertionError("Changed binding " + e.getKey());
+        var summary = GraphFixtureRegression.summary(plan.steps(), primitives, new IdentityHashMap<>());
+        var reservation = plan.initialExact();
+        var deficit = new HashMap<String, BigInteger>();
+        for (var e : reservation.entrySet()) {
+            if (external.contains(e.getKey())) continue;
+            var shortfall = e.getValue().subtract(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L)));
+            if (shortfall.signum() > 0) deficit.put(e.getKey(), shortfall);
+        }
+        if (!deficit.equals(plan.missingExact())) throw new AssertionError("Wrong bill, expected " + deficit);
+        for (var e : summary.need().entrySet())
+            if (reservation.getOrDefault(e.getKey(), BigInteger.ZERO).compareTo(e.getValue()) < 0)
+                throw new AssertionError("Reservation below primitive prefix " + e);
+        var goals = new HashMap<String, BigInteger>();
+        plan.seeds().forEach((key, value) -> goals.put(key, BigInteger.valueOf(value)));
+        goals.merge(target, BigInteger.valueOf(amount), BigInteger::add);
+        for (var e : goals.entrySet())
+            if (reservation.getOrDefault(e.getKey(), BigInteger.ZERO)
+                    .add(summary.delta().getOrDefault(e.getKey(), BigInteger.ZERO)).compareTo(e.getValue()) < 0)
+                throw new AssertionError("Insufficient final inventory for delivery plus reserves " + e);
+        boolean rawEmission = external.contains(target) && primitives.values().stream()
+                .noneMatch(recipe -> recipe.executionOutputs().containsKey(target));
+        if (force && !rawEmission && (summary.delta().getOrDefault(target, BigInteger.ZERO).signum() <= 0 ||
+                GraphFixtureRegression.production(plan.steps(), target, primitives, new IdentityHashMap<>())
+                        .compareTo(BigInteger.valueOf(amount)) < 0))
+            throw new AssertionError("Order reused existing target inventory");
     }
 }

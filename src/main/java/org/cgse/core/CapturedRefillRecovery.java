@@ -67,11 +67,9 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
         // Wide state families can exceed the generic selector's rule limit.
         // The concrete bill already names a small positive support. Retain
         // original entries, including every alternative of each tool slot.
-        if (budget.nextEnabled()) {
-            var known = preview.knownPatternTimes();
-            if (known == null) previewCounts = new PlanCountComputation(preview.steps());
-            else useCounts(known, false);
-        }
+        var known = preview.knownPatternTimes();
+        if (known == null) previewCounts = new PlanCountComputation(preview.steps());
+        else useCounts(known, false);
     }
 
     private void useCounts(Map<String, BigInteger> exact, boolean paidWorkspace) {
@@ -128,7 +126,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                     if (rule != null && !identities.contains(rule.id())) {
                         reserve(128); identities.add(rule.id()); families.add(rule);
                     }
-                    if (rule != null && budget.nextEnabled() && !choice.configuration() && !choice.reusable() &&
+                    if (rule != null && !choice.configuration() && !choice.reusable() &&
                             choice.stack().amount() == 1) {
                         var key = choice.stack().what();
                         if (!external.contains(key) && rule.accepts(key)) {

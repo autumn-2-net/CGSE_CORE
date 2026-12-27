@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Bounded resource-weight pricing. Only an exact full-catalog check publishes a certificate. */
 final class QuantityPotential<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final int MAX_COLUMNS = 384, MAX_ROUNDS = 32;
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
@@ -50,7 +51,7 @@ final class QuantityPotential<K> implements AutoCloseable {
 
     boolean step() {
         if (phase == 6) return true;
-        visit = budget.threadWork();
+        visit = budget.threadTicks();
         try {
             check();
             return advance();
@@ -60,7 +61,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             close();
             throw failure;
         } finally {
-            work += budget.threadWork() - visit;
+            work += charges.add(budget, visit);
         }
     }
 
@@ -127,7 +128,7 @@ final class QuantityPotential<K> implements AutoCloseable {
             phase = 2;
         }
         if (phase == 2) {
-            long remaining = allowance - work - (budget.threadWork() - visit);
+            long remaining = allowance - work - charges.pending(budget, visit);
             if (remaining < 1024) return finish();
             candidate = numerical.solve(columns.length, rows, costs, budget, Math.min(16_384, remaining));
             if (candidate == null) return numerical.pending() ? false : finish();
@@ -276,13 +277,13 @@ final class QuantityPotential<K> implements AutoCloseable {
 
     private void check() {
         budget.check();
-        if (work + budget.threadWork() - visit >= allowance) throw new Stop();
+        if (work + charges.pending(budget, visit) >= allowance) throw new Stop();
     }
 
     private boolean finish() {
         budget.note("quantity_potential", "certified=" + !certificate.isEmpty() + "; materials=" + certificate.size() +
                 "; selected=" + selected.cardinality() + "; rounds=" + rounds + "; resumes=" + numerical.resumed() +
-                "; work=" + (work + budget.threadWork() - visit));
+                "; work=" + (work + charges.pending(budget, visit)));
         close();
         return true;
     }

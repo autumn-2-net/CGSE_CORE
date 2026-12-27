@@ -188,7 +188,15 @@ public final class CapturedFlowAllocationTest {
             verifyStock(result.plan(), stock, Set.of());
             check(!result.coverage().complete() && result.plan().seedOptimality() == null, "restricted flow claimed optimality");
             var scope = result.coverage().domains().stream().filter(d -> d.id().equals("out")).findFirst().orElseThrow();
-            check(scope.expanded().intValueExact() == 256 && scope.additional().size() == 2, "full Cartesian expansion crept in");
+            check(scope.total().equals(BigInteger.valueOf(300).pow(12)) && scope.expanded().signum() == 0 &&
+                    scope.additional().size() == 2 && result.plan().initial().equals(stock),
+                    "upstream flow changed the funded sparse support: " + scope);
+            for (var ordinal : scope.additional())
+                check(BigInteger.valueOf(1000).equals(result.plan().patternTimesExact().get("out#" + ordinal)),
+                        "unfunded or unused upstream binding: " + ordinal);
+            for (var raw : stock.keySet())
+                check(BigInteger.valueOf(1000).equals(result.plan().patternTimesExact().get(raw + "#0")),
+                        "lost fixed upstream production for " + raw);
             check(budget.nodes() < 150_000, "recovered counts were discarded and solved again");
             var replay = CapturedProof.verify(work.certificate(2_000_000, 32L << 20), 2_000_000, 32L << 20);
             check(replay.coverage() == CountProof.Verdict.VERIFIED && replay.execution() == CountProof.Verdict.VERIFIED, "upstream certificate failed replay");
@@ -235,12 +243,25 @@ public final class CapturedFlowAllocationTest {
         var entries = List.of(entry("make", recipe(List.of(new CapturedRecipe.Input<>(1, cs)), "out", 1, true)),
                 entry("recycle", recipe(List.of(single("b", 1)), "a", 1, true)));
         var budget = budget();
-        List<CapturedFlowAllocation.Variant> selected;
         try (var flow = new CapturedFlowAllocation<>(entries, producers(entries), "out", 7, Map.of(), Set.of(), Map.of(), true, budget)) {
-            while (!flow.step()) {} selected = flow.results();
+            while (!flow.step()) {}
+            check(flow.refill().isEmpty(), "stock-only proposal borrowed startup stock");
+            if (flow.results().isEmpty()) check(flow.unreachable(), "flow lost the startup counterexample without a reachability cut");
+            else check(witness(entries, flow.results(), "out", 7, Map.of(), Set.of(), Map.of(), true, true, budget) == null,
+                    "unfunded proposal crossed the execution boundary");
         }
-        check(!selected.isEmpty(), "startup counterexample did not reach the net-balanced proposal");
-        check(witness(entries, selected, "out", 7, Map.of(), Set.of(), Map.of(), true, true, budget) == null, "unseeded ring became executable");
+        // Independently exercise restoration even if reachability already
+        // ruled out startup. Seven a -> b + out and seven b -> a balance
+        // both internal resources exactly. One a is enough to execute them.
+        var seven = BigInteger.valueOf(7);
+        var balanced = List.of(new CapturedFlowAllocation.Variant(0, BigInteger.valueOf(299), seven),
+                new CapturedFlowAllocation.Variant(1, BigInteger.ZERO, seven));
+        check(witness(entries, balanced, "out", 7, Map.of(), Set.of(), Map.of(), true, true, budget) == null,
+                "unseeded ring became executable");
+        var seeded = witness(entries, balanced, "out", 7, Map.of("a", 1L), Set.of(), Map.of(), true, true, budget);
+        check(seeded != null && seeded.patternTimesExact().equals(Map.of("make#299", seven, "recycle#0", seven)),
+                "same balanced proposal failed with its startup seed");
+        verifyStock(seeded, Map.of("a", 1L), Set.of());
         check(budget.reservedBytes() == 0, "rejected startup leaked");
         var catalog = new CapturedCatalog<>(entries);
         check(!catalog.plan("out", 7, Map.of(), true, true, budget()).plan().feasible(), "unseeded ring accepted by catalog");
@@ -286,7 +307,7 @@ public final class CapturedFlowAllocationTest {
             check(!flow.results().isEmpty(), "forced growth unnecessarily reproduced existing target seeds");
         }
         check(seedBudget.reservedBytes() == 0, "target seed flow leaked");
-        // Configuration/read arcs are declined, without blocking canonical planning.
+        // Read arcs admit proposals only. Require physical verification for either dispatch mode.
         for (boolean reusable : new boolean[]{false, true}) {
             var flagged = new CapturedRecipe<>(List.of(new CapturedRecipe.Input<>(1, List.of(
                     new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("raw", 1), null, true, reusable)))),
@@ -294,7 +315,9 @@ public final class CapturedFlowAllocationTest {
             var catalogEntries = List.of(entry("make", recipe(List.of(input("a", 300, 1)), "out", 1, true)), entry("flagged", flagged));
             var budget = budget();
             try (var flow = new CapturedFlowAllocation<>(catalogEntries, producers(catalogEntries), "out", 2, Map.of("raw", 1L), Set.of(), Map.of(), true, budget)) {
-                while (!flow.step()) {} check(flow.results().isEmpty(), "dispatch/read arc silently linearized");
+                while (!flow.step()) {}
+                check(flow.stockUnresolved() && !flow.coveredStock(), "dispatch/read arc silently certified");
+                if (reusable) check(!flow.results().isEmpty(), "ignored reusable proposal");
             }
             check(budget.reservedBytes() == 0, "unsupported semantics leak");
             var result = new CapturedCatalog<>(catalogEntries).plan("out", 2, Map.of("raw", 2L), false, true, budget());

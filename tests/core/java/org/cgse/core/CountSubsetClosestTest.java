@@ -19,7 +19,7 @@ public final class CountSubsetClosestTest {
     }
 
     private static PlanningBudget budget(long work, long bytes, AtomicBoolean stop) {
-        return new PlanningBudget(0, work, work, 0, bytes, stop::get, () -> 0L, true);
+        return new PlanningBudget(0, work, work, 0, bytes, stop::get, () -> 0L);
     }
 
     private static long sum(long[] weights, long mask) {
@@ -167,8 +167,11 @@ public final class CountSubsetClosestTest {
         var weights = new long[]{-5, 3, 7, 9, 11, 13};
         var low = budget(1_000, CountSubsetClosest.bytes(weights.length) - 1, stop);
         check(CountSubsetClosest.create(weights, 12, low) == null && low.reservedBytes() == 0, "Memory refusal");
-        var old = new PlanningBudget(0, 1_000, stop::get);
-        check(CountSubsetClosest.create(weights, 12, old) == null, "Changed legacy matching");
+        var initial = new PlanningBudget(0, 1_000, stop::get);
+        try (var search = CountSubsetClosest.create(weights, 12, initial)) {
+            check(search != null && !search.step() && search.candidate() < 0, "Unexpected initial subset state");
+        }
+        check(initial.reservedBytes() == 0, "Closing an unfinished search leaked");
         var small = budget(100, 1L << 20, stop);
         try (var search = CountSubsetClosest.create(weights, 12, small)) {
             while (!search.step()) {}
@@ -177,6 +180,13 @@ public final class CountSubsetClosestTest {
             check(small.reservedBytes() == 0, "Leaked limited workspace");
         }
         var budget = budget(1_000_000, 1L << 20, stop);
+        try (var search = CountSubsetClosest.create(weights, 12, budget)) {
+            check(search != null, "Missing signed subset search");
+            while (!search.step()) {}
+            long mask = search.candidate();
+            check(mask >= 0 && mask < (1L << weights.length) && sum(weights, mask) == 12, "Invalid signed subset");
+        }
+        check(budget.reservedBytes() == 0, "Signed subset leaked");
         for (long weight : new long[]{Long.MIN_VALUE, Long.MAX_VALUE}) {
             try (var search = CountSubsetClosest.create(new long[]{weight, 0}, 0, budget)) {
                 check(search.step() && search.candidate() < 0, "Overflow returned a mask");

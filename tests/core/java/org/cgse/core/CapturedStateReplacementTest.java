@@ -42,7 +42,10 @@ public final class CapturedStateReplacementTest {
                     } else plan = new CapturedCatalog<>(entries).plan("product", amount, stock, false, false, budget).plan();
                     check(plan != null && plan.feasible(), "Lost funded fragmented slots: " + budget.diagnostics());
                     replay(plan, entries, stock, amount);
-                    check(budget.searchWork() < 150_000 && budget.peakBytes() < (16L << 20), "Small replacement consumed the main allowance");
+                    check(budget.searchWork() < 150_000 && budget.peakBytes() < (16L << 20),
+                            "Small replacement consumed the main allowance; slots=" + slots + "; copies=" + copies +
+                            "; amount=" + amount + "; reverse=" + reverse + "; direct=" + direct +
+                            "; work=" + budget.searchWork() + "; bytes=" + budget.peakBytes() + "; " + budget.diagnostics());
                     check(budget.reservedBytes() == 0, "Replacement workspace leak");
                     PlanningCostTraceTest.conserved(budget); requests++;
                     if (slots == 3 && copies == 2 && amount == 4 && direct && !reverse) runtime(plan, amount);
@@ -108,13 +111,25 @@ public final class CapturedStateReplacementTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Exceeded or retained workspace"); requests++;
         }
+        // The first fixed-slot proposal can already include the forge.
+        cancelAt(entries, stock, 4, Map.of(), "candidate_state_repair");
+        // Require the six worn long-lived tools after the firing. The
+        // unrefined capacity proposal has only five fresh tools of each
+        // kind, so one more long-lived entity must be manufactured.
+        var fragmented = stock(3, 3, 1, false, true);
+        witness(3, 3, 1, fragmented);
+        cancelAt(entries(3, 3, false, false), fragmented, 1, Map.of("tool:99", 6L), "refine_entity_count");
+    }
+
+    private static void cancelAt(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
+                                 Map<String, Long> seeds, String event) {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime);
         budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(entries, "product", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-            boolean refined = false;
-            while (!work.step()) if (budget.diagnostics().contains("refine_entity_count")) { refined = true; break; }
-            check(refined, "Cancellation did not reach a replacement proposal");
+        try (var work = new CapturedStatePlanning<>(entries, "product", amount, stock, Set.of(), seeds, false, false, budget)) {
+            boolean reached = false;
+            while (!work.step()) if (budget.diagnostics().contains(event)) { reached = true; break; }
+            check(reached, "Cancellation did not reach " + event + "; " + budget.diagnostics());
             cancelled.set(true);
             try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (CancellationException expected) {}
         }

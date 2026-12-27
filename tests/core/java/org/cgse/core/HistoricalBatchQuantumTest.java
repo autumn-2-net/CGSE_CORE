@@ -31,7 +31,9 @@ public final class HistoricalBatchQuantumTest {
         } catch(RuntimeException|Error error){b.close();throw error;}
     }
 
-    static void run(long quantum,int stopAfter,long room){
+    static void run(long quantum,int stopAfter,long room,int warm){
+        // Measure physical ticks first. Two rounded worker snapshots can give
+        // different prices for the same visit after an unrelated partial scan.
         var budget=new PlanningBudget(0,4000000,128L<<20,()->false,System::nanoTime);
         var stock=stock(42);
         try(var model=RecipeCountModel.create(new GraphCompiler<>(recipes(42)),"T",1,stock,Map.of(),Set.of(),Set.of(),false,budget);
@@ -40,32 +42,37 @@ public final class HistoricalBatchQuantumTest {
             var solver=branch.auxiliaryLcg;
             if(room>=0)branch.auxiliaryUntil=branch.auxiliaryWork+room;
             AtomicInteger polls=new AtomicInteger();var boundaries=new ArrayList<Long>();var stoppedAt=new AtomicLong(-1);
-            long before=budget.threadWork();boundaries.add(before);
+            budget.operations(PlanningBudget.Operation.SCAN,0,warm);
+            long before=budget.threadTicks();boundaries.add(before);
             branch.run(quantum,List.of(),List.of(),List.of(),null,()->{
-                long now=budget.threadWork();boundaries.add(now);
+                long now=budget.threadTicks();boundaries.add(now);
                 boolean stopped=polls.incrementAndGet()>=stopAfter;
                 if(stopped)stoppedAt.compareAndSet(-1,now);
                 return stopped;
             });
-            long after=budget.threadWork();boundaries.add(after);
+            long after=budget.threadTicks();boundaries.add(after);
             if(stopAfter==1)check(after==before,"stopped branch still charged work");
             else{
                 check(after>before,"active branch made no progress");
                 long allowance=Math.min(quantum,room<0?262144:room);
                 for(int i=1;i<boundaries.size();i++)if(boundaries.get(i)>boundaries.get(i-1))
-                    check(boundaries.get(i-1)-before<allowance,"new atomic work started beyond local grant");
+                    check(PlanningBudget.units(boundaries.get(i-1)-before)<allowance,"new atomic work started beyond local grant");
                 if(stoppedAt.get()>=0)check(stoppedAt.get()==after,"charged after stop callback");
                 if(room>=0)check(branch.auxiliaryLcg==solver,"auxiliary allowance discarded continuation");
             }
             check(branch.limit==null&&!solver.infeasible(),"local boundary became global failure/proof");
-            check(branch.work==after-before&&branch.auxiliaryWork==after-before,"branch billed work twice or omitted it");
+            long cost=(after-before+PlanningBudget.WORK_SCALE-1)/PlanningBudget.WORK_SCALE;
+            check(branch.work==cost&&branch.auxiliaryWork==cost,"branch billed work twice or omitted it");
+            check(branch.drainWorkTicks()==after-before&&branch.drainWorkTicks()==0,"unmerged service lost or already paid twice");
         }
         check(budget.reservedBytes()==0,"batch quantum leaked");
     }
     public static void main(String[]args){
-        for(long q:new long[]{1,2,4,16,64,256,1024,4096})run(q,Integer.MAX_VALUE,-1);
-        for(int stop:new int[]{1,2,3,5,11,23})run(100000,stop,-1);
-        for(long room:new long[]{1,2,16,64,256})run(4096,Integer.MAX_VALUE,room);
-        System.out.println("Historical quantum: 19 slice/stop/auxiliary boundaries, exact accounting and cleanup passed");
+        for(int warm=0;warm<4;warm++){
+            for(long q:new long[]{1,2,4,16,64,256,1024,4096})run(q,Integer.MAX_VALUE,-1,warm);
+            for(int stop:new int[]{1,2,3,5,11,23})run(100000,stop,-1,warm);
+            for(long room:new long[]{1,2,16,64,256})run(4096,Integer.MAX_VALUE,room,warm);
+        }
+        System.out.println("Historical quantum: 76 slice/stop/auxiliary boundaries, exact accounting and cleanup passed");
     }
 }

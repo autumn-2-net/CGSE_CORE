@@ -136,7 +136,7 @@ final class CountViewConflicts implements AutoCloseable {
         if (!cursor.ready(facts.size(), budget)) return 0;
         int after = cursor.next;
         int imported = 0;
-        long started = budget.threadWork(), allowance = Math.min(32768, budget.remainingWork() / 32);
+        long started = budget.threadTicks(), allowance = Math.min(32768, budget.remainingWork() / 32);
         for (; cursor.next < facts.size(); cursor.advance()) {
             budget.check();
             Fact fact = facts.get(cursor.next);
@@ -144,7 +144,7 @@ final class CountViewConflicts implements AutoCloseable {
             CountConflict value = view.substitution() == null ? fact.conflict : view.substitution().conflict(fact.conflict, budget);
             value = canonical(value.assumptions(), view.lower().length);
             if (value != null && journal != null && !cursor.recorded(journal)) {
-                long left = allowance - (budget.threadWork() - started);
+                long left = allowance - (budget.workSince(started));
                 if (left <= 0) {
                     if (cursor.next == after) cursor.advance();
                     break;
@@ -160,7 +160,7 @@ final class CountViewConflicts implements AutoCloseable {
                         value.assumptions().stream().map(CountProof::row).toList());
                 var verdict = CountAffineConflictProof.verify(proof, left, budget::charge);
                 if (verdict == CountProof.Verdict.INCOMPLETE && cursor.next != after) break;
-                if (verdict != CountProof.Verdict.VERIFIED || !journal.add(proof)) continue;
+                if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
                 cursor.recordedAt(journal);
             }
             if (value != null && accept.test(value)) imported++;

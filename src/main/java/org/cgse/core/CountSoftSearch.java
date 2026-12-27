@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Weighted soft linear constraints: exact selector relaxation and bounded objective search. */
 final class CountSoftSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     record Soft(ExactLinearProgram.Constraint condition, BigInteger weight) {
 
@@ -96,7 +97,7 @@ final class CountSoftSearch implements AutoCloseable {
 
     private boolean step(boolean firstWitness) {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish(false);
@@ -185,7 +186,7 @@ final class CountSoftSearch implements AutoCloseable {
             lower = trial.add(BigInteger.ONE);
             return upper.equals(lower) && finish(true);
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

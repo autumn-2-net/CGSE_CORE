@@ -36,16 +36,11 @@ public final class CountLatticePotentialTest {
         try {
             for (int seed = 0; seed < 24; seed++) {
                 var input = basis(5 + seed % 5, 1000 + seed);
-                var whole = reduce(input, Long.MAX_VALUE, null, false);
-                var sliced = reduce(input, 7, seed % 2 == 0 ? executor : null, false);
-                var next = reduce(input, Long.MAX_VALUE, null, true);
-                var nextSliced = reduce(input, 7, seed % 2 == 0 ? executor : null, true);
-                check(Arrays.deepEquals(whole.basis.toArray(), next.basis.toArray()), "Early swap changed reduced basis");
-                check(Arrays.deepEquals(next.basis.toArray(), nextSliced.basis.toArray()), "NEXT handoff changed basis");
-                check(next.work == nextSliced.work && next.progress == nextSliced.progress, "NEXT handoff changed work/progress");
+                var whole = reduce(input, Long.MAX_VALUE, null);
+                var sliced = reduce(input, 7, seed % 2 == 0 ? executor : null);
                 check(Arrays.deepEquals(whole.basis.toArray(), sliced.basis.toArray()), "Handoff changed basis");
                 check(whole.work == sliced.work && whole.progress == sliced.progress, "Handoff changed work/progress");
-                check(determinant(input).abs().equals(determinant(whole.basis).abs()), "Reduction changed lattice determinant");
+                checkLattice(input, whole.basis);
                 check(choice(whole.basis, whole.basis.size() - 1) < 0, "Reduction left a useful last insertion");
                 swaps += sliced.deepSwaps;
                 pauses += sliced.pauses;
@@ -57,7 +52,7 @@ public final class CountLatticePotentialTest {
         reuse();
         rounding();
         System.out.println("Lattice potential: 96 determinant-oracle bases; choices=" + choices +
-                "; 24 paired old/NEXT whole/sliced reductions, old deep swaps=" + swaps + "; pauses=" + pauses +
+                "; 24 whole/sliced reductions, deep swaps=" + swaps + "; pauses=" + pauses +
                 "; exact factor updates, thread handoff, cancellation, precision and memory limits passed");
     }
 
@@ -90,6 +85,21 @@ public final class CountLatticePotentialTest {
             result = result.multiply(determinant(gram));
         }
         return result;
+    }
+
+    private static void checkLattice(List<BigInteger[]> input, List<BigInteger[]> reduced) {
+        BigInteger volume = determinant(input).abs();
+        check(volume.signum() > 0 && determinant(reduced).abs().equals(volume), "Reduction changed lattice determinant");
+        // Cramer's rule for a row basis. Each new vector must have integer
+        // coordinates in the input basis. Equal volume then gives equality.
+        for (var row : reduced) {
+            var replaced = new ArrayList<>(input);
+            for (int i = 0; i < input.size(); i++) {
+                replaced.set(i, row);
+                check(determinant(replaced).remainder(volume).signum() == 0, "Vector escaped the input lattice");
+                replaced.set(i, input.get(i));
+            }
+        }
     }
 
     private static BigInteger determinant(List<BigInteger[]> matrix) {
@@ -131,11 +141,11 @@ public final class CountLatticePotentialTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static Reduced reduce(List<BigInteger[]> input, long quantum, ExecutorService executor, boolean next) throws Exception {
+    private static Reduced reduce(List<BigInteger[]> input, long quantum, ExecutorService executor) throws Exception {
         int n = input.size(), pauses = 0, swaps = 0;
         var low = new BigInteger[n]; Arrays.fill(low, BigInteger.ZERO);
         var high = new BigInteger[n]; Arrays.fill(high, BigInteger.TEN);
-        var budget = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 2L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 2L << 20, () -> false, System::nanoTime);
         var basis = input.stream().map(BigInteger[]::clone).toList();
         var factors = factors(basis);
         BigInteger insertionPotential = null;

@@ -1,0 +1,81 @@
+Anytime evidence and work ownership
+====================================
+
+The search owns its mutable continuations. A reader can keep the value
+returned by work.updates() and inspect latest() from another thread.
+Revision zero means nothing has been published. Compare revisions within
+one source only, and read all the fields from the same snapshot. Observing
+it does not harvest a worker, execute a search step, or debit the request.
+Holding a snapshot keeps its immutable result and the referenced keys alive.
+
+Three decisions stay separate.
+
+* The producer validates a physical word under its actual funding, binding,
+  initial-stock, startup and delivery requirements. It may publish a
+  conditional word with its exact missing bill. Algebraic counts, partial
+  prefix matches and locally feasible projections are internal candidates.
+* The owner selects the primary plan and its approved alternatives.
+  An improvement may strengthen the proof for the same word. A different
+  word must establish its own seed, schedule and refill properties.
+  Optional decoration, statistics and cache publication happen after
+  acceptance. A failed optional step cannot supply a stronger conclusion.
+* The job can finish normally, hit a limit, or be cancelled. Limits deliver
+  retained evidence when available. Explicit cancellation and fatal errors
+  take precedence. Admission, inventory reservation and submission still
+  check the current world even after a previous snapshot was feasible.
+
+PlanChannel serializes publication from child to parent. Readers perform
+one volatile read. An EXACT edge can transfer a proof about original stock
+only for the parent's requested amount. A SUBSET edge can contribute a
+checked word within the restricted semantics. DELIVERY_ONLY edges require
+a feasible delivery. A smaller delivery and a proof for the original
+quantity can coexist. The snapshot's receipt describes the word and the
+originalReceipt describes the full-quantity claim when such evidence is
+available. See symbolic-proof-replay.txt for independent verification and
+the boundaries of conditional, type-minimal and Pareto conclusions.
+
+Budget ownership
+----------------
+
+Search and compilation have independent request ceilings. One work unit
+is sixteen ticks. Charge actual solver operations even when they run
+inside orchestration, verification or restoration. Reserve memory before
+constructing a retained table, release on every exit, and transfer its
+reservation with ownership. A local limit is a scheduling boundary. It
+cannot replenish an account or prove anything about unexplored choices.
+
+Use a PlanningBudget.Meter for a resumable service. Open it on entry to one
+synchronous call and close it before parking the state. A saved mark belongs
+only to that call and worker. PlanningBudget.Charges accumulates raw deltas
+when the two work classes can be pooled. Subtract before rounding so visits
+by other arms, a previous order, or a different worker cannot change a
+retained frontier's progress. A check made for a child by its caller can
+be included in the child's meter without a second debit to the request.
+See request-work-clocks.txt for the wide-model counterexample.
+
+Cache preparation is optional and has its own finite account. A disabled
+or exhausted writer skips storage. Deduction and physical checking for the
+current order still consume their own accounts. Refill annotation has a
+bounded visitor for the chosen bill and cumulative statistics for the
+request. Optional proof recording also has a finite allowance. These
+activities affect fairness through the service clock while the solver's
+search account remains independent. A full archive cannot suppress the
+observable conclusion that justified it.
+
+Retirement and review
+---------------------
+
+A worker owns its slice until it leaves the call. Withdrawal may release
+scheduler admission earlier. Pending suppliers must settle before reading
+their retained result, releasing shared buffers, disposing the work, or
+closing its shared memory account. Cleanup must observe cancellation,
+fatal failures and release signals before completing the job.
+
+Use AnytimeScopeTest and PlanChannelSeedJoinTest for scope changes,
+CountAnytimeParallelTest and ForeignPublicationTest for handoff authority,
+PlanningWorkClockTest and CountPackingMeterTest for suspension, and
+SchedulerRetirementBoundaryTest, DeferredReleaseTest, OptionalResultFailureTest
+and ReleaseSiblingStopTest for the retirement barrier. For a new producer,
+inject a budget stop just before and immediately after its final mandatory
+check. The first case must withhold the unverified result. The second must
+keep the result even when no budget remains for optional work.

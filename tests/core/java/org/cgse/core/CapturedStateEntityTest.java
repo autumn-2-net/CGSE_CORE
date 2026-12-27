@@ -53,7 +53,9 @@ public final class CapturedStateEntityTest {
         }
         check(budget.reservedBytes() == 0, "Repair retained an old workspace");
         check(budget.searchWork() < 100_000 && budget.peakBytes() < (16L << 20), "Small entity repair ballooned");
-        if (refined) check(budget.diagnostics().contains("refinements=1"), "Missing one scoped horizon refinement");
+        if (refined) check(budget.diagnostics().contains("refinements=1"), "Missing one scoped horizon refinement; amount=" +
+                amount + "; build=" + build + "; reverse=" + reverse + "; slots=" + toolSlots.size() +
+                "; stock=" + stock + "; first=" + plan.initialExact() + "; " + budget.diagnostics());
         PlanningCostTraceTest.conserved(budget);
         verifyPhysical(plan, entries, stock, amount);
         if (build && amount == 8) runtime(plan, amount);

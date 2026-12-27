@@ -154,7 +154,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
             count(source);
             // Discovery is over. Reuse its storage for the actual consumer-first
             // order instead of paying a second traversal during scheduling.
-            if (budget.nextEnabled()) sources.set(counted, source);
+            sources.set(counted, source);
             counted++;
         } else if (!matched) {
             if (!matching.step()) return false;
@@ -176,7 +176,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
             // Every producer of an intermediate was counted after ALL of
             // its consumers. In reverse order all inputs are already payable
             // with the assigned stock and the explicitly requested refills.
-            int index = budget.nextEnabled() ? sources.size() - 1 - restoring : restoring;
+            int index = sources.size() - 1 - restoring;
             var source = sources.get(index);
             if (restore(source)) {
                 // Only the normalized variants and deficits cross into
@@ -326,7 +326,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
                 counts.add(row);
             }
             recovery = new CapturedAllocationRecovery<>(source.recipe, source.domain, source.firings, counts, budget);
-            if (budget.nextEnabled()) recovery.alignBatches();
+            recovery.alignBatches();
         } else if (recovery.step()) {
             if (!recovery.complete()) { declined = "recovery"; return false; }
             var ordinals = recovery.results();

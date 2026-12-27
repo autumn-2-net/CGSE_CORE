@@ -94,18 +94,7 @@ public final class CountAffineConflictProof {
     }
 
     static long bytes(Certificate p) {
-        long size = 512;
-        for (var rows : List.of(p.originalAxioms, p.source.axioms(), p.sourceMapping, p.originalClause,
-                p.targetAxioms, p.targetMapping, p.targetClause))
-            for (var row : rows) {
-                size += 160L + 96L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
-                for (var coefficient : row.terms().values()) size += (coefficient.bitLength() + 7L) / 8;
-            }
-        for (var clause : p.source.forbidden()) for (var row : clause) {
-            size += 160L + 96L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
-            for (var coefficient : row.terms().values()) size += (coefficient.bitLength() + 7L) / 8;
-        }
-        return size;
+        return CountProof.ArchiveSize.MANUAL.affineConflict(p);
     }
 
     static void write(DataOutputStream out, Certificate p) throws IOException {

@@ -24,7 +24,7 @@ final class DemandExpansion<K> {
     private final List<PlanStep> path = new ArrayList<>();
     private final Map<PlanStep, SequenceSummary<K>> summaries = new IdentityHashMap<>();
     private final long allowance;
-    private long memory, expansionWork, summaryWork;
+    private long memory, expansionTicks, summaryTicks;
     private int phase, rootPasses;
     private boolean failed;
     private boolean protectFinalGoals;
@@ -43,11 +43,11 @@ final class DemandExpansion<K> {
     }
 
     boolean step() {
-        long before = budget.threadWork(), summariesBefore = summaryWork;
+        long before = budget.threadTicks(), summariesBefore = summaryTicks;
         try {
             return advance();
         } finally {
-            expansionWork += budget.threadWork() - before - (summaryWork - summariesBefore);
+            expansionTicks += budget.threadTicks() - before - (summaryTicks - summariesBefore);
         }
     }
 
@@ -71,7 +71,7 @@ final class DemandExpansion<K> {
         // the shared budget delta also counted scheduler/parent steps, making
         // a plan fail depending on slice boundaries or the worker count.
         // All arithmetic and summary work still charge the global budget.
-        if (failed || expansionWork > allowance) return true;
+        if (failed || PlanningBudget.units(expansionTicks) > allowance) return true;
         if (phase == 0) {
             if (indexing.hasNext()) {
                 GraphRecipe<K> recipe = indexing.next();
@@ -111,9 +111,9 @@ final class DemandExpansion<K> {
         }
         Frame frame = frames.peek();
         if (frame.summary != null) {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             boolean complete = frame.summary.step();
-            summaryWork += budget.threadWork() - before;
+            summaryTicks += budget.threadTicks() - before;
             if (!complete) return false;
             SequenceSummary<K> summary = frame.summary.result();
             frame.summary = null;

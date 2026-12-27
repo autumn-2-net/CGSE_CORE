@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Exact finite-domain matching. Every signature includes every remaining constraint. */
 final class CountMeetInMiddle implements CountContinuation.WithProof {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final int MAX_STATES = 1_048_576;
 
@@ -130,7 +131,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     // partial search. Price its turn against the competing join, leaving
     // the remaining grant for the existing lattice and table strategies.
     private static long closestWork(int n, long span, long left, long right, PlanningBudget budget) {
-        if (!budget.nextEnabled() || span <= left + right || CountSubsetClosest.bytes(n) > budget.availableBytes())
+        if (span <= left + right || CountSubsetClosest.bytes(n) > budget.availableBytes())
             return 0;
         var shape = CountResidueJoin.Shape.create(n, span);
         if (shape == null) return 0;
@@ -705,7 +706,7 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
         if (largeBinary && (!equalities || dims != 1)) return finish(false, "residue_requires_scalar_equality");
         if (!equalities) preparePointRange();
         prepareCompact();
-        if (retaining && budget.nextEnabled() && !packedCovers && equalities && dims == 1 &&
+        if (retaining && !packedCovers && equalities && dims == 1 &&
                 compactCoefficients != null && domains.stream().allMatch(domain -> domain.size == 2)) {
             long span = 0;
             for (var pair : compactCoefficients) {
@@ -749,10 +750,10 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
             }
             var shape = CountResidueJoin.Shape.create(values.length, span);
             if (shape == null) return finish(false, "residue_shape_limit");
-            long started = budget.threadWork();
+            long started = budget.threadTicks();
             boolean lattice;
             try { lattice = CountSubsetLattice.eligible(values, budget); }
-            finally { work += budget.threadWork() - started; }
+            finally { work += charges.add(budget, started); }
             if (lattice) {
                 // Keep this numeric attempt within the existing matching grant.
                 // Its decline/limit falls through to the retained exact matcher.

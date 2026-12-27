@@ -149,7 +149,7 @@ public final class CapturedRecipeDomain<K> implements AutoCloseable {
                     need -= take;
                 }
                 if (need != 0) {
-                    if (!shared || !budget.nextEnabled()) return null;
+                    if (!shared) return null;
                     try (var match = rematch((key, maximum) -> capacity.apply(key))) {
                         while (!match.step()) budget.checkpoint();
                         return match.result();

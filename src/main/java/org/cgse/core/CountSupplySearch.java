@@ -11,6 +11,7 @@ import java.util.*;
  * inventory cannot suffice. A search failure or a price is never such a proof.
  */
 final class CountSupplySearch<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private enum Phase { LOAD, SEEDS, BOUNDS, DOMAIN, LOTS, PROPOSE, REPLAY, DESCENT, RESIDUAL, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
@@ -76,7 +77,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
 
     boolean step() {
         if (phase == Phase.DONE) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         // When moved here, the existing funded stock search still owns its
         // original turn. Its work is charged to the order and it won't run
         // again after quantity analysis. All optional repairs share allowance.
@@ -120,7 +121,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
             budget.failureDetail(failure);
             return finish();
         } finally {
-            if (!fundedTurn) work += budget.threadWork() - before;
+            if (!fundedTurn) work += charges.add(budget, before);
         }
     }
 
@@ -135,7 +136,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
             supplied.add(key);
             required.add(key);
         }
-        if (preserve && !splitOnly && !stock.isEmpty() && budget.nextEnabled() && compiler.mode() == GraphMode.FULL) {
+        if (preserve && !splitOnly && !stock.isEmpty() && compiler.mode() == GraphMode.FULL) {
             seeds = new CountSeedFloor<>(model, compiler, budget);
             phase = Phase.SEEDS;
             return false;
@@ -168,7 +169,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
             K key = model.rowKeys.get(index);
             if (target.equals(key) || !compiler.producers(key).isEmpty() || compiler.hasVerificationProducer(key)) continue;
             supplied.add(key);
-            if (budget.nextEnabled() && !splitOnly && compiler.mode() == GraphMode.FULL &&
+            if (!splitOnly && compiler.mode() == GraphMode.FULL &&
                     !external.contains(key) && !floors.hasMix() && !floors.stockDominated()) credit(index, key);
             boolean unavoidable = floors.shortage(index).signum() > 0;
             if (unavoidable || floors.purchased(index).signum() > 0) required.add(key);
@@ -442,7 +443,7 @@ final class CountSupplySearch<K> implements AutoCloseable {
         if (checkingAlternative) return assess();
         if (blocked && (bulkShortfall || checked.missingExact().size() <= required.size() - external.size()))
             phase = Phase.REFINE;
-        else if (budget.nextEnabled() && compiler.mode() == GraphMode.FULL && !splitOnly &&
+        else if (compiler.mode() == GraphMode.FULL && !splitOnly &&
                 floors.competingSources() && !stock.isEmpty()) phase = Phase.DESCENT;
         else phase = Phase.DEBITS;
         return false;

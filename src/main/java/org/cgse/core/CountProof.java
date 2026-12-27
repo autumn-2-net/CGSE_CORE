@@ -11,7 +11,7 @@ import java.util.*;
 /** Portable scoped integer certificates and an independent arithmetic checker. */
 public final class CountProof {
 
-    private static final long MAX_ARCHIVE_MEMORY = 128L << 20;
+    static final long MAX_ARCHIVE_MEMORY = 128L << 20;
 
     private CountProof() {}
 
@@ -594,6 +594,152 @@ public final class CountProof {
         }
     }
 
+    // Solver-owned offers must be replayable. Manual Journal.add continues to
+    // accept in-memory data and report wire-format errors at write time.
+    static final int MAX_PROOFS = 8192;
+    static final long MAX_EXPORT_SCANS = MAX_ARCHIVE_MEMORY / 16;
+    private static final long MIN_ENTRY = 192;
+
+    private static final class Declined extends RuntimeException {
+        Declined() { super(null, null, false, false); }
+    }
+
+    /** Explicit provenance for one solver invocation. A journal swap invalidates this binding. */
+    record Source(Journal journal, java.util.function.Function<Export, CountRootProof.Coordinates> identify) {
+        Source(Journal journal, CountRootProof.Coordinates coordinates) {
+            this(journal, ignored -> coordinates);
+        }
+    }
+
+    /** One writer keeps the same journal identity through every checkpoint.
+     * The monitor protects admission only. Sizing and caller checks run outside. */
+    static final class Export {
+        private final Journal journal;
+        private final PlanningBudget budget;
+
+        Export(Journal journal, PlanningBudget budget) {
+            this.journal = journal;
+            this.budget = budget;
+        }
+
+        void markIncomplete() { journal.markIncomplete(); }
+
+        boolean prepare(long scans, long minimumBytes) {
+            if (minimumBytes <= journal.exportRoom() && budget.tryProofScans(scans)) return true;
+            markIncomplete();
+            return false;
+        }
+
+        /** Preflight before allocating copied rows. Never check or derive a cut here. */
+        boolean prepareCertificate(int variables, int rows, int conflicts, long scans) {
+            if (variables <= 16384 && rows <= 65536 && conflicts <= MAX_PROOFS &&
+                    journal.canRecordCertificate(MIN_ENTRY + 352L * rows + 96L * conflicts) &&
+                    budget.tryProofScans(scans)) return true;
+            markIncomplete();
+            return false;
+        }
+
+        /** Bound each copy before materializing it. These methods never
+         * contribute premises to a solver or change its decision. */
+        private List<Row> copyRows(List<ExactLinearProgram.Constraint> rows, long[] room) {
+            if (rows.size() > 65536 || 352L * rows.size() > room[0] ||
+                    !budget.tryProofScans(rows.size())) throw new Declined();
+            List<Row> result = new ArrayList<>(rows.size());
+            for (var source : rows) {
+                int terms = source.terms().size();
+                room[0] -= 352L + 176L * terms;
+                if (terms > 16384 || room[0] < 0 || !budget.tryProofScans(terms)) throw new Declined();
+                result.add(row(source));
+            }
+            return result;
+        }
+
+        void addCertificate(String label, int variables, List<ExactLinearProgram.Constraint> rows,
+                            List<CountConflict> conflicts, ExactRational[] weights, boolean closed) {
+            addCertificate(label, variables, rows, conflicts, weights, closed, List.of());
+        }
+
+        void addCertificate(String label, int variables, List<ExactLinearProgram.Constraint> rows,
+                            List<CountConflict> conflicts, ExactRational[] weights, boolean closed,
+                            List<Combination> derived) {
+            addCertificate(label, variables, rows, conflicts, weights, closed, derived, null);
+        }
+
+        void addCertificate(String label, int variables, List<ExactLinearProgram.Constraint> rows,
+                            List<CountConflict> conflicts, ExactRational[] weights, boolean closed,
+                            List<Combination> derived, Source source) {
+            int fractions = weights == null ? 0 : weights.length;
+            if (fractions > 65536 || derived.size() > MAX_PROOFS || !prepareCertificate(variables, rows.size(),
+                    conflicts.size(), (long) fractions + conflicts.size() + derived.size())) {
+                markIncomplete();
+                return;
+            }
+            try {
+                long[] room = {journal.exportRoom() - MIN_ENTRY - 96L * conflicts.size() - 224L * fractions};
+                var axioms = copyRows(rows, room);
+                List<List<Row>> forbidden = new ArrayList<>(conflicts.size());
+                for (var conflict : conflicts) forbidden.add(copyRows(conflict.assumptions(), room));
+                var proof = new Certificate(label, variables, axioms, forbidden,
+                        weights == null ? List.of() : Arrays.stream(weights).map(w -> new Fraction(w.numerator(),
+                                w.denominator())).toList(), closed, derived);
+                record(journal.entries, proof, ArchiveSize::certificate, source);
+            } catch (Declined declined) {
+                markIncomplete();
+            }
+        }
+
+        private <T> boolean record(List<T> entries, T proof, java.util.function.ToLongBiFunction<ArchiveSize, T> measure) {
+            return record(entries, proof, measure, null);
+        }
+
+        private <T> boolean record(List<T> entries, T proof,
+                                   java.util.function.ToLongBiFunction<ArchiveSize, T> measure, Source source) {
+            long room;
+            synchronized (journal) {
+                room = journal.exportRoom();
+                if (entries.size() >= MAX_PROOFS || room < MIN_ENTRY) {
+                    journal.truncated = true;
+                    return false;
+                }
+            }
+            long bytes;
+            try {
+                bytes = ArchiveSize.add(32, measure.applyAsLong(new ArchiveSize(budget, room), proof));
+            } catch (Declined declined) {
+                markIncomplete();
+                return false;
+            }
+            synchronized (journal) {
+                if (entries.size() >= MAX_PROOFS || bytes > journal.exportRoom()) {
+                    journal.truncated = true;
+                    return false;
+                }
+                entries.add(proof);
+                journal.bytes += bytes;
+            }
+            // Mapping is optional work. Never call the catalog, charge scans
+            // or invoke a cancellation callback under the publication lock.
+            if (source != null && source.journal == journal && proof instanceof Certificate leaf && leaf.closed) {
+                var ids = source.identify.apply(this);
+                if (ids != null) synchronized (journal) { journal.candidate(ids, leaf); }
+            }
+            return true;
+        }
+
+        boolean add(Certificate proof) { return record(journal.entries, proof, ArchiveSize::certificate); }
+        boolean add(ExecutionProof.Certificate proof) { return record(journal.executions, proof, ArchiveSize::execution); }
+        boolean add(Divisibility proof) { return record(journal.divisibility, proof, ArchiveSize::divisibility); }
+        boolean add(Rounding proof) { return record(journal.rounding, proof, ArchiveSize::rounding); }
+        boolean add(Clique proof) { return record(journal.cliques, proof, ArchiveSize::clique); }
+        boolean add(Derivation proof) { return record(journal.derivations, proof, ArchiveSize::derivation); }
+        boolean add(Knapsack proof) { return record(journal.knapsacks, proof, ArchiveSize::knapsack); }
+        boolean add(Diagram proof) { return record(journal.diagrams, proof, ArchiveSize::diagram); }
+        boolean add(Symmetry proof) { return record(journal.symmetries, proof, ArchiveSize::symmetry); }
+        boolean add(CountInduction.Proof proof) { return record(journal.inductions, proof, ArchiveSize::induction); }
+        boolean add(CountAffineProof.Certificate proof) { return record(journal.affine, proof, ArchiveSize::affineCut); }
+        boolean add(CountAffineConflictProof.Certificate proof) { return record(journal.affineConflicts, proof, ArchiveSize::affineConflict); }
+    }
+
     /** Opt-in diagnostic archive. Truncation is explicit and cannot be confused with a complete proof. */
     public static final class Journal {
 
@@ -601,6 +747,8 @@ public final class CountProof {
         private long bytes;
         private boolean truncated;
         private final List<Certificate> entries = new ArrayList<>();
+        private final List<CountRootProof.Leaf> candidates = new ArrayList<>();
+        private volatile CountRootProof.Leaf root;
         private final List<ExecutionProof.Certificate> executions = new ArrayList<>();
         private final List<Divisibility> divisibility = new ArrayList<>();
         private final List<Rounding> rounding = new ArrayList<>();
@@ -619,12 +767,36 @@ public final class CountProof {
         }
 
         public synchronized void add(Certificate certificate) {
-            if (!retain(ArchiveSize.certificate(certificate))) return;
+            if (!retain(ArchiveSize.MANUAL.certificate(certificate))) return;
             entries.add(certificate);
         }
 
         public synchronized List<Certificate> entries() {
             return List.copyOf(entries);
+        }
+
+        // Same admission lock and publication order as the local entries, including parallel writers.
+        private void candidate(CountRootProof.Coordinates coordinates, Certificate proof) {
+            if (coordinates.columns().size() != proof.variables) return;
+            // The certificate was retained above. Bound the additional coordinate vector and leaf.
+            long extra = 128L + 32L * proof.variables;
+            if (extra + 32 > exportRoom() || !retain(extra)) {
+                truncated = true;
+                return;
+            }
+            candidates.add(new CountRootProof.Leaf(coordinates, proof));
+        }
+
+        /** The first independently verified root, or null pending a successful verify call. */
+        public CountRootProof.Leaf root() {
+            return root;
+        }
+
+        /** A self-contained root stays valid even if later diagnostic exports were truncated. */
+        public void writeRoot(Path path) throws IOException {
+            var established = root;
+            if (established == null) throw new IOException("No verified count root");
+            CountRootProof.write(path, established);
         }
 
         public synchronized List<ExecutionProof.Certificate> executions() {
@@ -684,43 +856,55 @@ public final class CountProof {
         }
 
         synchronized void add(CountInduction.Proof proof) {
-            if (!retain(ArchiveSize.induction(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.induction(proof))) return;
             inductions.add(proof);
         }
 
         public synchronized void add(Symmetry proof) {
-            if (!retain(ArchiveSize.symmetry(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.symmetry(proof))) return;
             symmetries.add(proof);
         }
 
         public synchronized void add(Diagram proof) {
-            if (!retain(ArchiveSize.diagram(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.diagram(proof))) return;
             diagrams.add(proof);
         }
 
         public synchronized void add(Knapsack proof) {
-            if (!retain(ArchiveSize.knapsack(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.knapsack(proof))) return;
             knapsacks.add(proof);
         }
 
         public synchronized void add(Derivation proof) {
-            if (!retain(ArchiveSize.derivation(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.derivation(proof))) return;
             derivations.add(proof);
         }
 
         public synchronized void add(Clique proof) {
-            if (!retain(ArchiveSize.clique(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.clique(proof))) return;
             cliques.add(proof);
         }
 
         public synchronized void add(Rounding proof) {
-            if (!retain(ArchiveSize.rounding(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.rounding(proof))) return;
             rounding.add(proof);
         }
 
         public synchronized void add(Divisibility proof) {
-            if (!retain(ArchiveSize.divisibility(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.divisibility(proof))) return;
             divisibility.add(proof);
+        }
+
+        // The retained-payload estimate bounds the encoded payload of each
+        // automatic offer. Leave space for the version, flag and twelve counts.
+        private synchronized long exportRoom() {
+            return Math.min(maximumBytes, ProofArchive.MAX_FILE - 64) - bytes;
+        }
+
+        boolean hasExportSpace() { return exportRoom() >= MIN_ENTRY; }
+
+        synchronized boolean canRecordCertificate(long minimumBytes) {
+            return entries.size() < MAX_PROOFS && minimumBytes <= exportRoom();
         }
 
         private boolean retain(long size) {
@@ -743,7 +927,7 @@ public final class CountProof {
         }
 
         public synchronized void add(ExecutionProof.Certificate proof) {
-            if (!retain(ArchiveSize.execution(proof))) return;
+            if (!retain(ArchiveSize.MANUAL.execution(proof))) return;
             executions.add(proof);
         }
 
@@ -894,7 +1078,27 @@ public final class CountProof {
     }
 
     /** Conservative retained payload estimates; shared values may be counted more than once. */
-    private static final class ArchiveSize {
+    static final class ArchiveSize {
+        static final ArchiveSize MANUAL = new ArchiveSize(null, 0);
+        private final PlanningBudget budget;
+        private long room;
+
+        private ArchiveSize(PlanningBudget budget, long room) {
+            this.budget = budget;
+            this.room = room;
+        }
+
+        private void require(boolean supported) {
+            if (budget != null && !supported) throw new Declined();
+        }
+
+        // Every visited collection slot occupies at least one retained
+        // reference. Reject an impossible prefix before a large traversal.
+        private void scan(int count, int maximum) {
+            if (budget == null || count == 0) return;
+            if (count > maximum || count > room / 16 || !budget.tryProofScans(count)) throw new Declined();
+            room -= 16L * count;
+        }
 
         static long add(long left, long right) {
             return left < 0 || right < 0 || left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
@@ -911,15 +1115,27 @@ public final class CountProof {
             return result;
         }
 
-        static long integer(BigInteger value) {
+        long integer(BigInteger value) {
             // Include the integer object, its magnitude array and alignment.
             // One extra sign bit also covers negative powers of two, whose
             // bitLength is smaller than their unsigned magnitude length.
-            return value == null ? 0 : add(80, multiply(((long) value.bitLength() + 32) / 32, 4));
+            if (value == null) return 0;
+            int bits = value.bitLength();
+            require(bits < 65536 * 8);
+            return add(80, multiply(((long) bits + 32) / 32, 4));
         }
 
-        static long text(String value) {
-            return value == null ? 0 : add(64, multiply(value.length(), 2));
+        long text(String value) {
+            if (budget == null) return value == null ? 0 : add(64, multiply(value.length(), 2));
+            require(value != null && value.length() <= 65535 && value.length() <= room / 2);
+            if (!budget.tryProofScans(value.length())) throw new Declined();
+            int encoded = 0;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                encoded += c >= 1 && c <= 127 ? 1 : c <= 2047 ? 2 : 3;
+            }
+            require(encoded <= 65535);
+            return 64L + Math.max(2L * value.length(), encoded);
         }
 
         static long list(int count) {
@@ -931,47 +1147,60 @@ public final class CountProof {
             return add(128, multiply(count, 96));
         }
 
-        static long indices(Collection<Integer> values) {
+        long indices(Collection<Integer> values) {
+            scan(values.size(), 65536);
             return add(list(values.size()), multiply(values.size(), 32));
         }
 
-        static long vector(List<BigInteger> values) {
+        long vector(List<BigInteger> values) {
+            scan(values.size(), 65536);
             long result = list(values.size());
             for (var value : values) result = add(result, integer(value));
             return result;
         }
 
-        static long vectors(List<List<BigInteger>> values) {
+        long vectors(List<List<BigInteger>> values) {
+            scan(values.size(), 65536);
             long result = list(values.size());
-            for (var value : values) result = add(result, vector(value));
+            for (var value : values) {
+                require(value.size() <= 16384);
+                result = add(result, vector(value));
+            }
             return result;
         }
 
-        static long row(Row row) {
+        long row(Row row) {
+            scan(row.terms.size(), 16384);
             long result = sum(128, map(row.terms.size()), integer(row.upper));
             for (var coefficient : row.terms.values()) result = add(result, integer(coefficient));
             return result;
         }
 
-        static long rows(List<Row> rows) {
+        long rows(List<Row> rows) {
+            scan(rows.size(), 65536);
             long result = list(rows.size());
             for (var row : rows) result = add(result, row(row));
             return result;
         }
 
-        static long combination(Combination value) {
+        long combination(Combination value) {
+            scan(value.parents.size(), 65536);
             long result = sum(128, map(value.parents.size()), integer(value.divisor), row(value.consequence));
             for (var multiplier : value.parents.values()) result = add(result, integer(multiplier));
             return result;
         }
 
-        static long combinations(List<Combination> values) {
+        long combinations(List<Combination> values) {
+            scan(values.size(), 65536);
             long result = list(values.size());
             for (var value : values) result = add(result, combination(value));
             return result;
         }
 
-        static long certificate(Certificate value) {
+        long certificate(Certificate value) {
+            require(value.variables >= 0 && value.variables <= 16384 && value.derived.size() <= MAX_PROOFS);
+            scan(value.forbidden.size(), MAX_PROOFS);
+            scan(value.farkas.size(), 65536);
             long result = sum(128, text(value.scope), rows(value.axioms), list(value.forbidden.size()),
                     list(value.farkas.size()), combinations(value.derived));
             for (var clause : value.forbidden) result = add(result, rows(clause));
@@ -980,51 +1209,87 @@ public final class CountProof {
             return result;
         }
 
-        static long derivation(Derivation value) {
+        long derivation(Derivation value) {
+            require(value.variables >= 0 && value.variables <= 16384);
             return sum(128, text(value.scope), rows(value.axioms), combinations(value.steps));
         }
 
-        static long divisibility(Divisibility value) {
+        long divisibility(Divisibility value) {
+            require(value.variables >= 0 && value.variables <= 16384);
             return sum(128, text(value.scope), rows(value.axioms), vector(value.multipliers));
         }
 
-        static long rounding(Rounding value) {
+        long rounding(Rounding value) {
+            require(value.variables >= 0 && value.variables <= 16384 && value.lower.size() <= 16384);
             return sum(128, text(value.scope), rows(value.axioms), vector(value.multipliers),
                     integer(value.divisor), vector(value.lower), row(value.consequence));
         }
 
-        static long clique(Clique value) {
+        long clique(Clique value) {
+            int n = value.literals.size();
+            require(value.variables >= 0 && value.variables <= 16384 && value.lower.size() == value.variables &&
+                    value.upper.size() == value.variables && n <= 256 && value.witnesses.size() == n * (n - 1) / 2);
             return sum(128, text(value.scope), rows(value.axioms), vector(value.lower), vector(value.upper),
                     indices(value.literals), indices(value.witnesses), row(value.consequence));
         }
 
-        static long knapsack(Knapsack value) {
+        long knapsack(Knapsack value) {
+            require(value.variables >= 0 && value.variables <= 16384 &&
+                    value.lower.size() == value.variables && value.upper.size() == value.variables);
             return sum(128, text(value.scope), row(value.source), row(value.consequence),
                     vector(value.lower), vector(value.upper));
         }
 
-        static long diagram(Diagram value) {
+        long diagram(Diagram value) {
+            require(value.variables >= 0 && value.variables <= 128 && value.order.size() == value.variables &&
+                    value.lower.size() == value.variables && value.upper.size() == value.variables);
+            scan(value.layers.size(), 129);
             long result = sum(128, text(value.scope), rows(value.axioms), vector(value.lower), vector(value.upper),
                     indices(value.order), list(value.layers.size()));
             for (var layer : value.layers) result = add(result, vectors(layer));
             return result;
         }
 
-        static long symmetry(Symmetry value) {
+        long symmetry(Symmetry value) {
+            require(value.variables >= 0 && value.variables <= 192);
+            scan(value.permutations.size(), 16);
             long result = sum(128, text(value.scope), rows(value.axioms), rows(value.leaders), list(value.permutations.size()));
-            for (var permutation : value.permutations) result = add(result, indices(permutation));
+            for (var permutation : value.permutations) {
+                require(permutation.size() == value.variables);
+                result = add(result, indices(permutation));
+            }
             return result;
         }
 
-        static long execution(ExecutionProof.Certificate value) {
+        long execution(ExecutionProof.Certificate value) {
+            require(value.initial().size() <= 16384 && value.goal().size() <= 16384);
+            scan(value.marked().size(), 16384);
             return sum(128, text(value.scope()), vector(value.initial()), vector(value.goal()),
                     vectors(value.inputs()), vectors(value.outputs()), vectors(value.states()), map(value.marked().size()));
         }
 
-        static long induction(CountInduction.Proof value) {
+        long induction(CountInduction.Proof value) {
+            require(value.depth() >= 0 && value.depth() <= 6 && value.problem().initial().size() <= 16384 &&
+                    value.problem().goal().size() <= 16384);
             var problem = value.problem();
             return sum(256, certificate(value.base()), certificate(value.induction()), vector(problem.initial()),
                     vector(problem.goal()), vectors(problem.inputs()), vectors(problem.outputs()));
+        }
+
+        long affineCut(CountAffineProof.Certificate value) {
+            require(value.originalVariables() >= 0 && value.originalVariables() <= 1024 &&
+                    value.source().variables() <= 1024 && value.targetVariables() >= 0 && value.targetVariables() <= 1024 &&
+                    value.source().steps().size() <= 64);
+            if (budget != null) for (var step : value.source().steps()) require(step.parents().size() <= 16384);
+            return sum(512, rows(value.originalAxioms()), derivation(value.source()), rows(value.sourceMapping()),
+                    row(value.originalCut()), rows(value.targetAxioms()), rows(value.targetMapping()), row(value.targetCut()));
+        }
+
+        long affineConflict(CountAffineConflictProof.Certificate value) {
+            require(value.originalVariables() >= 0 && value.originalVariables() <= 1024 &&
+                    value.targetVariables() >= 0 && value.targetVariables() <= 1024);
+            return sum(512, rows(value.originalAxioms()), certificate(value.source()), rows(value.sourceMapping()),
+                    rows(value.originalClause()), rows(value.targetAxioms()), rows(value.targetMapping()), rows(value.targetClause()));
         }
     }
 
@@ -1035,6 +1300,8 @@ public final class CountProof {
                            Set<ExactLinearProgram.Constraint> lifted) {
         if (budget.proofJournal() == null) return;
         budget.exportProof(sink -> {
+            if (!sink.prepareCertificate(lower.length, source.size(), 0,
+                    source.size() + 2L * lower.length + cuts.size())) return;
             var scope = new ArrayList<>(source);
             for (int i = 0; i < lower.length; i++) {
                 scope.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
@@ -1043,12 +1310,16 @@ public final class CountProof {
             var forbidden = new ArrayList<CountConflict>();
             for (var cut : cuts) {
                 if (lifted.contains(cut)) continue;
+                if (forbidden.size() >= MAX_PROOFS || !sink.prepare(cut.terms().size(), 352L + 176L * cut.terms().size())) {
+                    sink.markIncomplete();
+                    return;
+                }
                 Map<Integer, BigInteger> opposite = new LinkedHashMap<>();
                 cut.terms().forEach((id, coefficient) -> opposite.put(id, coefficient.negate()));
                 forbidden.add(new CountConflict(List.of(new ExactLinearProgram.Constraint(opposite,
                         cut.upper().negate().subtract(BigInteger.ONE)))));
             }
-            sink.add(certificate(label, lower.length, scope, forbidden, null, false));
+            sink.addCertificate(label, lower.length, scope, forbidden, null, false);
         });
     }
 
@@ -1069,17 +1340,75 @@ public final class CountProof {
         return new Row(row.terms(), row.upper());
     }
 
+    public record RootReplay(Verdict verdict, CountRootProof.Leaf evidence) {}
+
+    public static Verdict verify(CountRootProof.Target expected, Journal journal, long maximumWork) {
+        return replay(expected, journal, maximumWork).verdict();
+    }
+
+    /**
+     * Replay a bounded prefix of explicitly bound candidates. The first checked
+     * root stays available for default export. Each caller gets the evidence
+     * for its own scope, even as other scopes are added to the same journal.
+     * Unbound CGP entries are local evidence only.
+     */
+    public static RootReplay replay(CountRootProof.Target expected, Journal journal, long maximumWork) {
+        if (expected == null || journal == null) return new RootReplay(Verdict.INVALID, null);
+        if (maximumWork <= 0) return new RootReplay(Verdict.INCOMPLETE, null);
+        CountRootProof.Leaf first;
+        int count;
+        synchronized (journal) {
+            first = journal.root;
+            count = journal.candidates.size();
+        }
+        long[] left = { maximumWork };
+        for (int i = first == null ? 0 : -1; i < count; i++) {
+            CountRootProof.Leaf candidate;
+            if (i < 0) candidate = first;
+            else {
+                synchronized (journal) { candidate = journal.candidates.get(i); }
+                if (candidate == first) continue;
+            }
+            var verdict = CountRootProof.verify(expected, candidate, left[0], spent -> left[0] -= spent);
+            if (verdict == Verdict.INCOMPLETE) return new RootReplay(verdict, null);
+            if (verdict == Verdict.VERIFIED) {
+                synchronized (journal) {
+                    if (journal.root == null) journal.root = candidate;
+                }
+                return new RootReplay(verdict, candidate);
+            }
+        }
+        return new RootReplay(count == 0 ? Verdict.INCOMPLETE : Verdict.INVALID, null);
+    }
+
+    /** Read and independently verify a CGR1 root. The ordinary read(Path) accepts CGP journals. */
+    public static Verdict read(Path path, CountRootProof.Target expected, long maximumWork) throws IOException {
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
+        try (var input = Decoder.open(path, maximumWork)) {
+            var evidence = CountRootProof.decode(input);
+            return CountRootProof.verify(expected, evidence, input.remainingWork());
+        } catch (DecodeLimit exhausted) {
+            return Verdict.INCOMPLETE;
+        }
+    }
+
     /** No planner, presolver, LP tableau or conflict-analysis routine is used here. */
     public static Verdict verify(Certificate proof, long maximumWork) {
         return verify(proof, maximumWork, unused -> {});
     }
 
     static Verdict verify(Certificate proof, long maximumWork, java.util.function.LongConsumer charged) {
-        if (proof.variables < 0 || proof.variables > 16384 || maximumWork <= 0) return Verdict.INVALID;
-        for (var row : proof.axioms) if (!valid(row, proof.variables)) return Verdict.INVALID;
-        for (var clause : proof.forbidden) for (var row : clause) if (!valid(row, proof.variables)) return Verdict.INVALID;
+        if (proof == null || proof.variables < 0 || proof.variables > 16384) return Verdict.INVALID;
+        if (maximumWork <= 0) return Verdict.INCOMPLETE;
         long[] work = { maximumWork };
         try {
+            for (var row : proof.axioms)
+                if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
+            for (var clause : proof.forbidden) {
+                tick(work);
+                for (var row : clause)
+                    if (!inspect(row, proof.variables, work)) return Verdict.INVALID;
+            }
             // Learned linear rows are consequences, never additional axioms.
             // Check their parent chain before allowing the clause checker to
             // use them, including in a closed infeasibility certificate.
@@ -1087,14 +1416,15 @@ public final class CountProof {
             if (!derive(proof.variables, available, proof.derived, work)) return Verdict.INVALID;
             List<List<Row>> established = new ArrayList<>();
             for (var clause : proof.forbidden) {
-                List<Row> assumed = new ArrayList<>(available);
-                assumed.addAll(clause);
+                int base = available.size();
+                available.addAll(clause);
                 // Most leaf exclusions follow directly from a material row.
                 // Avoid scanning the entire accumulated clause archive for
                 // each such tuple before even propagating its assumptions.
-                if (!contradiction(proof.variables, assumed, List.of(), work) &&
-                        !contradiction(proof.variables, assumed, established, work))
+                if (!contradiction(proof.variables, available, List.of(), work) &&
+                        (established.isEmpty() || !contradiction(proof.variables, available, established, work)))
                     return Verdict.INVALID;
+                available.subList(base, available.size()).clear();
                 established.add(clause);
             }
             if (!proof.farkas.isEmpty()) {
@@ -1104,7 +1434,7 @@ public final class CountProof {
                 for (int i = 0; i < available.size(); i++) {
                     tick(work);
                     var weight = proof.farkas.get(i);
-                    if (weight.numerator.signum() < 0) return Verdict.INVALID;
+                    if (weight.numerator == null || weight.numerator.signum() < 0) return Verdict.INVALID;
                     var row = available.get(i);
                     total = total.add(weight.multiply(row.upper));
                     for (var term : row.terms.entrySet()) {
@@ -1127,17 +1457,30 @@ public final class CountProof {
         return row != null && row.upper != null && row.terms.entrySet().stream().allMatch(e -> e.getKey() >= 0 && e.getKey() < variables && e.getValue() != null);
     }
 
+    private static boolean inspect(Row row, int variables, long[] work) {
+        if (row == null || row.upper == null) return false;
+        charge(work, 1L + row.terms.size());
+        return valid(row, variables);
+    }
+
+    private static void charge(long[] work, long amount) {
+        if (amount > work[0]) throw new CheckLimit();
+        work[0] -= amount;
+    }
     private static boolean contradiction(int variables, List<Row> axioms, List<List<Row>> clauses, long[] work) {
+        charge(work, 1L + variables);
         BigInteger[] low = new BigInteger[variables], high = new BigInteger[variables];
         Arrays.fill(low, BigInteger.ZERO);
         boolean changed;
         do {
             changed = false;
-            List<Row> rows = new ArrayList<>(axioms);
+            List<Row> units = new ArrayList<>();
             for (var clause : clauses) {
+                tick(work);
                 Row pending = null;
                 boolean ignored = false;
                 for (var premise : clause) {
+                    tick(work);
                     BigInteger min = endpoint(premise, low, high, false, work);
                     if (min != null && min.compareTo(premise.upper) > 0) {
                         ignored = true;
@@ -1154,11 +1497,13 @@ public final class CountProof {
                 }
                 if (ignored) continue;
                 if (pending == null) return true;
+                charge(work, pending.terms.size());
                 Map<Integer, BigInteger> opposite = new HashMap<>();
                 pending.terms.forEach((key, value) -> opposite.put(key, value.negate()));
-                rows.add(new Row(opposite, pending.upper.negate().subtract(BigInteger.ONE)));
+                units.add(new Row(opposite, pending.upper.negate().subtract(BigInteger.ONE)));
             }
-            for (var row : rows) {
+            for (int i = 0; i < axioms.size() + units.size(); i++) {
+                var row = i < axioms.size() ? axioms.get(i) : units.get(i - axioms.size());
                 tick(work);
                 BigInteger known = BigInteger.ZERO;
                 int unknown = 0;
@@ -1234,11 +1579,108 @@ public final class CountProof {
         out.write(bytes);
     }
 
+    private static final class DecodeLimit extends IOException {
+        DecodeLimit() { super("Count proof decode work exhausted"); }
+    }
+
+    /** One work unit per encoded byte. The final EOF probe costs nothing. */
+    private static final class Wire extends FilterInputStream {
+        private long work, room = ProofArchive.MAX_FILE;
+
+        Wire(InputStream source, long work) {
+            super(new BufferedInputStream(source));
+            this.work = work;
+        }
+
+        private void consume(int count) throws IOException {
+            if (count > room) throw new IOException("Certificate archive too large");
+            if (count > work) throw new DecodeLimit();
+            room -= count;
+            work -= count;
+        }
+
+        @Override public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) consume(1);
+            return value;
+        }
+
+        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = super.read(buffer, offset, (int) Math.min(length, Math.min(work, room) + 1));
+            if (n > 0) consume(n);
+            return n;
+        }
+    }
+
+    /** Shared across nested certificates and both children of a root split. */
+    static final class Decoder extends DataInputStream {
+        private final Wire wire;
+        private long memory;
+
+        static Decoder open(Path path, long work) throws IOException {
+            long size = Files.size(path);
+            if (size > ProofArchive.MAX_FILE) throw new IOException("Certificate archive too large");
+            if (size > work) throw new DecodeLimit();
+            return new Decoder(Files.newInputStream(path), work, MAX_ARCHIVE_MEMORY);
+        }
+
+        Decoder(InputStream source, long work, long bytes) {
+            super(new Wire(source, work));
+            wire = (Wire) in;
+            memory = bytes;
+        }
+
+        long remainingWork() { return wire.work; }
+
+        void reserve(long bytes) throws IOException {
+            if (bytes < 0 || bytes > memory) throw new IOException("Count proof exceeds replay memory");
+            memory -= bytes;
+        }
+    }
+
+    private static void reserve(DataInputStream input, long bytes) throws IOException {
+        if (input instanceof Decoder decoder) decoder.reserve(bytes);
+    }
+
+    /** Charge collection storage before traversing the declared payload. */
+    static int items(DataInputStream input, int maximum, long bytes) throws IOException {
+        int count = length(input, maximum);
+        reserve(input, count * bytes);
+        return count;
+    }
+
+    private static boolean flag(DataInputStream input) throws IOException {
+        int value = input.readUnsignedByte();
+        if (value > 1) throw new IOException("Invalid count proof flag");
+        return value != 0;
+    }
+
+    static String text(DataInputStream input) throws IOException {
+        int n = input.readUnsignedShort();
+        // Exactly the modified UTF encoding emitted by writeUTF, including C0 80 for NUL.
+        byte[] buffer = new byte[n + 2];
+        buffer[0] = (byte) (n >>> 8);
+        buffer[1] = (byte) n;
+        input.readFully(buffer, 2, n);
+        for (int i = 2; i < buffer.length; i++) {
+            int b = buffer[i] & 255;
+            if (b == 0 || b == 0xc1 || b == 0xc0 && (i + 1 == buffer.length || (buffer[i + 1] & 255) != 0x80) ||
+                    b == 0xe0 && (i + 1 == buffer.length || (buffer[i + 1] & 255) < 0xa0))
+                throw new UTFDataFormatException("Non-canonical modified UTF");
+        }
+        String value = new DataInputStream(new ByteArrayInputStream(buffer)).readUTF();
+        reserve(input, 64L + 2L * value.length());
+        return value;
+    }
+
     private static BigInteger integer(DataInputStream in) throws IOException {
         int size = length(in, 65536);
         if (size == 0) throw new IOException("Empty integer");
-        byte[] bytes = in.readNBytes(size);
-        if (bytes.length != size) throw new EOFException();
+        reserve(in, 80L + 4L * ((size + 3) / 4));
+        byte[] bytes = new byte[size];
+        in.readFully(bytes);
+        if (size > 1 && (bytes[0] == 0 && bytes[1] >= 0 || bytes[0] == -1 && bytes[1] < 0))
+            throw new IOException("Redundant count proof integer sign byte");
         return new BigInteger(bytes);
     }
 
@@ -1264,10 +1706,16 @@ public final class CountProof {
     }
 
     static List<Row> rows(DataInputStream in) throws IOException {
+        return rows(in, -1);
+    }
+
+    static List<Row> rows(DataInputStream in, int expected) throws IOException {
+        int size = items(in, 65536, 256);
+        if (expected >= 0 && size != expected) throw new IOException("Unexpected proof row count");
         List<Row> rows = new ArrayList<>();
-        for (int remaining = length(in, 65536); remaining > 0; remaining--) {
+        for (int remaining = size; remaining > 0; remaining--) {
             Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-            for (int count = length(in, 16384); count > 0; count--) {
+            for (int count = items(in, 16384, 96); count > 0; count--) {
                 int key = in.readInt();
                 if (terms.put(key, integer(in)) != null) throw new IOException("Duplicate column");
             }
@@ -1286,9 +1734,9 @@ public final class CountProof {
 
     private static List<List<BigInteger>> vectors(DataInputStream in) throws IOException {
         List<List<BigInteger>> result = new ArrayList<>();
-        for (int n = length(in, 65536); n > 0; n--) {
+        for (int n = items(in, 65536, 96); n > 0; n--) {
             List<BigInteger> vector = new ArrayList<>();
-            for (int m = length(in, 16384); m > 0; m--) vector.add(integer(in));
+            for (int m = items(in, 16384, 16); m > 0; m--) vector.add(integer(in));
             result.add(vector);
         }
         return result;
@@ -1321,39 +1769,42 @@ public final class CountProof {
     }
 
     static Certificate certificate(DataInputStream input, int version) throws IOException {
-        String scope = input.readUTF();
+        reserve(input, 320);
+        String scope = text(input);
         int variables = length(input, 16384);
         List<Row> axioms = rows(input);
         List<List<Row>> forbidden = new ArrayList<>();
-        for (int n = length(input, 8192); n > 0; n--) forbidden.add(rows(input));
+        for (int n = items(input, 8192, 112); n > 0; n--) forbidden.add(rows(input));
         List<Fraction> weights = new ArrayList<>();
-        for (int n = length(input, 65536); n > 0; n--) weights.add(new Fraction(integer(input), integer(input)));
-        boolean closed = input.readBoolean();
+        for (int n = items(input, 65536, 80); n > 0; n--) {
+            BigInteger numerator = integer(input), denominator = integer(input);
+            if (denominator.signum() <= 0) throw new IOException("Invalid count proof denominator");
+            weights.add(new Fraction(numerator, denominator));
+        }
+        boolean closed = flag(input);
         List<Combination> derived = new ArrayList<>();
-        if (version >= 0x43475043) for (int count = length(input, 8192); count > 0; count--) {
+        if (version >= 0x43475043) for (int count = items(input, 8192, 256); count > 0; count--) {
             Map<Integer, BigInteger> parents = new TreeMap<>();
-            for (int n = length(input, 65536); n > 0; n--) {
+            for (int n = items(input, 65536, 96); n > 0; n--) {
                 int id = input.readInt();
                 if (parents.put(id, integer(input)) != null) throw new IOException("Duplicate proof parent");
             }
             BigInteger divisor = integer(input);
-            List<Row> consequence = rows(input);
-            if (consequence.size() != 1) throw new IOException("Expected one derived row");
+            List<Row> consequence = rows(input, 1);
             derived.add(new Combination(parents, divisor, consequence.get(0)));
         }
         return new Certificate(scope, variables, axioms, forbidden, weights, closed, derived);
     }
 
     public static Journal read(Path path) throws IOException {
-        if (Files.size(path) > ProofArchive.MAX_FILE) throw new IOException("Certificate archive too large");
         Journal journal = new Journal(MAX_ARCHIVE_MEMORY);
-        try (DataInputStream input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
+        try (var input = Decoder.open(path, ProofArchive.MAX_FILE)) {
             int version = input.readInt();
             if ((version < 0x43475032 || version > 0x43475039) && (version < 0x43475041 || version > 0x43475045)) throw new IOException("Unsupported certificate format");
-            journal.truncated = input.readBoolean();
-            for (int remaining = length(input, 8192); remaining > 0; remaining--) journal.add(certificate(input, version));
-            for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            boolean truncated = flag(input);
+            for (int remaining = items(input, 8192, 160); remaining > 0; remaining--) journal.add(certificate(input, version));
+            for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int kind = length(input, ExecutionProof.Kind.values().length - 1);
                 var boundaries = vectors(input);
                 if (boundaries.size() != 2) throw new IOException("Invalid execution boundaries");
@@ -1361,116 +1812,121 @@ public final class CountProof {
                 var outputs = vectors(input);
                 var states = vectors(input);
                 Set<Integer> marked = new LinkedHashSet<>();
-                for (int m = length(input, 16384); m > 0; m--) marked.add(input.readInt());
+                for (int m = items(input, 16384, 96); m > 0; m--)
+                    if (!marked.add(input.readInt())) throw new IOException("Duplicate marked transition");
                 journal.add(new ExecutionProof.Certificate(scope, ExecutionProof.Kind.values()[kind], boundaries.get(0), boundaries.get(1), inputs, outputs, states, marked));
             }
-            if (version >= 0x43475033) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475033) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 16384);
                 List<Row> axioms = rows(input);
                 List<BigInteger> weights = new ArrayList<>();
-                for (int m = length(input, 65536); m > 0; m--) weights.add(integer(input));
+                for (int m = items(input, 65536, 16); m > 0; m--) weights.add(integer(input));
                 journal.add(new Divisibility(scope, variables, axioms, weights));
             }
-            if (version >= 0x43475034) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475034) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 16384);
                 List<Row> axioms = rows(input);
                 List<BigInteger> weights = new ArrayList<>();
-                for (int m = length(input, 65536); m > 0; m--) weights.add(integer(input));
+                for (int m = items(input, 65536, 16); m > 0; m--) weights.add(integer(input));
                 BigInteger divisor = integer(input);
                 List<BigInteger> low = new ArrayList<>();
-                for (int m = length(input, 16384); m > 0; m--) low.add(integer(input));
-                List<Row> consequence = rows(input);
-                if (consequence.size() != 1) throw new IOException("Invalid rounding consequence");
+                for (int m = items(input, 16384, 16); m > 0; m--) low.add(integer(input));
+                List<Row> consequence = rows(input, 1);
                 int kind = version >= 0x43475042 ? input.readUnsignedByte() : 0;
                 if (kind >= RoundingKind.values().length) throw new IOException("Invalid rounding rule");
                 journal.add(new Rounding(scope, variables, axioms, weights, divisor, low, consequence.get(0), RoundingKind.values()[kind]));
             }
-            if (version >= 0x43475035) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475035) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 16384);
                 List<Row> axioms = rows(input);
                 List<BigInteger> low = new ArrayList<>(), high = new ArrayList<>();
+                input.reserve(32L * variables);
                 for (int id = 0; id < variables; id++) {
                     low.add(integer(input));
-                    high.add(input.readBoolean() ? integer(input) : null);
+                    high.add(flag(input) ? integer(input) : null);
                 }
                 int size = length(input, 256);
+                input.reserve(48L * (size + size * (size - 1) / 2));
                 List<Integer> literals = new ArrayList<>(), witnesses = new ArrayList<>();
                 for (int i = 0; i < size; i++) literals.add(input.readInt());
                 for (int i = 0; i < size * (size - 1) / 2; i++) witnesses.add(input.readInt());
-                List<Row> consequence = rows(input);
-                if (consequence.size() != 1) throw new IOException("Invalid clique consequence");
+                List<Row> consequence = rows(input, 1);
                 journal.add(new Clique(scope, variables, axioms, low, high, literals, witnesses, consequence.get(0)));
             }
-            if (version >= 0x43475036) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475036) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 16384);
                 List<Row> axioms = rows(input);
                 List<Combination> steps = new ArrayList<>();
-                for (int m = length(input, 65536); m > 0; m--) {
+                for (int m = items(input, 65536, 256); m > 0; m--) {
                     Map<Integer, BigInteger> parents = new TreeMap<>();
-                    for (int k = length(input, 65536); k > 0; k--) {
+                    for (int k = items(input, 65536, 96); k > 0; k--) {
                         int id = input.readInt();
                         if (parents.put(id, integer(input)) != null) throw new IOException("Duplicate derivation parent");
                     }
                     BigInteger divisor = integer(input);
-                    List<Row> consequence = rows(input);
-                    if (consequence.size() != 1) throw new IOException("Invalid derivation consequence");
+                    List<Row> consequence = rows(input, 1);
                     steps.add(new Combination(parents, divisor, consequence.get(0)));
                 }
                 journal.add(new Derivation(scope, variables, axioms, steps));
             }
-            if (version >= 0x43475037) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475037) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 16384);
-                List<Row> rows = rows(input);
-                if (rows.size() != 2) throw new IOException("Invalid knapsack proof rows");
+                List<Row> rows = rows(input, 2);
                 List<BigInteger> low = new ArrayList<>(), high = new ArrayList<>();
+                input.reserve(32L * variables);
                 for (int id = 0; id < variables; id++) {
                     low.add(integer(input));
-                    high.add(input.readBoolean() ? integer(input) : null);
+                    high.add(flag(input) ? integer(input) : null);
                 }
                 journal.add(new Knapsack(scope, variables, rows.get(0), low, high, rows.get(1)));
             }
-            if (version >= 0x43475038) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475038) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 128);
                 List<Row> axioms = rows(input);
                 List<BigInteger> low = new ArrayList<>(), high = new ArrayList<>();
                 List<Integer> order = new ArrayList<>();
+                input.reserve(80L * variables);
                 for (int id = 0; id < variables; id++) {
                     low.add(integer(input));
                     high.add(integer(input));
                     order.add(input.readInt());
                 }
                 List<List<List<BigInteger>>> layers = new ArrayList<>();
-                for (int k = length(input, 129); k > 0; k--) layers.add(vectors(input));
+                for (int k = items(input, 129, 112); k > 0; k--) layers.add(vectors(input));
                 journal.add(new Diagram(scope, variables, axioms, low, high, order, layers));
             }
-            if (version >= 0x43475039) for (int n = length(input, 8192); n > 0; n--) {
-                String scope = input.readUTF();
+            if (version >= 0x43475039) for (int n = items(input, 8192, 160); n > 0; n--) {
+                String scope = text(input);
                 int variables = length(input, 192);
                 List<Row> axioms = rows(input);
                 List<List<Integer>> permutations = new ArrayList<>();
-                for (int k = length(input, 16); k > 0; k--) {
+                for (int k = items(input, 16, 112L + 48L * variables); k > 0; k--) {
                     List<Integer> permutation = new ArrayList<>();
                     for (int id = 0; id < variables; id++) permutation.add(input.readInt());
                     permutations.add(permutation);
                 }
                 journal.add(new Symmetry(scope, variables, axioms, permutations, rows(input)));
             }
-            if (version >= 0x43475041) for (int n = length(input, 8192); n > 0; n--) {
+            if (version >= 0x43475041) for (int n = items(input, 8192, 160); n > 0; n--) {
                 var boundaries = vectors(input);
                 if (boundaries.size() != 2) throw new IOException("Invalid induction boundaries");
                 var problem = new CountInduction.Problem(boundaries.get(0), boundaries.get(1), vectors(input), vectors(input));
                 int depth = length(input, 6);
                 journal.add(new CountInduction.Proof(problem, depth, certificate(input, version), certificate(input, version)));
             }
-            if (version >= 0x43475044) for (int n = length(input, 8192); n > 0; n--) journal.add(CountAffineProof.read(input));
-            if (version >= 0x43475045) for (int n = length(input, 8192); n > 0; n--) journal.add(CountAffineConflictProof.read(input));
+            if (version >= 0x43475044) for (int n = items(input, 8192, 160); n > 0; n--) journal.add(CountAffineProof.read(input));
+            if (version >= 0x43475045) for (int n = items(input, 8192, 160); n > 0; n--) journal.add(CountAffineConflictProof.read(input));
             if (input.read() != -1) throw new IOException("Trailing certificate bytes");
+            if (journal.truncated) throw new IOException("Count proof exceeds replay memory");
+            journal.truncated = truncated;
+        } catch (IllegalArgumentException | ArithmeticException | IndexOutOfBoundsException invalid) {
+            throw new IOException("Invalid count proof archive", invalid);
         }
         return journal;
     }

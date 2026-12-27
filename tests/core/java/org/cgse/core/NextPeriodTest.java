@@ -45,17 +45,17 @@ public final class NextPeriodTest {
         reject(a, recipe("b", Map.of("A", 1L), Map.of("B", 1L, "C", 1L)), Set.of(), "ports");
         for (boolean coproduct : List.of(false, true)) {
             for (boolean reverse : List.of(false, true)) {
-                prefix(coproduct, reverse, 1, 33, true, "verified_repeat");
-                prefix(coproduct, reverse, 0, 33, true, "unfunded_prefix");
-                prefix(coproduct, reverse, 1, 32, true, "complete_repeat_unfunded");
+                prefix(coproduct, reverse, 1, 33, "verified_repeat");
+                prefix(coproduct, reverse, 0, 33, "unfunded_prefix");
+                prefix(coproduct, reverse, 1, 32, "complete_repeat_unfunded");
             }
         }
-        prefix(false, false, 1, 33, false, "upstream_prefix");
+        prefix(false, false, 1, 0, "unfunded_prefix");
     }
 
     // Preparation spends one fuel. Only the remaining fuel can run the cycle.
     // A coproduct directs the same problem through the period beam.
-    private static void prefix(boolean coproduct, boolean reverse, long ore, long fuel, boolean next, String expected) {
+    private static void prefix(boolean coproduct, boolean reverse, long ore, long fuel, String expected) {
         var recipes = new ArrayList<>(List.of(
                 recipe("p", Map.of("A", 32L), Map.of("P", 1L)),
                 recipe("grow", Map.of("B", 1L, "fuel", 1L),
@@ -67,7 +67,7 @@ public final class NextPeriodTest {
         var stock = Map.of("ore", ore, "fuel", fuel);
         var n = BigInteger.valueOf(32);
         var counts = Map.of("prep", BigInteger.ONE, "start", BigInteger.ONE, "grow", n, "return", n, "p", BigInteger.ONE);
-        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         try (var model = RecipeCountModel.forShell(recipes, Map.of("P", BigInteger.ONE), stock, Set.of(), b);
              var trial = new CountPeriodSchedule<>(model, recipes.stream().map(r -> counts.get(r.id()))
                      .toArray(BigInteger[]::new), b)) {
@@ -76,13 +76,13 @@ public final class NextPeriodTest {
             if ("verified_repeat".equals(expected)) {
                 check(trial.witness() != null, "missing prefix witness");
                 CountPeriodBoundaryTest.replay(trial.witness(), recipes, stock, counts);
-            } else check(trial.witness() == null, "unfunded or disabled prefix");
+            } else check(trial.witness() == null, "accepted an unfunded prefix or repeat");
         }
         check(b.reservedBytes() == 0, "prefix workspace leak");
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, WORK, 256L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, WORK, 256L << 20, () -> false, System::nanoTime);
     }
 
     private static void checkProposal(String mode, String name, PlanningBudget budget) {

@@ -36,7 +36,7 @@ final class CountForkJoin<K> implements CountShellCompilation.Proposal {
 
     static <K> CountForkJoin<K> create(RecipeCountModel<K> model, CountShellCompilation<K> shell) {
         if (!shell.possibleForkJoin() || !shell.targetPeeled() || model.graphMode != GraphMode.FULL ||
-                !model.budget.nextEnabled() || model.budget.proofJournal() != null) return null;
+                model.budget.proofJournal() != null) return null;
         // One predecessor per key, one edge per unary arm recipe. Accepted
         // words use disjoint recipes, including their compressed repetitions.
         long bytes = 4096L + 1536L * model.recipes.size() + 2048L * model.keys.size();

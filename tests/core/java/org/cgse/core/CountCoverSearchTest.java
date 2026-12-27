@@ -94,14 +94,19 @@ public final class CountCoverSearchTest {
         int[] forbid = new int[n];
         Arrays.fill(forbid, 0, 63, 1);
         rows.add(shifted(forbid, 0, low));
-        try (var cover = CountCoverSearch.create(rows, low, high, budget)) {
+        var standard = new PlanningBudget(0, 1_000_000, () -> false);
+        try (var cover = CountCoverSearch.create(rows, low, high, standard)) {
             check(cover != null, "64th column skipped");
             while (!cover.step()) {}
             check(cover.counts() != null && cover.counts()[63].equals(ONE) && valid(rows, cover.counts()), "bit 63 missing");
         }
-        check(budget.reservedBytes() == 0, "release after solution");
-        var disabled = new PlanningBudget(0, 1_000_000, () -> false);
-        check(CountCoverSearch.create(rows, low, high, disabled) == null, "old solver changed");
+        check(standard.reservedBytes() == 0, "release after solution");
+        var proof = new PlanningBudget(0, 1_000_000, () -> false);
+        proof.proofJournal(new CountProof.Journal(1L << 20));
+        try (var cover = CountCoverSearch.create(rows, low, high, proof)) {
+            check(cover == null, "unrecorded cover entered proof export");
+        }
+        check(proof.reservedBytes() == 0, "proof refusal leaked");
         high[0] = BigInteger.TWO;
         check(CountCoverSearch.create(rows, low, high, budget) == null, "unsupported domain");
         high[0] = ONE;
@@ -202,7 +207,7 @@ public final class CountCoverSearchTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean stop, int work) {
-        return new PlanningBudget(0, work, work, 0, 8L << 20, stop::get, () -> 0L, true);
+        return new PlanningBudget(0, work, work, 0, 8L << 20, stop::get, () -> 0L);
     }
 
     private static void check(boolean ok, String message) {

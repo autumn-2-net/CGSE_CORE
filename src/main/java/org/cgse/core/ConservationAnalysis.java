@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Optimistic integer supply bounds and independently checked, exact resource certificates. */
 final class ConservationAnalysis<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final GraphCompiler<K> compiler;
     private final Set<String> excluded;
@@ -52,7 +53,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
 
     boolean step() {
         if (phase == 6) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         // A failed optional donor must leave the original elimination's local
         // allowance intact. Its actual inference work still charges the order.
         boolean eliminating = phase >= 2 && phase <= 5 && !probing;
@@ -60,7 +61,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             if (eliminating && eliminationWork >= allowance) return finish(false);
             return advance();
         } finally {
-            if (eliminating) eliminationWork += budget.threadWork() - before;
+            if (eliminating) eliminationWork += charges.add(budget, before);
         }
     }
 

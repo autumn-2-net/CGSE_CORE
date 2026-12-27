@@ -95,7 +95,7 @@ final class GraphFuzzySnapshotTest {
         // Two families with one key each cost 2 * (144 + 96). Preserve
         // independent memory held by the caller even on partial admission.
         for (long limit : new long[]{512, 511}) {
-            var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, limit, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, limit, () -> false, System::nanoTime);
             budget.reserve(32);
             for (int attempt = 0; attempt < 2; attempt++) {
                 var families = publisher.current().families();
@@ -124,7 +124,7 @@ final class GraphFuzzySnapshotTest {
 
     private static List<AEKey> scan(List<AEKey> templates, InventorySnapshot inventory, KeyCounter candidates,
                                     Runnable midway) {
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         var result = new ArrayList<AEKey>();
         var families = Set.of(templates.get(0).getPrimaryKey(), templates.get(1).getPrimaryKey());
         int steps = 0;

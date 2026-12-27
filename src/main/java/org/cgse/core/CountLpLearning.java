@@ -264,7 +264,7 @@ final class CountLpLearning {
 
     private CountLpLearning(PlanningBudget budget, long allowance) {
         this.budget = budget;
-        started = budget.threadWork();
+        started = budget.threadTicks();
         this.allowance = allowance;
     }
 
@@ -616,7 +616,7 @@ final class CountLpLearning {
     }
 
     private long spent() {
-        return budget.threadWork() - started;
+        return budget.workSince(started);
     }
 
     private static BigInteger floor(BigInteger value, BigInteger divisor) {

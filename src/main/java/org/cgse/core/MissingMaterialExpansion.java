@@ -270,9 +270,27 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         for (K key : plan.missingExact().keySet()) if (!compiler.producers(key).isEmpty()) return true;
         return false;
     }
+    private java.util.function.Consumer<GraphPlan<K>> improvements;
+    private GraphPlan<K> lastSelection;
+
+    MissingMaterialExpansion<K> publishTo(java.util.function.Consumer<GraphPlan<K>> owner) {
+        improvements = owner;
+        return this;
+    }
+
     boolean step() {
         try (var visit = service.enter(budget)) {
             return advanceExpansion();
+        } finally {
+            // A retained selection can change inside a child that is still
+            // optimizing. Never build diagnostic option lists to observe it.
+            if (improvements != null) {
+                var selected = selection();
+                if (selected != lastSelection && selected != null) {
+                    lastSelection = selected;
+                    improvements.accept(selected);
+                }
+            }
         }
     }
 
@@ -619,7 +637,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                     var node = order.get(expanding);
                     if (node == null || node.sources.isEmpty()) break;
                     if (sourceTrial != null) sourceTrial.readChoice(expanding);
-                    if (simpleSourcesOnly && budget.nextEnabled() && direct(node)) break;
+                    if (simpleSourcesOnly && direct(node)) break;
                     sources = node.sources.iterator(); mayMix = false; mixing = false; partialOpportunity = false; pairTried = false; phase = Phase.SOURCE;
                     if (node.sources.size() == 2) {
                         var a = node.sources.get(0).recipe; var b = node.sources.get(1).recipe;
@@ -631,7 +649,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                                     deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta), budget);
                             phase = Phase.PAIR;
                         }
-                    } else if (budget.nextEnabled() && node.sources.size() > 2 && !node.cycle &&
+                    } else if (node.sources.size() > 2 && !node.cycle &&
                             !preferredSources.containsKey(expanding)) {
                         var gap = deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta);
                         if (refillInput != null) {
@@ -750,7 +768,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                     steps.add(original.steps()); deficits = new LinkedHashMap<>();
                     // The suffix may have needed a cycle seed that the new
                     // prefix now manufactures entirely from ordinary inputs.
-                    terminalSeedReplacement = budget.nextEnabled() && original.result() == GraphPlan.Result.MISSING_SEED &&
+                    terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&
                             compiler.mode() == GraphMode.FULL && compiler.verificationProducerIndexAvailable();
                     entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 }
@@ -837,7 +855,8 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         // Only reopen integer quantities when the preceding source scan
         // actually found competing sources. A simple terminal deficit or a
         // long single-source chain gains nothing from another full tableau.
-        if (jointSearch != null && !balanceTried && budget.nextEnabled() && compiler.mode() == GraphMode.FULL &&
+        if (!balanceTried && (jointSearch != null || sourceSearch != null && sourceSearch.mayMix()) &&
+                compiler.mode() == GraphMode.FULL &&
                 forceCraft && cycleSearchEnabled && sourceSearchEnabled && boundarySearchEnabled &&
                 excluded.isEmpty() && budget.proofJournal() == null && budget.remainingWork() >= 4096) {
             balanceTried = true;
@@ -1153,7 +1172,10 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     GraphPlan<K> result() {
         // Labeling may already have completed the primary cycle while a
         // later alternative still owns the diagnostic continuation.
-        if (diagnostics != null) return diagnostics.result();
+        return diagnostics == null ? selection() : diagnostics.result();
+    }
+
+    private GraphPlan<K> selection() {
         if (pruning != null) return pruning.result();
         if (boundarySearch != null && !boundarySearchDone) return boundarySearch.publication();
         if (sourceSearch != null && !sourceSearchDone) return sourceSearch.result();

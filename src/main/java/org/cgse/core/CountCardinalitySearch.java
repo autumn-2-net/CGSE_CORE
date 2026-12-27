@@ -174,7 +174,7 @@ final class CountCardinalitySearch implements AutoCloseable {
             if (goal > 0 && edges > 0) cliques.push(new CliqueNode(goalVariables, 0, compatible));
             else {
                 prepareConditionalBound();
-                if (conditionalConflicts != null && budget.nextEnabled()) prepareTripleSearch(compatible);
+                if (conditionalConflicts != null) prepareTripleSearch(compatible);
                 if (cliques.isEmpty()) open.push(new Node(0, 0));
             }
             coloring = !cliques.isEmpty();

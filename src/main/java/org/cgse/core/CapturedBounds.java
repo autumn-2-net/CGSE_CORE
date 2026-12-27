@@ -1,0 +1,723 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.function.Consumer;
+
+import static java.math.BigInteger.ONE;
+import static java.math.BigInteger.ZERO;
+
+/**
+ * Proof kernel over the original slot domains. No column numbers, bindings,
+ * search limits or branch choices are inputs. It can also run on a detached
+ * integer-key archive. Only the producer of a price vector needs an LP.
+ */
+final class CapturedBounds<K> {
+    record Rule<K>(List<CapturedRecipe.Input<K>> inputs, List<CapturedRecipe.Amount<K>> outputs,
+                   boolean external) {
+        Rule(CapturedRecipe<K> recipe) { this(recipe.inputs(), recipe.outputs(), recipe.external()); }
+
+        boolean mixed(CapturedRecipe.Input<K> input) {
+            return switch (input.mode()) {
+                case LEGACY -> !external && input.multiplier() <= 9;
+                case MIXED -> true;
+                case INDIVISIBLE -> false;
+            };
+        }
+    }
+
+    record Order<K>(K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> required,
+                    boolean force) {
+        boolean production() { return force && !external.contains(target); }
+
+        BigInteger demand(K key) {
+            BigInteger deficit = BigInteger.valueOf(required.getOrDefault(key, 0L))
+                    .subtract(PlanningInventory.exactAmount(stock, key));
+            if (!key.equals(target)) return deficit;
+            deficit = deficit.add(BigInteger.valueOf(amount));
+            return production() ? ONE.max(deficit) : deficit;
+        }
+    }
+
+    /** Non-negative integer units. A common denominator cancels out. */
+    record Price<K>(Map<K, BigInteger> keys, BigInteger gross, Map<K, BigInteger> activation) {
+        Price { keys = Map.copyOf(keys); activation = Map.copyOf(activation); }
+        Price(Map<K, BigInteger> keys, BigInteger gross) { this(keys, gross, Map.of()); }
+        BigInteger of(K key) { return keys.getOrDefault(key, ZERO); }
+        BigInteger supplied(K key) { return of(key).add(activation.getOrDefault(key, ZERO)); }
+        static <K> Price<K> empty() { return new Price<>(Map.of(), ZERO); }
+        boolean present() { return !keys.isEmpty() || gross.signum() != 0 || !activation.isEmpty(); }
+    }
+
+    /** The immutable, order-scoped part of a live publication. */
+    record Facts<K>(Set<CapturedProof.Claim> claims, List<Price<K>> prices) {
+        Facts { claims = Set.copyOf(claims); prices = List.copyOf(prices); }
+        static <K> Facts<K> empty() { return new Facts<>(Set.of(), List.of()); }
+        boolean has(CapturedProof.Claim claim) { return claims.contains(claim); }
+
+        // No search can improve on one key when zero keys have been
+        // independently excluded. This join must survive a cut on this step.
+        Facts<K> funded(Map<K, BigInteger> bill) {
+            if (bill.size() != 1 || !has(CapturedProof.Claim.ORIGINAL_INFEASIBLE) ||
+                    has(CapturedProof.Claim.REFILL_TYPES)) return this;
+            var joined = EnumSet.copyOf(claims);
+            joined.add(CapturedProof.Claim.REFILL_TYPES);
+            return new Facts<>(joined, prices);
+        }
+    }
+
+    private final List<Rule<K>> rules;
+    private final Order<K> order;
+    private final Runnable tick;
+    private final Consumer<BigInteger> integer;
+
+    CapturedBounds(List<Rule<K>> rules, Order<K> order, Runnable tick, Consumer<BigInteger> integer) {
+        this.rules = rules;
+        this.order = order;
+        this.tick = tick;
+        this.integer = integer;
+    }
+
+    private CapturedActivation<K> activation;
+
+    CapturedActivation<K> activation() {
+        if (activation == null) {
+            var next = new CapturedActivation<>(order, tick, integer);
+            if (links().settled < rules.size()) for (var rule : rules) next.add(rule);
+            next.finish();
+            activation = next;
+        }
+        return activation;
+    }
+    /**
+     * Each firing pays for its outputs, including every return. Minimising a
+     * linear price over one slot means taking the minimum per copy, even
+     * for mixed stacks. A sum of these minima covers every joint binding.
+     * Omit consumption of configuration inputs (a push may group runs).
+     */
+    boolean admits(Price<K> price, Rule<K> rule) {
+        tick.run();
+        BigInteger balance = ZERO;
+        for (var input : rule.inputs()) {
+            BigInteger minimum = null;
+            for (var item : input.candidates()) {
+                tick.run();
+                K key = item.stack().what();
+                BigInteger cost = item.configuration() ? ZERO :
+                        price.of(key).multiply(BigInteger.valueOf(item.stack().amount()));
+                if (item.remaining() != null) cost = cost.subtract(output(price, rule, item.remaining()));
+                // Include even a logical self return in the gross upper bound.
+                if (item.reusable() && key.equals(order.target))
+                    cost = cost.subtract(price.gross.multiply(BigInteger.valueOf(item.stack().amount())));
+                minimum = minimum == null ? cost : minimum.min(cost);
+            }
+            if (minimum == null) return true; // no binding
+            balance = balance.add(minimum.multiply(BigInteger.valueOf(input.multiplier())));
+            integer.accept(balance);
+        }
+        for (var yield : rule.outputs()) {
+            tick.run();
+            balance = balance.subtract(output(price, rule, yield.what()).multiply(BigInteger.valueOf(yield.amount())));
+            integer.accept(balance);
+        }
+        return balance.signum() >= 0;
+    }
+
+    private BigInteger output(Price<K> price, Rule<K> rule, K key) {
+        BigInteger cost = price.of(key);
+        if (!price.activation.isEmpty() && activation().credits(rule, key)) cost = price.supplied(key);
+        return key.equals(order.target) ? cost.add(price.gross) : cost;
+    }
+
+    BigInteger deficit(Price<K> price) {
+        if (price.gross.signum() < 0 || price.gross.signum() > 0 && !order.production())
+            throw new IllegalArgumentException("Invalid production weight");
+        BigInteger gap = price.gross.multiply(BigInteger.valueOf(order.amount));
+        for (var e : price.keys.entrySet()) {
+            tick.run();
+            if (order.external.contains(e.getKey()) || e.getValue().signum() <= 0)
+                throw new IllegalArgumentException("Invalid stock weight");
+            gap = gap.add(order.demand(e.getKey()).multiply(e.getValue()));
+            integer.accept(gap);
+        }
+        for (var e : price.activation.entrySet()) {
+            tick.run();
+            var need = activation().deficits().get(e.getKey());
+            if (need == null || e.getValue().signum() <= 0)
+                throw new IllegalArgumentException("Invalid startup price");
+            gap = gap.add(need.multiply(e.getValue()));
+            integer.accept(gap);
+        }
+        return gap;
+    }
+
+    BigInteger slack(Price<K> price, BigInteger gap, Map<K, BigInteger> bill) {
+        BigInteger excess = gap.negate();
+        for (var e : bill.entrySet()) {
+            tick.run();
+            excess = excess.add(price.supplied(e.getKey()).multiply(e.getValue()));
+            integer.accept(excess);
+        }
+        return excess;
+    }
+
+    /**
+     * For a raw key every legal debit is an integer multiple of its unit.
+     * With R mandatory and S in inventory, at most floor((S-R)/unit)
+     * whole units can be spent. A returned, configured or manufactured key
+     * falls back to unit one. This rounding is independent of the price
+     * proposal, and is also applied to each smaller funded inventory.
+     */
+    final class Units {
+        private final Map<K, BigInteger> raw = new LinkedHashMap<>();
+
+        Units() {
+            Set<K> produced = new HashSet<>(order.external);
+            produced.add(order.target);
+            for (var rule : rules) {
+                tick.run();
+                for (var out : rule.outputs()) {
+                    tick.run();
+                    if (out.amount() > 0) produced.add(out.what());
+                }
+                for (var slot : rule.inputs()) {
+                    tick.run();
+                    var copies = rule.mixed(slot) ? ONE : BigInteger.valueOf(slot.multiplier());
+                    for (var c : slot.candidates()) {
+                        tick.run();
+                        K key = c.stack().what();
+                        if (c.configuration()) produced.add(key);
+                        if (c.remaining() != null) produced.add(c.remaining());
+                        if (!produced.contains(key))
+                            raw.merge(key, BigInteger.valueOf(c.stack().amount()).multiply(copies), BigInteger::gcd);
+                    }
+                }
+            }
+            produced.forEach(raw::remove);
+        }
+
+        BigInteger unusable(K key, BigInteger extra) {
+            var unit = raw.get(key);
+            return unit == null || unit.equals(ONE) ? ZERO : extra.subtract(order.demand(key)).mod(unit);
+        }
+
+        BigInteger gap(Price<K> price) {
+            var value = deficit(price);
+            for (var e : price.keys.entrySet()) {
+                tick.run();
+                value = value.add(e.getValue().multiply(unusable(e.getKey(), ZERO)));
+                integer.accept(value);
+            }
+            return value;
+        }
+
+        BigInteger excess(Price<K> price, BigInteger gap, Map<K, BigInteger> bill) {
+            var value = slack(price, gap, bill);
+            for (var e : bill.entrySet()) {
+                tick.run();
+                K k = e.getKey();
+                value = value.add(price.of(k).multiply(unusable(k, ZERO).subtract(unusable(k, e.getValue()))));
+                integer.accept(value);
+            }
+            return value;
+        }
+
+        BigInteger marginal(Price<K> price, K key, Map<K, BigInteger> bill) {
+            return unusable(key, bill.get(key)).signum() == 0
+                    ? price.supplied(key).multiply(raw.getOrDefault(key, ONE)) : ZERO;
+        }
+
+        /**
+         * A forced single producer has to run at least ceil(need / out)
+         * times. Count only pairwise disjoint raw slots which cannot cover
+         * those runs with stock even in isolation. Other demands are free.
+         */
+        int distinctRawDeficits() {
+            if (order.external.contains(order.target)) return 0;
+            Rule<K> source = null;
+            BigInteger quantity = ZERO;
+            for (var rule : rules) {
+                tick.run();
+                for (var slot : rule.inputs()) for (var c : slot.candidates()) {
+                    tick.run();
+                    if (order.target.equals(c.remaining()) ||
+                            c.reusable() && order.target.equals(c.stack().what())) return 0;
+                }
+                for (var out : rule.outputs()) {
+                    tick.run();
+                    if (out.amount() == 0 || !order.target.equals(out.what())) continue;
+                    if (source != null && source != rule) return 0;
+                    source = rule;
+                    quantity = quantity.add(BigInteger.valueOf(out.amount()));
+                }
+            }
+            if (source == null) return 0;
+            var need = order.demand(order.target);
+            if (order.production()) need = need.max(BigInteger.valueOf(order.amount));
+            if (need.signum() <= 0) return 0;
+            var runs = need.subtract(ONE).divide(quantity).add(ONE);
+            Set<K> used = new HashSet<>();
+            int required = 0;
+            rows: for (var slot : source.inputs()) {
+                tick.run();
+                if (slot.candidates().isEmpty()) continue;
+                var copies = BigInteger.valueOf(slot.multiplier());
+                boolean mixed = source.mixed(slot);
+                var demand = mixed ? runs.multiply(copies) : runs;
+                for (var item : slot.candidates()) {
+                    tick.run();
+                    K key = item.stack().what();
+                    if (!raw.containsKey(key) || used.contains(key)) continue rows;
+                    var unit = BigInteger.valueOf(item.stack().amount());
+                    if (!mixed) unit = unit.multiply(copies);
+                    demand = demand.subtract(PlanningInventory.exactAmount(order.stock, key).divide(unit));
+                    if (demand.signum() <= 0) continue rows;
+                }
+                for (var item : slot.candidates()) {
+                    tick.run();
+                    used.add(item.stack().what());
+                }
+                required++;
+            }
+            return required;
+        }
+
+        // Propagate a raw price through single-product feeders. The cheapest
+        // provider caps each intermediate value. Extra stock is paid for by
+        // deficit(), and every rule (including omitted or cyclic providers)
+        // must pass admits() before the proposal can justify a conclusion.
+        Price<K> propagate(Map<K, BigInteger> bill) {
+            var index = links();
+            if (order.external.contains(order.target)) return Price.empty();
+            // A first-use cut can break an otherwise cyclic price chain.
+            // Price only ungated sources of such a key, never its consumption.
+            var starts = activation().deficits();
+            int end = starts.isEmpty() ? index.settled : index.order.size();
+            var startup = new LinkedHashMap<K, BigInteger>();
+            var prices = new LinkedHashMap<K, BigInteger>();
+            for (int i = 0; i < end; i++) {
+                var rule = rules.get(index.order.get(i));
+                for (var row : rule.inputs()) {
+                    boolean selected = bill.isEmpty();
+                    for (var c : row.candidates()) {
+                        tick.run();
+                        if (bill.containsKey(c.stack().what())) { selected = true; break; }
+                    }
+                    if (selected) for (var c : row.candidates()) {
+                        tick.run();
+                        var k = c.stack().what();
+                        if (raw.containsKey(k)) prices.put(k, ONE);
+                    }
+                }
+            }
+            if (prices.isEmpty()) return Price.empty();
+            for (int i = 0; i < end; i++) {
+                tick.run();
+                var rule = rules.get(index.order.get(i));
+                if (rule.outputs().size() != 1) continue;
+                var out = rule.outputs().get(0);
+                if (out.amount() <= 0 || order.external.contains(out.what())) continue;
+                var total = ZERO;
+                for (var row : rule.inputs()) {
+                    BigInteger minimum = null;
+                    for (var c : row.candidates()) {
+                        tick.run();
+                        var cost = c.configuration() ? ZERO : prices.getOrDefault(c.stack().what(), ZERO)
+                                .multiply(BigInteger.valueOf(c.stack().amount()));
+                        minimum = minimum == null ? cost : minimum.min(cost);
+                        if (minimum.signum() == 0) break;
+                    }
+                    if (minimum != null) total = total.add(minimum.multiply(BigInteger.valueOf(row.multiplier())));
+                }
+                if (total.bitLength() > ExactRational.MAX_BITS) return Price.empty();
+                var value = total.divide(BigInteger.valueOf(out.amount()));
+                if (starts.containsKey(out.what())) {
+                    if (activation().credits(rule, out.what())) startup.merge(out.what(), value, BigInteger::min);
+                } else prices.merge(out.what(), value, BigInteger::min);
+            }
+            prices.values().removeIf(BigInteger.ZERO::equals);
+            if (!prices.containsKey(order.target)) return Price.empty();
+            var gross = order.production() ? prices.remove(order.target) : ZERO;
+            startup.values().removeIf(BigInteger.ZERO::equals);
+            return new Price<>(prices, gross, startup);
+        }
+
+        // Price one whole raw unit at par. For each target producer take
+        // the cheapest possible slot costs per output. Only hints: the
+        // ordinary all-rule inequality is still checked before publication.
+        Price<K> direct(Map<K, BigInteger> bill) {
+            var used = new LinkedHashSet<K>();
+            BigInteger numerator = null, denominator = ONE, scale = ONE;
+            for (var rule : rules) {
+                tick.run();
+                BigInteger output = ZERO;
+                for (var item : rule.outputs()) {
+                    tick.run();
+                    if (item.what().equals(order.target)) output = output.add(BigInteger.valueOf(item.amount()));
+                }
+                if (output.signum() == 0) continue;
+                var expense = ZERO;
+                for (var row : rule.inputs()) {
+                    tick.run();
+                    BigInteger minimum = null;
+                    boolean involved = bill.isEmpty();
+                    boolean mixed = rule.mixed(row);
+                    BigInteger n = BigInteger.valueOf(row.multiplier());
+                    for (var c : row.candidates()) {
+                        tick.run();
+                        K k = c.stack().what();
+                        involved |= bill.containsKey(k);
+                        var unit = raw.get(k);
+                        if (unit == null) { minimum = ZERO; break; }
+                        var amount = BigInteger.valueOf(c.stack().amount());
+                        var cost = (mixed ? amount.divide(unit).multiply(n) : amount.multiply(n).divide(unit));
+                        minimum = minimum == null ? cost : minimum.min(cost);
+                    }
+                    if (!involved || minimum == null || minimum.signum() == 0) continue;
+                    expense = expense.add(minimum);
+                    for (var c : row.candidates()) {
+                        tick.run();
+                        used.add(c.stack().what());
+                    }
+                }
+                if (expense.signum() == 0) return Price.empty();
+                if (numerator == null || numerator.multiply(output).compareTo(expense.multiply(denominator)) > 0) {
+                    numerator = expense;
+                    denominator = output;
+                }
+            }
+            if (numerator == null) return Price.empty();
+            for (var k : used) {
+                tick.run();
+                var q = raw.get(k);
+                scale = scale.divide(scale.gcd(q)).multiply(q);
+                if (scale.bitLength() > ExactRational.MAX_BITS) return Price.empty();
+            }
+            var prices = new LinkedHashMap<K, BigInteger>();
+            for (var k : used) {
+                tick.run();
+                prices.put(k, scale.divide(raw.get(k)).multiply(denominator));
+            }
+            var value = scale.multiply(numerator);
+            if (order.production()) return new Price<>(prices, value);
+            if (order.external.contains(order.target)) return Price.empty();
+            prices.put(order.target, value);
+            return new Price<>(prices, ZERO);
+        }
+    }
+
+    /**
+     * An edge per produced key and consumer, not per binding or Cartesian
+     * pair of producers and consumers. Settle acyclic feeders first. A
+     * residual cycle is still visited by the quantity worklist below.
+     */
+    private Links links;
+
+    private Links links() {
+        if (links == null) links = new Links();
+        return links;
+    }
+
+    private final class Links {
+        final class Supply {
+            int sources;
+            final List<Integer> readers = new ArrayList<>();
+        }
+
+        final Map<K, Supply> outputs = new HashMap<>();
+        final List<Integer> order = new ArrayList<>();
+        final int settled;
+
+        Links() {
+            var produced = new ArrayList<List<Supply>>();
+            for (var rule : rules) {
+                tick.run();
+                var keys = new ArrayList<Supply>();
+                for (var output : rule.outputs()) {
+                    tick.run();
+                    if (output.amount() > 0) keys.add(outputs.computeIfAbsent(output.what(), k -> new Supply()));
+                }
+                for (var slot : rule.inputs()) for (var c : slot.candidates()) {
+                    tick.run();
+                    if (c.remaining() != null) keys.add(outputs.computeIfAbsent(c.remaining(), k -> new Supply()));
+                }
+                for (var key : keys) key.sources++;
+                produced.add(keys);
+            }
+            int[] pending = new int[rules.size()];
+            for (int i = 0; i < rules.size(); i++) {
+                tick.run();
+                for (var slot : rules.get(i).inputs()) for (var c : slot.candidates()) {
+                    tick.run();
+                    var key = outputs.get(c.stack().what());
+                    if (key == null) continue;
+                    var readers = key.readers;
+                    if (readers.isEmpty() || readers.get(readers.size() - 1) != i) {
+                        readers.add(i);
+                        pending[i]++;
+                    }
+                }
+                if (pending[i] == 0) order.add(i);
+            }
+            for (int at = 0; at < order.size(); at++) {
+                for (var key : produced.get(order.get(at))) {
+                    tick.run();
+                    if (--key.sources == 0) for (int reader : key.readers) {
+                        tick.run();
+                        if (--pending[reader] == 0) order.add(reader);
+                    }
+                }
+            }
+            settled = order.size();
+            for (int i = 0; i < pending.length; i++) if (pending[i] != 0) order.add(i);
+        }
+    }
+
+    /** An arbitrary payment on any other purchasable key cannot help. */
+    boolean forces(Price<K> price, K key) {
+        if (order.target.equals(key) || price.supplied(key).signum() <= 0) return false;
+        int support = price.keys.size() - (price.keys.containsKey(order.target) ? 1 : 0);
+        return support == (price.keys.containsKey(key) ? 1 : 0) &&
+                price.activation.size() == (price.activation.containsKey(key) ? 1 : 0);
+    }
+
+    /**
+     * Upper bounds on cumulative supply, including stock and ALL possible
+     * returns. Count each slot in isolation and give each rule the entire
+     * supply. A prefix exceeding a firing bound for the first time would
+     * require more than that supply in some slot, even after relaxing all
+     * competition. A closed vector is therefore a necessary condition,
+     * including in cycles. No count here authorizes a physical firing.
+     *
+     * null means infinity. Widen a growing intermediate on its second increase
+     * (and over-wide amounts immediately). This only adds supply. A final
+     * independent sweep checks closure before drawing a negative conclusion.
+     */
+    private final class Closure {
+        final Map<K, BigInteger> produced = new HashMap<>();
+        final Links index = links();
+        final List<Gate> gates = new ArrayList<>();
+        final Deque<Gate> queue = new ArrayDeque<>();
+        final java.util.function.Function<K, BigInteger> supply;
+
+        Closure(java.util.function.Function<K, BigInteger> supply) {
+            this.supply = supply;
+        }
+
+        BigInteger available(K key) {
+            var initial = supply.apply(key);
+            var added = produced.getOrDefault(key, ZERO);
+            return initial == null || added == null ? null : initial.add(added);
+        }
+
+        final class Gate {
+            final Rule<K> rule;
+            BigInteger bound = ZERO;
+            boolean queued;
+
+            Gate(Rule<K> rule) { this.rule = rule; }
+
+            void wake() {
+                if (!queued && bound != null) {
+                    queued = true;
+                    queue.addLast(this);
+                }
+            }
+
+            // Each entry can be credited in every firing. Duplicate
+            // candidates and container alternatives overestimate supply.
+            void credit(K key, long perRun, BigInteger priorBound) {
+                tick.run();
+                var prior = produced.getOrDefault(key, ZERO);
+                if (prior == null || perRun == 0) return;
+                // Terminal products cannot feed a growing recurrence. Keep
+                // their exact sum, even when a supplier was processed first.
+                var readers = index.outputs.get(key).readers;
+                var increment = bound == null || priorBound.signum() > 0 && !readers.isEmpty() ? null :
+                        bound.subtract(priorBound).multiply(BigInteger.valueOf(perRun));
+                var total = increment == null ? null : prior.add(increment);
+                if (total != null && total.bitLength() > 2 * Long.SIZE) total = null;
+                produced.put(key, total);
+                for (int id : readers) {
+                    tick.run();
+                    gates.get(id).wake();
+                }
+            }
+
+            BigInteger limit() {
+                BigInteger limit = null;
+                for (var row : rule.inputs()) {
+                    tick.run();
+                    var capacity = copies(rule, row);
+                    if (capacity == null) continue;
+                    if (capacity.signum() == 0) return ZERO;
+                    limit = limit == null ? capacity : limit.min(capacity);
+                }
+                return limit;
+            }
+
+            boolean covers(BigInteger runs) {
+                return bound == null || runs != null && bound.compareTo(runs) >= 0;
+            }
+
+            void advance() {
+                queued = false;
+                var next = limit();
+                if (covers(next)) return;
+                var previous = bound;
+                bound = next;
+                for (var item : rule.outputs()) credit(item.what(), item.amount(), previous);
+                for (var row : rule.inputs()) for (var c : row.candidates()) {
+                    tick.run();
+                    if (c.remaining() != null) credit(c.remaining(), row.multiplier(), previous);
+                }
+            }
+        }
+
+        BigInteger copies(Rule<K> rule, CapturedRecipe.Input<K> row) {
+            var copies = BigInteger.valueOf(row.multiplier());
+            var total = ZERO;
+            boolean reads = false;
+            boolean mixed = rule.mixed(row);
+            for (var c : row.candidates()) {
+                tick.run();
+                BigInteger stock = available(c.stack().what());
+                if (stock == null) return null;
+                BigInteger n = stock.divide(BigInteger.valueOf(c.stack().amount()));
+                if (!mixed) n = n.divide(copies);
+                if (n.signum() > 0 && c.configuration()) reads = true;
+                total = total.add(n);
+            }
+            if (mixed) total = total.divide(copies);
+            // Configuration may be charged just once per dispatch.
+            return reads && total.signum() > 0 ? null : total;
+        }
+
+        boolean impossible(boolean seeds) {
+            for (var rule : rules) {
+                tick.run();
+                gates.add(new Gate(rule));
+            }
+            for (int id : index.order) gates.get(id).wake();
+            while (!queue.isEmpty()) {
+                tick.run();
+                queue.removeFirst().advance();
+            }
+            if (!shortfall(seeds)) return false;
+            for (var gate : gates) {
+                tick.run();
+                if (gate.bound != null && !gate.covers(gate.limit())) return false;
+            }
+            return true;
+        }
+
+        boolean shortfall(boolean seeds) {
+            if (order.production()) {
+                var gross = produced.getOrDefault(order.target, ZERO);
+                if (gross != null && gross.compareTo(BigInteger.valueOf(order.amount)) < 0) return true;
+            }
+            if (seeds) return false;
+            for (var key : order.required.keySet()) {
+                tick.run();
+                if (shortOf(key)) return true;
+            }
+            return shortOf(order.target);
+        }
+
+        boolean shortOf(K key) {
+            var stock = available(key);
+            if (stock == null) return false;
+            var finalAmount = BigInteger.valueOf(order.required.getOrDefault(key, 0L));
+            if (order.target.equals(key)) finalAmount = finalAmount.add(BigInteger.valueOf(order.amount));
+            return stock.compareTo(finalAmount) < 0;
+        }
+    }
+
+    /** For support minimisation, give away every other legal purchase. */
+    boolean blocked(Map<K, BigInteger> bill, K lowerOne, K onlyFinite) {
+        return new Closure(key -> {
+            if (order.external.contains(key) ||
+                    onlyFinite != null && !onlyFinite.equals(key) && !order.target.equals(key)) return null;
+            BigInteger quantity = PlanningInventory.exactAmount(order.stock, key).add(bill.getOrDefault(key, ZERO));
+            return key.equals(lowerOne) ? quantity.subtract(ONE) : quantity;
+        }).impossible(false);
+    }
+
+    /**
+     * Keys whose every possible firing has nonnegative net change and
+     * which have a real return. Their prefix requirement is a seed in
+     * PRESERVE. Treat all other materials as freely available to the startup.
+     */
+    Set<K> catalysts() {
+        Set<K> inputs = new HashSet<>(), spent = new HashSet<>();
+        for (var rule : rules) {
+            tick.run();
+            var total = new HashMap<K, BigInteger>();
+            for (var row : rule.inputs()) {
+                var most = new HashMap<K, BigInteger>();
+                for (var c : row.candidates()) {
+                    tick.run();
+                    K key = c.stack().what();
+                    if (c.configuration() || order.external.contains(key) || order.target.equals(key)) {
+                        spent.add(key);
+                        continue;
+                    }
+                    inputs.add(key);
+                    long net = c.stack().amount() - (key.equals(c.remaining()) ? 1 : 0);
+                    most.merge(key, BigInteger.valueOf(net), BigInteger::max);
+                }
+                most.forEach((key, unit) -> {
+                    tick.run();
+                    total.merge(key, unit.multiply(BigInteger.valueOf(row.multiplier())), BigInteger::add);
+                });
+            }
+            for (var out : rule.outputs()) {
+                tick.run();
+                total.merge(out.what(), BigInteger.valueOf(out.amount()).negate(), BigInteger::add);
+            }
+            total.forEach((key, cost) -> { tick.run(); if (cost.signum() > 0) spent.add(key); });
+        }
+        inputs.removeAll(spent);
+        return inputs;
+    }
+
+    boolean needsSeed(Set<K> protectedKeys, Map<K, Long> allowed, K lowerOne, K onlyFinite) {
+        if (!order.production()) return false;
+        return new Closure(key -> {
+            if (!protectedKeys.contains(key) || onlyFinite != null && !key.equals(onlyFinite)) return null;
+            long count = allowed.getOrDefault(key, 0L);
+            return BigInteger.valueOf(key.equals(lowerOne) ? count - 1 : count);
+        }).impossible(true);
+    }
+
+    boolean coversSeeds(Set<K> protectedKeys, Map<K, Long> seeds, Map<K, BigInteger> initial) {
+        for (var e : order.required.entrySet()) {
+            tick.run();
+            if (seeds.getOrDefault(e.getKey(), 0L) < e.getValue()) return false;
+        }
+        // Every tested nondecreasing startup key must actually be counted.
+        for (var e : initial.entrySet()) {
+            tick.run();
+            if (protectedKeys.contains(e.getKey()) &&
+                    e.getValue().compareTo(BigInteger.valueOf(seeds.getOrDefault(e.getKey(), 0L))) > 0) return false;
+        }
+        return true;
+    }
+
+    /** Existing mandatory keys can be increased for free in a type proof. */
+    boolean smallerSupportBlocked(Set<K> protectedKeys, Map<K, Long> seeds) {
+        var optional = new HashSet<>(protectedKeys);
+        optional.removeAll(order.required.keySet());
+        int extra = seeds.size() - order.required.size();
+        if (extra <= 0) return extra == 0;
+        if (extra == 1) return needsSeed(optional, Map.of(), null, null);
+        for (K key : seeds.keySet()) {
+            tick.run();
+            if (!order.required.containsKey(key) && !needsSeed(optional, Map.of(), null, key)) return false;
+        }
+        return true;
+    }
+}

@@ -107,7 +107,7 @@ public final class GraphDomainCompilation<K> implements AutoCloseable {
                            Set<K> external, Map<K, Long> requiredSeeds, boolean forceCraft,
                            GraphMode mode, PlanningBudget budget) {
         this(compiler, target, requiredSeeds.keySet(), mode, budget, false);
-        if (mode == GraphMode.ACYCLIC && (budget.nextEnabled() || budget.acyclicUnitFlow()))
+        if (mode == GraphMode.ACYCLIC)
             request = new Request<>(target, amount, stock, external, requiredSeeds, forceCraft);
     }
 

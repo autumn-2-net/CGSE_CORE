@@ -37,16 +37,21 @@ public final class CapturedIndexReuseTest {
                 check(result.coverage().complete() != state, "Cache changed state coverage"); positives++;
                 if (run == 0) check(catalog.producerIndexMetrics().estimatedBytes() == 0, "One-off capture retained its index");
                 if (run == 1) {
-                    // State retention also copies source positions and saves
-                    // the bounded cross-target source hint, independently of
-                    // search and compilation. Later hits still retain nothing.
-                    check(budget.cachePreparationWork() == (state ? 20 : 1),
-                            "Index/support/rule/source retention used " + budget.cachePreparationWork() + " preparation units");
+                    // Retain the producer map plus the fixed part binding
+                    // (one scan rounds upward). State retention also saves
+                    // the bounded cross-target source hint and rule positions.
+                    check(budget.cachePreparationWork() == (state ? 20 : 2),
+                            "Index retention used " + budget.cachePreparationWork() + " units for state=" + state);
                     check(catalog.stateProducerMetrics().entries() == (state ? 1 : 0), "Unexpected finite rule projection");
                     check(catalog.stateSourceMetrics().sources() == (state ? 1 : 0), "Unexpected source hint retention");
                 }
                 if (run >= 2) {
-                    check(budget.cachePreparationWork() == 0 && budget.compilationWork() < (state ? 3000 : 256), "Hot request rebuilt unrelated sources");
+                    // First product hit adds only the still unread finish
+                    // binding. Repeating either target needs no more writes.
+                    long expected = !state && run == 2 ? 1 : 0;
+                    check(budget.cachePreparationWork() == expected && budget.compilationWork() < (state ? 3000 : 256),
+                            "Hot request rebuilt unrelated sources: state=" + state + "; run=" + run +
+                                    "; retention=" + budget.cachePreparationWork() + "; compilation=" + budget.compilationWork());
                     check(budget.peakBytes() < (1L << 20), "Borrower recharged or copied the full retained index");
                 }
             }

@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Small quantity subproblem portfolio. A stopped backend is never an infeasibility proof. */
 final class CountQuickSolve implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> rows;
@@ -251,6 +252,7 @@ final class CountQuickSolve implements AutoCloseable {
                         lpScout.resume(32768);
                         lpActive = true;
                         matchingSinceLp = 0;
+                        charges.reset();
                     }
                     if (!lpScout.step()) return false;
                     var value = lpScout.counts();
@@ -267,10 +269,10 @@ final class CountQuickSolve implements AutoCloseable {
                     }
                     return false;
                 }
-                long before = budget.threadWork();
+                long before = budget.threadTicks();
                 boolean done;
                 try { done = matching.step(); }
-                finally { matchingSinceLp += budget.threadWork() - before; }
+                finally { matchingSinceLp += charges.add(budget, before); }
                 if (!done) return false;
                 var value = matching.counts();
                 boolean impossible = matching.infeasible();

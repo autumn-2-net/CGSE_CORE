@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Retained Boolean LP/LCG search with its own reversible coordinate snapshot. */
 final class CountLpSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final CountCanonicalModel canonical;
@@ -68,7 +69,7 @@ final class CountLpSearch implements AutoCloseable {
         int variables = reduction.variables();
         var original = reduction.rows();
         if (variables < 2 || variables > 128 || original.size() > 512 || originalVariables < variables) return null;
-        long preparationStarted = budget.threadWork();
+        long preparationStarted = budget.threadTicks();
         long preparationLimit = Math.min(65536, budget.remainingWork() / 16);
         if (preparationLimit < 1024) return null;
         long bytes = 4096L + 256L * variables + 128L * original.size() + 96L * originalVariables;
@@ -90,7 +91,7 @@ final class CountLpSearch implements AutoCloseable {
                 int free = 0;
                 boolean rowWeighted = false;
                 for (var term : row.terms().entrySet()) {
-                    if (budget.threadWork() - preparationStarted >= preparationLimit) return null;
+                    if (budget.workSince(preparationStarted) >= preparationLimit) return null;
                     budget.check();
                     int id = term.getKey();
                     if (term.getValue().bitLength() > 1024) return null;
@@ -137,7 +138,7 @@ final class CountLpSearch implements AutoCloseable {
 
     boolean step() {
         if (complete || work >= until) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         boolean proximityVisit = false;
         try {
             if (proximity != null && (!pricedProximityTried || work >= pricedAfter)) {
@@ -193,9 +194,9 @@ final class CountLpSearch implements AutoCloseable {
             if (!search.step()) return false;
             complete = !search.paused();
             if (complete) accept(search.counts());
-            return complete || work + budget.threadWork() - before >= until;
+            return complete || work + charges.pending(budget, before) >= until;
         } finally {
-            long spent = budget.threadWork() - before;
+            long spent = charges.add(budget, before);
             work += spent;
             if (proximityVisit) proximityWork += spent;
         }

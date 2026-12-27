@@ -1,6 +1,7 @@
 package org.gtlcore.gtlcore.integration.ae2.graph;
 
 import org.cgse.core.GraphRecipe;
+import org.cgse.core.PlanVerifier;
 import org.cgse.core.PlanningBudget;
 import org.cgse.core.PlanningScheduler;
 
@@ -47,7 +48,7 @@ final class CapturedPatternExpansionTest {
         System.out.println("Detached combinations: " + (cases + 4) + " differential fixtures passed (legacy ordered variants/window dependencies, complete candidate dependencies, remainders, long counts, caps)");
     }
 
-    private static void captureCallbacks() throws Exception {
+    static void captureCallbacks() throws Exception {
         var owner = Thread.currentThread();
         boolean[] frozen = { false };
         int[] remainders = { 0 };
@@ -118,15 +119,31 @@ final class CapturedPatternExpansionTest {
         var capture = new GtlPatternCatalog.CandidateCapture(pattern, values, inventory, null, budget);
         while (!capture.step()) {}
         if (remainders[0] != 2) throw new AssertionError("Remainders not captured once per valid candidate");
-        var catalog = new CapturedPatternCatalog(List.of(new CapturedPatternCatalog.Entry(pattern, values, 0, capture.result())), 3);
+        var catalog = new CapturedPatternCatalog(List.of(new CapturedPatternCatalog.Entry(pattern, values, 0, capture.result())),
+                capture.result().structuralSize());
         frozen[0] = true;
         inventory.clear();
         try (var workers = new PlanningScheduler(2, 4, 8, 100_000L)) {
-            var recipes = workers.submit(catalog.build(budget), budget).get(5, java.util.concurrent.TimeUnit.SECONDS).compiler().producers(book);
+            var prepared = workers.submit(catalog.build(budget), budget).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            String binding = new PatternFingerprint.Context().of(values);
+            if (prepared.compiler() != null || prepared.candidates() == null || prepared.bindings().get(binding) != pattern)
+                throw new AssertionError("Flexible slots were materialized or changed provider during preparation");
+            var recipes = CapturedPatternCatalogTest.expand(capture.result(), binding, new PlanningBudget(0, 10_000, () -> false));
             var mixed = recipes.stream().filter(recipe -> recipe.inputs().equals(Map.of(a, 3_000_000_000L, b, 3_000_000_000L))).findFirst().orElseThrow();
             if (recipes.size() != 3 || mixed.outputs().get(AEItemKey.of(Items.BUCKET)) != 1 ||
                     mixed.outputs().get(AEItemKey.of(Items.GLASS_BOTTLE)) != 1 || recipes.stream().anyMatch(recipe -> recipe.inputs().containsKey(rejected)))
                 throw new AssertionError("Frozen fuzzy capture changed validity, quantities or return containers");
+            // Only the mixed selection can be funded. Check the actual symbolic request against
+            // the complete three-choice reference, including the two different containers.
+            var stock = Map.of(a, 3_000_000_000L, b, 3_000_000_000L);
+            var solve = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            var answer = workers.submit(prepared.candidates().begin(book, 1, stock, false, true, solve), solve)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS).plan();
+            if (!answer.feasible() || !answer.initial().equals(stock) || answer.recipes().values().stream().noneMatch(
+                    recipe -> recipe.binding().equals(binding) && recipe.inputs().equals(mixed.inputs()) &&
+                            recipe.outputs().equals(mixed.outputs())))
+                throw new AssertionError("Symbolic planning lost the only funded mixture or one of its returns");
+            PlanVerifier.verify(answer);
         }
     }
 

@@ -33,11 +33,11 @@ final class CountRowTemplates {
         Work(PlanningBudget budget, boolean retaining) {
             this.budget = budget;
             this.retaining = retaining;
-            started = retaining ? 0 : budget.threadWork();
+            started = retaining ? 0 : budget.threadTicks();
             allowance = retaining ? 0 : Math.min(65536, budget.remainingWork() / 32);
         }
         long remaining() {
-            return retaining ? budget.remainingCachePreparationWork() : Math.max(0, allowance - (budget.threadWork() - started));
+            return retaining ? budget.remainingCachePreparationWork() : Math.max(0, allowance - (budget.workSince(started)));
         }
         void check() {
             if (retaining) charge(1);

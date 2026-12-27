@@ -145,9 +145,8 @@ final class GraphSolve<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
+        if (result != null) { budget.checkCancellation(); return true; }
         budget.phase(PlanningBudget.Phase.SOLVE);
-        if (result != null) return true;
         if (assembly != null) {
             if (assembly.step()) {
                 result = assembly.result();
@@ -170,6 +169,7 @@ final class GraphSolve<K> implements AutoCloseable {
             return false;
         }
         if (applying != null) {
+            budget.check();
             if (applying.hasNext()) {
                 K key = applying.next();
                 if (!requiresProduction(key)) return false;
@@ -210,6 +210,7 @@ final class GraphSolve<K> implements AutoCloseable {
             applying = selected.summary().delta().keySet().iterator();
             return false;
         }
+        budget.check();
         if (regionIndex < graph.regions().size()) {
             var region = graph.regions().get(regionIndex++);
             if (mode == GraphMode.ACYCLIC && region.cyclic())
@@ -232,7 +233,7 @@ final class GraphSolve<K> implements AutoCloseable {
             Collections.reverse(reversed);
             assembly = new PlanAssembly<>(target, amount, preserve, new PlanStep.Sequence(reversed), graph.recipes(),
                     seeds, stock, external, graph, budget, started, catalystPolicy, mode,
-                    budget.nextEnabled() && orderedBatches && reversed.size() > 1).startupCatalog(startupRecipes, startupExcluded)
+                    orderedBatches && reversed.size() > 1).startupCatalog(startupRecipes, startupExcluded)
                     .deferMissingStartup(deferMissingStartup);
         }
         return result != null;

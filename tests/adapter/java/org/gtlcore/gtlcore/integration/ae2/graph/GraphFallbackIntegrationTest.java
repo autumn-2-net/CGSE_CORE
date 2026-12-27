@@ -26,7 +26,7 @@ public final class GraphFallbackIntegrationTest {
     }
     static void check(boolean ok,String why){if(!ok)throw new AssertionError(why);}
     static Object work(AEKey input,AEKey target,IPatternDetails binding,boolean bounded,boolean cancelled,boolean prepared)throws Exception {
-        var budget=new PlanningBudget(0,10_000,()->false);
+        var budget=new PlanningBudget(0, 10_000, 10_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
         var request=new GraphPlanningRequest(budget);
         var constructor=type.getDeclaredConstructors()[0];constructor.setAccessible(true);
         Object[] arguments={null,new CompletableFuture<>(),target,7L,CalculationStrategy.REPORT_MISSING_ITEMS,budget,null,true,request};
@@ -76,26 +76,27 @@ public final class GraphFallbackIntegrationTest {
             ConfigHolder.INSTANCE=new ConfigHolder();
             check(ConfigHolder.INSTANCE.ae.ae2GraphFallback,"fallback not enabled by default");
             var ae=ConfigHolder.INSTANCE.ae;
-            check(ae.ae2CgseNext && ae.ae2CgseNextUnitFlow,"NEXT transfer defaults");
+            check(ae.ae2CgseNextUnitFlow,"NEXT transfer defaults");
             var enabled=CraftingEngineRouter.planningBudget(1);
-            try { check(enabled.acyclicUnitFlow(),"NEXT did not enable the transfer hint"); }
+            try { check(enabled.nextEnabled() && enabled.acyclicUnitFlow(),"NEXT did not enable the transfer hint"); }
             finally { enabled.closeMemory(); }
             ae.ae2CgseNextUnitFlow=false;
             var disabled=CraftingEngineRouter.planningBudget(1);
             try { check(disabled.nextEnabled() && !disabled.acyclicUnitFlow(),"independent hint setting"); }
             finally { disabled.closeMemory(); }
             ae.ae2CgseNextUnitFlow=true;
-            ae.ae2CgseNext=false;
-            var original=CraftingEngineRouter.planningBudget(1);
-            try { check(!original.acyclicUnitFlow(),"legacy GRAPH inherited NEXT setting"); }
-            finally { original.closeMemory(); }
-            ae.ae2CgseNext=true;
+            ae.ae2JitGraph=false;
+            var graphExecutor=CraftingEngineRouter.planningBudget(1);
+            try { check(graphExecutor.nextEnabled() && graphExecutor.acyclicUnitFlow(),"Graph execution changed planning or transfer settings"); }
+            finally { graphExecutor.closeMemory(); }
+            ae.ae2JitGraph=true;
             for(var limit:List.of(PlanningBudget.Limit.SEARCH_LIMIT,PlanningBudget.Limit.TIMEOUT,PlanningBudget.Limit.MEMORY_LIMIT,PlanningBudget.Limit.GRAPH_LIMIT)) {
                 Object owner=work(input,target,binding,false,false,true);
                 try {
                     var result=limited(owner,limit);
                     check(result.fallback()&&result.simulation()&&result.missingItems().get(input)==1,"wrong routed fallback");
                     check(result.patternTimes().get(binding)==3&&result.graph().seeds().isEmpty(),"binding or seed leak");
+                    check(result.useJit(),"An ACYCLIC retry switched the selected executor");
                     verifyPreview(result.graph(),input,target);
                 } finally { ((PlanningScheduler.Work<?>)owner).close(); }
             }
@@ -103,7 +104,7 @@ public final class GraphFallbackIntegrationTest {
             // It must not launch another graph domain just because it is missing stock.
             var recipe=new GraphRecipe<AEKey>("fallback","binding",List.of(new GraphRecipe.Slot<>(input,2)),Map.of(target,3L));
             var mainPlan=new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(target,7,Map.of(input,5L,target,100L),true,true,
-                    new PlanningBudget(0,10_000,()->false));
+                    new PlanningBudget(0, 10_000, 10_000, 8192, 64L << 20, () -> false, System::nanoTime, true));
             check(!mainPlan.feasible()&&!mainPlan.missingExact().isEmpty(),"Main preview fixture did not reach a supply bill");
             Object main=work(input,target,binding,false,false,true);
             try {

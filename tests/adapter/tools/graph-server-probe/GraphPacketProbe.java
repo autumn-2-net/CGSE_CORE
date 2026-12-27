@@ -254,9 +254,6 @@ public final class GraphPacketProbe {
         logic.setData(dustToIngot(fuel, 1));
         var outward = logic.generateAllPatterns(level).toList();
         check(outward.size() > 10, "Wildcard did not expand registered materials");
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class,
-                String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
         var fingerprints = new HashMap<String, PatternFingerprint.Values>();
         int duplicates = 0;
         var recipes = new ArrayList<GraphRecipe<AEKey>>();
@@ -274,8 +271,7 @@ public final class GraphPacketProbe {
                         captured.inputs() + " outputs=" + captured.outputs());
                 continue;
             }
-            @SuppressWarnings("unchecked")
-            var variants = (List<GraphRecipe<AEKey>>) normalize.invoke(null, pattern, id, new KeyCounter(), level);
+            var variants = GraphFixtureDump.probeRecipes(pattern, id, level);
             check(variants.size() == 1, "Concrete wildcard processing pattern was not normalized");
             recipes.addAll(variants);
         }
@@ -289,19 +285,18 @@ public final class GraphPacketProbe {
                 List.of(tag(TagPrefix.dust, 1), new SimpleIOComponent(product, 1)), java.util.Set.of()));
         var back = ironPattern(logic, level);
         String oldBinding = PatternFingerprint.of(back);
-        @SuppressWarnings("unchecked")
-        var returning = (List<GraphRecipe<AEKey>>) normalize.invoke(null, back, oldBinding, new KeyCounter(), level);
+        var returning = GraphFixtureDump.probeRecipes(back, oldBinding, level);
         recipes.addAll(returning);
         var compiler = new GraphCompiler<>(recipes);
-        var graph = compiler.compile(product, Map.of(), java.util.Set.of(), new PlanningBudget(0, 1_000_000, () -> false));
+        var graph = compiler.compile(product, Map.of(), java.util.Set.of(), new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         check(graph.regions().stream().anyMatch(region -> region.cyclic() && region.recipes().size() == 2), "Expanded wildcard back-edge was lost");
         var planner = new GraphPlanner<>(compiler);
-        var plan = planner.plan(product, 100, Map.of(dust, 1L, fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, () -> false));
+        var plan = planner.plan(product, 100, Map.of(dust, 1L, fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         check(plan.feasible(), "Productive wildcard recovery loop rejected: " + plan.result());
         PlanVerifier.verify(plan);
         check(plan.initial().get(dust) == 1 && plan.initial().get(fuel) == 100, "Wildcard initial inventory changed");
         check(plan.seeds().get(dust) == 1, "Wildcard catalyst was not preserved");
-        var unseeded = planner.plan(product, 100, Map.of(fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, () -> false));
+        var unseeded = planner.plan(product, 100, Map.of(fuel, 100L), true, true, new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true));
         check(!unseeded.feasible(), "Wildcard cycle created a seed from future output");
         logic.setData(new WildcardPatternData(logic.getData().inputs(), List.of(tag(TagPrefix.dust, 2)), java.util.Set.of()));
         var changed = ironPattern(logic, level);

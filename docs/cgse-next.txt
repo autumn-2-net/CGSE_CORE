@@ -1,9 +1,10 @@
 CGSE 0.5 – NEXT planning and JIT-Graph execution
 ================================================
 
-GTLCore selects a planner for each new GRAPH request. Both available
-planners ship in CGSE 0.5. GTLCore and the standalone Forge diagnostic
-mod each bundle a 0.5 engine. Update or remove older standalone mods
+Every GRAPH request uses the NEXT planner. Fixed bindings and symbolic
+families enter the same planning service. The available algorithms depend
+on the request, the model and the remaining resources. GTLCore and the
+standalone Forge diagnostic mod each bundle a 0.5 engine. Update older mods
 before upgrading. The compatible engine range is [0.5.0,0.6.0).
 The host requires API 0.5 for tool state continuation. Existing JIT
 orders keep the same on-disk format.
@@ -11,12 +12,17 @@ orders keep the same on-disk format.
 GTLCore configuration
 ---------------------
 
-The ae category in gtlcore.yaml contains the following switches.
+The ae category in gtlcore.yaml selects the executor for new GRAPH orders.
 
-  ae2CgseNext    ae2JitGraph    New GRAPH orders
-  false          either         Original planner and original executor
-  true           false          NEXT planner and original executor
-  true           true           NEXT planner and JIT-Graph (default)
+  ae2JitGraph    New GRAPH orders
+  false          NEXT planner and original executor
+  true           NEXT planner and JIT-Graph (default)
+
+The former ae2CgseNext key is obsolete. The 0.5 PlanningBudget constructor
+with a final boolean and the nextEnabled() capability query remain for
+binary compatibility. Both values select identical behavior. New callers
+can omit that argument. The engine has no planner-mode state in its caches,
+search continuations or service accounts.
 
 AE2 LEGACY is selected separately by ae2CraftingEngine. A setting change
 affects future requests. Each accepted job has a single persistent owner.
@@ -147,8 +153,7 @@ The interaction category contains ae2CgseNextProgressMs (500 by default)
 and ae2CgseNextRateDelayMs (500 by default). The planning page shows the
 loaded server version, current stage, elapsed time, compilation and search
 work per second, and reserved memory against its limit. These are engine
-work units and reservation accounting. The original Graph path keeps its
-previous rate delay. Hover the plan title to see the version on narrow
+work units and reservation accounting. Hover the plan title to see the version on narrow
 screens. ACYCLIC starts a fresh rate sample and keeps order elapsed time.
 
 Capture, planning and publication
@@ -161,7 +166,7 @@ removals, applied first. Emitters can supply identities with zero stock.
 The server validates slot choices and returns. Fresh availability and
 reservation ownership belong to the current request.
 
-The structural cache distinguishes planner modes. Candidate coverage is
+The structural cache retains recipe and binding identity. Candidate coverage is
 recorded from identities actually considered. Changes to a queried family,
 a producer bucket (including an empty one), an emitter or the data version
 can invalidate capture. NEXT checks negative answers again on the server.
@@ -262,8 +267,10 @@ Coverage.expanded is the contiguous prefix length for a source. Flexible
 domains report zero and list explicitly restored ordinals in additional.
 candidate_symbolic reports candidate edges, trials, discarded bindings,
 retained ordinals, retries and temporary binding storage. Fingerprints
-only count possible repeated trials. They cannot prune a branch. Restricted
-coverage cannot prove full-model infeasibility or optimality.
+only count possible repeated trials. They cannot prune a branch. A restricted
+binding search cannot exclude omitted bindings. A separate proof over all
+symbolic candidates can establish an original-stock or objective bound
+even with zero restored ordinals. See symbolic-proof-replay.txt.
 
 FULL allocation and feedback
 ----------------------------
@@ -353,7 +360,7 @@ returns remain read-only. ACYCLIC excludes direct physical self-edges from
 the assignment and checks the selected support before replay. An unused
 cyclic alternative cannot exclude an otherwise legal direction.
 
-ae2CgseNextUnitFlow defaults to true. It is used only for NEXT acyclic
+ae2CgseNextUnitFlow defaults to true. It is used only for acyclic
 compilation. The optional proposal covers a closed, strongly connected
 block of at most 64 materials and 96 one-for-one transfers feeding one
 fixed delivery recipe. The host admits plain items without durability
@@ -384,7 +391,9 @@ other key. Only physical replay can publish a bill. Deficits are recomputed
 against the original stock. A verified primary preview ends the request.
 An interruption during publication preserves the verified quantities.
 A hypothetical arrival does not count as a stock-funded first solution.
-The search does not prove a globally minimal bill.
+The certificate records separate claims for minimum type count and
+componentwise minimality. Either can remain open. They never imply a
+unique plan or a minimum sum across unrelated physical units.
 
 If the added production steps cover an earlier missing seed, NEXT reports
 ordinary missing inputs once every remaining deficit is a known terminal

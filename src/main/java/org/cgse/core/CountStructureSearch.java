@@ -8,6 +8,7 @@ import java.util.List;
 
 /** Structural proofs and verified candidate proposals before generic enumeration. */
 final class CountStructureSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -35,7 +36,7 @@ final class CountStructureSearch implements AutoCloseable {
 
     boolean step() {
         if (complete || paused) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) {
@@ -86,9 +87,9 @@ final class CountStructureSearch implements AutoCloseable {
                 fit = null;
                 return complete = true;
             }
-            return complete = counts != null || infeasible || stage == 2 && (!retaining || !budget.nextEnabled());
+            return complete = counts != null || infeasible || stage == 2 && !retaining;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

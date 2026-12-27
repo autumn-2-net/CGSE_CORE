@@ -72,14 +72,14 @@ public final class ToolPreviewProbe {
         var captured = capture(pattern, stock, level);
         var catalog = new CapturedPatternCatalog(List.of(new CapturedPatternCatalog.Entry(pattern,
                 PatternFingerprint.capture(pattern), 0, captured)), captured.size());
-        var budget = new PlanningBudget(0, 40_000_000, 256L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime, true);
         CapturedPatternCatalog.Prepared prepared;
         GraphPlan<AEKey> plan;
         try (var scheduler = new PlanningScheduler(1, 4, 4096, 2_000_000)) {
             prepared = scheduler.submit(catalog.build(budget), budget).get(30, TimeUnit.SECONDS);
-            var work = new RequestPlanningWork<>(prepared.compiler(), pattern.getPrimaryOutput().what(), 100,
+            var work = new RequestPlanningWork<>(prepared.compiler(), prepared.candidates(), pattern.getPrimaryOutput().what(), 100,
                     stock, Set.of(), null, false, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, false, true,
-                    budget, () -> false, r -> { throw new AssertionError("Unexpected fallback"); }).capturedCatalog(prepared.candidates());
+                    budget, () -> false, r -> { throw new AssertionError("Unexpected fallback"); });
             plan = scheduler.submit(work, budget).get(30, TimeUnit.SECONDS);
         }
         check(plan.feasible(), "Native 100-use request feasible");

@@ -14,7 +14,7 @@ public final class CapturedSavedBillHandoffTest {
     }
     private static CapturedCatalog.Entry<String> entry(String id, List<Input<String>> inputs, String output) {
         return new CapturedCatalog.Entry<>(id, id,
-                new CapturedRecipe<>(inputs, List.of(new Amount<>(output, 1)), false, false));
+                new CapturedRecipe<>(inputs, List.of(new Amount<>(output, 2)), false, false));
     }
     @SuppressWarnings("unchecked")
     static GraphPlanningWork<String> current(CapturedCatalog<String>.Work w) throws ReflectiveOperationException {
@@ -22,6 +22,18 @@ public final class CapturedSavedBillHandoffTest {
         var field = w.getClass().getDeclaredField("solving");
         field.setAccessible(true);
         return (GraphPlanningWork<String>) field.get(w);
+    }
+    // The original A,D -> T is now paid immediately. Here the count
+    // proposal asks for two net units and first finds a bill via Q. One
+    // P produces both required outputs with a positive gain of one and
+    // leaves a T seed in stock. Its gain per output is indispensable.
+    static List<CapturedCatalog.Entry<String>> turnover(boolean tail) {
+        var d = new Input<>(1,List.of(new Candidate<>(new Amount<>("D",1), null, true, false)));
+        var rows = new ArrayList<CapturedCatalog.Entry<String>>();
+        rows.add(entry("P",List.of(slot("A","B"), d, slot("T")),"T"));
+        rows.add(entry("Q",List.of(slot("Z","Y")),"T"));
+        if (tail) rows.add(entry("R", List.of(slot("T")), "out"));
+        return rows;
     }
     static void run(String test) throws Exception {
         var tail = test.startsWith("tail");
@@ -31,14 +43,10 @@ public final class CapturedSavedBillHandoffTest {
         var natural = test.endsWith("Natural");
         var control = test.endsWith("Control");
         var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
-        var d = new Input<>(1,List.of(new Candidate<>(new Amount<>("D",1), null, true, false)));
-        var rows = new ArrayList<CapturedCatalog.Entry<String>>();
-        rows.add(entry("P",List.of(slot("A","B"), d),"T"));
-        rows.add(entry("Q",List.of(slot("Z","Y")),"T"));
-        if (tail) rows.add(entry("R", List.of(slot("T")), "out"));
-        var stock = Map.of("A",1L,"D",1L);
+        var rows = turnover(tail);
+        var stock = Map.of("A",1L,"D",1L,"T",2L);
         var catalog = new CapturedCatalog<>(rows);
-        try (var w = catalog.begin(tail ? "out" : "T",1,stock,guard,true,b).conditionalPreviews(true)) {
+        try (var w = catalog.begin(tail ? "out" : "T",2,stock,guard,true,b).conditionalPreviews(true)) {
             boolean saved = false, cut = false;
             while(!w.step()) {
                 var notes = b.diagnostics();

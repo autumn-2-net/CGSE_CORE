@@ -31,19 +31,20 @@ public final class CountPackingObservationTest {
                     pending.clear();
                     for (int i = 0; i < size; i++) pending.addLast(branch);
                     set(search, "packingCompletionProbeAfter", 0L);
-                    long start = budget.nodes();
+                    long start = budget.nodes(), service = budget.serviceTicks();
                     check(search.activePackingCompletion() == null, "Unopened branches invented an owner");
                     long after = budget.nodes(), deadline = (long) get(search, "packingCompletionProbeAfter");
-                    check(after - start == size, "Owner scan was free or charged repeatedly");
-                    check(deadline == (size < 65536 ? start : after) + 65536,
+                    check(budget.serviceSince(service) == size, "Owner scan was free or charged repeatedly");
+                    check(after == start, "Queue length displaced actual search");
+                    check(deadline == start + 65536,
                             "Scan renewed small-queue timing or consumed its own large-queue cooldown");
                     for (int repeat = 0; repeat < 8; repeat++)
                         check(search.activePackingCompletion() == null, "Repeated observation invented an owner");
-                    check(budget.nodes() == after && budget.reservedBytes() == memory,
+                    check(budget.nodes() == after && budget.serviceSince(service) == size && budget.reservedBytes() == memory,
                             "Immediate observations rescanned or allocated workspace");
                     budget.charge(65536);
-                    long beforeNext = budget.nodes();
-                    check(search.activePackingCompletion() == null && budget.nodes() == beforeNext + size,
+                    long beforeNext = budget.nodes(), second = budget.serviceTicks();
+                    check(search.activePackingCompletion() == null && budget.nodes() == beforeNext && budget.serviceSince(second) == size,
                             "Cooldown permanently suppressed or duplicated the next paid observation");
                     check(budget.reservedBytes() == memory && !search.infeasible() && search.result() == null,
                             "Observation changed ownership or exported a search conclusion");

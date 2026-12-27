@@ -5,9 +5,11 @@ import org.cgse.core.*;
 
 import net.minecraft.world.level.Level;
 
+import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEKey;
+import appeng.api.stacks.KeyCounter;
 import appeng.me.service.CraftingService;
 import com.google.gson.*;
 
@@ -18,7 +20,7 @@ import java.util.concurrent.CompletableFuture;
 /** Local snapshot fixture exporter. It is never included in the production mod. */
 public final class GraphFixtureDump {
 
-    private static CompletableFuture<CapturedPatternCatalog.Prepared> pending;
+    private static CompletableFuture<List<GraphRecipe<AEKey>>> pending;
     private static PlanningScheduler scheduler;
     private static GtlPatternCatalog.Snapshot snapshot;
     private static final Map<AEKey, String> ids = new LinkedHashMap<>();
@@ -44,6 +46,38 @@ public final class GraphFixtureDump {
         return result;
     }
 
+    // Historical dumps and addon assertions consume a bounded concrete window. Keep this
+    // conversion in the probe. The production catalog keeps flexible inputs symbolic.
+    static List<GraphRecipe<AEKey>> probeRecipes(IPatternDetails pattern, String binding, Level level) throws Exception {
+        var budget = new PlanningBudget(0, 200_000, () -> false);
+        var type = Class.forName(GtlPatternCatalog.class.getName() + "$CandidateCapture");
+        var constructor = type.getDeclaredConstructor(IPatternDetails.class, PatternFingerprint.Values.class,
+                KeyCounter.class, Level.class, PlanningBudget.class);
+        constructor.setAccessible(true);
+        var capture = constructor.newInstance(pattern, PatternFingerprint.capture(pattern), new KeyCounter(), level, budget);
+        var step = type.getDeclaredMethod("step");
+        var result = type.getDeclaredMethod("result");
+        step.setAccessible(true);
+        result.setAccessible(true);
+        while (!(boolean) step.invoke(capture)) {}
+        return expand((CapturedPattern) result.invoke(capture), binding, new PatternFingerprint.Context(), budget);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<GraphRecipe<AEKey>> expand(CapturedPattern pattern, String binding,
+                                                   PatternFingerprint.Context fingerprints, PlanningBudget budget) {
+        try {
+            var encode = CapturedPatternCatalog.Recipe.class.getDeclaredMethod("encode", String.class, PatternFingerprint.Context.class);
+            encode.setAccessible(true);
+            var variants = new ArrayList<GraphRecipe<AEKey>>();
+            var input = pattern.expand(budget);
+            while (input.hasNext()) variants.add((GraphRecipe<AEKey>) encode.invoke(input.next(), binding, fingerprints));
+            return variants;
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot encode a captured probe recipe", failure);
+        }
+    }
+
     public static void start(IGrid grid, Level level, IActionSource source) throws Exception {
         if (pending != null) throw new IllegalStateException("Dump already running");
         started = System.nanoTime();
@@ -60,7 +94,6 @@ public final class GraphFixtureDump {
         var capture = new GtlPatternCatalog().begin(grid, service, level, source, targets.iterator().next(), targets, budget);
         while (!capture.step()) {}
         snapshot = capture.result();
-        root.addProperty("boundedAlternatives", snapshot.structure().boundedAlternatives());
         root.addProperty("providerEpoch", Long.toString(snapshot.epoch()));
         JsonObject allStock = new JsonObject();
         for (var entry : grid.getStorageService().getCachedInventory())
@@ -105,17 +138,36 @@ public final class GraphFixtureDump {
             raw.add(p);
         }
         root.add("patterns", raw);
+        // A truncated diagnostic window cannot claim complete capture of the symbolic domain.
+        root.addProperty("boundedAlternatives", snapshot.structure().boundedAlternatives() ||
+                entries.stream().anyMatch(entry -> entry.pattern().bounded()));
         scheduler = new PlanningScheduler(4, 4, 4096, 2_000_000L);
-        pending = scheduler.submit(snapshot.structure().catalog().build(budget), budget);
-        System.out.println("[AE Dump] captured targets=" + targets.size() + " patterns=" + raw.size() + " stock=" + snapshot.stock().size() + " bounded=" + snapshot.structure().boundedAlternatives());
+        pending = scheduler.submit(snapshot.structure().catalog().build(budget), budget).thenCompose(prepared -> {
+            if (prepared.compiler() != null) return CompletableFuture.completedFuture(prepared.compiler().catalog());
+            return scheduler.submit(new PlanningScheduler.Work<List<GraphRecipe<AEKey>>>() {
+                final Map<String, GraphRecipe<AEKey>> recipes = new LinkedHashMap<>();
+                final PatternFingerprint.Context context = new PatternFingerprint.Context();
+                int index;
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    while (index < entries.size() && slice.nextCompilation()) {
+                        var entry = entries.get(index++);
+                        String binding = context.of(entry.values());
+                        for (var recipe : expand(entry.pattern(), binding, context, budget)) recipes.putIfAbsent(recipe.id(), recipe);
+                    }
+                    return index == entries.size();
+                }
+                public List<GraphRecipe<AEKey>> result() { return List.copyOf(recipes.values()); }
+            }, budget);
+        });
+        System.out.println("[AE Dump] captured targets=" + targets.size() + " patterns=" + raw.size() + " stock=" + snapshot.stock().size() + " bounded=" + root.get("boundedAlternatives"));
     }
 
     public static void poll() throws Exception {
         if (pending == null || !pending.isDone()) return;
         try {
-            var compiled = pending.get().compiler();
+            var compiled = pending.get();
             JsonArray recipes = new JsonArray();
-            for (var recipe : compiled.catalog()) {
+            for (var recipe : compiled) {
                 JsonObject r = new JsonObject();
                 r.addProperty("id", recipe.id());
                 r.addProperty("binding", recipe.binding());

@@ -6,6 +6,7 @@ package org.cgse.core;
 /** Exact suffix table for repeated queries in one Boolean face. All assignments
  * are retained; forced suffix values are query premises, never global facts. */
 final class CountPackingTail implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final PlanningBudget budget;
     private final int[] rejected, rejectedPoint;
     private final int offset, size, dimensions, points;
@@ -147,9 +148,9 @@ final class CountPackingTail implements AutoCloseable {
             }
             projected = true;
         }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try { return advance(); }
-        finally { queryWork += budget.threadWork() - before; }
+        finally { queryWork += charges.add(budget, before); }
     }
 
     private boolean advance() {

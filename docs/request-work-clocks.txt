@@ -37,8 +37,23 @@ PlanningWorkClockTest fails against cb090c7b on a foreign fractional charge.
 It covers nested requests on one thread, concurrent workers with independent
 fractions, shared aggregate totals, compilation/search separation, and actual
 LCG continuations alternating between two persistent workers after foreign work.
-The wide-22 reproduction now uses exactly 3,700,185 search work and the same
+At 86d352f6 the wide-22 reproduction used exactly 3,700,185 search work and the same
 witness for all four foreign prefixes. This removes history dependence; it
 does not claim that the resulting stable trajectory is the fastest trajectory.
 Input, immutable baseline logs and exact witness checks are in the local case
 registry. The canonical model itself remains in the maintained count corpus.
+
+Revisiting the split
+--------------------
+The foreign fraction crossed a grant boundary in a reduced LP probe.
+Its normalized cost moved from 4113 to 4129 relative to 4127 for the
+other probe. Changing only the fourth choice reproduced the fast path.
+The resulting conflicts also mattered to the subsequent integer search.
+Forcing a single probe order did not transfer across permutations.
+
+The unified planner shares the structural candidate and residual fitting
+work before those alternatives are needed. In a matched one-worker run
+wide-22 closed at 93,552 search work for all four prefixes. The entire
+132-model permutation closed at 3,900,155 search work in each run. These
+are measurements, not contractual work counts. The maintained invariants
+are isolation, checked witnesses and preserved proof scope.

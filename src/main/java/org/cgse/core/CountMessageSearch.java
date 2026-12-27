@@ -12,6 +12,7 @@ import java.util.*;
  * witnesses. Failure, numerical degeneracy and local limits export no proof.
  */
 final class CountMessageSearch implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     static final long LIMIT = 40_000_000;
     static final int MAX_WIDTH = 15;
     private static final int MAX_TERMS = 12, MAX_RANGE = 2048;
@@ -110,7 +111,6 @@ final class CountMessageSearch implements CountContinuation {
             budget.check();
             if (left-- < needed || row.terms().isEmpty() || row.terms().size() > MAX_TERMS) return false;
             if (row.terms().size() == 1) {
-                if (!budget.nextEnabled()) return false;
                 continue;
             }
             long combinations = 1;
@@ -143,12 +143,12 @@ final class CountMessageSearch implements CountContinuation {
                 512L * rows.size() + 8L * lower.length * lower.length;
         if (!budget.tryReserve(bytes)) return null;
         CountMessageSearch result = null;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             result = new CountMessageSearch(rows, lower, upper, budget);
             result.memory = bytes;
             if (!result.prepare()) { result.close(); return null; }
-            result.work = budget.threadWork() - before;
+            result.work = result.charges.add(budget, before);
             result.allowance = Math.min(LIMIT, result.work + Math.min(quantum, budget.remainingWork()));
             result.paused = true;
             return result;
@@ -176,25 +176,23 @@ final class CountMessageSearch implements CountContinuation {
         prefix = new double[MAX_TERMS + 1][MAX_RANGE + 1];
         adjoint = new double[MAX_RANGE + 1]; nextAdjoint = new double[MAX_RANGE + 1];
         message = new double[MAX_WIDTH + 1]; stack = new ArrayList<>(n);
-        if (budget.nextEnabled()) {
-            long bytes = 8192L + 64L * n + 16L * factors.length;
-            int coupled = 0, otherTerms = 0;
-            budget.charge(factors.length);
-            for (var factor : factors) {
-                bytes += 4L * factor.ids.length;
-                if (factor.ids.length > 1) coupled++;
-                otherTerms += factor.ids.length - 1;
-            }
-            if (budget.tryReserve(bytes)) {
-                memory += bytes;
-                feedback = coupled == 0 ? 0 : (double) coupled / otherTerms;
-                rounding = new CountMessageRounding(factors, n, MAX_TERMS, scratch.length, budget);
-                // Dense short kernels already use exact affine elimination.
-                // On coupled equalities try Gauss-Seidel messages first.
-                // Mixed inequalities keep their staggered warmup.
-                sequential = n > 48;
-                for (var factor : factors) if (factor.warmup != 0) sequential = false;
-            }
+        long bytes = 8192L + 64L * n + 16L * factors.length;
+        int coupled = 0, otherTerms = 0;
+        budget.charge(factors.length);
+        for (var factor : factors) {
+            bytes += 4L * factor.ids.length;
+            if (factor.ids.length > 1) coupled++;
+            otherTerms += factor.ids.length - 1;
+        }
+        if (budget.tryReserve(bytes)) {
+            memory += bytes;
+            feedback = coupled == 0 ? 0 : (double) coupled / otherTerms;
+            rounding = new CountMessageRounding(factors, n, MAX_TERMS, scratch.length, budget);
+            // Dense short kernels already use exact affine elimination.
+            // On coupled equalities try Gauss-Seidel messages first.
+            // Mixed inequalities keep their staggered warmup.
+            sequential = n > 48;
+            for (var factor : factors) if (factor.warmup != 0) sequential = false;
         }
         sweepsLeft = ROOT_SWEEPS;
         budget.note("count_equality_messages", "variables=" + n + "; factors=" + factors.length + "; proposal_only");
@@ -205,13 +203,11 @@ final class CountMessageSearch implements CountContinuation {
     // The first occurrence fixes row and term order. No slack coordinates are
     // introduced, so domain masks and returned counts stay in the input box.
     private boolean compileFactors() {
-        boolean intervals = budget.nextEnabled();
-        var known = intervals ? null : new HashSet<>(original);
         var bounds = new LinkedHashMap<Map<Integer, BigInteger>, BigInteger>();
         boolean weighted = false, equality = false;
         for (var row : original) {
             budget.check();
-            if (row.terms().size() < (intervals ? 1 : 2) || row.terms().size() > MAX_TERMS ||
+            if (row.terms().isEmpty() || row.terms().size() > MAX_TERMS ||
                     row.upper().bitLength() > 1024) return false;
             BigInteger divisor = BigInteger.ZERO;
             for (var t : row.terms().entrySet()) {
@@ -221,8 +217,6 @@ final class CountMessageSearch implements CountContinuation {
                 divisor = divisor.gcd(t.getValue());
             }
             budget.charge(row.terms().size());
-            if (!intervals && !known.contains(new ExactLinearProgram.Constraint(opposite(row.terms()), row.upper().negate())))
-                return false;
             var terms = row.terms();
             var limit = row.upper();
             if (!divisor.equals(BigInteger.ONE)) {
@@ -248,7 +242,7 @@ final class CountMessageSearch implements CountContinuation {
             var limit = row.getValue();
             var minimum = reverse == null ? null : reverse.negate();
             if (append(fs, terms, minimum, limit)) continue;
-            if (!intervals || !limit.equals(minimum)) return false;
+            if (!limit.equals(minimum)) return false;
             var split = CountMessageSplit.find(terms, limit, lower, upper, MAX_RANGE, budget);
             if (split == null || !appendEquality(fs, split.quotient()) || !appendEquality(fs, split.remainder()))
                 return false;
@@ -293,7 +287,7 @@ final class CountMessageSearch implements CountContinuation {
         budget.checkpoint();
         if (work >= LIMIT) { close(); return true; }
         if (work >= allowance) return paused = true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             switch (phase) {
                 case PROPAGATE -> propagate();
@@ -307,7 +301,7 @@ final class CountMessageSearch implements CountContinuation {
                 default -> throw new IllegalStateException("Unknown equality message phase");
             }
             return complete;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private void propagate() {

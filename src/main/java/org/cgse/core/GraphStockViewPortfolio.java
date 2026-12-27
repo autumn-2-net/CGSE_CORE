@@ -119,7 +119,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         }
         int active = selected.active;
         var view = views.get(active);
-        boolean sampling = budget.nextEnabled() && (!quantitativeAdded || selected == quantitative) && !view.sampled();
+        boolean sampling = (!quantitativeAdded || selected == quantitative) && !view.sampled();
         long before = budget.threadSearchTicks();
         try {
             boolean finished = view.step();
@@ -153,7 +153,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         // first grant on retries. Keep its cursor and partial repairs.
         if (done.get(active) || PlanningBudget.units(selected.turnTicks) >= 32_768 || sampling && view.sampled()) {
             selected.next();
-            if (budget.nextEnabled() && addQuantitativeViews()) return false;
+            if (addQuantitativeViews()) return false;
             if (original.live == 0 && quantitative.live == 0) {
                 viewsComplete = true;
                 return false;
@@ -244,10 +244,6 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         } else neighborhood.rejectCandidate();
         result = null;
         proposalView = -1;
-    }
-
-    boolean compilationActive() {
-        return !jointActive && !viewsComplete && views.get(selected.active).compilationActive();
     }
 
     boolean paused() {

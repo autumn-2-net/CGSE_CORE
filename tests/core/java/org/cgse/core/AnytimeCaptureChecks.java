@@ -51,7 +51,11 @@ final class AnytimeCaptureChecks {
     }
 
     static void replay(GraphPlan<String> p, Map<String, Long> stock, String target) {
-        require(p != null && p.target().equals(target) && p.amount() == 1, "wrong order");
+        replay(p, stock, target, 1);
+    }
+
+    static void replay(GraphPlan<String> p, Map<String, Long> stock, String target, long amount) {
+        require(p != null && p.target().equals(target) && p.amount() == amount, "wrong order");
         require(p.feasible() || p.conditionalPreview() ||
                 (!p.missingExact().isEmpty() && (p.result() == GraphPlan.Result.MISSING_INPUT ||
                 p.result() == GraphPlan.Result.MISSING_SEED)), "not a usable word " + p.result());
@@ -106,12 +110,16 @@ final class AnytimeCaptureChecks {
 
     record View(PlanningSnapshot<String> snapshot, long revision, GraphPlan<String> plan, boolean proof) {
         static View inspect(PlanningSnapshot<String> snapshot) {
-            require(snapshot.requestedAmount() == 1, "wrong original quantity");
+            return inspect(snapshot, 1);
+        }
+
+        static View inspect(PlanningSnapshot<String> snapshot, long expected) {
+            require(snapshot.requestedAmount() == expected, "wrong original quantity");
             return new View(snapshot, snapshot.revision(), snapshot.plan(), snapshot.originalInfeasible());
         }
 
         void unchanged() {
-            var now = inspect(snapshot);
+            var now = inspect(snapshot, snapshot.requestedAmount());
             require(revision == now.revision && proof == now.proof && plan == now.plan, "old snapshot mutated");
         }
     }
@@ -123,6 +131,13 @@ final class AnytimeCaptureChecks {
         View previous;
 
         Tracker(PlanningSnapshot.Source<String> owner, PlanningBudget budget) {
+            this(owner, budget, 1);
+        }
+
+        final long amount;
+
+        Tracker(PlanningSnapshot.Source<String> owner, PlanningBudget budget, long amount) {
+            this.amount = amount;
             this.owner = owner;
             this.account = budget;
             opening = sample();
@@ -131,8 +146,8 @@ final class AnytimeCaptureChecks {
 
         View sample() {
             var before = Cost.of(account);
-            var view = View.inspect(owner.latest());
-            var again = View.inspect(owner.latest());
+            var view = View.inspect(owner.latest(), amount);
+            var again = View.inspect(owner.latest(), amount);
             require(view.snapshot == again.snapshot && view.revision == again.revision &&
                     view.proof == again.proof && view.plan == again.plan,
                     "read alone changed receipt");

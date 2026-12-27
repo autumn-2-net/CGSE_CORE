@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Search a reduced integer kernel; only original-coordinate witnesses escape. */
 final class CountKernelSearch implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
     }
@@ -46,7 +47,6 @@ final class CountKernelSearch implements AutoCloseable {
         this.mu = mu;
         this.norms = norms;
         allowance = Math.min(maximumWork, budget.remainingWork() / 16);
-        started = budget.threadWork();
         int n = lower.length, d = basis.size();
         long bytes = 4096L + 2048L * n * d + 256L * (rows.size() + 2L * n) * (d + 1L);
         if (d < 2 || d >= n || d > 48 || n > 128 || rows.size() > 512 || allowance < 2048 || !budget.tryReserve(bytes)) {
@@ -137,7 +137,7 @@ final class CountKernelSearch implements AutoCloseable {
     }
 
     private void beginJump(BigInteger[] initial) {
-        long remaining = allowance - work - (budget.threadWork() - started);
+        long remaining = allowance - work - charges.pending(budget, started);
         if (retaining) remaining = Math.max(2048, remaining);
         else if (remaining < 1024) throw new Stop();
         if (initial == null) {
@@ -180,7 +180,7 @@ final class CountKernelSearch implements AutoCloseable {
 
     boolean step() {
         if (complete || paused) return true;
-        started = budget.threadWork();
+        started = budget.threadTicks();
         try {
             budget.checkpoint();
             if (work >= allowance) {
@@ -216,7 +216,7 @@ final class CountKernelSearch implements AutoCloseable {
                     // The parent projection may have used part of an earlier
                     // grant before yielding. Keep its remaining work available
                     // when the inner walk subsequently reaches that deadline.
-                    long remaining = allowance - work - (budget.threadWork() - started);
+                    long remaining = allowance - work - charges.pending(budget, started);
                     if (remaining > 0) { search.resume(remaining); return false; }
                     return paused = true;
                 }
@@ -252,11 +252,11 @@ final class CountKernelSearch implements AutoCloseable {
             counts = restored;
             return complete = true;
         } catch (Stop | ExactRational.PrecisionLimit failure) { return complete = true; }
-        finally { work += budget.threadWork() - started; }
+        finally { work += charges.add(budget, started); }
     }
 
     private void check() {
-        if (!retaining && work + budget.threadWork() - started >= allowance) throw new Stop();
+        if (!retaining && work + charges.pending(budget, started) >= allowance) throw new Stop();
         budget.check();
     }
     private void integerCost(BigInteger a, BigInteger b) {
@@ -265,7 +265,7 @@ final class CountKernelSearch implements AutoCloseable {
     private void rationalCost(ExactRational a, ExactRational b) {
         budget.operation(PlanningBudget.Operation.RATIONAL, Math.max(Math.max(a.numerator().bitLength(), a.denominator().bitLength()),
                 Math.max(b.numerator().bitLength(), b.denominator().bitLength())));
-        if (!retaining && work + budget.threadWork() - started >= allowance) throw new Stop();
+        if (!retaining && work + charges.pending(budget, started) >= allowance) throw new Stop();
     }
     private ExactRational add(ExactRational a, ExactRational b) { rationalCost(a, b); return a.add(b); }
     private ExactRational subtract(ExactRational a, ExactRational b) { rationalCost(a, b); return a.subtract(b); }

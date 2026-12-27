@@ -19,6 +19,7 @@ import static java.math.BigInteger.ZERO;
  * an exact inequality, even if a feedback component never reaches a fixpoint.
  */
 final class CountSupplyBounds implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Prefix(int previous, BigInteger term) {}
     private record Edge(int row, BigInteger term, Edge next, Edge nextOutput) {}
     private enum Phase { PREFIX, GROUP, ORDER, PROPAGATE, ROUTE, PRICE, DONE }
@@ -103,10 +104,10 @@ final class CountSupplyBounds implements AutoCloseable {
 
     boolean step() {
         if (phase == Phase.DONE) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             for (int i = 0; i < 64; i++) {
-                if (work + (budget.threadWork() - before) >= allowance) return finish();
+                if (work + charges.pending(budget, before) >= allowance) return finish();
                 budget.check();
                 switch (phase) {
                     case PREFIX -> classify();
@@ -125,7 +126,7 @@ final class CountSupplyBounds implements AutoCloseable {
             // Integer correction can strengthen it or recover a bill later.
             // Publish only the monotone deficit, never an unfinished exchange.
             if (tariffs != null) blocked |= tariffs.envelope.blocked();
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
@@ -1215,6 +1216,7 @@ final class CountSupplyBounds implements AutoCloseable {
         private BigInteger value, runs;
         private Edge update;
         private boolean balanced;
+        private final PlanningBudget.Charges completionCharges = new PlanningBudget.Charges();
         private long remaining;
 
         private Completion(BigInteger[] seed, Set<?> ports, long share) {
@@ -1229,10 +1231,10 @@ final class CountSupplyBounds implements AutoCloseable {
         long remaining() { return remaining; }
 
         boolean step() {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try {
                 for (int i = 0; i < 64; i++) {
-                    if (budget.threadWork() - before >= remaining) return true;
+                    if (completionCharges.pending(budget, before) >= remaining) return true;
                     budget.check();
                     if (at < rows.size()) {
                         if (!evaluate()) return true;
@@ -1262,7 +1264,7 @@ final class CountSupplyBounds implements AutoCloseable {
                     }
                 }
                 return false;
-            } finally { remaining = Math.max(0, remaining - (budget.threadWork() - before)); }
+            } finally { remaining = Math.max(0, remaining - completionCharges.add(budget, before)); }
         }
 
         private boolean evaluate() {

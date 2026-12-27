@@ -8,6 +8,8 @@ import java.util.*;
 
 /** Retained LP proposal followed by exact restricted integer repair. Never proves infeasibility. */
 final class CountRelaxationNeighborhood implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final PlanningBudget.Charges relaxationCharges = new PlanningBudget.Charges();
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
@@ -54,7 +56,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) { paused = true; return true; }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (point == null) {
                 if (lpWork >= maximumWork / 2) return finish("relaxation_limit");
@@ -69,7 +71,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                         if (!relaxation.pending()) return finish("no_relaxation_point");
                         // Another worker can consume the shared allowance after
                         // the grant check. Do not spin on a retained refusal.
-                        if (budget.threadWork() == before) return finish("relaxation_stalled");
+                        if (budget.threadTicks() == before) return finish("relaxation_stalled");
                         return false;
                     }
                     point = result.point.clone();
@@ -83,7 +85,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                     visits++;
                     if (valid(seed)) { counts = seed; return finish("rounded_witness"); }
                     return false;
-                } finally { lpWork += budget.threadWork() - before; }
+                } finally { lpWork += relaxationCharges.add(budget, before); }
             }
             if (repair == null && !beginRepair()) return finish("unsupported_core");
             boolean done = repair.step();
@@ -96,12 +98,12 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                 }
             }
             long allowance = Math.min(524288, maximumWork / 4);
-            if (done || work + budget.threadWork() - before - trialStarted >= allowance) {
+            if (done || work + charges.pending(budget, before) - trialStarted >= allowance) {
                 clearRepair();
                 if (++attempt >= 4) return finish("cores_unresolved");
             }
             return false;
-        } finally { work += budget.threadWork() - before; }
+        } finally { work += charges.add(budget, before); }
     }
 
     private boolean beginRepair() {

@@ -124,7 +124,7 @@ final class CountLpHint {
 
     private CountLpHint(PlanningBudget budget, long allowance, Attempt attempt) {
         this.budget = budget;
-        started = budget.threadWork();
+        started = budget.threadTicks();
         this.allowance = allowance;
         this.attempt = attempt;
     }
@@ -305,6 +305,6 @@ final class CountLpHint {
     }
 
     private long spent() {
-        return budget.threadWork() - started;
+        return budget.workSince(started);
     }
 }

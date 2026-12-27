@@ -15,7 +15,7 @@ public final class RefillBatchCountsTest {
         finiteOracle();
         sharedInputs();
         wideAmounts();
-        declinedDomains();
+        longPeriodAndDistinctInputs();
         interruption();
         System.out.println("RefillBatchCountsTest PASS: whole orders, batch mixtures, shared demand, exact counts and limits");
     }
@@ -80,16 +80,28 @@ public final class RefillBatchCountsTest {
         check(execute(word, recipes, Map.of(), count).equals(Map.of("raw", expected)), "wide count was capped or rounded");
     }
 
-    private static void declinedDomains() {
-        for (var recipes : List.of(sources(1, 259, 2, 257, "raw", "G"),
-                List.of(recipe("a", Map.of("raw", 1L), Map.of("G", 1L)), recipe("b", Map.of("other", 2L), Map.of("G", 2L))))) {
-            var b = budget();
-            try (var work = RefillPairCounts.sameInput(new RefillPairCounts.Choice<>("G", recipes.get(0), recipes.get(1)), BigInteger.valueOf(1_000_000), b)) {
-                while (!work.step()) {}
-                check(work.summary() == null, "unsupported count shortcut must decline");
-            }
-            check(b.reservedBytes() == 0, "declined pair leaked");
+    private static void longPeriodAndDistinctInputs() {
+        var goal = BigInteger.valueOf(1_000_000);
+        var recipes = sources(1, 259, 2, 257, "raw", "G");
+        var b = budget();
+        try (var work = RefillPairCounts.sameInput(new RefillPairCounts.Choice<>("G", recipes.get(0), recipes.get(1)), goal, b)) {
+            while (!work.step()) {}
+            // Each raw unit buys at most 259 G. 3861 units buy at most
+            // 999999 G, and substituting the second recipe only costs more.
+            var optimal = BigInteger.valueOf(3862);
+            check(work.summary() != null && optimal.equals(work.firstCount()), "Lost the long-period optimum");
+            check(execute(work.word(), recipes, Map.of(), goal).equals(Map.of("raw", optimal)), "Incorrect long-period bill");
         }
+        check(b.reservedBytes() == 0, "long-period pair leaked");
+
+        var a = recipe("a", Map.of("raw", 1L), Map.of("G", 1L));
+        var other = recipe("b", Map.of("other", 2L), Map.of("G", 2L));
+        b = budget();
+        try (var work = RefillPairCounts.sameInput(new RefillPairCounts.Choice<>("G", a, other), goal, b)) {
+            while (!work.step()) {}
+            check(work.summary() == null && work.word() == null, "Mixed inputs admitted to same-input cover");
+        }
+        check(b.reservedBytes() == 0, "declined pair leaked");
     }
 
     private static void interruption() {

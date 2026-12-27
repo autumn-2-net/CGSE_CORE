@@ -10,7 +10,7 @@ import java.util.*;
 public final class GraphFixtureRegression {
     static PlanningBudget budget(long milliseconds, long work) {
         return new PlanningBudget(milliseconds, work, work, PlanningBudget.CACHE_PREPARATION_WORK,
-                256L << 20, () -> false, System::nanoTime, Boolean.getBoolean("cgse.test.next"));
+                256L << 20, () -> false, System::nanoTime);
     }
 
     record Summary(Map<String, BigInteger> need, Map<String, BigInteger> delta) {}

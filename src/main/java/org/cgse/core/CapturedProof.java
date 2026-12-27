@@ -9,10 +9,10 @@ import java.nio.file.Path;
 import java.util.*;
 
 /**
- * Portable candidate-domain coverage and serial execution certificates. Checking
- * does not invoke the compiler, candidate expander, planner or count search.
- * Coverage is NOT an infeasibility or optimality certificate. In particular, a
- * closed count proof from an earlier restricted view cannot be promoted by it.
+ * Detached evidence for finite captures. A complete enumeration proves
+ * neither impossibility nor optimality. Conversely a closed bound can
+ * cover a whole symbolic domain even when only one binding was used.
+ * Verification never invokes the compiler, planner, LP or count search.
  */
 public final class CapturedProof {
 
@@ -40,7 +40,7 @@ public final class CapturedProof {
         public Request {
             stock = PlanningInventory.snapshot(stock);
             external = Set.copyOf(external);
-            requiredSeeds = Map.copyOf(requiredSeeds);
+            requiredSeeds = PlanningInventory.seeds(requiredSeeds);
         }
 
         @Override
@@ -70,19 +70,73 @@ public final class CapturedProof {
             recipes = Collections.unmodifiableMap(new LinkedHashMap<>(recipes));
             program = List.copyOf(program);
             initial = Map.copyOf(initial);
-            seeds = Map.copyOf(seeds);
+            seeds = PlanningInventory.seeds(seeds);
         }
     }
 
-    /** A null witness asserts coverage only; it asserts nothing about satisfiability. */
-    public record Certificate(Snapshot snapshot, Request request, CapturedCatalog.Coverage coverage, Witness witness) {}
+    public enum Claim { ORIGINAL_INFEASIBLE, REFILL_TYPES, REFILL_PARETO, SEED_TYPES, SEED_PARETO }
 
-    public record Replay(CountProof.Verdict coverage, CountProof.Verdict execution, boolean witnessPresent) {}
+    /** Rebuild independently from the caller's input, not from the archive. */
+    public record Target(Snapshot snapshot, Request request, GraphMode mode) {}
 
-    /** Bounded export; an export limit never changes the already computed plan. */
+    public record Valuation(Map<Integer, BigInteger> prices, BigInteger gross, Map<Integer, BigInteger> activation) {
+        public Valuation(Map<Integer, BigInteger> prices, BigInteger gross) {
+            this(prices, gross, Map.of());
+        }
+        public Valuation {
+            prices = Map.copyOf(prices);
+            activation = Map.copyOf(activation);
+            Objects.requireNonNull(gross);
+        }
+    }
+
+    /** A conditional word is never exposed as an original-stock witness. */
+    public record Evidence(GraphMode mode, Witness conditional, Map<Integer, BigInteger> bill,
+                           Set<Claim> claims, List<Valuation> valuations) {
+        public Evidence {
+            Objects.requireNonNull(mode);
+            bill = Map.copyOf(bill);
+            claims = Set.copyOf(claims);
+            valuations = List.copyOf(valuations);
+        }
+    }
+
+    public record Certificate(Snapshot snapshot, Request request, CapturedCatalog.Coverage coverage,
+                              Witness witness, Evidence evidence) {
+        /** CGD1-3 have neither an attested mode nor negative/objective evidence. */
+        public Certificate(Snapshot snapshot, Request request, CapturedCatalog.Coverage coverage, Witness witness) {
+            this(snapshot, request, coverage, witness, null);
+        }
+    }
+
+    /** Only claims in checked survived independent replay. The self-contained
+     * overload checks the enclosed problem. Only verifyAgainst binds a caller's order. */
+    public record Replay(CountProof.Verdict coverage, CountProof.Verdict execution, boolean witnessPresent,
+                         CountProof.Verdict conditional, CountProof.Verdict evidence, Set<Claim> checked, boolean anchored) {
+        public Replay {
+            checked = Set.copyOf(checked);
+        }
+        public Replay(CountProof.Verdict coverage, CountProof.Verdict execution, boolean witnessPresent) {
+            this(coverage, execution, witnessPresent, CountProof.Verdict.INCOMPLETE,
+                    CountProof.Verdict.INCOMPLETE, Set.of(), false);
+        }
+    }
+
+    /** CGD1-3 fixtures only. These carry no objective, scope or funding extension. */
     static <K> Certificate capture(List<CapturedCatalog.Entry<K>> entries, boolean complete, K target, long amount,
                                    Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
                                    boolean preserve, boolean forceCraft, CapturedCatalog.Result<K> result,
+                                   long maximumWork, long maximumBytes) {
+        var archived = capture(entries, complete, target, amount, stock, external, requiredSeeds, preserve, forceCraft,
+                GraphMode.FULL, result, CapturedBounds.Facts.empty(), maximumWork, maximumBytes);
+        return new Certificate(archived.snapshot(), archived.request(), archived.coverage(), archived.witness());
+    }
+
+    /** Bounded export. An export limit never changes the already computed plan. */
+    static <K> Certificate capture(List<CapturedCatalog.Entry<K>> entries, boolean complete, K target, long amount,
+                                   Map<K, Long> stock, Set<K> external, Map<K, Long> requiredSeeds,
+                                   boolean preserve, boolean forceCraft, GraphMode mode, CapturedCatalog.Result<K> result,
+                                   CapturedBounds.Facts<K> facts,
                                    long maximumWork, long maximumBytes) {
         Guard guard = new Guard(maximumWork, maximumBytes);
         Map<K, Integer> keys = new LinkedHashMap<>();
@@ -118,13 +172,15 @@ public final class CapturedProof {
         Set<Integer> capturedExternal = new LinkedHashSet<>();
         for (K value : external) { guard.work(); guard.keep(64); capturedExternal.add(key.apply(value)); }
         var request = new Request(key.apply(target), amount, capturedStock, capturedExternal, seeds, preserve, forceCraft);
+        var snapshot = new Snapshot(keys.size(), patterns, complete);
+        if (result == null) return new Certificate(snapshot, request, new CapturedCatalog.Coverage(0, List.of(), false), null);
         var coverage = result.coverage();
         for (var domain : coverage.domains()) {
             guard.work(); guard.keep(192); guard.text(domain.id()); guard.integer(domain.expanded()); guard.integer(domain.total());
             for (var ordinal : domain.additional()) { guard.work(); guard.integer(ordinal); }
         }
         Witness witness = null;
-        if (result.plan().feasible()) {
+        if (PlanRetention.usable(result.plan())) {
             var recipes = new LinkedHashMap<String, GraphRecipe<Integer>>();
             for (var recipe : result.plan().recipes().values()) {
                 guard.work(); guard.keep(512); guard.text(recipe.id()); guard.text(recipe.binding());
@@ -142,7 +198,25 @@ public final class CapturedProof {
             }
             witness = new Witness(recipes, program(result.plan().steps(), guard), initial, map(result.plan().seeds(), key, guard));
         }
-        return new Certificate(new Snapshot(keys.size(), patterns, complete), request, coverage, witness);
+        var bill = exact(result.plan().missingExact(), key, guard);
+        var valuations = new ArrayList<Valuation>();
+        for (var price : facts.prices()) {
+            guard.work(); guard.keep(128); guard.integer(price.gross());
+            valuations.add(new Valuation(exact(price.keys(), key, guard), price.gross(), exact(price.activation(), key, guard)));
+        }
+        require(keys.size() == snapshot.resources());
+        var evidence = new Evidence(mode, bill.isEmpty() ? null : witness, bill, facts.claims(), valuations);
+        return new Certificate(snapshot, request, coverage, bill.isEmpty() ? witness : null, evidence);
+    }
+
+    private static <K> Map<Integer, BigInteger> exact(Map<K, BigInteger> values,
+                                                      java.util.function.Function<K, Integer> key, Guard guard) {
+        Map<Integer, BigInteger> exact = new LinkedHashMap<>();
+        for (var e : values.entrySet()) {
+            guard.work(); guard.keep(96); guard.integer(e.getValue());
+            exact.put(key.apply(e.getKey()), e.getValue());
+        }
+        return exact;
     }
 
     private static <K> Map<Integer, Long> map(Map<K, Long> values, java.util.function.Function<K, Integer> key, Guard guard) {
@@ -196,28 +270,65 @@ public final class CapturedProof {
     }
 
     public static Replay verify(Certificate proof, long maximumWork, long maximumBytes) {
-        Guard guard = new Guard(maximumWork, maximumBytes);
-        boolean covered = false;
+        return replay(proof, null, new Guard(maximumWork, maximumBytes));
+    }
+
+    public static Replay verifyAgainst(Certificate proof, Target expected, long maximumWork, long maximumBytes) {
+        return replay(proof, Objects.requireNonNull(expected), new Guard(maximumWork, maximumBytes));
+    }
+
+    private static Replay replay(Certificate proof, Target expected, Guard guard) {
+        var coverage = CountProof.Verdict.INCOMPLETE;
+        var execution = CountProof.Verdict.INCOMPLETE;
+        var conditional = CountProof.Verdict.INCOMPLETE;
+        var evidence = CountProof.Verdict.INCOMPLETE;
+        var checked = EnumSet.noneOf(Claim.class);
+        boolean funded = proof != null && proof.witness() != null;
+        boolean anchored = false;
+        boolean paid = false;
         try {
             Checker checker = new Checker(proof, guard);
-            checker.coverage(); covered = true;
-            if (proof.witness() != null) checker.execution();
-            return new Replay(CountProof.Verdict.VERIFIED,
-                    proof.witness() == null ? CountProof.Verdict.INCOMPLETE : CountProof.Verdict.VERIFIED, proof.witness() != null);
+            checker.coverage();
+            if (expected != null) {
+                // Shape and lengths have already been bounded by the preceding scan.
+                require(expected.snapshot().equals(proof.snapshot()) && expected.request().equals(proof.request()));
+                require(proof.evidence() == null ? expected.mode() == GraphMode.FULL :
+                        expected.mode() == proof.evidence().mode());
+                anchored = true;
+            }
+            coverage = CountProof.Verdict.VERIFIED;
+            if (funded) {
+                checker.execution(proof.witness(), Map.of());
+                execution = CountProof.Verdict.VERIFIED;
+            }
+            Evidence extra = proof.evidence();
+            if (extra != null) {
+                if (extra.conditional() != null) {
+                    paid = true;
+                    require(!funded && !extra.bill().isEmpty());
+                    checker.execution(extra.conditional(), extra.bill());
+                    conditional = CountProof.Verdict.VERIFIED;
+                } else require(extra.bill().isEmpty());
+                checker.checkBounds(extra, checked);
+                evidence = CountProof.Verdict.VERIFIED;
+            }
         } catch (Limit exhausted) {
-            return new Replay(covered ? CountProof.Verdict.VERIFIED : CountProof.Verdict.INCOMPLETE,
-                    CountProof.Verdict.INCOMPLETE, proof.witness() != null);
+            // Earlier checked claims are independent of the next obligation.
         } catch (IllegalArgumentException | ArithmeticException | IndexOutOfBoundsException | NullPointerException invalid) {
-            return new Replay(covered ? CountProof.Verdict.VERIFIED : CountProof.Verdict.INVALID,
-                    CountProof.Verdict.INVALID, proof != null && proof.witness() != null);
+            if (coverage != CountProof.Verdict.VERIFIED) coverage = CountProof.Verdict.INVALID;
+            if (execution != CountProof.Verdict.VERIFIED && (funded || coverage == CountProof.Verdict.INVALID))
+                execution = CountProof.Verdict.INVALID;
+            if (paid && conditional != CountProof.Verdict.VERIFIED) conditional = CountProof.Verdict.INVALID;
+            evidence = CountProof.Verdict.INVALID;
+            checked.clear();
         }
+        return new Replay(coverage, execution, funded, conditional, evidence, checked, anchored);
     }
 
     private static final class Checker {
         final Certificate proof;
         final Guard guard;
         final Map<String, Pattern> patterns = new LinkedHashMap<>();
-        final Map<String, BigInteger> sizes = new HashMap<>();
         final Map<String, CapturedCatalog.DomainCoverage> domains = new HashMap<>();
         final Map<Integer, Set<String>> producers = new HashMap<>();
 
@@ -240,7 +351,7 @@ public final class CapturedProof {
             for (var pattern : proof.snapshot().patterns()) {
                 guard.work(); guard.keep(256); guard.text(pattern.id()); guard.text(pattern.binding());
                 require(patterns.put(pattern.id(), pattern) == null);
-                BigInteger total = BigInteger.ONE;
+                boolean enabled = true;
                 for (var input : pattern.inputs()) {
                     guard.work(); require(input.multiplier() > 0);
                     for (var candidate : input.candidates()) {
@@ -248,12 +359,13 @@ public final class CapturedProof {
                         require(!candidate.reusable() || candidate.configuration());
                         if (candidate.remaining() != null) key(candidate.remaining());
                     }
-                    total = total.multiply(choices(pattern, input)); guard.integer(total);
+                    enabled &= !input.candidates().isEmpty();
                 }
                 for (var output : pattern.outputs()) { guard.work(); key(output.what()); require(output.amount() >= 0); }
-                sizes.put(pattern.id(), total);
                 complete &= pattern.complete();
-                if (total.signum() > 0) {
+                // Startup preservation depends on *every* potential source,
+                // including those absent from the physical binding report.
+                if (enabled) {
                     for (var output : pattern.outputs()) if (output.amount() > 0) producer(output.what(), pattern.id());
                     for (var input : pattern.inputs()) for (var candidate : input.candidates())
                         if (candidate.remaining() != null) producer(candidate.remaining(), pattern.id());
@@ -263,7 +375,16 @@ public final class CapturedProof {
             for (var domain : proof.coverage().domains()) {
                 guard.work(); guard.keep(256); guard.integer(domain.total()); guard.integer(domain.expanded());
                 require(patterns.containsKey(domain.id()) && domains.put(domain.id(), domain) == null);
-                require(domain.total().equals(sizes.get(domain.id())) && domain.expanded().signum() >= 0 &&
+                // Only a physical receipt needs an ordinal universe. Pure
+                // symbolic cuts never count combinations of omitted domains.
+                var pattern = patterns.get(domain.id());
+                BigInteger total = BigInteger.ONE;
+                for (var input : pattern.inputs()) {
+                    guard.work();
+                    total = total.multiply(choices(pattern, input));
+                    guard.integer(total);
+                }
+                require(domain.total().equals(total) && domain.expanded().signum() >= 0 &&
                         domain.expanded().compareTo(domain.total()) <= 0 && domain.captureComplete() == patterns.get(domain.id()).complete());
                 Set<BigInteger> extra = new HashSet<>();
                 for (var ordinal : domain.additional()) {
@@ -292,6 +413,98 @@ public final class CapturedProof {
                     }
                 }
             }
+        }
+
+        private Summary folded;
+
+        // Proof replay has no dependency on which domains the solver visited,
+        // its budget, scheduling trace, or even the existence of an LP.
+        void checkBounds(Evidence e, Set<Claim> checked) {
+            if (e.claims().isEmpty()) {
+                require(e.valuations().isEmpty());
+                return;
+            }
+            require(e.mode() == GraphMode.FULL && proof.snapshot().complete());
+            var all = new ArrayList<CapturedBounds.Rule<Integer>>();
+            var req = proof.request();
+            for (var pattern : proof.snapshot().patterns()) {
+                guard.work(); guard.keep(96);
+                require(pattern.complete());
+                all.add(new CapturedBounds.Rule<>(pattern.inputs(), pattern.outputs(), pattern.external()));
+            }
+            var order = new CapturedBounds.Order<>(req.target(), req.amount(), req.stock(), req.external(),
+                    req.requiredSeeds(), req.forceCraft());
+            var bounds = new CapturedBounds<>(all, order, () -> { guard.work(); guard.keep(192); }, guard::integer);
+            var claims = e.claims();
+            var needed = new HashSet<Integer>();
+            var tight = new HashSet<Integer>();
+            CapturedBounds<Integer>.Units units = null;
+            for (var valuation : e.valuations()) {
+                guard.work(); guard.keep(128L + 64L * (valuation.prices().size() + (long) valuation.activation().size()));
+                require(claims.contains(Claim.ORIGINAL_INFEASIBLE));
+                guard.integer(valuation.gross());
+                for (var map : List.of(valuation.prices(), valuation.activation())) for (var weight : map.entrySet()) {
+                    guard.work(); key(weight.getKey()); guard.integer(weight.getValue());
+                }
+                var price = new CapturedBounds.Price<>(valuation.prices(), valuation.gross(), valuation.activation());
+                if (units == null) units = bounds.new Units();
+                var gap = units.gap(price);
+                require(gap.signum() > 0);
+                for (var rule : all) require(bounds.admits(price, rule));
+                var excess = units.excess(price, gap, bill);
+                require(bill.isEmpty() || excess.signum() >= 0);
+                for (int key : bill.keySet()) {
+                    guard.work(); guard.keep(128);
+                    if (bounds.forces(price, key)) needed.add(key);
+                    if (units.marginal(price, key, bill).compareTo(excess) > 0) tight.add(key);
+                }
+            }
+            if (claims.contains(Claim.ORIGINAL_INFEASIBLE)) {
+                require(proof.witness() == null && (!e.valuations().isEmpty() || bounds.blocked(Map.of(), null, null)));
+                checked.add(Claim.ORIGINAL_INFEASIBLE);
+            }
+            if (claims.contains(Claim.REFILL_TYPES)) {
+                require(checked.contains(Claim.ORIGINAL_INFEASIBLE) && !bill.isEmpty());
+                if (units == null) units = bounds.new Units();
+                if (bill.size() > 1 && units.distinctRawDeficits() < bill.size()) for (int key : bill.keySet()) {
+                    guard.work();
+                    require(needed.contains(key) || bounds.blocked(Map.of(), null, key));
+                }
+                checked.add(Claim.REFILL_TYPES);
+            }
+            if (claims.contains(Claim.REFILL_PARETO)) {
+                require(checked.contains(Claim.ORIGINAL_INFEASIBLE) && !bill.isEmpty());
+                for (int key : bill.keySet()) {
+                    guard.work();
+                    require(tight.contains(key) || bounds.blocked(bill, key, null));
+                }
+                checked.add(Claim.REFILL_PARETO);
+            }
+            if (claims.contains(Claim.SEED_TYPES) || claims.contains(Claim.SEED_PARETO)) {
+                Witness word = proof.witness() != null ? proof.witness() : e.conditional();
+                require(req.preserve() && word != null);
+                for (var entry : folded.need.entrySet()) {
+                    guard.work();
+                    int key = entry.getKey();
+                    if (!req.external().contains(key) && folded.delta.get(key).signum() >= 0)
+                        require(entry.getValue().compareTo(BigInteger.valueOf(word.seeds().getOrDefault(key, 0L))) <= 0);
+                }
+                var protectedKeys = bounds.catalysts();
+                require(bounds.coversSeeds(protectedKeys, word.seeds(), word.initial()));
+                if (claims.contains(Claim.SEED_TYPES)) {
+                    require(bounds.smallerSupportBlocked(protectedKeys, word.seeds()));
+                    checked.add(Claim.SEED_TYPES);
+                }
+                if (claims.contains(Claim.SEED_PARETO)) {
+                    for (var seed : word.seeds().entrySet()) {
+                        guard.work();
+                        if (seed.getValue() > req.requiredSeeds().getOrDefault(seed.getKey(), 0L))
+                            require(bounds.needsSeed(protectedKeys, word.seeds(), seed.getKey(), null));
+                    }
+                    checked.add(Claim.SEED_PARETO);
+                }
+            }
+            require(checked.equals(claims));
         }
 
         void producer(int key, String id) {
@@ -343,8 +556,8 @@ public final class CapturedProof {
             String source = id.substring(0, split);
             Pattern pattern = patterns.get(source); require(pattern != null);
             BigInteger ordinal = new BigInteger(id.substring(split + 1)); guard.integer(ordinal);
-            require(id.equals(source + "#" + ordinal) && ordinal.signum() >= 0 && ordinal.compareTo(sizes.get(source)) < 0);
             var domain = domains.get(source); require(domain != null);
+            require(id.equals(source + "#" + ordinal) && ordinal.signum() >= 0 && ordinal.compareTo(domain.total()) < 0);
             boolean included = ordinal.compareTo(domain.expanded()) < 0;
             if (!included) for (var extra : domain.additional()) { guard.work(); included |= ordinal.equals(extra); }
             require(included);
@@ -396,13 +609,67 @@ public final class CapturedProof {
             if (candidate.remaining() != null) outputs.merge(candidate.remaining(), copies, Math::addExact);
         }
 
-        void execution() {
-            var witness = proof.witness();
+        // A mode label is not an acyclicity certificate. Topologically
+        // eliminate material and firing vertices of the admitted word.
+        // Count incidence edges, not a product of inputs and coproducts.
+        private void checkAcyclic(Collection<GraphRecipe<Integer>> recipes) {
+            var pending = new HashMap<Integer, Integer>();
+            var consumers = new HashMap<Integer, List<Integer>>();
+            var ready = new ArrayDeque<Integer>();
+            guard.keep(96L + 24L * recipes.size());
+            var actions = new ArrayList<>(recipes);
+            int[] missing = new int[actions.size()];
+            for (int i = 0; i < actions.size(); i++) {
+                guard.work();
+                var r = actions.get(i);
+                for (int key : r.inputs().keySet()) {
+                    guard.work(); guard.keep(192);
+                    consumers.computeIfAbsent(key, k -> new ArrayList<>()).add(i);
+                }
+                for (int key : r.executionOutputs().keySet()) {
+                    guard.work(); guard.keep(112);
+                    pending.merge(key, 1, Math::addExact);
+                }
+            }
+            for (var e : consumers.entrySet()) {
+                guard.work();
+                if (pending.containsKey(e.getKey())) for (int i : e.getValue()) {
+                    guard.work(); missing[i]++;
+                }
+            }
+            for (int i = 0; i < missing.length; i++) if (missing[i] == 0) ready.addLast(i);
+            int visited = 0;
+            while (!ready.isEmpty()) {
+                guard.work();
+                visited++;
+                for (int key : actions.get(ready.removeFirst()).executionOutputs().keySet()) {
+                    guard.work();
+                    if (pending.merge(key, -1, Math::addExact) != 0) continue;
+                    for (int i : consumers.getOrDefault(key, List.of())) {
+                        guard.work();
+                        if (--missing[i] == 0) ready.addLast(i);
+                    }
+                }
+            }
+            require(visited == actions.size());
+        }
+
+        private Map<Integer, BigInteger> bill = Map.of();
+
+        void execution(Witness witness, Map<Integer, BigInteger> bill) {
+            this.bill = bill;
             amounts(witness.seeds());
+            int loans = 0;
             for (var e : witness.initial().entrySet()) {
                 guard.work(); key(e.getKey()); guard.integer(e.getValue()); require(e.getValue().signum() > 0);
-                require(proof.request().external().contains(e.getKey()) || e.getValue().compareTo(PlanningInventory.exactAmount(proof.request().stock(), e.getKey())) <= 0);
+                if (proof.request().external().contains(e.getKey())) continue;
+                var missing = e.getValue().subtract(PlanningInventory.exactAmount(proof.request().stock(), e.getKey()));
+                if (missing.signum() > 0) {
+                    require(proof.request().target() != e.getKey() && missing.equals(bill.get(e.getKey())));
+                    loans++;
+                }
             }
+            require(loans == bill.size());
             Map<String, Summary> recipes = new HashMap<>();
             for (var e : witness.recipes().entrySet()) {
                 guard.work(); GraphRecipe<Integer> restored = restore(e.getKey());
@@ -420,6 +687,8 @@ public final class CapturedProof {
                 }
                 recipes.put(e.getKey(), summary);
             }
+            if (proof.evidence() != null && proof.evidence().mode() == GraphMode.ACYCLIC)
+                checkAcyclic(witness.recipes().values());
             require(!witness.program().isEmpty());
             List<Summary> summaries = new ArrayList<>();
             for (var op : witness.program()) {
@@ -463,14 +732,15 @@ public final class CapturedProof {
                 // planner for seed-consuming orders is a separate proof obligation.
                 // Do not silently approve such a case just from gross production.
                 if (net.compareTo(amount) < 0) {
-                    if (!proof.request().external().contains(proof.request().target())) throw new Limit();
                     checkEmittedGain(witness.recipes().values(), net, amount);
                 }
             }
-            if (proof.request().preserve()) checkStartup(total);
+            folded = total;
+            if (proof.request().preserve() && (proof.evidence() == null || proof.evidence().mode() == GraphMode.FULL))
+                checkStartup(total);
         }
 
-        // An emitter may fund the first batch (2 A -> 3 A). Gross output
+        // Stock or an emitter can start a cycle (2 A -> 3 A). Gross output
         // alone could include gratuitous turnover. If every selected recipe
         // gains at most net/amount per output, no subword with fewer than
         // amount outputs can preserve the delivered net gain.
@@ -618,7 +888,7 @@ public final class CapturedProof {
         }
 
         BigInteger remaining(Summary total, int key) {
-            var n = PlanningInventory.exactAmount(proof.request().stock(), key)
+            var n = PlanningInventory.exactAmount(proof.request().stock(), key).add(bill.getOrDefault(key, BigInteger.ZERO))
                     .add(total.delta.getOrDefault(key, BigInteger.ZERO));
             if (key == proof.request().target()) n = n.subtract(BigInteger.valueOf(proof.request().amount()));
             guard.integer(n);
@@ -745,8 +1015,10 @@ public final class CapturedProof {
         var proof = read(Path.of(args[0]));
         var replay = verify(proof, 20_000_000, 128L << 20);
         System.out.println("candidate_coverage=" + replay.coverage() + "; complete=" + proof.coverage().complete() +
-                "; execution=" + replay.execution() + "; witness=" + replay.witnessPresent() + "; no_infeasibility_or_optimality_claim");
-        if (replay.coverage() != CountProof.Verdict.VERIFIED || replay.witnessPresent() && replay.execution() != CountProof.Verdict.VERIFIED)
+                "; execution=" + replay.execution() + "; conditional=" + replay.conditional() +
+                "; evidence=" + replay.evidence() + "; checked_in_snapshot=" + replay.checked());
+        if (replay.coverage() != CountProof.Verdict.VERIFIED || replay.witnessPresent() && replay.execution() != CountProof.Verdict.VERIFIED ||
+                proof.evidence() != null && replay.evidence() != CountProof.Verdict.VERIFIED)
             throw new IllegalStateException("Incomplete or invalid captured certificate");
     }
 }

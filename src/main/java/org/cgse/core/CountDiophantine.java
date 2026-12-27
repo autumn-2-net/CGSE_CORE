@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Integer equation candidates: coupled affine lattices and bounded low-dimensional faces. */
 final class CountDiophantine implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     static boolean supportsSize(long columns, long rows) {
         return columns <= 256 && rows <= 512;
@@ -35,7 +36,7 @@ final class CountDiophantine implements CountContinuation {
      * A miss leaves the complete domain available to the normal portfolio. */
     static CountDiophantine wideBalanceScout(CountReduction reduction, PlanningBudget budget) {
         int n = reduction.variables();
-        if (!budget.nextEnabled() || n < 2 || n > 256 || reduction.rows().size() > (n > 3 ? 3 * n : 2 * n + 2) ||
+        if (n < 2 || n > 256 || reduction.rows().size() > (n > 3 ? 3 * n : 2 * n + 2) ||
                 budget.remainingWork() < CountPortfolioPolicy.MAX_QUANTUM) return null;
         var low = reduction.lower();
         var high = reduction.upper();
@@ -180,9 +181,9 @@ final class CountDiophantine implements CountContinuation {
             if (retaining) return paused = true;
             return complete = true;
         }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try { return advance(before); }
-        finally { work += budget.threadWork() - before; }
+        finally { work += charges.add(budget, before); }
     }
 
     private boolean advance(long started) {
@@ -206,7 +207,7 @@ final class CountDiophantine implements CountContinuation {
                 // The owner may have yielded before the child reached its old
                 // deadline. Spend only this owner's still-unused grant instead
                 // of reporting an empty paused batch after the next resume.
-                long remaining = allowance - work - (budget.threadWork() - started);
+                long remaining = allowance - work - charges.pending(budget, started);
                 if (remaining > 0) { affine.resume(remaining); return false; }
                 return paused = true;
             }
@@ -370,7 +371,7 @@ final class CountDiophantine implements CountContinuation {
         }
         if (!face.step()) return false;
         if (face.paused()) {
-            long remaining = allowance - work - (budget.threadWork() - started);
+            long remaining = allowance - work - charges.pending(budget, started);
             if (remaining > 0) { face.resume(remaining); return false; }
             return paused = true;
         }

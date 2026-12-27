@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Exact L1 projection/rounding pump. Restricted or interrupted attempts export witnesses only. */
 final class CountFeasibilityPump implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -43,7 +44,7 @@ final class CountFeasibilityPump implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        long started = budget.threadWork();
+        long started = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance) return finish("local_limit");
@@ -104,7 +105,7 @@ final class CountFeasibilityPump implements AutoCloseable {
             projection = new ExactLinearProgram(2 * n, problem, objective, budget);
             return false;
         } finally {
-            work += budget.threadWork() - started;
+            work += charges.add(budget, started);
         }
     }
 

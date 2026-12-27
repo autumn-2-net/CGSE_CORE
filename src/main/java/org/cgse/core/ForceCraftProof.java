@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Checks a completed witness's production obligation; failure only rejects that witness. */
 final class ForceCraftProof<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     enum Outcome {
         PROVED, NON_PRODUCTIVE, OUTPUT_SHORTFALL, MODEL_LIMIT, BATCH_SEMANTICS,
@@ -82,7 +83,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 return;
             }
             memory = bytes;
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try {
                 Map<K, Map<Integer, BigInteger>> consumed = new LinkedHashMap<>();
                 Map<Integer, BigInteger> produced = new LinkedHashMap<>();
@@ -129,7 +130,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 close();
                 throw failure;
             } finally {
-                work += budget.threadWork() - before;
+                work += charges.add(budget, before);
             }
         }
     }
@@ -142,7 +143,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
 
     private boolean stepMeasured() {
         if (complete) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             if (work >= allowance) {
                 outcome = Outcome.WORK_LIMIT;
@@ -169,7 +170,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                     // this recipe must occur in every counterexample.
                     for (var input : recipes.get(i).inputs().entrySet()) {
                         budget.check();
-                        if (work + budget.threadWork() - before >= allowance) {
+                        if (work + charges.pending(budget, before) >= allowance) {
                             outcome = Outcome.WORK_LIMIT;
                             complete = true;
                             return true;
@@ -179,7 +180,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                         Map<Integer, BigInteger> gains = new LinkedHashMap<>();
                         for (int j = 0; j < recipes.size(); j++) if (j != i) {
                             budget.check();
-                            if (work + budget.threadWork() - before >= allowance) {
+                            if (work + charges.pending(budget, before) >= allowance) {
                                 outcome = Outcome.WORK_LIMIT;
                                 complete = true;
                                 return true;
@@ -211,7 +212,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
             complete = true;
             return true;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 

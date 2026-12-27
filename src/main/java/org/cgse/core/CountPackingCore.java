@@ -9,6 +9,7 @@ import java.util.*;
 /** Bounded-variable LP prices followed by retained, exact Boolean core enumeration.
  * Fixings outside each core are proposals only. Closing a core proves nothing globally. */
 final class CountPackingCore implements CountContinuation {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     enum Phase { ENUMERATION, CONFLICT_REPAIR, DISTANCE_REPAIR, RESUMED_ENUMERATION }
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -74,10 +75,10 @@ final class CountPackingCore implements CountContinuation {
         int n = structure.columns.length, m = structure.matrix.length;
         long bytes = 8192L + 128L * structure.lower.length + 64L * (m + 3) * (n + m + 2);
         if (!budget.tryReserve(bytes)) return null;
-        long started = budget.threadWork();
+        long started = budget.threadTicks();
         try {
             var result = new CountPackingCore(structure, budget, quantum, bytes, ownsStructure);
-            result.work = budget.threadWork() - started;
+            result.work = result.charges.add(budget, started);
             bytes = 0;
             return result;
         } finally { budget.release(bytes); }
@@ -103,7 +104,7 @@ final class CountPackingCore implements CountContinuation {
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) { paused = true; return true; }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         stepStart = before;
         try {
             if (scouting && work >= scoutLimit) {
@@ -191,7 +192,7 @@ final class CountPackingCore implements CountContinuation {
             coreSize = Math.min(Math.min(64, columns.length), coreSize + 8);
             beginCore();
             return false;
-        } finally { work += budget.threadWork() - before; stepStart = -1; }
+        } finally { work += charges.add(budget, before); stepStart = -1; }
     }
 
     private boolean repairPressureDue() {
@@ -613,7 +614,7 @@ final class CountPackingCore implements CountContinuation {
     }
     long expandedCompletionWork() { return memory != 0 && !complete && search != null && expandedScout ? roundingContinuationWork() : 0; }
     long failedRoundingWork() { return failedRoundingWork; }
-    private long measuredWork() { return work + (stepStart < 0 ? 0 : budget.threadWork() - stepStart); }
+    private long measuredWork() { return work + (stepStart == -1 ? 0 : charges.pending(budget, stepStart)); }
     // Completed numerical pivots/bound flips are retained progress too. Waiting
     // for the final LP point hid this frontier from the bounded completion grant.
     @Override public long progress() { return relaxationSteps + nodes; }

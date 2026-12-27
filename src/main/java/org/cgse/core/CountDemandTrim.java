@@ -13,6 +13,7 @@ import java.util.*;
  * Each accepted move preserves every row. Physical ordering is checked later.
  */
 final class CountDemandTrim implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Edge(int row, BigInteger value, Edge next) {}
     private record Supplier(int variable, BigInteger unit, Supplier next) {}
 
@@ -59,11 +60,11 @@ final class CountDemandTrim implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             return advance(before);
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
@@ -71,7 +72,7 @@ final class CountDemandTrim implements AutoCloseable {
         for (int scan = 0; scan < 64; scan++) {
             // The current decrease was checked on the entire column before
             // updating counts. Its remaining notifications are optional.
-            if (work + (budget.threadWork() - before) >= allowance) return done = true;
+            if (work + charges.pending(budget, before) >= allowance) return done = true;
             budget.check();
             if (row < rows.size()) {
                 if (!loadRow()) return done = true;
@@ -83,7 +84,7 @@ final class CountDemandTrim implements AutoCloseable {
                 // Compare the backlog one row pass after the first column
                 // pass. A draining queue does not pay for another index.
                 if (!tried && reductions >= (long) counts.length + rows.size() &&
-                        !ready.isEmpty() && ready.size() + 1 >= backlog && budget.nextEnabled()) {
+                        !ready.isEmpty() && ready.size() + 1 >= backlog) {
                     tried = true;
                     long bytes = CountTailOrder.bytes(counts.length, rows.size());
                     if (budget.tryReserve(bytes)) {

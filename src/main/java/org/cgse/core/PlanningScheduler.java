@@ -152,6 +152,8 @@ public final class PlanningScheduler implements AutoCloseable {
 
     private static Throwable cleanup(Job<?> owner, Object value, Throwable failure) {
         try {
+            if (owner.releaseFailure != null)
+                failure = PlanRetention.cleanupFailure(owner.work, owner.budget, value, failure, owner.releaseFailure);
             return PlanRetention.retire(owner.work, owner.budget, value, failure);
         } finally {
             for (var borrowed : owner.borrowed) borrowed.unbindCancellation();
@@ -206,14 +208,14 @@ public final class PlanningScheduler implements AutoCloseable {
             this.owner = owner;
             this.account = account;
             deadline = System.nanoTime() + nanosPerSlice;
-            workStarted = account.threadWork();
+            workStarted = account.serviceTicks();
         }
 
         private Slice(Slice parent, PlanningBudget account) {
             this.owner = parent.owner;
             this.account = account;
             deadline = parent.deadline;
-            workStarted = account.threadWork();
+            workStarted = account.serviceTicks();
         }
 
         /** Same queued request and cancellation ownership, independent solve account. */
@@ -253,7 +255,7 @@ public final class PlanningScheduler implements AutoCloseable {
             // An advance can perform many charged arithmetic operations. Count
             // their deterministic effort as well as continuation calls, so one
             // expensive order yields even before its wall-time slice expires.
-            if (steps != 0 && (steps >= stepsPerSlice || account.threadWork() - workStarted >= stepsPerSlice ||
+            if (steps != 0 && (steps >= stepsPerSlice || account.serviceSince(workStarted) >= stepsPerSlice ||
                     System.nanoTime() - deadline >= 0))
                 return false;
             checkOwner();
@@ -364,6 +366,29 @@ public final class PlanningScheduler implements AutoCloseable {
             return result;
         }
 
+        /**
+         * Retire an abandoned internal wave without blocking this worker. A
+         * completed future only signals that the suppliers returned. A separate
+         * completion callback can still be holding buffers when the owner wakes.
+         * Join that callback to the same private drain as the suppliers.
+         */
+        void releaseAfter(CompletableFuture<?> batch, Runnable release) {
+            if (batch.isDone()) {
+                if (owner.retiring) release.run();
+                else releaseBuffers(release);
+                return;
+            }
+            owner.track(batch.handle((ignored, failure) -> {
+                releaseBuffers(release);
+                return null;
+            }));
+        }
+
+        private void releaseBuffers(Runnable release) {
+            try { release.run(); }
+            catch (RuntimeException | Error fault) { owner.recordReleaseFailure(account, fault); }
+        }
+
         /** Workers claim bounded continuations from the same order queue; no nested pools or blocking joins. */
         public <R> CompletableFuture<List<R>> forkStealing(PlanningBudget.Phase phase, List<? extends Supplier<R>> partitions) {
             var tasks = snapshot(partitions, 2L * workers);
@@ -421,7 +446,7 @@ public final class PlanningScheduler implements AutoCloseable {
         // Until the cancellation listener is installed a concurrent close
         // may complete the ticket, but cannot yet withdraw the registration.
         private volatile boolean bound;
-        private boolean retiring;
+        private volatile boolean retiring;
         private final AtomicBoolean admissionReleased = new AtomicBoolean();
 
         private Job(Work<T> work, PlanningBudget budget) {
@@ -491,9 +516,8 @@ public final class PlanningScheduler implements AutoCloseable {
 
         @Override
         public void run() {
-            if (future.isDone()) {
-                queued.set(false);
-                retire(null);
+            if (future.isDone() || releaseStop != null) {
+                retire(releaseStop);
                 return;
             }
             long start = enter();
@@ -506,8 +530,11 @@ public final class PlanningScheduler implements AutoCloseable {
                 // the request's cancellation boundary.
                 if (budget.requestCancelled()) throw new java.util.concurrent.CancellationException();
                 var account = work.activeBudget();
-                if (account == null) account = budget;
-                else claimStage(account);
+                if (account == null) {
+                    var actual = boundAccount(work);
+                    account = actual == null ? budget : actual;
+                    if (account != budget) budget.checkpoint();
+                } else claimStage(account);
                 if (future.isDone() || budget.explicitlyCancelled())
                     throw new java.util.concurrent.CancellationException();
                 try (var timing = account.work(account.phase())) {
@@ -537,7 +564,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 return;
             }
             queued.set(false);
-            if (future.isDone() || budget.explicitlyCancelled()) retire(null);
+            if (future.isDone() || budget.explicitlyCancelled() || releaseStop != null) retire(releaseStop);
             else enqueue();
         }
 
@@ -561,7 +588,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 return;
             }
             queued.set(false);
-            if (future.isDone() || budget.explicitlyCancelled()) retire(null);
+            if (future.isDone() || budget.explicitlyCancelled() || releaseStop != null) retire(releaseStop);
             else if (!state.compareAndSet(WaitState.REGISTERING, WaitState.ARMED)) enqueue();
         }
 
@@ -582,6 +609,30 @@ public final class PlanningScheduler implements AutoCloseable {
         // Retirement can start before the owner observes its join. Only
         // hard stops cross that boundary; a child limit is local to its work.
         private volatile Throwable hardStop;
+        private volatile Throwable releaseFailure;
+
+        // A release callback has no dependent responsible for observing
+        // its failure. A terminal signal must also wake an owner waiting
+        // on unrelated work. Reuse the owner claim; never close a live
+        // advance() or run a callback while holding the queue lock.
+        private volatile Throwable releaseStop;
+
+        private void recordReleaseFailure(PlanningBudget account, Throwable failure) {
+            Throwable root = cause(failure);
+            if (account.stoppedHere(root)) return;
+            synchronized (this) {
+                if (PlanRetention.severity(root) == 0) {
+                    releaseFailure = stronger(releaseFailure, failure);
+                    return;
+                }
+                releaseStop = stronger(releaseStop, root);
+                // A sibling may be ahead of the coordinator in a single-worker
+                // queue, or already running while the owner drains. Signal now.
+                budget.stopWorkers();
+                if (retiring || !queued.compareAndSet(false, true)) return;
+            }
+            retire(releaseStop);
+        }
 
         private synchronized void recordHardStop(PlanningBudget account, Throwable failure) {
             Throwable root = cause(failure);
@@ -629,6 +680,8 @@ public final class PlanningScheduler implements AutoCloseable {
         private void dispose(Throwable failure) {
             // A non-limit owner fault cancels outstanding workers in
             // retire(). Their induced cancellation is secondary to the fault.
+            // Preserve the release signal over cancellation it induced in advance().
+            failure = stronger(releaseStop, failure);
             if (hardStop != null && (failure == null || cause(failure) instanceof PlanningBudget.Exhausted ||
                     PlanRetention.severity(hardStop) > 1)) failure = stronger(failure, hardStop);
             failure = cancellationBoundary(failure);

@@ -206,7 +206,7 @@ final class CountScheduleReady<K> implements AutoCloseable {
                 }
                 continue;
             }
-            boolean retry = current == previous && current != sampled && budget.nextEnabled();
+            boolean retry = current == previous && current != sampled;
             BigInteger smallest = null;
             for (int i = first; i >= 0; i = next[i]) {
                 budget.check();

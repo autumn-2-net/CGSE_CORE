@@ -12,6 +12,7 @@ import java.util.*;
  * own the result. A bounded eta chain may decline without a negative claim.
  */
 final class ExactRevisedProgram implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private record Eta(int pivot, int[] rows, ExactRational[] values, ExactRational divisor) {}
 
@@ -165,12 +166,12 @@ final class ExactRevisedProgram implements AutoCloseable {
         for (int id : candidate) if (id < 0 || id >= n + m) return;
         List<Map<Integer, ExactRational>> basis = new ArrayList<>();
         for (int id : candidate) basis.add(id < n ? columns.get(id) : Map.of(id - n, ExactRational.ONE));
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         ExactSparseFactor proposal;
         try {
             proposal = ExactSparseFactor.build(basis, budget, Math.min(131072, allowance - work));
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
         if (proposal == null) return;
         factor = proposal;
@@ -191,11 +192,11 @@ final class ExactRevisedProgram implements AutoCloseable {
         for (int id : proposal) basis.add(id < n ? columns.get(id) : Map.of(id - n, ExactRational.ONE));
         ExactSparseFactor candidate = null;
         try {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             try {
                 candidate = ExactSparseFactor.build(basis, budget, Math.min(131072, allowance - work));
             } finally {
-                work += budget.threadWork() - before;
+                work += charges.add(budget, before);
             }
             if (candidate == null) return false;
             ExactRational[] primal = rows.stream().map(row -> ExactRational.of(row.upper())).toArray(ExactRational[]::new);
@@ -351,12 +352,12 @@ final class ExactRevisedProgram implements AutoCloseable {
             charge();
             basisColumns.add(id < n ? columns.get(id) : Map.of((id - n) % m, id < n + m ? ExactRational.ONE : ExactRational.ONE.negate()));
         }
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         ExactSparseFactor candidate;
         try {
             candidate = ExactSparseFactor.build(basisColumns, budget, available);
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
         if (candidate == null) return;
         if (factor != null) factor.close();

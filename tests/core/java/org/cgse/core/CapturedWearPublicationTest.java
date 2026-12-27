@@ -1,5 +1,6 @@
 // Copyright (c) 2026 autumn
 // SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.math.BigInteger;
@@ -159,7 +160,8 @@ public final class CapturedWearPublicationTest {
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
             var plan = scheduler.submit(request, budget).get(30, TimeUnit.SECONDS);
             if (!plan.feasible() || plan.amount() != 40) throw new AssertionError("Lost the funded order");
-            if (next && !craftLess && policy.parallelism() > 1) {
+            // Both values of the compatibility constructor select the same solver.
+            if (!craftLess && policy.parallelism() > 1) {
                 if (!plan.initialExact().equals(Map.of("pair/64", BigInteger.TWO)))
                     throw new AssertionError("Missed interchangeable stock " + plan.initialExact());
             } else if (plan.initialExact().size() != 1 || !plan.initialExact().containsValue(BigInteger.ONE)) {

@@ -34,12 +34,12 @@ final class CountViewCuts implements AutoCloseable {
     }
 
     private void start() {
-        started = budget.threadWork();
+        started = budget.threadTicks();
         allowance = Math.min(65536, budget.remainingWork() / 32);
     }
 
     private void check() {
-        if (budget.threadWork() - started >= allowance) throw new Stop();
+        if (budget.workSince(started) >= allowance) throw new Stop();
         budget.check();
     }
 
@@ -227,11 +227,11 @@ final class CountViewCuts implements AutoCloseable {
                     var proof = new CountAffineProof.Certificate(original.lower().length, CountAffineProof.axioms(original),
                             fact.source, fact.mapping, CountProof.row(fact.row), view.lower().length,
                             CountAffineProof.axioms(view), CountAffineProof.mapping(view), CountProof.row(row));
-                    long left = Math.max(0, allowance - (budget.threadWork() - started));
+                    long left = Math.max(0, allowance - (budget.workSince(started)));
                     if (left <= 0) throw new Stop();
                     var verdict = CountAffineProof.verify(proof, left, budget::charge);
                     if (verdict == CountProof.Verdict.INCOMPLETE) throw new Stop();
-                    if (verdict != CountProof.Verdict.VERIFIED || !journal.add(proof)) continue;
+                    if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
                     cursor.recordedAt(journal);
                 }
                 if (accept.test(row)) imported++;

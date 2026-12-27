@@ -24,6 +24,27 @@ import java.util.concurrent.TimeUnit;
 
 final class CapturedPatternCatalogTest {
 
+    // Keep the bounded expansion as a test oracle for exact IDs and input slots. Production
+    // receives a symbolic domain whenever there is more than one possible binding.
+    static List<GraphRecipe<AEKey>> normalize(IPatternDetails pattern, String binding, KeyCounter stock, Level level) {
+        return normalize(pattern, binding, stock, level, new PlanningBudget(0, 200_000, () -> false));
+    }
+
+    static List<GraphRecipe<AEKey>> normalize(IPatternDetails pattern, String binding, KeyCounter stock, Level level,
+                                               PlanningBudget budget) {
+        var work = new GtlPatternCatalog.CandidateCapture(pattern, PatternFingerprint.capture(pattern), stock, level, budget);
+        while (!work.step()) {}
+        return expand(work.result(), binding, budget);
+    }
+
+    static List<GraphRecipe<AEKey>> expand(CapturedPattern pattern, String binding, PlanningBudget budget) {
+        var fingerprints = new PatternFingerprint.Context();
+        var expansion = pattern.expand(budget);
+        var result = new ArrayList<GraphRecipe<AEKey>>();
+        while (expansion.hasNext()) result.add(expansion.next().encode(binding, fingerprints));
+        return List.copyOf(result);
+    }
+
     static void run() throws Exception {
         var owner = Thread.currentThread();
         boolean[] callbacksAllowed = { true };
@@ -96,10 +117,7 @@ final class CapturedPatternCatalogTest {
         String binding = PatternFingerprint.of(guarded);
         var values = PatternFingerprint.capture(guarded);
         if (!new PatternFingerprint.Context().of(values).equals(binding)) throw new AssertionError("Detached fingerprint differs");
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var originals = (List<GraphRecipe<AEKey>>) normalize.invoke(null, guarded, binding, new KeyCounter(), null);
+        var originals = normalize(guarded, binding, new KeyCounter(), null);
         var capture = new GtlPatternCatalog.CandidateCapture(guarded, values, new KeyCounter(), null, new PlanningBudget(0, 10000, () -> false));
         while (!capture.step()) {}
         var entry = new CapturedPatternCatalog.Entry(guarded, values, 10, capture.result());
@@ -111,6 +129,22 @@ final class CapturedPatternCatalogTest {
         callbacksAllowed[0] = false;
         if (!new PatternFingerprint.Context().of(values).equals(binding)) throw new AssertionError("Snapshot retained mutable output array");
         try (var scheduler = new PlanningScheduler(2, 8, 1, 100_000L)) {
+            // A captured domain needs one detached fingerprint and a
+            // publication step. Slice admission must not double their cost.
+            var choices = new CapturedPattern(List.of(new CapturedPattern.Input(1, List.of(
+                    new CapturedPattern.Candidate(new GenericStack(input, 1), null, false),
+                    new CapturedPattern.Candidate(new GenericStack(AEItemKey.of(Items.BOOK), 1), null, false)))),
+                    List.of(new GenericStack(output, 1)), true, false);
+            var symbolic = new CapturedPatternCatalog(List.of(
+                    new CapturedPatternCatalog.Entry(guarded, values, 10, choices)), choices.structuralSize());
+            var justEnough = new PlanningBudget(0, 2, 2, 8192, 1L << 20, () -> false, System::nanoTime, true);
+            var captured = scheduler.submit(symbolic.build(justEnough), justEnough).get(5, TimeUnit.SECONDS);
+            if (captured.candidates() == null || captured.compiler() != null || justEnough.searchWork() != 0)
+                throw new AssertionError("Symbolic preparation charged planning or expanded choices");
+            var hit = new PlanningBudget(0, 1, () -> false);
+            if (scheduler.submit(symbolic.build(hit), hit).get(5, TimeUnit.SECONDS) != captured ||
+                    hit.compilationWork() != 0 || hit.searchWork() != 0)
+                throw new AssertionError("Prepared catalog charged to a later request");
             var limited = new PlanningBudget(0, 1, () -> false);
             try {
                 scheduler.submit(catalog.build(limited), limited).get(5, TimeUnit.SECONDS);
@@ -130,17 +164,18 @@ final class CapturedPatternCatalogTest {
         }
         var cacheOwner = new GtlPatternCatalog();
         var rootsType = Class.forName(GtlPatternCatalog.class.getName() + "$Roots");
-        var rootsConstructor = rootsType.getDeclaredConstructor(AEKey.class, Set.class, boolean.class, boolean.class);
+        var rootsConstructor = rootsType.getDeclaredConstructor(AEKey.class, Set.class, boolean.class);
         rootsConstructor.setAccessible(true);
         var cacheField = GtlPatternCatalog.class.getDeclaredField("cache");
         cacheField.setAccessible(true);
         @SuppressWarnings("unchecked")
         var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(cacheOwner);
-        for (boolean next : new boolean[] {false, true}) {
-            cache.put(rootsConstructor.newInstance(output, Set.of(), true, next), new GtlPatternCatalog.Structure(catalog,
+        for (boolean byproducts : new boolean[] {false, true}) {
+            cache.put(rootsConstructor.newInstance(output, Set.of(), byproducts), new GtlPatternCatalog.Structure(catalog,
                     Set.of(output), Set.of(), Set.of(), false, Map.of(), 0));
         }
-        if (cache.size() != 2) throw new AssertionError("GRAPH and NEXT shared a catalog key");
+        if (cache.size() != 2 || !cache.containsKey(rootsConstructor.newInstance(output, Set.of(), true)))
+            throw new AssertionError("Byproduct coverage lost its own catalog key");
         cacheOwner.invalidateBinding("absent");
         catalog.checkValid();
         if (cache.size() != 2) throw new AssertionError("Unrelated binding failure evicted a valid catalog");
@@ -155,8 +190,8 @@ final class CapturedPatternCatalogTest {
                 if (!(expected.getCause() instanceof GraphSnapshotChanged)) throw expected;
             }
         }
-        // Large enough to enter the parallel encoder, including duplicate
-        // bindings and simultaneous builders. Single-worker output is the oracle.
+        // Duplicate bindings and simultaneous builders must keep the same order and share
+        // one published catalog. Use an independent single-worker build as the oracle.
         var many = new ArrayList<CapturedPatternCatalog.Entry>();
         for (int i = 0; i < 1024; i++) {
             var identity = new CompoundTag();
@@ -178,25 +213,26 @@ final class CapturedPatternCatalogTest {
             var other = parallel.submit(otherWork, otherBudget);
             var result = concurrent.get(10, TimeUnit.SECONDS);
             if (other.get(10, TimeUnit.SECONDS) != result || !result.compiler().producers(output).equals(expected.compiler().producers(output)) ||
-                    !result.bindings().equals(expected.bindings()) || work.parallelBatches() + otherWork.parallelBatches() == 0)
-                throw new AssertionError("Parallel expansion changed ordered catalog publication");
+                    !result.bindings().equals(expected.bindings()) || result.bindings().size() != 512 ||
+                    result.compiler().producers(output).size() != 512 || result.candidates() != null)
+                throw new AssertionError("Concurrent singleton preparation changed publication, ordering or deduplication");
             var refusedCatalog = new CapturedPatternCatalog(many, many.size());
             var memory = new PlanningBudget(0, 100_000, 1024, () -> false, System::nanoTime);
             try {
                 parallel.submit(refusedCatalog.build(memory), memory).get(10, TimeUnit.SECONDS);
-                throw new AssertionError("Parallel expansion ignored shared memory budget");
+                throw new AssertionError("Catalog preparation ignored shared memory budget");
             } catch (java.util.concurrent.ExecutionException expectedFailure) {
                 if (!(expectedFailure.getCause() instanceof PlanningBudget.Exhausted)) throw expectedFailure;
             }
             var retry = new PlanningBudget(0, 100_000, () -> false);
             if (!parallel.submit(refusedCatalog.build(retry), retry).get(10, TimeUnit.SECONDS).compiler().producers(output).equals(expected.compiler().producers(output)))
-                throw new AssertionError("Failed parallel wave published an incomplete cache");
+                throw new AssertionError("Failed catalog build published an incomplete cache");
             var cancelledCatalog = new CapturedPatternCatalog(many, many.size());
             var checks = new java.util.concurrent.atomic.AtomicInteger();
             var cancelled = new PlanningBudget(0, 100_000, () -> checks.incrementAndGet() > 80);
             try {
                 parallel.submit(cancelledCatalog.build(cancelled), cancelled).get(10, TimeUnit.SECONDS);
-                throw new AssertionError("Parallel expansion ignored cancellation");
+                throw new AssertionError("Catalog preparation ignored cancellation");
             } catch (java.util.concurrent.CancellationException expectedCancellation) {
                 // Cancellation reaches workers without waiting on the server tick.
             } catch (java.util.concurrent.ExecutionException expectedCancellation) {
@@ -204,7 +240,7 @@ final class CapturedPatternCatalogTest {
             }
             var fresh = new PlanningBudget(0, 100_000, () -> false);
             if (!parallel.submit(cancelledCatalog.build(fresh), fresh).get(10, TimeUnit.SECONDS).compiler().producers(output).equals(expected.compiler().producers(output)))
-                throw new AssertionError("Cancelled expansion contaminated cached data");
+                throw new AssertionError("Cancelled preparation contaminated cached data");
         }
         System.out.println("Deferred capture: no worker pattern callbacks; mutation, exact IDs/long amounts, deduplication, work limit and concurrent publication passed");
     }

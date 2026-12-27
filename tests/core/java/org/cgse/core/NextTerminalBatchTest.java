@@ -43,12 +43,14 @@ public final class NextTerminalBatchTest {
                 var delta = v.subtract(BigInteger.valueOf(stock.getOrDefault(k, 0L)));
                 if (delta.signum() > 0) gap.put(k, delta);
             });
+            boolean proven = shortage > 0 && mode == GraphMode.FULL;
             if (!need.equals(p.initialExact()) || !gap.equals(p.missingExact()) || gap.containsKey("T") ||
                     !gap.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(shortage)) ||
-                    (shortage == 0 ? !p.feasible() : !p.conditionalPreview()) ||
+                    (shortage == 0 ? !p.feasible() : p.conditionalPreview() == proven) ||
                     result.coverage().complete() || scope.expanded().compareTo(BigInteger.ONE) > 0 ||
-                    scope.additional().size() > 2 || p.patternTimes().size() != 1 || w.originalProofComplete())
+                    scope.additional().size() > 2 || p.patternTimes().size() != 1 || w.originalProofComplete() != proven)
                 throw new AssertionError(p.result() + " " + need + " " + gap + " " + b.diagnostics());
+            NextBindingSessionTest.evidence(w, mode, proven, proven);
             if (p.feasible()) PlanVerifier.verify(p);
             var id = p.patternTimes().keySet().iterator().next();
             var ordinal = new BigInteger(id.substring(id.lastIndexOf('#') + 1));
@@ -104,6 +106,7 @@ public final class NextTerminalBatchTest {
             var p = w.result().plan();
             if (p.feasible() || p.patternTimes().size() > 1 || w.originalProofComplete())
                 throw new AssertionError("allowed a production cycle");
+            NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("cycle workspace leak");
 
@@ -117,6 +120,7 @@ public final class NextTerminalBatchTest {
                 .graphMode(GraphMode.ACYCLIC).conditionalPreviews(true)) {
             while (!w.step()) {}
             var p = w.result().plan();
+            NextBindingSessionTest.evidence(w, GraphMode.ACYCLIC, false, false);
             PlanVerifier.verify(p);
             if (!p.initial().equals(Map.of("raw", 18L)) || !account.diagnostics().contains("declined=non_terminal"))
                 throw new AssertionError(account.diagnostics());

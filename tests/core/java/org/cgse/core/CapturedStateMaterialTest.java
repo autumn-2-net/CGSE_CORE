@@ -79,7 +79,9 @@ public final class CapturedStateMaterialTest {
         try (var work = catalog.begin(input.target(), amount, input.stock(), Set.of(), input.seeds(), preserve, force, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
-            check(plan.feasible() == feasible, "Unexpected material state result: " + input + "; " + plan.result() + "; " + budget.diagnostics());
+            check(plan.feasible() == feasible, "Unexpected material state result " + input +
+                    "; slots=" + input.entries().stream().map(e -> e.recipe().inputs()).toList() +
+                    "; force=" + force + "; preserve=" + preserve + "; " + plan.result() + "; " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Finite material view certified full state coverage");
             check(plan.result() != GraphPlan.Result.INFEASIBLE, "Restricted failure became global UNSAT");
             if (feasible) {

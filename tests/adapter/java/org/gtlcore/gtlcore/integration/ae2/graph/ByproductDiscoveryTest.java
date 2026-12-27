@@ -7,7 +7,6 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.Fluids;
 
 import appeng.api.crafting.IPatternDetails;
@@ -73,10 +72,7 @@ final class ByproductDiscoveryTest {
         check(registered.view().sources(side, List.of()).equals(List.of(direct)) && registered.view().sources(raw, List.of()).equals(List.of(dynamic)),
                 "equal custom definition retained stale outputs");
 
-        var normalize = GtlPatternCatalog.class.getDeclaredMethod("normalize", IPatternDetails.class, String.class, KeyCounter.class, Level.class);
-        normalize.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var captured = (List<GraphRecipe<AEKey>>) normalize.invoke(null, joint, PatternFingerprint.of(joint), new KeyCounter(), null);
+        var captured = CapturedPatternCatalogTest.normalize(joint, PatternFingerprint.of(joint), new KeyCounter(), null);
         check(captured.size() == 1, "secondary discovery keeps one complete pattern");
         var recipe = captured.get(0);
         for (long amount : new long[] { 1, Integer.MAX_VALUE, Long.MAX_VALUE }) {
@@ -142,7 +138,7 @@ final class ByproductDiscoveryTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(5000, 1_000_000, () -> false);
+        return new PlanningBudget(5000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
     }
 
     private static IPatternDetails pattern(AEKey raw, GenericStack... output) {

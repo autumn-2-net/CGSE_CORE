@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Inventory-constrained seed search followed by optional base-material/seed tradeoffs. */
 final class SeedPortfolio<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock, mandatory;
@@ -53,10 +54,18 @@ final class SeedPortfolio<K> implements AutoCloseable {
         }
     }
 
+    private java.util.function.Consumer<GraphPlan<K>> improvements;
+
+    void publishTo(java.util.function.Consumer<GraphPlan<K>> owner) {
+        improvements = owner;
+        if (search != null) search.publishTo(owner);
+    }
+
     private SeedOptimization<K> searchFor(GraphPlan<K> plan) {
         // The coordinator retains the original verifier through both passes.
         // Re-test identity after every reschedule and option replacement.
         var next = new SeedOptimization<>(compiler, plan, stock, mandatory, external, excluded, force, budget, flexible);
+        next.publishTo(improvements);
         if (verified != null) next.reuse(verified);
         return next;
     }
@@ -75,9 +84,9 @@ final class SeedPortfolio<K> implements AutoCloseable {
             if (missingSeed && best.recipes().size() <= 256) beginReschedule();
         }
         if (rescheduling != null) {
-            long before = budget.threadWork();
+            long before = budget.threadTicks();
             boolean done = rescheduleWork >= rescheduleAllowance || rescheduling.step();
-            rescheduleWork += budget.threadWork() - before;
+            rescheduleWork += charges.add(budget, before);
             if (!done) return false;
             var word = rescheduling.result();
             rescheduling.close(); rescheduling = null;
@@ -102,6 +111,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             if (!staging.step() || !replay.step(proposal)) return false;
             if (replay.accepted()) {
                 best = checkedBest = staging.result();
+                if (improvements != null) improvements.accept(best);
                 var previous = search;
                 search = null;
                 previous.close();

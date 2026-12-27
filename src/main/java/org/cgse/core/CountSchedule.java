@@ -144,7 +144,7 @@ final class CountSchedule<K> implements AutoCloseable {
             this.model = model;
             this.budget = budget;
             this.balancedFirst = balancedFirst;
-            fired = budget.nextEnabled() && model.graphMode == GraphMode.FULL ? new BitSet() : null;
+            fired = model.graphMode == GraphMode.FULL ? new BitSet() : null;
             foldForAssembly = ordered && fired != null;
             original = counts.clone();
             long incidences = 0, inputs = 0, actions = 0, copies = 0;
@@ -237,7 +237,7 @@ final class CountSchedule<K> implements AutoCloseable {
     CountSchedule<K> preferComponents() { return preferComponents(false); }
 
     private CountSchedule<K> preferComponents(boolean tryWindow) {
-        if (result == null && model.graphMode == GraphMode.FULL && budget.nextEnabled() && original.length > 1) {
+        if (result == null && model.graphMode == GraphMode.FULL && original.length > 1) {
             try {
                 // One-key activation periods can be solved directly. A
                 // dependency order adds no information within such a loop.
@@ -338,7 +338,7 @@ final class CountSchedule<K> implements AutoCloseable {
                         for (int i = 0; i < indices.length; i++) { budget.check(); indices[i] = i; }
                         Arrays.sort(indices, (a, b) -> { budget.check(); return Integer.compare(ranks[a], ranks[b]); });
                         work.repairOrder = Arrays.stream(indices).mapToInt(Integer::intValue).toArray();
-                    } else if (balanced && model.graphMode == GraphMode.FULL && budget.nextEnabled())
+                    } else if (balanced && model.graphMode == GraphMode.FULL)
                         work.readyOrder.preferCompleteBatches();
                 } catch (RuntimeException | Error failure) { work.close(); throw failure; }
             }
@@ -360,12 +360,12 @@ final class CountSchedule<K> implements AutoCloseable {
         if (result != null) return true;
         budget.check();
         if (reverseRepair != null) {
-            long start = budget.threadWork();
+            long start = budget.threadTicks();
             do {
                 if (reverseRepair.step()) return true;
                 if (reverseRepair == null) return false;
                 budget.check();
-            } while (budget.threadWork() - start < 128);
+            } while (budget.workSince(start) < 128);
             return false;
         }
         if (period != null && !pausedWindow) {
@@ -763,7 +763,7 @@ final class CountSchedule<K> implements AutoCloseable {
         // A single live recipe in the component already has its limit
         // from the full physical input check. No peer can claim its share.
         if (componentOrder != null && readyOrder != null && model.graphMode == GraphMode.FULL &&
-                budget.nextEnabled() && (readyOrder.soleConsumer() || readyOrder.orderedLot())) return maximum;
+                (readyOrder.soleConsumer() || readyOrder.orderedLot())) return maximum;
         for (var delta : summaries.get(recipe).delta().entrySet()) {
             if (delta.getValue().signum() >= 0) continue;
             List<Integer> peers = consumers.getOrDefault(delta.getKey(), List.of());
@@ -778,8 +778,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private int shareGroup(int recipe) {
-        return componentOrder == null || model.graphMode != GraphMode.FULL ||
-                !budget.nextEnabled() ? 0 : componentOrder[recipe];
+        return componentOrder == null || model.graphMode != GraphMode.FULL ? 0 : componentOrder[recipe];
     }
 
     private BigInteger consumption(int recipe, K key, List<Integer> peers) {
@@ -787,7 +786,7 @@ final class CountSchedule<K> implements AutoCloseable {
         var amounts = obligations.get(key);
         if (amounts != null) return amounts.getOrDefault(group, BigInteger.ZERO);
         long bytes = 224L + 128L * peers.size();
-        if (budget.nextEnabled() && budget.tryReserve(bytes)) {
+        if (budget.tryReserve(bytes)) {
             obligationBytes += bytes;
             memory += bytes;
             amounts = new HashMap<>();

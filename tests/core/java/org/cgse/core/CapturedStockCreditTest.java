@@ -89,7 +89,7 @@ public final class CapturedStockCreditTest {
         // next recipe pay A,C,E. The alternate K source cannot start.
         var catalog = rules("I AB CD EF", "K A C E", "K B D F Z", "Z Z", "T I K");
         var keys = counts("ABCDEFIKZT").keySet();
-        var policy = new CapturedStockFrontier.Funding<>(Set.of("T", "I", "K", "Z"), Map.of(), true, true);
+        var policy = new CapturedStockFrontier.Funding<>(Set.of("T", "I", "K", "Z"), Map.of(), true);
         var budget = budget(65_536);
         try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, keys, Map.of(),
                 "T", 1, counts("ABCDEF"), policy, Set.of(), Map.of(), true, budget, 65_536)) {
@@ -128,7 +128,7 @@ public final class CapturedStockCreditTest {
             var budget = budget(20_000);
             if (gap > 0) stock.remove("B0");
             var policy = new CapturedStockFrontier.Funding<String>(
-                    Set.of("I", "T"), gap < 0 ? null : Map.of(), gap >= 0, true);
+                    Set.of("I", "T"), gap < 0 ? null : Map.of(), gap >= 0);
             try (var walk = CapturedStockFrontier.begin(entries, entries.size(), i -> i, keys, Map.of(),
                     "T", 1, stock, policy, Set.of(), Map.of(), true, budget, 20_000)) {
                 check(walk != null, "nonuniform lanes");
@@ -153,7 +153,7 @@ public final class CapturedStockCreditTest {
                 rules("I R", "J X", "T I J", "T R"))) {
             for (var held : List.of(counts("R"), Map.<String, Long>of())) {
                 var budget = budget(20_000);
-                var policy = new CapturedStockFrontier.Funding<>(Set.of("I", "J", "T"), Map.of(), true, true);
+                var policy = new CapturedStockFrontier.Funding<>(Set.of("I", "J", "T"), Map.of(), true);
                 try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, counts("RIJSXT").keySet(),
                         Map.of(), "T", 1, held, policy, Set.of(), Map.of(), true, budget, 20_000)) {
                     while (!walk.step()) {}
@@ -175,7 +175,7 @@ public final class CapturedStockCreditTest {
         var keys = new LinkedHashSet<>(counts("ABTX").keySet());
         // Equal two-bit fields. The second firing overflows A.
         for (int i = 0; i < 27; i++) keys.add("K" + i);
-        var policy = new CapturedStockFrontier.Funding<>(Set.of("A", "X", "T"), Map.of(), true, true);
+        var policy = new CapturedStockFrontier.Funding<>(Set.of("A", "X", "T"), Map.of(), true);
         var budget = budget(30_000);
         try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, keys, Map.of(),
                 "T", 1, held, policy, Set.of(), Map.of(), true, budget, 30_000)) {
@@ -198,7 +198,7 @@ public final class CapturedStockCreditTest {
             for (long held : new long[]{0, 1}) {
                 var stock = Map.of("R", unit - 1, "X", held);
                 var budget = budget(20_000);
-                var policy = new CapturedStockFrontier.Funding<>(Set.of("T"), Map.of("R", BigInteger.ONE), true, true);
+                var policy = new CapturedStockFrontier.Funding<>(Set.of("T"), Map.of("R", BigInteger.ONE), true);
                 try (var walk = CapturedStockFrontier.begin(entries, 1, i -> i, Set.of("R", "T"), Map.of("R", unit),
                         "T", 1, stock, policy, Set.of(), Map.of(), true, budget, 20_000)) {
                     while (!walk.step()) {}

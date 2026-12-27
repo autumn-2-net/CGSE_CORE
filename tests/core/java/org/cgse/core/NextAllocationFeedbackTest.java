@@ -36,7 +36,9 @@ public final class NextAllocationFeedbackTest {
 
     private static GraphPlan<String> funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                                             String target, long n, PlanningBudget budget) {
-        var plan = new CapturedCatalog<>(entries).plan(target, n, stock, false, true, budget).plan();
+        var work = new CapturedCatalog<>(entries).begin(target, n, stock, false, true, budget);
+        var plan = PlanRetention.solve(work, budget).plan();
+        NextBindingSessionTest.evidence(work, GraphMode.FULL, false, false);
         check(budget.reservedBytes() == 0, "reservation leak");
         check(plan.feasible() && plan.missingExact().isEmpty(), budget.diagnostics());
         PlanVerifier.verifyRuntimeInventory(plan);
@@ -46,7 +48,13 @@ public final class NextAllocationFeedbackTest {
         return plan;
     }
 
-    // Closed-form oracle for this family only. Fill and delivery compete for C.
+    // Each delivery spends one A and one of C or D. Initial stock and fills must
+    // supply at least min(k,n) A in total. With k A growth can run indefinitely.
+    // Without growth the n deliveries must be funded from those sources alone.
+    // The f missing A must be filled using B or C. One raw becomes exactly one C.
+    // Hall's three cuts are therefore f <= B+C+raw, n <= C+D+raw and
+    // f+n <= B+C+D+raw. They suffice by spending exclusive B and D first.
+    // The same physical oracle applies in both registration orders.
     private static void combined() {
         var random = new Random(781234);
         int positive = 0;
@@ -66,9 +74,37 @@ public final class NextAllocationFeedbackTest {
                 funded(entries, stock, "P", n, budget);
                 positive++;
             } else {
-                var plan = new CapturedCatalog<>(entries).plan("P", n, stock, false, true, budget).plan();
+                var work = new CapturedCatalog<>(entries).begin("P", n, stock, false, true, budget);
+                var plan = PlanRetention.solve(work, budget).plan();
                 check(!plan.feasible() && !plan.missingExact().isEmpty(), "unfunded " + i);
-                check(plan.conditionalPreview(), "restricted bill claimed a full-model result " + i);
+                int startup = f - (b + c + raw);
+                int delivery = n - (c + d + raw);
+                int joint = f + n - (b + c + d + raw);
+                // Each extra unit can close at most one unit of each cut. Buying
+                // this many raw satisfies all three. Keep the per-key oracle below.
+                int minimum = Math.max(joint, Math.max(startup, delivery));
+                var total = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
+                check(minimum > 0 && total.equals(BigInteger.valueOf(minimum)),
+                        "wrong refill size at " + i + " expected=" + minimum + " " + plan.missingExact());
+
+                // A shared startup deficit is just as conclusive as
+                // either single-slot cut. Require the independent replay.
+                boolean upstreamFirst = (i & 1) != 0;
+                boolean proven = delivery > 0 || startup > 0 || joint > 0;
+                if (plan.conditionalPreview() == proven || work.originalProofComplete() != proven ||
+                        work.latest().originalInfeasible() != proven) {
+                    String reason = delivery > 0 ? "delivery" : startup <= 0 ? "joint only" :
+                            "finite startup";
+                    throw new AssertionError("sample=" + i + " class=" + reason + " upstreamFirst=" + upstreamFirst +
+                            " stock=" + stock + " k=" + k + " n=" + n + " fill=" + f + " startup=" + startup +
+                            " delivery=" + delivery + " joint=" + joint + " expectedProof=" + proven +
+                            " result=" + plan.result() + " bill=" + plan.missingExact() + " replay=" +
+                            NextBindingSessionTest.replay(work, GraphMode.FULL) + " " + budget.diagnostics());
+                }
+                NextBindingSessionTest.evidence(work, GraphMode.FULL, true, true);
+                check(plan.refillOptimality().cardinalityProven() && plan.missingExact().size() == 1,
+                        "one upstream raw covers both pressures " + i);
+                check(budget.peakBytes() < 8L << 20, "unexpected inventory search " + i);
                 check(Set.of("B", "D", "raw").containsAll(plan.missingExact().keySet()), plan.missingExact());
                 // Each key must be necessary given the others. Do not price
                 // unlike materials or ask the planner for a second solution.
@@ -136,12 +172,14 @@ public final class NextAllocationFeedbackTest {
                 entry("grow", List.of(fixed("A", 5)), Map.of("A", 6L)));
         var b = budget();
         var stock = Map.of("A", 1L, "B", 2L, "C", 1L, "D", 1L, "raw", 4L);
-        var bill = new CapturedCatalog<>(entries).plan("P", 6, stock, false, true, b).plan();
+        var completed = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, b);
+        var bill = PlanRetention.solve(completed, b).plan();
+        NextBindingSessionTest.evidence(completed, GraphMode.FULL, true, true);
         check(!bill.feasible() && !bill.missingExact().isEmpty(), "unfunded order accepted");
         // At least four fills plus six deliveries compete for 2B, 1C,
         // 1D and 4 raw. The old verified bill used 5D. Either two D or
         // two raw attain the independent two-unit lower bound.
-        check(bill.conditionalPreview() && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+        check(bill.result() == GraphPlan.Result.MISSING_INPUT && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 bill.missingExact().equals(Map.of("raw", BigInteger.TWO))), bill.missingExact());
         check(b.diagnostics().contains("single-key improvement"), b.diagnostics());
         check(b.candidates().firstVerifiedElapsedNanos() < 0, "refill reported as stock-funded");
@@ -153,6 +191,7 @@ public final class NextAllocationFeedbackTest {
         try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
             while (!interrupted.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
             var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
+            NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
             check(retained.result() == bill.result() && retained.missingExact().equals(bill.missingExact()),
                     "interruption lost the originally verified supply bill");
         }
@@ -170,8 +209,10 @@ public final class NextAllocationFeedbackTest {
                 entry("grow", List.of(fixed("A", 8)), Map.of("A", 9L)));
         var stock = Map.of("A", 1L, "B", 1L, "C", 5L, "D", 5L, "raw", 7L);
         var b = budget();
-        var plan = new CapturedCatalog<>(recipes).plan("P", 13, stock, false, true, b).plan();
-        check(plan.conditionalPreview() && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
+        var completed = new CapturedCatalog<>(recipes).begin("P", 13, stock, false, true, b);
+        var plan = PlanRetention.solve(completed, b).plan();
+        NextBindingSessionTest.evidence(completed, GraphMode.FULL, true, true);
+        check(plan.result() == GraphPlan.Result.MISSING_INPUT && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 plan.missingExact().equals(Map.of("raw", BigInteger.TWO))), plan.missingExact());
         check(b.diagnostics().contains("verified_repeat") && b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
         check(b.reservedBytes() == 0, "period trial leak");
@@ -187,11 +228,14 @@ public final class NextAllocationFeedbackTest {
         try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
             while (!b.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
             saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
-            check(saved.conditionalPreview(), saved.result());
+            check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
+            NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
         }
         check(b.reservedBytes() == 0, "interrupted multi-key trial leak");
         b = budget();
-        var less = new CapturedCatalog<>(mix).plan("P", 3, sparse, false, true, b).plan();
+        var full = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b);
+        var less = PlanRetention.solve(full, b).plan();
+        NextBindingSessionTest.evidence(full, GraphMode.FULL, true, false);
         check(saved.missingExact().equals(less.missingExact()) && saved.initialExact().equals(less.initialExact()),
                 "interrupted publication changed the bill");
         // Either choice strictly reduces the old bill. Neither dominates the other.

@@ -75,6 +75,39 @@ final class CountModelViews implements AutoCloseable {
 
     void retainTemplates(RecipeCountModel<?> model) { templateModel = model; }
 
+    /**
+     * The exact model owns the column dictionary. Reduced or projected views
+     * may use identical numeric rows in different coordinates. They can export
+     * local clauses but cannot borrow this dictionary. All tightened bounds,
+     * branch guards and other rows must still match the verifier's target.
+     */
+    CountProof.Source source(View view) {
+        var journal = budget.proofJournal();
+        var model = templateModel;
+        if (journal == null || view != original || model == null || model.verificationRecipes == null ||
+                model.recipes.size() != view.lower.length) return null;
+        return new CountProof.Source(journal, export -> {
+            int n = model.recipes.size();
+            var catalog = model.verificationRecipes;
+            if (!export.prepare(catalog.size() + 3L * n, 128L + 128L * n)) return null;
+            var columns = new IdentityHashMap<GraphRecipe<?>, Integer>();
+            for (int i = 0; i < n; i++)
+                if (view.lower[i].signum() < 0 || columns.put(model.recipes.get(i), i) != null) return null;
+            var ids = new Integer[n];
+            int filled = 0, ordinal = 0;
+            for (var recipe : catalog) {
+                Integer column = columns.get(recipe);
+                if (column != null) {
+                    if (ids[column] != null) return null;
+                    ids[column] = ordinal;
+                    filled++;
+                }
+                ordinal++;
+            }
+            return filled == n ? new CountRootProof.Coordinates(model.graphMode, List.of(ids)) : null;
+        });
+    }
+
     record Domains(BigInteger[] lower, BigInteger[] upper, long version) {}
 
     private CountModelViews(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
@@ -422,7 +455,7 @@ final class CountModelViews implements AutoCloseable {
                 Arrays.stream(view.lower).anyMatch(value -> value.signum() < 0))
             return 0;
         if (cursor.reading == cursor.seen) cursor.reading = factVersion;
-        long started = budget.threadWork(), allowance = Math.min(32768, budget.remainingWork() / 32);
+        long started = budget.threadTicks(), allowance = Math.min(32768, budget.remainingWork() / 32);
         long terms = original.shape.terms + view.shape.terms + original.rows.size() + view.rows.size() +
                 2L * (original.lower.length + view.lower.length);
         if (view.substitution != null) {
@@ -442,7 +475,7 @@ final class CountModelViews implements AutoCloseable {
             int imported = 0;
             int start = cursor.next;
             for (; cursor.next < 2 * original.lower.length; cursor.advance()) {
-                long left = allowance - (budget.threadWork() - started);
+                long left = allowance - (budget.workSince(started));
                 if (left <= 0 || imported == 16) return imported;
                 budget.check();
                 if (updated != null && (updated[cursor.next] <= cursor.seen || updated[cursor.next] > cursor.reading)) continue;
@@ -469,13 +502,13 @@ final class CountModelViews implements AutoCloseable {
                     var proof = new CountAffineConflictProof.Certificate(original.lower.length, originalAxioms,
                             CountAffineConflictProof.clause(original.lower.length, originalAxioms, originalClause), List.of(),
                             originalClause, view.lower.length, targetAxioms, targetMapping, targetClause);
-                    left = allowance - (budget.threadWork() - started);
+                    left = allowance - (budget.workSince(started));
                     // One retry with a fresh allowance. An oversized proof
                     // must not starve all later columns in the stream.
                     var verdict = left > 0 ? CountAffineConflictProof.verify(proof, left, budget::charge) :
                             CountProof.Verdict.INCOMPLETE;
                     if (verdict == CountProof.Verdict.INCOMPLETE && cursor.next != start) return imported;
-                    if (verdict != CountProof.Verdict.VERIFIED || !journal.add(proof)) continue;
+                    if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
                     cursor.recordedAt(journal);
                 }
                 if (solver.learn(target, cursor)) imported++;

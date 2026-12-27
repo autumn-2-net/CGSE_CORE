@@ -12,6 +12,7 @@ import java.util.*;
  * Infeasible cuts are translated back into independently checked Farkas weights.
  */
 final class CountNetwork implements CountContinuation.WithProof {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
 
@@ -114,11 +115,11 @@ final class CountNetwork implements CountContinuation.WithProof {
     public boolean step() {
         if (complete) return true;
         if (repair != null) {
-            long started = budget.threadWork();
+            long started = budget.threadTicks();
             try {
                 if (!repair.step()) return false;
             } finally {
-                work += budget.threadWork() - started;
+                work += charges.add(budget, started);
             }
             // These domains may be a strict subset. Only export a witness.
             counts = repair.counts();

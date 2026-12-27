@@ -1,6 +1,16 @@
 Captured domains and host integration
 =====================================
 
+The current GTLCore adapter retains symbolic inputs and provider bindings.
+CapturedPatternCatalog feeds the shared planner. The executor setting
+applies only to jobs, independently of planning. A partial capture still
+permits a verified plan using the available bindings. It cannot certify
+the absence of a plan for the full network. For replay use the original
+order as described in symbolic-proof-replay.txt.
+
+Historical baseline and adapter requirements
+---------------------------------------------
+
 The core's CapturedCatalog can discover dependencies and expand candidates beyond
 CapturedRecipe.MAX_VARIANTS. This does not extend an adapter that captures only
 the legacy prefix. Passing a PreparedCatalog of those concrete variants to a

@@ -198,7 +198,6 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                         } else if (originalProduced == 0) return finish();
                         else {
                             phase = 1;
-                            if (!budget.nextEnabled() && startCanonical()) return false;
                         }
                     }
                     case 1 -> {
@@ -219,7 +218,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                             // of an alternative bill. Use the complete positive
                             // producer index for a comparison independent of
                             // traversal order and the remaining work slice.
-                            if (budget.nextEnabled() && startCanonical()) return false;
+                            if (startCanonical()) return false;
                         }
                     }
                     case 5 -> {
@@ -457,7 +456,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
             if (admitted.isEmpty()) return finish();
             if (rejectedPrior) prior = admitted.get(0).withAlternatives(admitted.subList(1, admitted.size()));
             canonicalSelection = new RefillPreviewSelection<>(prior, proposal, budget,
-                    budget.nextEnabled() ? produced : null, stock);
+                    produced, stock);
         }
         if (!canonicalSelection.step()) return false;
         // Preference orders the leaders only. A losing leader can

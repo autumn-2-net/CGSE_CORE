@@ -9,6 +9,7 @@ import java.util.function.LongConsumer;
 
 /** BMC plus k-induction strengthened by a checked nonincreasing token-sum invariant. */
 final class CountInduction<K> implements AutoCloseable {
+    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     record Problem(List<BigInteger> initial, List<BigInteger> goal,
                    List<List<BigInteger>> inputs, List<List<BigInteger>> outputs) {
@@ -71,7 +72,7 @@ final class CountInduction<K> implements AutoCloseable {
 
     boolean step() {
         if (result != null) return true;
-        long before = budget.threadWork();
+        long before = budget.threadTicks();
         try {
             budget.check();
             if (work >= allowance || depth > 6) return finish(BackwardCoverability.Result.UNKNOWN);
@@ -134,7 +135,7 @@ final class CountInduction<K> implements AutoCloseable {
             encoding = null;
             return false;
         } finally {
-            work += budget.threadWork() - before;
+            work += charges.add(budget, before);
         }
     }
 
