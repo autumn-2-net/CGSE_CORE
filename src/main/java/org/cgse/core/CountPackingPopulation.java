@@ -41,7 +41,69 @@ final class CountPackingPopulation implements CountContinuation {
     private long nextEpoch = EPOCH, epochStart, volumeUntil, trials;
     private final int[] byLoss;
 
-    private final class Member {
+    // Keep a detached set of promising parents. It may be visited while
+    // the ordinary crossover, or its conditional sampler, is suspended.
+    private Member[] parked;
+    private long parkedBytes, generationWork, walkCredit;
+    private CountPackingWalk walk;
+    private boolean attempted;
+
+    // Preserve the correlations which a population restart discards.
+    private void saveParents() {
+        long bytes = 64L + size * (112L + 8L * (m + words));
+        int scans = size * (m + words + 2);
+        if (budget.remainingWork() <= scans || !budget.tryReserveSpare(bytes)) return;
+        parkedBytes = bytes;
+        memory += bytes;
+        budget.wordOperations(0, scans);
+        parked = new Member[size];
+        for (int j = 0; j < size; j++) {
+            Member out = parked[j] = new Member();
+            out.gain = pool[j].gain;
+            System.arraycopy(pool[j].bits, 0, out.bits, 0, words);
+            System.arraycopy(pool[j].free, 0, out.free, 0, m);
+        }
+    }
+
+    private void finishWalk() {
+        if (walk != null) {
+            walk.close();
+            walk = null;
+        }
+        walkCredit = 0;
+        parked = null;
+        budget.release(parkedBytes);
+        memory -= parkedBytes;
+        parkedBytes = 0;
+    }
+
+    // A new neighborhood earns at most the population's paid service once.
+    // Neither a later slice nor a handoff to another worker can refill it.
+    boolean offerWalk(long grant) {
+        if (!attempted && grant > 0 && iterations >= EPOCH && size > 1 && prior != null) {
+            attempted = true;
+            walkCredit = Math.min(generationWork, grant);
+        }
+        return walkCredit > 0;
+    }
+
+    private boolean exchange() {
+        if (walk == null) {
+            var source = parked == null ? pool : parked;
+            walk = CountPackingWalk.create(source, parked == null ? size : parked.length,
+                    load, value, target, order, byLoss, prior, budget, walkCredit);
+            if (walk == null) finishWalk();
+            return false;
+        }
+        if (!walk.advance(walkCredit)) return false;
+        boolean valid = walk.supply(child);
+        finishWalk();
+        if (!valid) return false;
+        score();
+        return deliver();
+    }
+
+    final class Member {
         final long[] bits = new long[words], free = new long[m];
         final long[] amount = span == null ? null : new long[n];
         long gain;
@@ -217,7 +279,7 @@ final class CountPackingPopulation implements CountContinuation {
             // A restarted population has no parents. Let it earn its
             // own uninterrupted epoch before funding another proposal.
             nextEpoch = restart + EPOCH;
-            epochStart = work;
+            epochStart = generationWork;
         }
         index = 0;
         mask = 0;
@@ -441,27 +503,32 @@ final class CountPackingPopulation implements CountContinuation {
 
     @Override public boolean step() {
         if (counts != null || paused) return true;
+        budget.checkpoint();
         if (work >= until) return paused = true;
         long start = budget.threadTicks();
+        boolean proposed = false;
         try {
-            budget.checkpoint();
-            // Interleave proposals only between complete population epochs. A
-            // trial can spend at most the service actually paid to that epoch.
-            // Keep the parents and RNG in place, even on a failed trial.
+            // Only consume the live pool between completed offspring.
+            // A detached pool needs no such barrier.
+            if (walk != null || walkCredit > 0 && (parked != null || phase == Phase.START)) {
+                proposed = true;
+                return exchange();
+            }
             if (volume != null) {
-                if (!volume.advance(volumeUntil - work)) return false;
+                if (!volume.advance(volumeUntil - generationWork)) return false;
                 counts = volume.result();
                 volume.close(); volume = null;
-                epochStart = work;
+                epochStart = generationWork;
                 return counts != null;
             }
             if (prior != null && phase == Phase.START && iterations == nextEpoch) {
-                long credit = Math.min(work - epochStart, budget.remainingWork());
+                if (trials == 0 && size == pool.length && !attempted) saveParents();
+                long credit = Math.min(generationWork - epochStart, budget.remainingWork());
                 nextEpoch += EPOCH;
-                epochStart = work;
+                epochStart = generationWork;
                 volume = CountPackingVolume.create(structure, prior, budget, credit, trials++);
                 if (volume != null) {
-                    volumeUntil = CountContinuation.deadline(work, credit, budget);
+                    volumeUntil = CountContinuation.deadline(generationWork, credit, budget);
                     return false;
                 }
             }
@@ -481,12 +548,23 @@ final class CountPackingPopulation implements CountContinuation {
             // it only once those operations have finished across yields.
             if (phase == Phase.START || best >= target) iterations++;
             if (best < target) return false;
-            var x = point(child);
-            // This row space and the caller's restored model are checked
-            // independently of all approximate rankings and cached deltas.
-            if (structure.accepts(x)) counts = x;
-            return true;
-        } finally { work += charges.add(budget, start); }
+            return deliver();
+        } finally {
+            long paid = charges.add(budget, start);
+            work += paid;
+            // The request and the outer portfolio see every operation once.
+            // An interrupted subproblem spends none of the other's credit.
+            if (proposed) walkCredit = Math.max(0, walkCredit - paid);
+            else generationWork += paid;
+        }
+    }
+
+    private boolean deliver() {
+        var x = point(child);
+        // This row space and the caller's restored model are checked
+        // independently of all approximate rankings and cached deltas.
+        if (structure.accepts(x)) counts = x;
+        return true;
     }
 
     @Override public void resume(long quantum) { until = CountContinuation.deadline(work, quantum, budget); paused = false; }
@@ -501,6 +579,7 @@ final class CountPackingPopulation implements CountContinuation {
 
     @Override public void close() {
         if (volume != null) { volume.close(); volume = null; }
+        finishWalk();
         prior = null;
         budget.release(memory); memory = 0;
     }

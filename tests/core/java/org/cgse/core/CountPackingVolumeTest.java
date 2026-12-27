@@ -98,7 +98,107 @@ public final class CountPackingVolumeTest {
         check(b.reservedBytes() == 0, "descriptor leaked");
     }
 
+    // Both parents choose the cheap first column and one other item.
+    // No single insertion fits. Only a simultaneous replacement reaches 10.
+    private static void exchange() {
+        int n = 4;
+        Box box = fixture(n, 10);
+        var goal = box.rows.get(1);
+        var weights = new LinkedHashMap<>(goal.terms());
+        weights.put(1, ONE.negate());
+        box.rows.set(1, new Constraint(weights, goal.upper()));
+        var b = new PlanningBudget(0, 500000, 4L << 20, () -> false, System::nanoTime);
+        try (var s = box.open(b)) {
+            int[] ids = {0, 1, 2, 3};
+            var lp = price(s, b);
+            var prior = new CountPackingVolume.Prior(lp, ids);
+            var load = new long[n][s.rhs.length];
+            for (int i = 0; i < n; i++)
+                for (int r = 0; r < s.rhs.length; r++) load[i][r] = s.matrix[r][i];
+            try (var pool = CountPackingPopulation.create(s, lp, ids, b)) {
+                var parents = new CountPackingPopulation.Member[] {pool.new Member(), pool.new Member()};
+                for (int i = 0; i < parents.length; i++) {
+                    var member = parents[i];
+                    int j = 2 * i + 1;
+                    member.bits[0] = 1L | (1L << j);
+                    member.gain = s.profit[0] + s.profit[j];
+                    for (int r = 0; r < s.rhs.length; r++)
+                        member.free[r] = s.rhs[r] - load[0][r] - load[j][r];
+                    check(member.gain < s.target && member.feasible(), "bad parent");
+                }
+                var left = pool.new Member();
+                long before = b.reservedBytes();
+                check(CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b, 1) == null,
+                        "unfunded exchange");
+                var held = b.availableBytes();
+                b.reserve(held);
+                try {
+                    check(CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids,
+                            prior, b, 10000) == null, "memory limit");
+                } finally { b.release(held); }
+                try (var walk = CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b, 10000)) {
+                    check(walk != null && !walk.supply(left), "unverified prefix");
+                    while (!walk.advance(b.remainingWork())) {}
+                    check(walk.supply(left), "missed exchange");
+                    var x = box.lower.clone();
+                    for (int i : ids) if ((left.bits[0] & (1L << i)) != 0) x[s.columns[i]] = ONE;
+                    check(box.valid(x), "unaffordable swap");
+                    check(parents[0].bits[0] == 3 && parents[1].bits[0] == 9, "corrupted pool");
+                }
+                check(before == b.reservedBytes(), "held move state");
+            }
+        }
+        check(b.reservedBytes() == 0, "leaked exchange");
+    }
+
     private record Receipt(long work, long search, long peak) {}
+
+    private static Receipt relay(ExecutorService worker, int cancelState) throws Exception {
+        int n = 48;
+        var box = fixture(n, 11);
+        var b = new PlanningBudget(0, 6000000, 16L << 20, () -> false, System::nanoTime);
+        Receipt receipt;
+        try (var s = box.open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
+            pool.resume(Long.MAX_VALUE);
+            check(!pool.offerWalk(12345), "started without parents");
+            long retained = b.reservedBytes();
+            while (b.reservedBytes() == retained) check(!pool.step(), "ended before trial");
+            check(!pool.offerWalk(0), "empty grant spent");
+            check(pool.offerWalk(12345), "waiting exchange");
+            pool.resume(59);
+            long begin = pool.work();
+            int turns = 0;
+            boolean observed = false;
+            while (pool.offerWalk(0)) {
+                if (cancelState != 0 && turns > 0 && pool.paused() == (cancelState == 2)) {
+                    b.cancel();
+                    try {
+                        // A paused step is idempotent. Cancellation must be
+                        // observed before a new grant can become usable.
+                        if (pool.paused()) pool.resume(59);
+                        else pool.step();
+                        throw new AssertionError("ignored cancellation");
+                    } catch (CancellationException expected) { observed = true; break; }
+                }
+                if (pool.paused()) pool.resume(59);
+                if (worker != null) b.wordOperations(1, 16);
+                turns++;
+                boolean ended = worker != null && (turns & 1) != 0
+                        ? worker.submit(pool::step).get() : pool.step();
+                check(!ended || pool.paused(), "false integer witness");
+                check(pool.work() - begin <= 13000, "exchange credit refilled");
+            }
+            check(cancelState == 0 || observed, "missed cancellation point");
+            if (cancelState == 0) {
+                check(pool.counts() == null && !pool.offerWalk(9999999), "trial restarted");
+                check(pool.work() > begin, "no paid service");
+            }
+            receipt = new Receipt(pool.work(), b.searchWork(), b.peakBytes());
+        }
+        check(b.reservedBytes() == 0, "retained pool after close");
+        return receipt;
+    }
+
     private static Receipt interrupted(ExecutorService worker, boolean cancel) throws Exception {
         int n = 32;
         var box = fixture(n, 11);
@@ -132,6 +232,13 @@ public final class CountPackingVolumeTest {
         try {
             check(interrupted(null, false).equals(interrupted(worker, false)), "thread migration changed clock/peak");
             interrupted(worker, true);
+            exchange();
+            var plain = relay(null, 0);
+            var moved = relay(worker, 0);
+            check(plain.work == moved.work && plain.peak == moved.peak && moved.search > plain.search,
+                    "unrelated work charged to an interrupted trial");
+            relay(worker, 1);
+            relay(worker, 2);
         } finally { worker.shutdownNow(); }
         System.out.println("Volume projection passed lifting, cardinality, numeric isolation, memory, migration and cancellation");
     }

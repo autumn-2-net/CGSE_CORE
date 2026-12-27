@@ -1303,6 +1303,9 @@ final class CountViewSearch implements AutoCloseable {
             }
             extendVectorCompletion(search);
             if (search.work < search.continuationLimit) return search;
+            if (search.specialist instanceof CountPackingPopulation population &&
+                    policy.mode() != CountPortfolioPolicy.Mode.PROOF && population.offerWalk(budget.remainingWork() / 3))
+                return search;
         }
         if (sampled) for (Search search : searches) {
             if (search.done || !search.scheduling.eligible || !(search.specialist instanceof CountDiophantine numeric) ||
