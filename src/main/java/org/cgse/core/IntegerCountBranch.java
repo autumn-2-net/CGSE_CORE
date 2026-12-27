@@ -1525,7 +1525,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 viewSearch.mode(portfolioMode);
                 viewSearch.commonWork(commonCompilationWork);
                 if (viewSearch.startResourceFlow()) viewStage = AfterView.REDUCE;
-                else if (!proofTask && !candidateOnly && viewSearch.startPricedTable()) viewStage = AfterView.PREPARE;
+                else if (!proofTask && !candidateOnly && viewSearch.startTransport()) viewStage = AfterView.PREPARE;
                 else prepareDirect();
             }
         }
@@ -1534,7 +1534,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // A declined trial or rejected physical schedule still owes the
     // direct view its first visit. Keep its prepared state on resumption.
     private void prepareDirect() {
-        if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
+        if (!proofTask && !candidateOnly && viewSearch.startPricedTable()) viewStage = AfterView.PREPARE;
+        else if (!CountBoolean.preferred(linearConstraints, lower, upper, budget)) {
             viewSearch.resume(CountPortfolioPolicy.MAX_QUANTUM);
             viewStage = AfterView.REDUCE;
         }

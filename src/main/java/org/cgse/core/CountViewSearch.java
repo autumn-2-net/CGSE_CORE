@@ -139,6 +139,9 @@ final class CountViewSearch implements AutoCloseable {
             if (domains != null && domains.version() > 0)
                 budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; imported_version=" + domains.version());
             if (specialist != null) specialist.resume(quantum);
+            else if (engine == Engine.TRANSPORT) {
+                specialist = new CountTransit(view.rows(), domains.lower(), domains.upper(), view.shape().terms(), budget, quantum);
+            }
             else if (engine == Engine.RESOURCE_FLOW) {
                 covering = true; // An infeasible relaxation excludes the view.
                 specialist = new CountNetwork(view.rows(), domains.lower(), domains.upper(), budget,
@@ -276,6 +279,7 @@ final class CountViewSearch implements AutoCloseable {
 
         LCG,
         RESOURCE_FLOW,
+        TRANSPORT,
         INTEGER_LP,
         INTEGER_LP_HINT,
         PB,
@@ -334,12 +338,23 @@ final class CountViewSearch implements AutoCloseable {
         return true;
     }
 
+    /** Narrow the original matrix to a flow, then repair every omitted row.
+     * All visits use the normal portfolio service and parent deadline. */
+    boolean startTransport() {
+        var view = models.original();
+        if (!searches.isEmpty() || !view.shape().transport() || budget.proofJournal() != null ||
+                policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
+        addSearch(view, Engine.TRANSPORT);
+        until = saturatedAdd(work, continuationGrant(CountPortfolioPolicy.MAX_QUANTUM));
+        return true;
+    }
+
     /** A bounded first visit, retaining the same frontier on a quiet batch. */
     boolean startPricedTable() {
         var view = models.original();
         var shape = view.shape();
-        if (!searches.isEmpty() || !shape.pricedTables() ||
-                policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS) return false;
+        if (!shape.pricedTables() || counts != null || policy.mode() != CountPortfolioPolicy.Mode.FIRST_WITNESS ||
+                searches.stream().anyMatch(s -> s.engine != Engine.TRANSPORT || !s.done)) return false;
         long remaining = budget.remainingWork();
         long audit = shape.terms() + 2L * shape.variables() + view.rows().size();
         long trial = policy.trial(remaining, shape.cost() + audit, audit);
@@ -864,7 +879,8 @@ final class CountViewSearch implements AutoCloseable {
                     "; proven_infeasible=" + infeasible + "; retained=" + !active.done);
             // The startup call precedes ordinary presolve. A quiet batch
             // hands control back to the owner, retaining the exact frontier.
-            if (active.engine == Engine.PRICED_TABLE && searches.size() == 1)
+            if ((active.engine == Engine.PRICED_TABLE || active.engine == Engine.TRANSPORT) &&
+                    searches.stream().allMatch(s -> s == active || s.engine == Engine.TRANSPORT && s.done))
                 return active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0;
             // Let complementary arithmetic/source strategies run when every
             // live representation has stalled. A later resume keeps the exact
