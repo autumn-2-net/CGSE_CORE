@@ -180,6 +180,28 @@ public final class CountTransitTest {
         require(repeated > ordinary);
     }
 
+    // The same four queue positions describe different vertices on
+    // successive paths. Every component needs an interior pivot and
+    // uses both orientations. A stale inverse slot loses a component.
+    private static Model disconnected(int n) {
+        var rows = new ArrayList<Constraint>();
+        var lo = new BigInteger[4 * n];
+        var hi = new BigInteger[lo.length];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, TEN);
+        for (int a = 0; a < lo.length; a += 4) {
+            int b = a + 1, c = a + 2, d = a + 3;
+            rows.add(row(TEN.negate(), a, -1, b, -1));
+            rows.add(row(TEN.negate(), c, -1, d, -1));
+            rows.add(row(TEN, a, 1, c, 1));
+            rows.add(row(TEN, b, 1, d, 1));
+            long target = 2L * (1 + a % 9) - 10;
+            rows.add(row(valueOf(target), a, 1, b, -1));
+            rows.add(row(valueOf(-target), a, -1, b, 1));
+        }
+        return new Model(rows, lo, hi);
+    }
+
     public static void main(String[] args) throws Exception {
         for (int seed = 0; seed < 96; seed++) {
             int n = seed % 5 + 1;
@@ -199,6 +221,9 @@ public final class CountTransitTest {
         var worker = Executors.newSingleThreadExecutor();
         try {
             require(solve(wide, true, null) == solve(wide, true, worker));
+            var sparse = disconnected(19);
+            require(solve(sparse, true, null) == solve(sparse, true, worker));
+            boundary(sparse);
         } finally {
             worker.shutdownNow();
         }

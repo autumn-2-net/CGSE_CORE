@@ -30,7 +30,7 @@ final class CountTransit implements CountContinuation {
     private CountCarrierPrices.Cover cover;
     private CountNetwork seed;
     private BigInteger[] low, high, point, gap, slope, result;
-    private int[] compact, source, destination, parent, queue, cycle;
+    private int[] compact, source, destination, slot, queue, cycle;
     private Integer[] touched;
     private int current, selected, initialized, length, affected, row;
     private Iterator<Map.Entry<Integer, BigInteger>> anchors;
@@ -219,7 +219,7 @@ final class CountTransit implements CountContinuation {
 
     private void initialize() {
         int m = adjacency.size();
-        parent = new int[m];
+        slot = new int[m];
         queue = new int[m];
         cycle = new int[m];
         touched = new Integer[side.size()];
@@ -282,29 +282,33 @@ final class CountTransit implements CountContinuation {
         }
         return true;
     }
+    // A sparse set of reached vertices. Each queue entry is its incoming
+    // edge, so we also have the predecessor for free. Slots from an older
+    // path are valid only if the current queue maps them back to the vertex.
     private boolean path(int start) {
         int root = target(start), goal = target(~start), end = 1;
-        budget.operations(PlanningBudget.Operation.SCAN, 0, parent.length);
-        Arrays.fill(parent, Integer.MIN_VALUE);
-        parent[root] = start;
-        queue[0] = root;
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        slot[root] = 0;
+        queue[0] = start;
         for (int head = 0; head < end; head++) {
-            for (int e : adjacency.get(queue[head])) {
+            for (int e : adjacency.get(target(queue[head]))) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
-                int v = target(e);
-                if (e == ~start || parent[v] != Integer.MIN_VALUE || !open(e) ||
-                        safe && !protects(e)) continue;
-                parent[v] = e;
+                int v = target(e), at = slot[v];
+                if (e == ~start || (at < end && target(queue[at]) == v) ||
+                        !open(e) || safe && !protects(e)) continue;
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                slot[v] = end;
+                queue[end++] = e;
                 if (v == goal) {
                     length = 0;
                     cycle[length++] = start;
                     while (v != root) {
-                        cycle[length++] = parent[v];
-                        v = target(~parent[v]);
+                        int previous = queue[slot[v]];
+                        cycle[length++] = previous;
+                        v = target(~previous);
                     }
                     return true;
                 }
-                queue[end++] = v;
             }
         }
         return false;
