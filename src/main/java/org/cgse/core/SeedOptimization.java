@@ -36,12 +36,12 @@ final class SeedOptimization<K> implements AutoCloseable {
     private PlanVerification<K> verifying;
     private PlanStep program;
     private SeedSupport<K> support;
-    private final List<ExactLinearProgram.Constraint> supportRows = new ArrayList<>();
-    private final Set<BitSet> supportCuts = new HashSet<>();
+    private final List<ExactLinearProgram.Constraint> supportRows = new ArrayList<>(); // search-only exclusions
+    private final Map<BitSet, ExactLinearProgram.Constraint> supportCuts = new LinkedHashMap<>();
     private CountBoolean selecting;
     private CountDomainSearch learnedSelection;
     private CountHittingSet supportPricing;
-    private int pricedSupports;
+    private boolean pricingDirty;
     private long supportPricingWork;
     private List<ExactLinearProgram.Constraint> selectionRows;
     private BitSet selected;
@@ -193,7 +193,8 @@ final class SeedOptimization<K> implements AutoCloseable {
                 }
                 if (cardinality > 0 && !enumerateSupports) {
                     if (selecting == null && learnedSelection == null) {
-                        var rows = new ArrayList<>(supportRows);
+                        var rows = new ArrayList<>(supportCuts.values());
+                        rows.addAll(supportRows);
                         Map<Integer, BigInteger> positive = new LinkedHashMap<>(), negative = new LinkedHashMap<>();
                         for (int i = 0; i < choices.size(); i++) {
                             positive.put(i, BigInteger.ONE);
@@ -412,29 +413,66 @@ final class SeedOptimization<K> implements AutoCloseable {
         }
     }
 
+    // Compare in the immutable original choice order. A necessary clause
+    // S subsumes every T containing S, independently of the trial support.
+    private boolean subset(BitSet small, BitSet large) {
+        if (small.length() > large.length()) return false;
+        budget.operations(PlanningBudget.Operation.SCAN, 0, (int) ((small.length() + 63L) / 64));
+        for (int bit = small.nextSetBit(0); bit >= 0; bit = small.nextSetBit(bit + 1)) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (!large.get(bit)) return false;
+        }
+        return true;
+    }
+
+    private long supportBytes(BitSet cut, int size) {
+        return 192L + 96L * size + 8L * ((cut.length() + 63L) / 64);
+    }
+
     private void addSupportCut(BitSet cut) {
-        if (supportCuts.contains(cut)) return;
+        if (supportCuts.containsKey(cut)) return;
         // A nonempty verified cut already requires one optional seed type.
         // Archiving it to avoid revisiting other combinations is secondary.
         if (!cut.isEmpty()) supportBound(1);
-        long bytes = 192L + 96L * cut.cardinality();
-        budget.reserve(bytes);
+        // Maintain only inclusion-minimal necessary clauses. A new strict
+        // subset replaces previous rows even when the size is unchanged.
+        // A previously published bound remains true. No active selector
+        // uses these rows while accepting a support explanation.
+        int size = cut.cardinality();
+        long bytes = supportBytes(cut, size);
+        for (var it = supportCuts.entrySet().iterator(); it.hasNext(); ) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            var row = it.next();
+            int n = row.getValue().terms().size();
+            if (n < size && subset(row.getKey(), cut)) return;
+            if (n > size && subset(cut, row.getKey())) {
+                bytes -= supportBytes(row.getKey(), n);
+                it.remove();
+            }
+        }
+        // A strict subset fits in the released space of any removed row.
+        if (bytes > 0) budget.reserve(bytes);
+        else budget.release(-bytes);
         memory += bytes;
-        supportCuts.add((BitSet) cut.clone());
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         for (int i = cut.nextSetBit(0); i >= 0; i = cut.nextSetBit(i + 1)) terms.put(i, BigInteger.ONE.negate());
-        supportRows.add(new ExactLinearProgram.Constraint(terms, BigInteger.ONE.negate()));
+        supportCuts.put(cut.get(0, cut.length()), new ExactLinearProgram.Constraint(terms, BigInteger.ONE.negate()));
         // Pairwise disjoint necessary supports demand distinct seed types.
         // This is a checked lower bound, not an estimate from a failed search.
         BitSet occupied = new BitSet();
-        int packed = 0;
-        for (var clause : supportCuts.stream().sorted(Comparator.comparingInt(BitSet::cardinality)).toList()) {
+        int packed = 0, common = -1;
+        for (var clause : supportCuts.keySet().stream().sorted(Comparator.comparingInt(BitSet::cardinality)).toList()) {
             budget.check();
+            if (packed == 0) common = clause.nextSetBit(0);
+            else if (common >= 0 && !clause.get(common)) common = -1;
             if (!clause.isEmpty() && !clause.intersects(occupied)) {
                 occupied.or(clause);
                 supportBound(++packed);
             }
         }
+        // One verified selector already meets every pricing row. Save
+        // the optional grant for the first clause which needs more.
+        pricingDirty = common < 0;
     }
 
     /**
@@ -446,12 +484,12 @@ final class SeedOptimization<K> implements AutoCloseable {
         long allowance = Math.min(16384, this.allowance / 16);
         if (supportPricing == null) {
             if (supportCuts.size() < 3 || supportCuts.size() > 128 ||
-                    pricedSupports == supportCuts.size() || supportPricingWork + 256 >= allowance)
+                    !pricingDirty || supportPricingWork + 256 >= allowance)
                 return false;
-            pricedSupports = supportCuts.size();
+            pricingDirty = false;
             long before = budget.threadTicks();
             try {
-                supportPricing = CountHittingSet.unitCosts(List.copyOf(supportCuts), choices.size(), budget,
+                supportPricing = CountHittingSet.unitCosts(List.copyOf(supportCuts.keySet()), choices.size(), budget,
                         Math.min(4096, allowance - supportPricingWork));
                 if (supportPricing == null) return false;
             } finally {

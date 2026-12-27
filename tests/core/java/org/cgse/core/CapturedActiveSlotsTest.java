@@ -222,17 +222,13 @@ public final class CapturedActiveSlotsTest {
                 check(cut.terms().equals(Map.of(0, valueOf(size), 2, ONE.negate())) &&
                         cut.upper().equals(valueOf(size - 1)), "wrong upstream constraint");
                 point(slots, ONE, ZERO, ONE);
-                if (size == 100) {
-                    check(!slots.declined() && !slots.retry(), "funded active matrix");
-                    for (int i = 0; i < size; i++) take(slots, i, inputs.get(i), 0);
-                    point(slots, ZERO, ONE, ZERO);
-                    check(!slots.declined() && !slots.retry(), "alternate count point");
-                    take(slots, size, backup, 1);
-                } else {
-                    // The initial shortage has a valid cut even when the
-                    // funded 130 x 130 matrix still exceeds MAX_MATRIX.
-                    check(slots.declined() && !slots.retry() && rows.size() == 2, "matrix cap");
-                }
+                // The funded 130 x 130 product exceeds the dense limit.
+                // It has only 260 active choices, including empty c.
+                check(!slots.declined() && !slots.retry() && rows.size() == 2, "funded active matrix");
+                for (int i = 0; i < size; i++) take(slots, i, inputs.get(i), 0);
+                point(slots, ZERO, ONE, ZERO);
+                check(!slots.declined() && !slots.retry(), "alternate count point");
+                take(slots, size, backup, 1);
             }
         }
         check(budget.reservedBytes() == 0, "leaked reservation");

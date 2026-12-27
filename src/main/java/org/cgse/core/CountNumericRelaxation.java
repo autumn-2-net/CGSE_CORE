@@ -317,6 +317,84 @@ final class CountNumericRelaxation {
         }
     }
 
+    /**
+     * One immutable projection. Its owner keeps the exact operands live
+     * through the last visit, so no second RHS snapshot is needed here.
+     * Visits yield at complete pivots, but exhaustion of the enclosing
+     * search share discards an interrupted tableau at the scalar boundary.
+     */
+    static final class Projection implements AutoCloseable {
+        private final PlanningBudget budget;
+        private final boolean wide;
+        private CountSparseRelaxation sparse;
+        private CountNumericRelaxation dense;
+        private long memory;
+        private boolean pending;
+
+        Projection(PlanningBudget budget, boolean wide) {
+            this.budget = budget;
+            this.wide = wide;
+        }
+
+        boolean pending() { return pending; }
+
+        Result solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] costs, long entries, long grant) {
+            budget.checkpoint();
+            grant = Math.min(grant, budget.remainingWork());
+            int n = costs.length, m = rows.size();
+            boolean legacy = denseShape(n, m, wide);
+            if (!pending && (!legacy || CountSparseRelaxation.economical(n, m, entries)))
+                sparse = new CountSparseRelaxation(true);
+            pending = false;
+            if (grant <= 0) return null;
+            if (sparse != null) {
+                var proposal = sparse.solve(n, rows, costs, budget, grant, CountPortfolioPolicy.MIN_QUANTUM);
+                pending = sparse.pending();
+                if (pending || proposal != null) return proposal;
+                // Only an early refusal may switch representation, with
+                // the remaining share on the next visit.
+                sparse.close();
+                sparse = null;
+                pending = legacy;
+                return null;
+            }
+            if (!legacy) return null;
+            boolean first = dense == null;
+            if (first) {
+                long bytes = workspaceBytes(n, m);
+                if (!budget.tryReserve(bytes)) return null;
+                memory = bytes;
+                dense = new CountNumericRelaxation(n, m, budget, grant);
+            } else dense.resetWork(grant);
+            dense.hardOperations = Math.min(Long.MAX_VALUE / OPERATIONS_PER_UNIT, grant) * OPERATIONS_PER_UNIT;
+            try {
+                if (first) dense.initialize(rows, costs, wide);
+                dense.maximumWork = Math.min(grant, CountPortfolioPolicy.MIN_QUANTUM);
+                if (dense.operations / OPERATIONS_PER_UNIT >= dense.maximumWork) {
+                    pending = true;
+                    return null;
+                }
+                return dense.solveRetained();
+            } catch (Pause yield) {
+                pending = true;
+                return null;
+            } catch (Stop declined) {
+                return null;
+            } finally {
+                dense.flush();
+            }
+        }
+
+        @Override public void close() {
+            if (sparse != null) sparse.close();
+            sparse = null;
+            dense = null;
+            pending = false;
+            budget.release(memory);
+            memory = 0;
+        }
+    }
+
     private static final double EPSILON = 1e-8;
     private static final int OPERATIONS_PER_UNIT = 16;
 
@@ -339,6 +417,7 @@ final class CountNumericRelaxation {
     private long maximumWork;
     private double objectiveScale;
     private long operations, charged;
+    private long hardOperations = Long.MAX_VALUE;
     private int pivots;
     private int coldPhase, coldRow, coldIterations;
     private int warmPhase, warmRow, warmColumn, warmIterations;
@@ -418,15 +497,19 @@ final class CountNumericRelaxation {
 
     private static boolean admissible(int variables, List<ExactLinearProgram.Constraint> rows,
                                       BigInteger[] objective, long maximumWork, boolean wideProjection) {
-        // Sparse stock-supported requests can leave more free coordinates than
-        // larger orders. Bound the actual rectangle as well as each dimension;
-        // ordinary branch relaxations retain their previous admission limits.
-        return variables >= 1 && variables <= (wideProjection ? 1024 : 512) &&
-                objective.length == variables && rows.size() <= 2048 &&
-                (rows.size() + 2L) * (variables + 2L) <= (wideProjection ? 2_097_152 : 1_048_576) && maximumWork >= 1;
+        return denseShape(variables, rows.size(), wideProjection) && objective.length == variables && maximumWork >= 1;
     }
 
-    private static long workspaceBytes(int variables, int rows) {
+    static int denseColumns(boolean wide) {
+        return wide ? 1024 : 512;
+    }
+
+    static boolean denseShape(int variables, int rows, boolean wide) {
+        return variables >= 1 && variables <= denseColumns(wide) && rows <= 2048 &&
+                (rows + 2L) * (variables + 2L) <= (wide ? 2_097_152 : 1_048_576);
+    }
+
+    static long workspaceBytes(int variables, int rows) {
         return 4096L + (rows + 2L) * (variables + 2L) * Double.BYTES + 96L * (variables + rows);
     }
 
@@ -963,7 +1046,8 @@ final class CountNumericRelaxation {
                 // Keep the original check BEFORE each 256th scalar operation.
                 // Between those boundaries, count locally so the hot cell loop
                 // need not update the solver object or call operation each time.
-                int end = index + Math.min(columns - index, 255 - (int) (operations & 255));
+                int batch = Math.min(columns - index, 255 - (int) (operations & 255));
+                int end = index + (int) Math.min(batch, hardOperations - operations);
                 int visited = 0;
                 try {
                     while (index < end) {
@@ -1003,6 +1087,7 @@ final class CountNumericRelaxation {
     }
 
     private void operation() {
+        if (operations >= hardOperations) throw new Stop();
         operations++;
         if ((operations & 255) == 0) {
             flush();

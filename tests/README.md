@@ -10,10 +10,36 @@ python tests/run.py --java-home <jdk17> --suite standard --timeout 600
 The runner writes classes, logs and machine-readable results below `build/tests`.
 The 600-second process timeout allows large historical batches to finish on four
 logical CPUs; it does not change their per-request work limits.
-The main runner's default request budget is 60M, matching the host setting.
+The main runner keeps its historical 60M request budget.
+The GTLCore 0.5.3 integration examined during the admission audit defaults to
+67,108,864 search units, the same separate compilation allowance, 8,192 cache
+preparation units and 128 MiB per request. A corpus replay at the same work
+cap still differs in deadline, memory and worker count.
 Use `--work 40000000` or `--work 20000000` for matched historical comparisons.
 Pinned boundaries and individual tests retain their own explicit limits;
 raising the mainline budget does not relax those existing regression gates.
+
+Read the outcome, evidence and cost separately.
+
+* Check every physical plan, including conditional previews and alternatives.
+  Invalid balances, contradicted oracles, lost accepted results and leaked
+  reservations are errors regardless of speed. A successful coverage count
+  cannot waive those checks.
+* An unresolved search does not certify infeasibility. If the source label
+  is UNKNOWN, a negative result needs independent evidence. The corpus drivers
+  recognize a few sufficient contradictions, including a row violating its
+  best possible box bound. Other negatives remain unresolved with
+  `negative=pending`. Keep existing external labels and their scope intact.
+* Execution boundaries retain the original strict performance gates.
+  `results.json` separates `process_status`, validation errors, unresolved
+  inputs and historical work overruns, even if a batch contains both solved
+  and unresolved inputs. `work` combines raw ticks before rounding. Separate
+  `search` and `compile` values are rounded individually. A historical
+  overrun is evidence for review, independent of the solver's resource cap.
+* Compare candidate strategies on matched orders, memory and work limits.
+  Report newly solved and lost cases, proof changes, non-comparable bills,
+  tail costs and actual execution time. Keep small-budget stress cases as a
+  separate group. Reaching the exact work limit can still yield a valid result.
 
 Historical graph cases, fixtures and pinned boundaries use one planner.
 Each suite keeps its existing input order, budgets and independent witness

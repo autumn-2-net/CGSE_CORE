@@ -49,11 +49,12 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 return;
             }
             var counts = verified.patternCounts();
-            // A linear lower bound on indispensable physical output. If each
-            // recipe gains at most net/amount per output, a submultiset with
-            // fewer outputs cannot preserve this plan's gain. Configuration
-            // charges are relaxed upward in change(), so the bound also holds
+            // A submultiset with fewer physical outputs has at most amount-1
+            // outputs. It cannot use any firing larger than this cap. If every
+            // remaining positive gain/output ratio is strictly below net/cap,
+            // no mix preserves the gain. change() relaxes configuration debits
             // for every partition of the same counts into machine pushes.
+            BigInteger cap = amount.subtract(BigInteger.ONE);
             boolean sufficient = counts.size() <= allowance;
             for (var id : counts.keySet()) {
                 if (!sufficient) break;
@@ -62,8 +63,8 @@ final class ForceCraftProof<K> implements AutoCloseable {
                 var recipe = plan.recipes().get(id);
                 long gain = RecipeCountModel.change(recipe, plan.target());
                 long output = recipe.executionOutputs().getOrDefault(plan.target(), 0L);
-                sufficient = gain <= 0 || BigInteger.valueOf(gain).multiply(amount)
-                        .compareTo(net.multiply(BigInteger.valueOf(output))) <= 0;
+                sufficient = gain <= 0 || output >= plan.amount() || BigInteger.valueOf(gain).multiply(cap)
+                        .compareTo(net.multiply(BigInteger.valueOf(output))) < 0;
             }
             if (sufficient) {
                 complete = proved = true;
@@ -123,7 +124,7 @@ final class ForceCraftProof<K> implements AutoCloseable {
                         goal = goal.add(amount).max(plan.initialExact().getOrDefault(plan.target(), BigInteger.ZERO).add(net));
                     rows.add(new ExactLinearProgram.Constraint(entry.getValue(), plan.initialExact().getOrDefault(entry.getKey(), BigInteger.ZERO).subtract(goal)));
                 }
-                rows.add(new ExactLinearProgram.Constraint(produced, amount.subtract(BigInteger.ONE)));
+                rows.add(new ExactLinearProgram.Constraint(produced, cap));
                 for (int i = 0; i < high.length; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), high[i]));
                 propagating = CountBounds.propagateInto(low, high, rows, budget);
             } catch (RuntimeException | Error failure) {

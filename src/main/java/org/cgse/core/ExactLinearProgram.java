@@ -223,9 +223,14 @@ final class ExactLinearProgram implements AutoCloseable {
         var requestedRows = constraints;
         constraints = distinctRows(variables, constraints, budget);
         if (ancestor != null && (ancestor.variables != variables || !Arrays.equals(ancestor.objective, objective))) ancestor = null;
-        if (ancestor != null && !retainsConstraints(constraints, ancestor.constraints, budget)) ancestor = null;
+        // The exact revised snapshot stores only a basis index vector.
+        // A changed RHS does not alter dual feasibility for fixed A and c.
+        // Preserve the CURRENT b, including a loosening in a sibling.
+        boolean rhs = ancestor != null && ancestor.revised != null &&
+                ExactRevisedProgram.sameMatrix(ancestor.constraints, constraints, budget);
+        if (ancestor != null && !rhs && !retainsConstraints(constraints, ancestor.constraints, budget)) ancestor = null;
         List<Constraint> combined = constraints;
-        if (ancestor != null) {
+        if (ancestor != null && !rhs) {
             var union = new ArrayList<>(ancestor.constraints);
             var known = new HashSet<>(ancestor.constraints);
             for (var row : constraints) if (known.add(row)) union.add(row);
@@ -266,6 +271,7 @@ final class ExactLinearProgram implements AutoCloseable {
             }
         }
         if (ancestor != null && ancestor.revised != null) {
+            if (rhs) budget.note("count_revised_matrix", "reuse_indices_only; rows=" + rows);
             sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget, ancestor);
             return;
         }

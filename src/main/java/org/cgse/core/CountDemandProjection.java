@@ -51,7 +51,8 @@ final class CountDemandProjection implements AutoCloseable {
     private final Map<Integer, ExactLinearProgram.Constraint> neutralRows = new HashMap<>();
     private List<ExactLinearProgram.Constraint> reduced;
     private BigInteger[] costs;
-    private final CountNumericRelaxation.Session numeric;
+    private final CountNumericRelaxation.Projection numeric;
+    private long entries;
     private CountDemandProjection roundingRetry;
     private CoupledBlock coupled;
     private CountDemandResidual residual;
@@ -93,9 +94,9 @@ final class CountDemandProjection implements AutoCloseable {
                                   boolean wideProjection, BitSet active) {
         if (expressionLimit < 1 || expressionLimit > 512) throw new IllegalArgumentException("Invalid expression limit");
         this.expressionLimit = expressionLimit;
-        freeVariableLimit = wideProjection ? 1024 : 512;
+        freeVariableLimit = CountNumericRelaxation.denseColumns(wideProjection);
         repairPivots = wideProjection;
-        numeric = new CountNumericRelaxation.Session(true, wideProjection);
+        numeric = new CountNumericRelaxation.Projection(budget, wideProjection);
         this.variables = variables; original = proposal = rows; roundingGuard = active != null;
         this.budget = budget; this.allowance = Math.max(0, allowance);
         if (variables <= 0 || variables > MAX_VARIABLES || rows.size() > 8192 || allowance <= 0) { done = true; return; }
@@ -248,10 +249,10 @@ final class CountDemandProjection implements AutoCloseable {
                 }
                 case 4 -> {
                     if (free.isEmpty()) { restore(new double[0]); phase = 5; break; }
-                    var answer = numeric.solve(free.size(), reduced, costs, budget,
-                            Math.max(1, Math.min(262144, remaining())));
-                    if (answer == null) { if (!numeric.pending()) throw new Limit(); }
-                    else if (answer.point() == null || answer.phaseOneInfeasible()) {
+                    var answer = numeric.solve(reduced, costs, entries, remaining());
+                    if (answer == null) {
+                        if (!numeric.pending()) throw new Limit();
+                    } else if (answer.point() == null || answer.phaseOneInfeasible()) {
                         if (releaseNumericalAssumption(answer.dual())) return false;
                         throw new Limit();
                     }
@@ -618,7 +619,9 @@ final class CountDemandProjection implements AutoCloseable {
             buildExpressions();
             return;
         }
-        if (wide) throw new Limit();
+        // A sparse free space can exceed the dense tableau's column count.
+        // Check the installation floor now and refine it as rows are emitted.
+        if (wide && !sparseFits()) throw new Limit();
         freeIndex = new int[variables]; Arrays.fill(freeIndex, -1);
         for (int i = 0; i < free.size(); i++) freeIndex[free.get(i)] = i;
     }
@@ -676,7 +679,7 @@ final class CountDemandProjection implements AutoCloseable {
         // Rounding changes the right-hand sides. Only keep previous choices
         // that are still optional here and fit in the original dimension.
         if (roundingGuard && relaxedStock != null) {
-            for (int v = relaxedStock.nextSetBit(0); v >= 0 && free.size() - added < freeVariableLimit;
+            for (int v = relaxedStock.nextSetBit(0); v >= 0 && free.size() - added < variables;
                  v = relaxedStock.nextSetBit(v + 1)) {
                 hit();
                 var originalRow = neutralRows.remove(pivot[v]);
@@ -688,7 +691,7 @@ final class CountDemandProjection implements AutoCloseable {
             }
         }
         dependents = null;
-        free.clear(); blocks.clear(); expressions.clear(); projected.clear(); projectedRoots.clear(); freeIndex = null;
+        free.clear(); blocks.clear(); expressions.clear(); projected.clear(); entries = 0; projectedRoots.clear(); freeIndex = null;
         budget.release(memory - projectionBase); memory = projectionBase;
         return true;
     }
@@ -771,7 +774,7 @@ final class CountDemandProjection implements AutoCloseable {
             blocks.clear();
         }
         numeric.close();
-        free.clear(); expressions.clear(); projected.clear(); projectedRoots.clear();
+        free.clear(); expressions.clear(); projected.clear(); entries = 0; projectedRoots.clear();
         reduced = null; costs = null;
         freeIndex = null;
         // Keep the original charge for every retained coefficient.
@@ -1019,7 +1022,7 @@ final class CountDemandProjection implements AutoCloseable {
     private boolean releaseNumericalAssumption(double[] dual) {
         if (dual == null || dual.length != reduced.size() || neutralRows.isEmpty()) return false;
         int limit = Math.min(RELEASE_WAVE, Math.min(MAX_NEUTRAL_RELEASES - neutralReleases,
-                freeVariableLimit - free.size()));
+                variables - free.size()));
         if (limit <= 0) return false;
         // A numerical ray only ranks assumptions to relax. It never proves a
         // shortage or infeasibility of the original request. Tiny nonzero
@@ -1057,7 +1060,7 @@ final class CountDemandProjection implements AutoCloseable {
         if (terms.isEmpty()) { if (bound.signum() < 0) throw new Limit(); return; }
         BigInteger denominator = bound.denominator();
         for (var v : terms.values()) { hit(); denominator = lcm(denominator, v.denominator()); }
-        var integers = new LinkedHashMap<Integer, BigInteger>(); BigInteger common = BigInteger.ZERO;
+        Map<Integer, BigInteger> integers = new LinkedHashMap<>(); BigInteger common = BigInteger.ZERO;
         for (var t : terms.entrySet()) {
             hit(); BigInteger a = scaled(t.getValue(), denominator); bounded(a);
             integers.put(freeIndex[t.getKey()], a);
@@ -1072,14 +1075,30 @@ final class CountDemandProjection implements AutoCloseable {
         }
         bounded(b);
         BigInteger old = projected.get(integers);
+        // Keep one immutable coefficient map for both the row index
+        // and the LP, including when a tighter RHS replaces the row.
+        if (old == null) integers = new ExactLinearProgram.Constraint(integers, b).terms();
         if (!neutralRows.isEmpty() && (old == null || b.compareTo(old) < 0)) {
             Collection<Integer> roots = phase == 2 ? rows.get(cursor - 1).terms().keySet() : List.of(cursor - 1);
             reserve(128L + 32L * roots.size());
             projectedRoots.put(integers, List.copyOf(roots));
         }
-        if (old == null) { reserve(128L + 192L * integers.size()); projected.put(integers, b); }
+        if (old == null) {
+            reserve(128L + 192L * integers.size());
+            entries += integers.size();
+            projected.put(integers, b);
+        }
         else if (b.compareTo(old) < 0) projected.put(integers, b);
-        if (projected.size() > 2048) throw new Limit();
+        if (!denseFits() && !sparseFits()) throw new Limit();
+    }
+
+    private boolean denseFits() {
+        return CountNumericRelaxation.denseShape(free.size(), projected.size(), repairPivots);
+    }
+
+    private boolean sparseFits() {
+        return CountSparseRelaxation.canStart(free.size(), projected.size(), entries,
+                remaining() - expressions.size(), budget.availableBytes());
     }
 
     private void finishProjection() {
@@ -1142,7 +1161,7 @@ final class CountDemandProjection implements AutoCloseable {
         reduced = null;
         costs = null;
         expressions.clear();
-        projected.clear();
+        projected.clear(); entries = 0;
         projectedRoots.clear();
         dependents = null;
         freeIndex = null;
@@ -1549,7 +1568,7 @@ final class CountDemandProjection implements AutoCloseable {
     private void clearWorkspace() {
         if (coupled != null) { coupled.close(); coupled = null; }
         numeric.close(); budget.release(memory); memory = 0;
-        columns.clear(); rows.clear(); blocks.clear(); queue.clear(); expressions.clear(); projected.clear(); projectedRoots.clear();
+        columns.clear(); rows.clear(); blocks.clear(); queue.clear(); expressions.clear(); projected.clear(); entries = 0; projectedRoots.clear();
         retained = null;
         dependents = null;
         inCoupledBlock.clear();

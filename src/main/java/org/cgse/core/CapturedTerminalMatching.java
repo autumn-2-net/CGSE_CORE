@@ -67,7 +67,8 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     private final ArrayDeque<Source> ready = new ArrayDeque<>();
     private final List<CapturedFlowAllocation.Variant> variants = new ArrayList<>();
     private final CapturedStackMatching<K> matching;
-    private final long started, allowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private final long allowance;
     private int scanning, counted, restoring;
     private boolean initialized, matched;
     private CapturedAllocationRecovery<K> recovery;
@@ -85,9 +86,13 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
         this.force = force;
         this.mode = mode;
         this.budget = budget;
-        started = budget.nodes();
         allowance = budget.remainingWork() / 8;
-        matching = new CapturedStackMatching<>(left, budget, started, allowance);
+        matching = new CapturedStackMatching<>(left, budget, service, allowance);
+    }
+
+    // Discovery charges this check outside step, once per admitted source.
+    void admissionCheck() {
+        try (var turn = service.enter(budget)) { budget.compilationCheck(); }
     }
 
     void addSource(int index, CapturedRecipe<K> recipe, CapturedRecipeDomain<K> domain) {
@@ -114,11 +119,15 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     }
 
     boolean step() {
+        try (var turn = service.enter(budget)) { return advance(); }
+    }
+
+    private boolean advance() {
         if (declined != null) return true;
         // Once the integer assignment is paid, the work left is
         // decoding and transferring it. It still owns the request's
         // compilation, cancellation and storage checks.
-        if (!matched && budget.nodes() - started >= allowance) { declined = "work"; return true; }
+        if (!matched && service.work() >= allowance) { declined = "work"; return true; }
         if (!initialized) {
             initialized = true;
             if (!byOutput.containsKey(target)) { declined = "output"; return true; }

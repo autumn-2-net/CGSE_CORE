@@ -32,7 +32,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
                           boolean allowExternalConfiguration) {
         this.model = model; this.counts = counts; this.budget = budget;
         if (!allowExternalConfiguration) {
-            if (model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) { done = true; return; }
+            if (model.batchSensitive(counts)) { done = true; return; }
         } else {
             // Unused recipes and unlimited configuration supplies introduce no
             // finite per-push resource constraint in this proposed multiset.

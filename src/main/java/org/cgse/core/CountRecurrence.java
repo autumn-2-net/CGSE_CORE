@@ -28,7 +28,7 @@ final class CountRecurrence<K> implements AutoCloseable {
         this.budget = budget;
         long bytes = 1024L + 512L * counts.length * model.keys.size();
         if (counts.length > 120 || Arrays.stream(counts).filter(v -> v.signum() > 0).distinct().count() < 3 ||
-                model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs) || !budget.tryReserve(bytes))
+                model.batchSensitive(counts) || !budget.tryReserve(bytes))
             complete = true;
         else memory = bytes;
     }

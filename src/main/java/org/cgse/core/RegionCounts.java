@@ -90,7 +90,7 @@ final class RegionCounts<K> implements AutoCloseable {
         if (complete) return true;
         if (currentWork() >= allowance) return finish("work_limit");
         if (model == null) {
-            model = RecipeCountModel.region(recipes, goals, stock, external, budget);
+            model = RecipeCountModel.region(recipes, goals, stock, external, budget, true);
             if (model == null) return finish("model_limit");
             bounds = new CountBounds(recipes.size(), model.constraints, budget);
         }
@@ -123,7 +123,7 @@ final class RegionCounts<K> implements AutoCloseable {
                     trial.put(key, PlanningInventory.exactAmount(stock, key).add(topUp.getOrDefault(key, BigInteger.ZERO)));
                 }
                 model.close();
-                model = RecipeCountModel.region(recipes, goals, PlanningInventory.exactSnapshot(trial), external, budget);
+                model = RecipeCountModel.region(recipes, goals, PlanningInventory.exactSnapshot(trial), external, budget, true);
                 if (model == null) return finish("return_model_limit");
                 budget.note("region_returns", "trial_keys=" + topUp.size());
             }

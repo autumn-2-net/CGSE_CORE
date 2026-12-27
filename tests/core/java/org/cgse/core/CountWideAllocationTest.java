@@ -33,8 +33,8 @@ public final class CountWideAllocationTest {
         Model m = model(4);
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountGroupedPartition.createWide(m.rows, m.low, m.high, budget, 1)) {
-            check(search != null && search.matches(m.rows, m.low, m.high), "Missing owned scope");
+        try (var search = CountGroupedPartition.createMultiway(m.rows, m.low, m.high, budget, 1)) {
+            check(search != null && search.wide() && search.matches(m.rows, m.low, m.high), "Missing owned scope");
             var changed = m.high.clone(); changed[0] = changed[0].add(BigInteger.ONE);
             check(!search.matches(m.rows, m.low, changed), "Reused changed stock");
             search.step(); cancel.set(true);
@@ -43,7 +43,7 @@ public final class CountWideAllocationTest {
         }
         check(budget.reservedBytes() == 0, "Cancellation retained allocation");
         var small = new PlanningBudget(0, 8_000_000, 1, () -> false, System::nanoTime);
-        check(CountGroupedPartition.createWide(m.rows, m.low, m.high, small, 1) == null && small.reservedBytes() == 0,
+        check(CountGroupedPartition.createMultiway(m.rows, m.low, m.high, small, 1) == null && small.reservedBytes() == 0,
                 "Memory refusal retained allocation");
         System.out.println("Wide grouped allocation: " + witnesses + " constructive integer oracles; orders, handoffs, offsets, extra rows and limits passed");
     }
@@ -51,9 +51,10 @@ public final class CountWideAllocationTest {
     private static BigInteger[] solve(Model m, long quantum, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountGroupedPartition.createWide(m.rows, m.low, m.high, budget, quantum)) {
+        try (var search = CountGroupedPartition.createMultiway(m.rows, m.low, m.high, budget, quantum)) {
             if (search == null) result = null;
             else {
+                check(search.wide(), "A wide capacity was sent to a bounded table");
                 for (;;) {
                     boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
                     if (!done) continue;

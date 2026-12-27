@@ -8,6 +8,7 @@ import java.util.*;
 
 /** Bounded explicit coverability with persistent sets, visibility and the DFS cycle proviso. */
 final class ForwardCoverability<K> implements AutoCloseable {
+    static final long MINIMUM_WORK = 1024;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
@@ -82,7 +83,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
         this.budget = budget;
         allowance = Math.min(maximumWork, budget.remainingWork() / 32);
         order = reduce ? new PartialOrder<>(actions.stream().map(BackwardCoverability.Action::summary).toList(), budget) : null;
-        if (keys.size() > 32 || actions.size() > 64 || allowance < 1024 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (keys.size() > 32 || actions.size() > 64 || allowance < MINIMUM_WORK || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }

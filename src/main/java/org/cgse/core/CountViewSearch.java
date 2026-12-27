@@ -35,7 +35,6 @@ final class CountViewSearch implements AutoCloseable {
     private boolean earlyEqualityMessage, sampledEqualityMessage;
     private record PartitionCheck(long version, int fixed) {}
     private final Map<CountModelViews.View, PartitionCheck> partitionViews = new IdentityHashMap<>();
-    private final Set<CountModelViews.View> wideAllocationViews = Collections.newSetFromMap(new IdentityHashMap<>());
     private long commonWork, reportedCommonWork, restorationWork;
     private CountPortfolioPolicy.Mode candidateMode;
 
@@ -151,7 +150,8 @@ final class CountViewSearch implements AutoCloseable {
                 else jump.resume(quantum);
             } else {
                 if (solver == null) {
-                    solver = new CountLcg(view.rows(), domains.lower(), domains.upper(), budget, quantum, models.source(view));
+                    solver = new CountLcg(view.rows(), domains.lower(), domains.upper(), budget, quantum, models.source(view),
+                            engine == Engine.LCG && view == models.original());
                     deliveredRoots = domains.version();
                     if (models.sharesCuts(view)) solver.shareRows();
                     if (engine == Engine.LOCKS) solver.lockBranching();
@@ -472,9 +472,10 @@ final class CountViewSearch implements AutoCloseable {
             // Tightenings coalesce until this handoff. Only a change in
             // the free columns can re-open a declined structural probe.
             if (last != null && fixed <= last.fixed()) continue;
-            CountContinuation partition = wideAllocationViews.contains(view) ?
-                    CountGroupedPartition.createWide(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM) :
-                    CountGroupedPartition.createMultiway(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
+            CountContinuation partition = null;
+            if (domains.version() != 0 || view.shape().unfixed() <= CountGroupedPartition.MAX_ACTIVE_COLUMNS)
+                partition = CountGroupedPartition.createMultiway(
+                        view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM);
             // Vector allocation requires single-sign rows and at least four
             // capacity groups after fixed terms are removed. The compiler
             // already visits those terms: do not copy/reduce an inapplicable model to
@@ -683,22 +684,11 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     private boolean binary(CountModelViews.View view) {
-        if (view.lower().length > 1024 || view.rows().size() > 4096 || view.shape().terms() > 65536) return false;
+        if (!CountCdcl.supportsShape(view.lower().length, view.rows().size(), view.shape().terms())) return false;
         for (int i = 0; i < view.lower().length; i++) {
             budget.check();
             var upper = view.upper()[i];
-            if (upper == null) {
-                wideAllocationViews.add(view);
-                return false;
-            }
-            var width = upper.subtract(view.lower()[i]);
-            if (width.compareTo(BigInteger.ONE) > 0) {
-                // Reuse this paid domain observation at candidate admission.
-                // Unsupported wide models need no duplicate inventory scan.
-                if (width.compareTo(BigInteger.valueOf(CountGroupedPartition.MAX_CAPACITY)) > 0)
-                    wideAllocationViews.add(view);
-                return false;
-            }
+            if (upper == null || upper.subtract(view.lower()[i]).compareTo(BigInteger.ONE) > 0) return false;
         }
         return true;
     }

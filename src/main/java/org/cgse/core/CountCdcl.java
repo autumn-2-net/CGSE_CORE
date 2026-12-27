@@ -140,6 +140,10 @@ final class CountCdcl implements AutoCloseable {
         this(rows, lower, upper, budget, maxWork, branching, null);
     }
 
+    static boolean supportsShape(int variables, int rows, long terms) {
+        return variables <= 1024 && rows <= 4096 && terms <= 65536;
+    }
+
     /** Only an owner of the original coordinates may bind this particular Boolean model. */
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, long maxWork, Branching branching, CountProof.Source source) {
@@ -164,7 +168,7 @@ final class CountCdcl implements AutoCloseable {
         Arrays.fill(values, -1);
         Arrays.fill(phase, -1);
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        if (lower.length > 1024 || rows.size() > 4096 || terms > 65536 || allowance < 1024) {
+        if (!supportsShape(lower.length, rows.size(), terms) || allowance < 1024) {
             complete = true;
             return;
         }

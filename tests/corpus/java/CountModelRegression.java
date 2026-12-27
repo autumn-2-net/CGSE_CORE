@@ -1,3 +1,6 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.io.*;
@@ -10,6 +13,51 @@ public final class CountModelRegression {
     static BigInteger integer(DataInputStream input) throws IOException {
         String value = GraphFixtureRegression.string(input);
         return value.isEmpty() ? null : new BigInteger(value);
+    }
+
+    private static boolean satisfies(List<ExactLinearProgram.Constraint> rows, BigInteger[] point) {
+        for (var row : rows) {
+            BigInteger sum = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) sum = sum.add(term.getValue().multiply(point[term.getKey()]));
+            if (sum.compareTo(row.upper()) > 0) return false;
+        }
+        return true;
+    }
+
+    // A solver status alone cannot validate a new negative corpus label.
+    static String check(String expected, List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                        BigInteger[] upper, CountModelReplay.Result result) {
+        if (!Set.of("SAT", "UNSAT", "UNKNOWN").contains(expected)) throw new AssertionError("Invalid oracle " + expected);
+        var witness = result.counts();
+        if (witness != null) {
+            if (result.infeasible()) throw new AssertionError("Conflicting count results");
+            if (witness.length != lower.length) throw new AssertionError("Wrong witness dimension");
+            for (int i = 0; i < lower.length; i++)
+                if (witness[i] == null || witness[i].compareTo(lower[i]) < 0 ||
+                        upper[i] != null && witness[i].compareTo(upper[i]) > 0)
+                    throw new AssertionError("Variable bound violated: " + i);
+            if (!satisfies(rows, witness)) throw new AssertionError("Constraint violated");
+        }
+        if (expected.equals("SAT") && result.infeasible() || expected.equals("UNSAT") && witness != null)
+            throw new AssertionError("Contradicted external oracle " + expected);
+        if (!result.infeasible() || !expected.equals("UNKNOWN")) return "";
+
+        // The minimum of a row over the original box is an independent lower
+        // bound. A negative coefficient needs a known upper endpoint.
+        for (int i = 0; i < lower.length; i++)
+            if (upper[i] != null && upper[i].compareTo(lower[i]) < 0) return "empty_domain";
+        nextRow: for (var row : rows) {
+            var min = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) {
+                int i = term.getKey();
+                var endpoint = term.getValue().signum() < 0 ? upper[i] : lower[i];
+                if (endpoint == null) continue nextRow;
+                min = min.add(term.getValue().multiply(endpoint));
+            }
+            if (min.compareTo(row.upper()) > 0) return "box_conflict";
+        }
+        if (satisfies(rows, lower)) throw new AssertionError("Negative claim contradicted by the lower corner");
+        return "pending";
     }
 
     public static void main(String[] args) throws Exception {
@@ -28,29 +76,28 @@ public final class CountModelRegression {
                 for (int remaining = input.readInt(); remaining > 0; remaining--) {
                     BigInteger bound = integer(input);
                     var terms = new LinkedHashMap<Integer, BigInteger>();
-                    for (int term = input.readInt(); term > 0; term--) terms.put(input.readInt(), integer(input));
+                    for (int term = input.readInt(); term > 0; term--) {
+                        int column = input.readInt();
+                        if (column < 0 || column >= size || terms.put(column, Objects.requireNonNull(integer(input))) != null)
+                            throw new IOException("Invalid or duplicate term in " + id);
+                    }
                     rows.add(new ExactLinearProgram.Constraint(terms, bound));
                 }
                 var budget = new PlanningBudget(Long.parseLong(args[1]), Long.parseLong(args[2]), 256L << 20, () -> false, System::nanoTime);
                 try {
-                    var result = CountModelReplay.solve(engine, rows, lower, upper, budget, Long.parseLong(args[2]));
-                    BigInteger[] witness = result.counts();
-                    boolean infeasible = result.infeasible();
+                    var result = CountModelReplay.solve(engine, new ArrayList<>(rows), lower.clone(), upper.clone(),
+                            budget, Long.parseLong(args[2]));
                     if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased solver memory: " + budget.reservedBytes());
-                    if (witness != null) {
-                        for (int i = 0; i < size; i++)
-                            if (witness[i].compareTo(lower[i]) < 0 || upper[i] != null && witness[i].compareTo(upper[i]) > 0)
-                                throw new AssertionError("Variable bound violated: " + i);
-                        for (var row : rows) {
-                            BigInteger sum = BigInteger.ZERO;
-                            for (var term : row.terms().entrySet()) sum = sum.add(term.getValue().multiply(witness[term.getKey()]));
-                            if (sum.compareTo(row.upper()) > 0) throw new AssertionError("Constraint violated");
-                        }
+                    String negative = check(expected, rows, lower, upper, result);
+                    if (result.counts() == null && (!result.infeasible() || negative.equals("pending"))) {
+                        unresolved++;
+                        System.out.println(id + "\tUNRESOLVED\twork=" + budget.nodes() +
+                                (result.infeasible() ? "\tnegative=pending" : ""));
+                    } else {
+                        solved++;
+                        System.out.println(id + "\tPASS\t" + (result.counts() != null ? "SAT" : "UNSAT") +
+                                "\twork=" + budget.nodes() + (negative.isEmpty() ? "" : "\tnegative=" + negative));
                     }
-                    if (expected.equals("SAT") && infeasible || expected.equals("UNSAT") && witness != null)
-                        throw new AssertionError("Contradicted external oracle " + expected);
-                    if (witness == null && !infeasible) { unresolved++; System.out.println(id + "\tUNRESOLVED\twork=" + budget.nodes()); }
-                    else { solved++; System.out.println(id + "\tPASS\t" + (witness != null ? "SAT" : "UNSAT") + "\twork=" + budget.nodes()); }
                 } catch (PlanningBudget.Exhausted limit) {
                     unresolved++; System.out.println(id + "\tUNRESOLVED\twork=" + budget.nodes() + "\t" + limit);
                 } catch (CountModelReplay.Unsupported limitation) {

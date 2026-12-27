@@ -33,7 +33,8 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final List<Group<K>> groups = new ArrayList<>();
     private final Map<K, BigInteger> available = new LinkedHashMap<>();
-    private final long started, allowance;
+    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
+    private final long allowance;
     private long memory, retained;
     private String declined;
     private BigInteger lower = ZERO, upper, limit;
@@ -49,11 +50,16 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         this.rows = rows;
         this.left = left;
         this.budget = budget;
-        started = budget.nodes();
         this.allowance = allowance;
     }
 
+    private long remaining() { return allowance - service.work(); }
+
     boolean step(CapturedEdgeCounts<K> previous) {
+        try (var turn = service.enter(budget)) { return advance(previous); }
+    }
+
+    private boolean advance(CapturedEdgeCounts<K> previous) {
         if (best == null && !prepare(previous)) return true;
         if (flow != null) {
             if (!flow.matching.step()) return false;
@@ -85,7 +91,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (trialBytes != 0) return false;
         if (commonUnit && lower.signum() > 0 && !settled()) improve();
         if (upper.equals(lower)) return restore(true);
-        long remaining = allowance - (budget.nodes() - started);
+        long remaining = remaining();
         if (remaining < 1024L + 8L * edges + 4L * available.size()) return restore(false);
         // Test the cheapest possible bill first (usually zero), then
         // bisect. An interrupted search keeps the constructive incumbent.
@@ -212,7 +218,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             long space = 1536L + 384L * edges + 512L * available.size() + 512L * groups.size();
             if (budget.tryReserve(space)) {
                 try {
-                    best = new CapturedPairTree<>(groups, budget, started + allowance, commonUnit)
+                    best = new CapturedPairTree<>(groups, budget, this::remaining, commonUnit)
                             .tryPoint(edges, available);
                     if (best != null) {
                         lower = upper = deficit(best);
@@ -250,7 +256,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         if (repeated && groups.size() > 1 && upper.compareTo(lower) > 0) tryProportional();
         if (groups.size() > 1 && !settled()) {
             long scratch = 512L + 320L * available.size() + 512L * groups.size() + 128L * edges;
-            long remaining = allowance - (budget.nodes() - started);
+            long remaining = remaining();
             if (remaining >= 16L * edges && budget.tryReserve(scratch)) {
                 // Keep room for building the integer model if augmentations
                 // stall or leave split stacks. Preserve the old unpriced slice.
@@ -358,7 +364,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         record Discount(int index, BigInteger cost) {}
         long bytes = 128L + 160L * edges;
         long work = (6L + 2L * (32 - Integer.numberOfLeadingZeros(edges))) * edges;
-        if (work > allowance - (budget.nodes() - started) || !budget.tryReserve(bytes)) return false;
+        if (work > remaining() || !budget.tryReserve(bytes)) return false;
         try {
             var discounts = new ArrayList<Discount>();
             int i = group.offset;
@@ -390,7 +396,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     private void tryPair(Group<K> x, Group<K> y, Map<K, BigInteger> free, BigInteger[] candidate) {
         record Exchange(int index, BigInteger dx, BigInteger dy, BigInteger maxY) {}
         long bytes = 256L + 512L * edges;
-        if (16L * edges > allowance - (budget.nodes() - started) || !budget.tryReserve(bytes)) return;
+        if (16L * edges > remaining() || !budget.tryReserve(bytes)) return;
         try {
             if (candidate == null) candidate = new BigInteger[edges];
             var exchanges = new HashMap<K, Exchange>();
@@ -452,7 +458,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             BigInteger cost = ZERO, copies = ZERO;
         }
         long bytes = 512L + 384L * available.size() + 192L * (groups.size() + (long) edges);
-        if (16L * edges > allowance - (budget.nodes() - started) || !budget.tryReserve(bytes)) return;
+        if (16L * edges > remaining() || !budget.tryReserve(bytes)) return;
         try {
             var shares = new LinkedHashMap<K, Share>();
             // Complete incidence already tells us there are no private keys.
@@ -572,14 +578,14 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 long extra = 512L + 192L * edges + 1536L * groups.size() + 512L * available.size();
                 if (!budget.tryReserve(extra)) return false;
                 bytes += extra;
-                long at = budget.nodes();
+                long at = budget.threadTicks();
                 try {
                     quantum.clear();
                     if (!ratioScale(at, work, quantum)) return false;
                 } catch (ExactRational.PrecisionLimit exhausted) {
                     return false;
                 }
-                work -= budget.nodes() - at;
+                work -= budget.workSince(at);
                 if (work <= 0) return false;
             }
             long space = 128L + 144L * capacity.size();
@@ -605,9 +611,9 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             if (total.signum() < 0 && grain == null) return false;
             if (grain != null && !fixedPricePerKey && total.signum() <= 0 && balanced(total.negate()))
                 return false;
-            long remaining = allowance - (budget.nodes() - started);
+            long remaining = remaining();
             if (remaining <= 0) return false;
-            matching = new CapturedStackMatching<>(capacity, budget, budget.nodes(), Math.min(work, remaining));
+            matching = new CapturedStackMatching<>(capacity, budget, null, Math.min(work, remaining));
             if (grain != null) matching.prices = this::price;
             for (int j = 0; j < groups.size(); j++) {
                 var group = groups.get(j);
@@ -705,7 +711,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // Reuse the same model for a constructive transfer and, on a tight
         // cheapest bill, a resumable bounded equality search.
         private void normalized(boolean beforeFlow) {
-            var remaining = allowance - (budget.nodes() - started);
+            var remaining = remaining();
             boolean tighten = !beforeFlow && commonUnit &&
                     added.equals(lower) && spare.signum() == 0 && remaining > 8L * edges + 1024;
             boolean propose = beforeFlow || !tried;
@@ -724,7 +730,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 }
                 if (propose) {
                     var trial = CountSlotSupply.known(constraints, groups.size(), edges,
-                            spare.signum() == 0, budget, started + allowance);
+                            spare.signum() == 0, budget, CapturedEdgeCounts.this::remaining);
                     if (trial != null) {
                         consider(trial, !commonUnit);
                         if (!commonUnit && !credits.isEmpty()) lower = ONE;
@@ -774,7 +780,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                 }
                 constraints.add(new ExactLinearProgram.Constraint(reverse, row.upper().negate()));
             }
-            long remaining = allowance - (budget.nodes() - started);
+            long remaining = remaining();
             if (remaining < 1024) return false;
             solver = CountLcg.proposal(constraints, low, high, budget, remaining, false);
             solver.guide(guide);
@@ -815,7 +821,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             queue.add(0);
             var lcm = ONE;
             while (!queue.isEmpty()) {
-                if (budget.nodes() - at >= work) return false;
+                if (budget.workSince(at) >= work) return false;
                 int i = queue.removeFirst();
                 var ratio = ratios[i];
                 budget.operation(PlanningBudget.Operation.RATIONAL, lcm.bitLength());
@@ -827,7 +833,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
                     if (peers == null) continue;
                     for (int j : peers) {
                         if (i == j) continue;
-                        if (budget.nodes() - at >= work) return false;
+                        if (budget.workSince(at) >= work) return false;
                         budget.operation(PlanningBudget.Operation.RATIONAL,
                                 Math.max(ratio.numerator().bitLength(), d.bitLength()));
                         var price = groups.get(j).prices.get(e.getKey());
@@ -841,11 +847,11 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
             var common = ExactRational.of(lcm);
             for (int j = 0; j < groups.size(); j++) {
-                if (budget.nodes() - at >= work) return false;
+                if (budget.workSince(at) >= work) return false;
                 budget.operation(PlanningBudget.Operation.RATIONAL, lcm.bitLength());
                 weights[j] = ratios[j].multiply(common).numerator();
                 for (K key : groups.get(j).prices.keySet()) {
-                    if (budget.nodes() - at >= work) return false;
+                    if (budget.workSince(at) >= work) return false;
                     budget.operation(PlanningBudget.Operation.INTEGER, weights[j].bitLength());
                     quantum.merge(key, weights[j], BigInteger::gcd);
                 }
@@ -917,7 +923,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         // remaining rows their exact residual stock. If just one row
         // split, free the row eligible for the largest number of split keys.
         private void repair(BigInteger[] candidate, int split, int other) {
-            if (allowance - (budget.nodes() - started) < 20L * edges) return;
+            if (remaining() < 20L * edges) return;
             if (other < 0) {
                 int bestOverlap = 0;
                 for (int j = 0; j < groups.size(); j++) {
@@ -991,7 +997,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
     // cost. As in the one-group case, only the first missing copy of
     // each supplier can receive a discount.
     private void improve() {
-        if (allowance - (budget.nodes() - started) < 7L * edges + available.size()) return;
+        if (remaining() < 7L * edges + available.size()) return;
         var balance = new HashMap<>(available);
         for (var group : groups) {
             int i = group.offset;
@@ -1004,7 +1010,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
         var free = new HashMap<K, BigInteger>();
         for (int index = groups.size() - 1; index >= 0; index--) {
             var group = groups.get(index);
-            if (allowance - (budget.nodes() - started) < 5L * group.prices.size() + edges) break;
+            if (remaining() < 5L * group.prices.size() + edges) break;
             int i = group.offset;
             for (var e : group.prices.entrySet()) {
                 budget.check();
@@ -1058,7 +1064,7 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             constraints.add(new ExactLinearProgram.Constraint(e.getValue(), available.get(e.getKey())));
         }
         if (refill > 0) constraints.add(new ExactLinearProgram.Constraint(bill, limit));
-        solver = CountLcg.proposal(constraints, low, high, budget, allowance - (budget.nodes() - started), false);
+        solver = CountLcg.proposal(constraints, low, high, budget, remaining(), false);
     }
 
     // Real prices for general inventory limits, normalized row weights for

@@ -1201,22 +1201,23 @@ public final class CapturedProof {
         }
 
         // Stock or an emitter can start a cycle (2 A -> 3 A). Gross output
-        // alone could include gratuitous turnover. If every selected recipe
-        // gains at most net/amount per output, no subword with fewer than
-        // amount outputs can preserve the delivered net gain.
+        // alone could include gratuitous turnover. Under an integer output
+        // cap of amount-1, each larger firing is absent. Check the strict
+        // upper bound on gain per output for all other positive gains.
         void checkEmittedGain(Witness word, BigInteger net, BigInteger amount) {
             int key = proof.request().target();
+            var cap = amount.subtract(BigInteger.ONE);
             for (var recipe : word.recipes().values()) {
                 guard.work();
                 // A shorter word may batch configuration charges. Bound its
                 // gain from above by ignoring per-push debits altogether.
                 long debit = recipe.inputs().getOrDefault(key, 0L) - recipe.configurationInputs().getOrDefault(key, 0L);
                 long gross = recipe.executionOutputs().getOrDefault(key, 0L);
-                if (gross <= debit) continue;
+                if (gross <= debit || gross >= proof.request().amount()) continue;
                 guard.keep(384L + net.bitLength() / 8L);
                 var gain = BigInteger.valueOf(gross - debit);
                 var output = BigInteger.valueOf(gross);
-                if (gain.multiply(amount).compareTo(net.multiply(output)) > 0) {
+                if (gain.multiply(cap).compareTo(net.multiply(output)) >= 0) {
                     if (!CapturedTurnover.indispensable(word, proof.request(), net, amount, guard)) throw new Limit();
                     return;
                 }

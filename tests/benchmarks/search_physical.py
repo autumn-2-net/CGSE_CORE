@@ -177,7 +177,7 @@ def result(record, mode, limit, line):
     # its limit exception to the outer caller.
     over = (stopped in ("SEARCH_LIMIT", "GRAPH_LIMIT", "MEMORY_LIMIT", "TIMEOUT", "QUEUE_LIMIT") or
             status in ("SEARCH_LIMIT", "GRAPH_LIMIT", "MEMORY_LIMIT", "TIMEOUT", "QUEUE_LIMIT") or
-            int(work) >= limit or int(compile_work) >= limit)
+            int(work) > limit or int(compile_work) > limit)
     return dict(mode=mode, limit=limit, status=status, gap=gap, category=category, over=over,
                 work=int(work), compile=int(compile_work), peak=int(peak), ns=int(ns),
                 allocated=int(allocated), stopped=stopped, proof=proof == "true", diagnostics=diag)

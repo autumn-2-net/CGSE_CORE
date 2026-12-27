@@ -275,6 +275,10 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     void resume(long quota) {
         if (!paused || complete || quota <= 0) throw new IllegalStateException("No paused stock frontier");
         long extra = Math.min(quota, budget.remainingWork());
+        // A sibling may have spent the last unit since this view paused.
+        // Never reactivate with until == searchWork(): the owner can pick
+        // the same paused view forever before publishing its verified bill.
+        if (extra == 0) budget.requireSearchRoom();
         until = add(searchWork(), extra);
         continuing = true;
         paused = false;

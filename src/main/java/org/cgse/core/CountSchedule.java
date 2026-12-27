@@ -15,7 +15,11 @@ final class CountSchedule<K> implements AutoCloseable {
         UNKNOWN
     }
 
-    private final CountScheduleInput<K> model;
+    private enum Order { STANDARD, FLOW, INDEXED }
+
+    private final CountScheduleInput<K> model, owner;
+    private final BigInteger[] fullCounts;
+    private final int[] support;
     private final PlanningBudget budget;
     private final BigInteger[] original;
     private final boolean balancedFirst;
@@ -64,6 +68,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private CountScheduleTopology<K> topology;
     private boolean repairTried, repairingOrder;
     private boolean preferEnabled;
+    private State exactMarking;
     private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact, reverseTried;
     private long memory, labelMemory, programMemory;
@@ -130,43 +135,88 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     CountSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget, boolean balancedFirst) {
-        this(model, counts, budget, balancedFirst, false);
+        this(model, counts, budget, balancedFirst, Order.STANDARD);
     }
 
     static <K> CountSchedule<K> forFlow(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
                                         boolean balancedFirst) {
-        return new CountSchedule<>(model, counts, budget, balancedFirst, true);
+        return new CountSchedule<>(model, counts, budget, balancedFirst, Order.FLOW);
+    }
+
+    private record Support<K>(CountScheduleInput<K> model, BigInteger[] counts, int[] indices) {}
+
+    // No valid word of a fixed multiset contains a zero-count action. Retain
+    // the caller's coordinates for leases, failure feedback and exact counts.
+    // Indexed hints keep their original order and membership arrays.
+    private static <K> Support<K> project(CountScheduleInput<K> owner, BigInteger[] counts, int active,
+                                          long ports, PlanningBudget budget) {
+        long indices = 256L + 8L * counts.length + 32L * active;
+        long extraKeys = Math.max(0, owner.goals.size() + ports - owner.keys.size());
+        long cost = indices + CountScheduleInput.fixedBytes(active, owner.goals.size(), ports) + 128L * extraKeys;
+        if (cost > 512L * (counts.length - active) || !budget.tryReserve(indices)) return null;
+        CountScheduleInput<K> input = null;
+        try {
+            budget.operations(PlanningBudget.Operation.SCAN, 0, counts.length);
+            var ids = new int[active];
+            var rules = new ArrayList<GraphRecipe<K>>(active);
+            var values = new BigInteger[active];
+            for (int i = 0; i < counts.length; i++) if (counts[i].signum() != 0) {
+                ids[rules.size()] = i;
+                values[rules.size()] = counts[i];
+                rules.add(owner.recipes.get(i));
+            }
+            input = CountScheduleInput.fixed(rules, owner.goals, owner.stock, owner.external, budget);
+            if (input == null) return null;
+            var view = new Support<>(input, values, ids);
+            input.memory += indices;
+            indices = 0;
+            return view;
+        } finally {
+            if (indices != 0) {
+                if (input != null) input.close();
+                budget.release(indices);
+            }
+        }
     }
 
     private CountSchedule(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
-                          boolean balancedFirst, boolean ordered) {
+                          boolean balancedFirst, Order order) {
         try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE)) {
-            this.model = model;
+            boolean ordered = order == Order.FLOW;
+            this.owner = model;
             this.budget = budget;
             this.balancedFirst = balancedFirst;
             fired = model.graphMode == GraphMode.FULL ? new BitSet() : null;
             foldForAssembly = ordered && fired != null;
-            original = counts.clone();
+            fullCounts = counts.clone();
             long incidences = 0, inputs = 0, actions = 0, copies = 0;
             int least = Integer.MAX_VALUE;
-            for (int i = 0; i < original.length; i++) {
-                if (original[i].signum() == 0) continue;
+            for (int i = 0; i < fullCounts.length; i++) {
+                if (fullCounts[i].signum() == 0) continue;
                 var rule = model.recipes.get(i);
+                // Per-push effects belong only to bindings with actual runs.
+                batchSensitive |= rule.batchSensitiveInputs();
                 incidences += rule.inputs().size() + (long) rule.outputs().size();
                 if (fired != null) {
                     actions++;
                     inputs += rule.inputs().size();
                     // A count wider than int cannot be a materialized window.
-                    int count = original[i].bitLength() > 31 ? Integer.MAX_VALUE : original[i].intValue();
+                    int count = fullCounts[i].bitLength() > 31 ? Integer.MAX_VALUE : fullCounts[i].intValue();
                     copies += count;
                     least = Math.min(least, count);
                 }
-                if (original[i].compareTo(BigInteger.ONE) > 0 && rule.inputs().size() == 1 &&
+                if (fullCounts[i].compareTo(BigInteger.ONE) > 0 && rule.inputs().size() == 1 &&
                         rule.outputs().size() == 1) {
                     var need = rule.inputs().entrySet().iterator().next();
                     hasActivationLoop |= rule.outputs().getOrDefault(need.getKey(), 0L) > need.getValue();
                 }
             }
+            var view = order == Order.INDEXED || fired == null || actions == 0 || actions == counts.length ? null :
+                    project(model, fullCounts, (int) actions, incidences, budget);
+            support = view == null ? null : view.indices();
+            original = view == null ? fullCounts : view.counts();
+            if (view != null) model = view.model();
+            this.model = model;
             // Ordered flow recovery may finish in the whole-period scan.
             // Ordinary greedy summaries are not live until that scan yields.
             // A primitive count vector can still have a short physical word.
@@ -184,11 +234,17 @@ final class CountSchedule<K> implements AutoCloseable {
                 bytes += deferred;
                 deferred = 0;
             }
-            if (!budget.tryReserve(bytes)) {
-                result = Result.UNKNOWN;
-                return;
+            try {
+                if (!budget.tryReserve(bytes)) {
+                    result = Result.UNKNOWN;
+                    close();
+                    return;
+                }
+                memory += bytes;
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
             }
-            memory = bytes;
             if (deferred == 0) prepare();
             // The common repeat divides the least positive count. Even
             // with counts saturated above, ceil(copies / least) is a lower
@@ -203,7 +259,6 @@ final class CountSchedule<K> implements AutoCloseable {
         try {
             SequenceSummary<K> inactive = SequenceSummary.empty();
             for (GraphRecipe<K> recipe : model.recipes) {
-                batchSensitive |= recipe.batchSensitiveInputs();
                 if (original[summaries.size()].signum() == 0) {
                     summaries.add(inactive);
                     continue;
@@ -264,7 +319,7 @@ final class CountSchedule<K> implements AutoCloseable {
             if (index < 0 || index >= order.length || seen.get(index)) throw new IllegalArgumentException("Invalid recipe order");
             seen.set(index);
         }
-        var work = new CountSchedule<>(model, counts, budget);
+        var work = new CountSchedule<>(model, counts, budget, false, Order.INDEXED);
         work.preferredOnly = true;
         work.startupChecked = true;
         work.repairingOrder = true;
@@ -315,7 +370,7 @@ final class CountSchedule<K> implements AutoCloseable {
         long bytes = 64L * counts.length;
         if (!budget.tryReserve(bytes)) return new CountSchedule<>(model, counts, budget, true);
         try {
-            var work = new CountSchedule<>(model, counts, budget, balanced);
+            var work = new CountSchedule<>(model, counts, budget, balanced, Order.INDEXED);
             work.preferredOnly = true;
             work.startupChecked = true;
             work.repairingOrder = true;
@@ -1235,10 +1290,10 @@ final class CountSchedule<K> implements AutoCloseable {
     /** A bounded supply-region hint in this model's recipe coordinates; never a cut. */
     BitSet failureRegion() {
         BitSet region = new BitSet();
-        if (reverseExact || remaining == null || summaries.size() != original.length || original.length > 256 || model.keys.size() > 1024)
+        if (reverseExact || remaining == null || summaries.size() != original.length || fullCounts.length > 256 || owner.keys.size() > 1024)
             return region;
         long ports = 0;
-        for (var recipe : model.recipes) {
+        for (var recipe : owner.recipes) {
             budget.check();
             ports += (long) recipe.inputs().size() + recipe.outputs().size();
         }
@@ -1258,9 +1313,9 @@ final class CountSchedule<K> implements AutoCloseable {
             for (var input : summaries.get(i).required().entrySet()) {
                 if (++scans > 4096) return region;
                 budget.check();
-                if (!model.external.contains(input.getKey()) && held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0) {
+                if (!owner.external.contains(input.getKey()) && held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0) {
                     missing.add(input.getKey());
-                    region.set(i);
+                    region.set(support == null ? i : support[i]);
                 }
             }
         }
@@ -1270,13 +1325,13 @@ final class CountSchedule<K> implements AutoCloseable {
         // activate those columns, including an entire unused supply chain.
         // Trace the full model here, using net production so returning an
         // unchanged catalyst cannot make it a source of its own startup.
-        for (int i = 0; i < original.length; i++) {
-            var recipe = model.recipes.get(i);
+        for (int i = 0; i < fullCounts.length; i++) {
+            var recipe = owner.recipes.get(i);
             for (var output : recipe.outputs().entrySet()) {
                 if (++scans > 4096) return region;
                 budget.check();
                 K key = output.getKey();
-                if (!model.external.contains(key) && output.getValue() > recipe.inputs().getOrDefault(key, 0L))
+                if (!owner.external.contains(key) && output.getValue() > recipe.inputs().getOrDefault(key, 0L))
                     suppliers.computeIfAbsent(key, unused -> new ArrayList<>()).add(i);
             }
         }
@@ -1288,10 +1343,10 @@ final class CountSchedule<K> implements AutoCloseable {
             if (traced.get(i)) continue;
             traced.set(i);
             region.set(i);
-            for (K key : model.recipes.get(i).inputs().keySet()) {
+            for (K key : owner.recipes.get(i).inputs().keySet()) {
                 if (++scans > 4096) return region;
                 budget.check();
-                if (!model.external.contains(key) && missing.add(key)) pendingKeys.addLast(key);
+                if (!owner.external.contains(key) && missing.add(key)) pendingKeys.addLast(key);
             }
         }
         return region;
@@ -1309,13 +1364,22 @@ final class CountSchedule<K> implements AutoCloseable {
             witnessSource = WitnessSource.EXACT;
             return finish(Result.WITNESS);
         }
-        held.clear();
-        held.putAll(initialHeld);
-        // Undoing from the unique final marking is equivalent for a fixed
-        // sequential multiset. It often exposes a forced last firing that is
-        // hidden among many possible first firings.
-        for (int i = 0; i < original.length; i++)
-            apply(summaries.get(i), reverseExact ? state.counts.get(i) : original[i].subtract(state.counts.get(i)));
+        // A direct child differs by exactly one firing in the current
+        // direction. Other paths restart from the unique initial marking.
+        var previous = exactMarking;
+        exactMarking = null;
+        if (previous != null && state.parent == previous) {
+            apply(exactActions.get(state.recipe), BigInteger.ONE);
+        } else {
+            held.clear();
+            held.putAll(initialHeld);
+            budget.operations(PlanningBudget.Operation.SCAN, 0, original.length);
+            for (int i = 0; i < original.length; i++) {
+                var count = reverseExact ? state.counts.get(i) : original[i].subtract(state.counts.get(i));
+                if (count.signum() != 0) apply(summaries.get(i), count);
+            }
+        }
+        exactMarking = state;
         int component = -1;
         for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0) {
             component = components[i];
@@ -1438,22 +1502,22 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     boolean resumableIn(CountScheduleInput<K> owner, PlanningBudget request) {
-        return model == owner && budget == request && !balancedFirst && result == null && memory != 0;
+        return this.owner == owner && budget == request && !balancedFirst && !batchSensitive && result == null && memory != 0;
     }
 
     /** Exact original coordinates; the owner keeps the immutable model and request scope. */
     boolean sameCounts(BigInteger[] counts) {
-        if (counts.length != original.length) return false;
-        for (int i = 0; i < original.length; i++) {
+        if (counts.length != fullCounts.length) return false;
+        for (int i = 0; i < fullCounts.length; i++) {
             budget.check();
-            if (!original[i].equals(counts[i])) return false;
+            if (!fullCounts[i].equals(counts[i])) return false;
         }
         return true;
     }
 
     BigInteger[] counts() {
-        budget.charge(original.length);
-        return original.clone();
+        budget.charge(fullCounts.length);
+        return fullCounts.clone();
     }
 
     /** Assembly can reject an executable ordering without rejecting its count vector. */
@@ -1535,6 +1599,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     private boolean restartExact() {
+        exactMarking = null;
         pending.clear();
         seen.clear();
         budget.release(labelMemory);
@@ -1578,6 +1643,7 @@ final class CountSchedule<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        exactMarking = null;
         completed = null;
         reverseRepair = null;
         if (topology != null) { topology.close(); topology = null; }
@@ -1599,6 +1665,7 @@ final class CountSchedule<K> implements AutoCloseable {
             recurrence.close();
             recurrence = null;
         }
+        if (support != null) model.close();
         budget.release(memory);
         memory = 0;
         labelMemory = 0;

@@ -56,7 +56,7 @@ final class CountChainSchedule<K> implements AutoCloseable {
         remaining = counts.length > 256 ? new BigInteger[0] : counts.clone();
         allowance = Math.min(131072, budget.remainingWork() / 16);
         if (counts.length > 256 || model.keys.size() > 512 || allowance < 4096 ||
-                model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs) ||
+                model.batchSensitive(counts) ||
                 Arrays.stream(counts).anyMatch(n -> n.signum() < 0) ||
                 !entriesOnly && Arrays.stream(counts).noneMatch(n -> n.compareTo(BigInteger.valueOf(512)) > 0)) {
             complete = true;

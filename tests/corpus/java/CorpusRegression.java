@@ -1,3 +1,6 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
 package org.cgse.core;
 
 import java.io.*;
@@ -7,6 +10,31 @@ import java.util.*;
 
 /** Full historical graph corpus, with independent primitive-prefix witness checks. */
 public final class CorpusRegression {
+    private static final boolean REPORT_CLOCKS = Boolean.getBoolean("cgse.test.reportClocks");
+
+    private static void report(String name, String status, Object result, PlanningBudget b, String extra) {
+        String clocks = REPORT_CLOCKS ? "\tsearch=" + b.searchWork() + "\tcompile=" + b.compilationWork() +
+                "\tpeak=" + b.peakBytes() + "\tretained=" + b.reservedBytes() : "";
+        System.out.println(name + "\t" + status + "\t" + result + "\twork=" + b.nodes() + clocks + extra);
+    }
+
+    // With a shortage at the goal, a successful execution needs a first
+    // payable firing and some firing with positive net goal output. Dropping
+    // configuration debits and seed/force obligations only relaxes the test.
+    static String negativeEvidence(String target, long amount, Map<String, Long> stock, Set<String> external,
+                                   Collection<GraphRecipe<String>> primitives) {
+        if (external.contains(target) || stock.getOrDefault(target, 0L) >= amount) return "pending";
+        boolean starts = false, grows = false;
+        for (var recipe : primitives) {
+            long paid = recipe.inputs().getOrDefault(target, 0L) - recipe.configurationInputs().getOrDefault(target, 0L);
+            grows |= recipe.outputs().getOrDefault(target, 0L) > paid;
+            if (!starts) starts = recipe.slots().stream().allMatch(s -> s.configuration() || external.contains(s.key()) ||
+                    stock.getOrDefault(s.key(), 0L) >= s.amount());
+            if (starts && grows) return "pending";
+        }
+        return starts ? "no_target_gain" : "no_first_firing";
+    }
+
     public static void main(String[] args) throws Exception {
         int solved = 0, unresolved = 0, failed = 0;
         int workers = args.length > 3 ? Integer.parseInt(args[3]) : 0;
@@ -32,12 +60,13 @@ public final class CorpusRegression {
                     for (int remaining = input.readInt(); remaining > 0; remaining--)
                         slots.add(new GraphRecipe.Slot<>(GraphFixtureRegression.string(input), input.readLong(), input.readInt(), input.readBoolean(), input.readBoolean()));
                     var outputs = GraphFixtureRegression.amounts(input);
-                    primitives.put(id, new GraphRecipe<>(id, binding, slots, outputs));
+                    if (primitives.put(id, new GraphRecipe<>(id, binding, slots, outputs)) != null)
+                        throw new IOException("Duplicate primitive " + id);
                 }
                 var budget = GraphFixtureRegression.budget(Long.parseLong(args[1]), maximumWork);
                 if (workers > 0) budget.enableMetrics();
+                GraphPlan<String> plan = null;
                 try {
-                    GraphPlan<String> plan;
                     var work = new GraphPlanner<>(new GraphCompiler<>(new ArrayList<>(primitives.values())))
                             .begin(target, amount, stock, external, preserve, force, budget);
                     try {
@@ -48,8 +77,10 @@ public final class CorpusRegression {
                             plan = scheduler.submit(work, budget).get();
                         }
                     } finally { work.close(); }
-                    if (workers > 0 && budget.reservedBytes() != 0)
-                        throw new AssertionError("Parallel request retained memory " + budget.reservedBytes());
+                    if (budget.reservedBytes() != 0)
+                        throw new AssertionError("Request retained memory " + budget.reservedBytes());
+                    if (!Set.of("SAT", "UNSAT", "UNKNOWN").contains(expected))
+                        throw new AssertionError("Invalid oracle " + expected);
                     boolean conclusion = switch (plan.result()) {
                         case FEASIBLE, FEASIBLE_NOT_PROVEN_OPTIMAL, MISSING_INPUT, MISSING_SEED, INFEASIBLE -> true;
                         default -> false;
@@ -60,22 +91,25 @@ public final class CorpusRegression {
                         checkWitness(plan, target, amount, preserve, force, stock, external, primitives);
                     for (var option : plan.alternatives())
                         checkWitness(option, target, amount, preserve, force, stock, external, primitives);
-                    if (!conclusion) {
+                    String evidence = conclusion && !plan.feasible() && expected.equals("UNKNOWN")
+                            ? negativeEvidence(target, amount, stock, external, primitives.values()) : "";
+                    String extra = evidence.isEmpty() ? "" : "\tnegative=" + evidence;
+                    if (!conclusion || evidence.equals("pending")) {
                         unresolved++;
-                        System.out.println(name + "\tUNRESOLVED\t" + plan.result() + "\twork=" + budget.nodes());
+                        report(name, "UNRESOLVED", plan.result(), budget, extra);
                         continue;
                     }
-                    if (expected.equals("CONFLICT")) throw new AssertionError("Conflicting historical oracle labels");
                     if (expected.equals("SAT") && !plan.feasible() || expected.equals("UNSAT") && plan.feasible())
                         throw new AssertionError("Expected " + expected + ", obtained " + plan.result());
                     solved++;
-                    System.out.println(name + "\tPASS\t" + plan.result() + "\twork=" + budget.nodes());
+                    report(name, "PASS", plan.result(), budget, extra);
                 } catch (PlanningBudget.Exhausted limit) {
                     unresolved++;
-                    System.out.println(name + "\tUNRESOLVED\t" + limit);
+                    report(name, "UNRESOLVED", limit.limit(), budget, "\t" + limit);
                 } catch (Throwable failure) {
                     failed++;
-                    System.out.println(name + "\tFAIL\t" + failure);
+                    report(name, "FAIL", plan == null ? failure.getClass().getSimpleName() : plan.result(),
+                            budget, "\t" + failure);
                     failure.printStackTrace(System.err);
                 }
             }

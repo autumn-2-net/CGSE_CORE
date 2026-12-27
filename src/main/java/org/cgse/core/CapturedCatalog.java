@@ -962,7 +962,7 @@ public final class CapturedCatalog<K> {
                 switch (stage) {
                     case TERMINAL -> {
                         if (admitting.hasNext() && terminal.declined() == null) {
-                            budget.compilationCheck();
+                            terminal.admissionCheck();
                             int index = admitting.next();
                             terminal.addSource(index, entries.get(index).recipe(), active.get(index).domain);
                             return;

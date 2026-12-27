@@ -995,6 +995,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     private void prepareReachability() {
+        // A short residual turn cannot start the retained traversal. Keep
+        // the conflict eligible when the coordinator resumes this branch.
+        if (allowance - work < ForwardCoverability.MINIMUM_WORK) return;
         reachabilityAttempted = true;
         if (!compileRecovery) return;
         long before = budget.threadTicks();

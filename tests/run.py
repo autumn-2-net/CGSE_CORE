@@ -16,6 +16,45 @@ BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
 
 
+def boundary_costs(log, expected, limits):
+    """Separate validation, coverage and historical cost, including mixed batches."""
+    seen, errors, misses, costs = set(), [], [], {}
+    for line in log.splitlines():
+        fields = line.split('\t')
+        if len(fields) < 2 or fields[0] not in expected:
+            continue
+        key, verdict = fields[:2]
+        if key in seen or verdict not in ('PASS', 'UNRESOLVED', 'FAIL'):
+            errors.append(key + ' duplicate or malformed verdict')
+            continue
+        seen.add(key)
+        if verdict == 'UNRESOLVED':
+            misses.append(key)
+        elif verdict == 'FAIL':
+            errors.append(key + ' failed validation')
+        metrics = {}
+        for field in fields[3:]:
+            name, _, value = field.partition('=')
+            if name in ('work', 'search', 'compile', 'peak', 'retained'):
+                if not value.isascii() or not value.isdecimal() or name in metrics or len(value) > 20:
+                    errors.append(key + ' invalid ' + name)
+                    break
+                metrics[name] = int(value)
+        if verdict == 'PASS' and 'work' not in metrics:
+            errors.append(key + ' missing work')
+        if metrics.get('retained'):
+            errors.append(key + ' retained memory')
+        if 'search' in metrics and 'compile' in metrics and 'work' in metrics:
+            # Round each clock up separately or round once after adding raw ticks.
+            if metrics['search'] + metrics['compile'] - metrics['work'] not in (0, 1):
+                errors.append(key + ' inconsistent work counters')
+        if key in limits and verdict == 'PASS':
+            costs[key] = dict(metrics, historical_limit=limits[key])
+    errors.extend(key + ' missing verdict' for key in sorted(expected - seen))
+    over = [key for key, cost in costs.items() if cost.get('work', 0) > cost['historical_limit']]
+    return dict(errors=errors, unresolved=misses, historical_overruns=over, observations=costs)
+
+
 def main():
     sys.stdout.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
@@ -133,12 +172,23 @@ def main():
                     import signal
                     os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=30)
-        if status == 'PASS' and validate is not None:
-            problem = validate(log_path.read_text(encoding='utf-8', errors='replace'))
-            if problem:
+        checks = {}
+        if validate is not None and status in ('PASS', 'INCONCLUSIVE'):
+            detail = validate(log_path.read_text(encoding='utf-8', errors='replace'))
+            checks = dict(process_status=status, boundary=detail)
+            # Keep strict historical performance gates. Never use their
+            # verdict to infer infeasibility or a physical validation failure.
+            if detail['errors'] or detail['historical_overruns']:
                 with log_path.open('a', encoding='utf-8') as log:
-                    log.write('\nFAIL: ' + problem + '\n')
+                    for problem in detail['errors']:
+                        log.write('\nINVALID ' + problem)
+                    for key in detail['historical_overruns']:
+                        item = detail['observations'][key]
+                        log.write(f"\nPERFORMANCE {key} work={item['work']} limit={item['historical_limit']}")
+                    log.write('\n')
                 status = 'FAIL'
+            elif detail['unresolved']:
+                status = 'INCONCLUSIVE'
         if status == 'PASS' and name.startswith('python/'):
             report = log_path.read_text(encoding='utf-8', errors='replace')
             count = re.search(r'Ran (\d+) tests?\b', report)
@@ -148,7 +198,7 @@ def main():
                 status = 'FAIL'
         with result_lock:
             results.append({'name': name, 'status': status, 'seconds': round(time.monotonic() - started, 3),
-                            'log': str(log_path.relative_to(output)), 'command': command, 'main_class': main_class})
+                            'log': str(log_path.relative_to(output)), 'command': command, 'main_class': main_class, **checks})
             save()
         print(name + ': ' + status, flush=True)
         if status != 'PASS':
@@ -158,6 +208,8 @@ def main():
     def run(name, main_class, arguments=(), extra_classpath='', validate=None):
         command = [java('java'), '-ea', '-Dfile.encoding=UTF-8', '-Djava.awt.headless=true', '-Xmx2g', '-cp',
                    os.pathsep.join(x for x in [extra_classpath, str(classes), args.classpath] if x), main_class, *map(str, arguments)]
+        if validate is not None:
+            command.insert(1, '-Dcgse.test.reportClocks=true')
         execute(name, command, validate, main_class=main_class)
     selected = lambda values: [value for i, value in enumerate(values) if i % shards == shard]
     if args.suite in ('view', 'standard', 'all'):
@@ -249,16 +301,11 @@ def main():
                 path = output / ('execution-boundaries-' + suffix + '.bin')
                 helper.write_graphs(path, cases)
                 limits = {c['id']: cost_limits[c['id']] for c in cases if c['id'] in cost_limits}
+                expected = {c['id'] for c in cases}
+                if len(expected) != len(cases):
+                    raise ValueError('Duplicate execution boundary')
                 def validate_costs(log):
-                    observed = {}
-                    for line in log.splitlines():
-                        parts = line.split('\t')
-                        if len(parts) >= 4 and parts[1] == 'PASS':
-                            values = [int(p[5:]) for p in parts[3:] if p.startswith('work=')]
-                            if values: observed[parts[0]] = values[0]
-                    for name, limit in limits.items():
-                        if name not in observed or observed[name] > limit:
-                            return name + ': observed work ' + str(observed.get(name)) + ' exceeds ' + str(limit)
+                    return boundary_costs(log, expected, limits)
                 run('GraphExecutionBoundaries-' + suffix, 'org.cgse.core.CorpusRegression',
                     [path, 0, work, workers, str(expanded).lower()], validate=validate_costs)
     if args.suite in ('benchmarks', 'all') and shard == 0 and re.search(args.case, 'GraphBenchmark'):

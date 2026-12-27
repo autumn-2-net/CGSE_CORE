@@ -14,6 +14,8 @@ import java.util.*;
  */
 final class CountGroupedPartition implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    static final int MAX_ACTIVE_COLUMNS = 512;
+    private static final int MAX_BINS = 8;
     private static final int MAX_RANGE = 8_388_608;
     static final int MAX_CAPACITY = 64;
     private record Group(int[] variables, BigInteger capacity) {}
@@ -31,7 +33,7 @@ final class CountGroupedPartition implements CountContinuation {
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private final boolean wide;
+    private boolean wide;
     private final List<Group> groups = new ArrayList<>();
     private final List<Bin> bins = new ArrayList<>();
     private final List<Chunk> chunks = new ArrayList<>();
@@ -49,32 +51,34 @@ final class CountGroupedPartition implements CountContinuation {
 
     static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                         BigInteger[] high, PlanningBudget budget, long quantum) {
-        return create(rows, low, high, budget, quantum, false, false);
+        return create(rows, low, high, budget, quantum, false);
     }
 
     static CountGroupedPartition createMultiway(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                                 BigInteger[] high, PlanningBudget budget, long quantum) {
         // A single scalar partition already has cheap retained exact paths.
         // Reserve the extra portfolio arm for coupled allocation partitions.
-        return create(rows, low, high, budget, quantum, true, false);
+        return create(rows, low, high, budget, quantum, true);
     }
 
-    /** Preserve capacity groups before elimination; scalar faces use exact arithmetic, not a capacity-sized table. */
-    static CountGroupedPartition createWide(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                             BigInteger[] high, PlanningBudget budget, long quantum) {
-        return create(rows, low, high, budget, quantum, true, true);
-    }
+    boolean wide() { return wide; }
 
     private static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                                 BigInteger[] high, PlanningBudget budget, long quantum,
-                                                boolean multiway, boolean wide) {
-        if (low.length < 4 || low.length > 512 || low.length != high.length || rows.size() > 2048 ||
+                                                boolean multiway) {
+        if (low.length < 4 || low.length != high.length || rows.size() > 2048 ||
                 quantum <= 0 || budget.remainingWork() < 32768) return null;
+        // prepare() substitutes fixed coordinates before building groups.
+        // Preserve the raw indexing guard and count live group coordinates separately.
+        if (low.length > MAX_ACTIVE_COLUMNS && !CountModelViews.admissible(low.length, rows.size(), 0, budget)) return null;
+        int active = 0;
         for (int i = 0; i < low.length; i++) {
             budget.check();
-            if (high[i] == null || low[i].bitLength() > 1024 || high[i].bitLength() > 1024 ||
-                    high[i].compareTo(low[i]) < 0 ||
-                    !wide && high[i].subtract(low[i]).compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0) return null;
+            if (low[i].bitLength() > 1024 || (high[i] == null ? !multiway :
+                    high[i].bitLength() > 1024 || high[i].compareTo(low[i]) < 0)) return null;
+            if (low[i].equals(high[i])) continue;
+            if (++active > MAX_ACTIVE_COLUMNS ||
+                    !multiway && high[i].subtract(low[i]).compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0) return null;
         }
         long entries = 0;
         int possibleGroups = 0;
@@ -82,19 +86,16 @@ final class CountGroupedPartition implements CountContinuation {
             budget.check();
             entries += row.terms().size();
             if (entries > 32768) return null;
-            if (row.terms().size() >= (multiway ? 3 : 2) && row.terms().size() <= 8) {
-                var a = row.terms().values().iterator().next();
-                if (a.signum() > 0 && row.terms().values().stream().allMatch(a::equals)) possibleGroups++;
-            }
+            if (possibleGroups < 2 && capacityRow(row, low, high, multiway ? 3 : 2, budget)) possibleGroups++;
         }
         if (possibleGroups < 2) return null;
         long bytes = 4096L + 256L * low.length + 192L * rows.size() + 256L * entries;
         if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
-        var result = new CountGroupedPartition(rows, low, high, budget, bytes, quantum, wide);
+        var result = new CountGroupedPartition(rows, low, high, budget, bytes, quantum);
         try {
-            result.prepare();
-            if (multiway && result.bins.size() < 3 || wide && (result.groups.size() > 256 ||
-                    result.groups.stream().noneMatch(g -> g.capacity.compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0)))
+            result.prepare(active);
+            if (multiway && result.bins.size() < 3 ||
+                    result.wide && result.groups.size() > 256)
                 throw new Declined();
             result.prepareUntil = Long.MAX_VALUE;
             result.until = CountContinuation.deadline(result.work, quantum, budget);
@@ -108,27 +109,42 @@ final class CountGroupedPartition implements CountContinuation {
         }
     }
 
+    // prepare() removes constants and zero coefficients. Count the same
+    // live entries here so those terms cannot hide a uniform capacity row.
+    private static boolean capacityRow(ExactLinearProgram.Constraint row, BigInteger[] low,
+                                       BigInteger[] high, int minimum, PlanningBudget budget) {
+        if (row.terms().size() < minimum) return false;
+        BigInteger coefficient = null;
+        int count = 0, scanned = 0;
+        for (var term : row.terms().entrySet()) {
+            // The row check covers the old bounded scan. Charge any extra
+            // entries inspected to look through fixed terms.
+            if (++scanned > MAX_BINS) budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int id = term.getKey();
+            if (id < 0 || id >= low.length) return false;
+            var a = term.getValue();
+            if (a.signum() == 0 || low[id].equals(high[id])) continue;
+            if (a.signum() < 0 || ++count > MAX_BINS || coefficient != null && !coefficient.equals(a)) return false;
+            coefficient = a;
+        }
+        return count >= minimum;
+    }
+
     private CountGroupedPartition(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                  BigInteger[] high, PlanningBudget budget, long bytes, long quantum, boolean wide) {
+                                  BigInteger[] high, PlanningBudget budget, long bytes, long quantum) {
         this.rows = List.copyOf(rows);
         lower = low.clone(); upper = high.clone();
         this.budget = budget;
-        this.wide = wide;
         memory = bytes;
         maximumWork = Math.min(4_194_304, budget.remainingWork() / 8);
         prepareUntil = Math.min(32768, maximumWork / 8);
         until = quantum;
     }
 
-    private void prepare() {
+    private void prepare(int unassigned) {
         var reduced = new ArrayList<ExactLinearProgram.Constraint>();
         int[] owner = new int[lower.length];
         Arrays.fill(owner, -1);
-        for (int i = 0; i < lower.length; i++) {
-            charge();
-            if (upper[i] == null || lower[i].bitLength() > 1024 || upper[i].bitLength() > 1024 ||
-                    lower[i].compareTo(upper[i]) > 0) throw new Declined();
-        }
         for (var row : rows) {
             charge();
             if (row.upper().bitLength() > 1024) throw new Declined();
@@ -149,31 +165,42 @@ final class CountGroupedPartition implements CountContinuation {
             }
             reduced.add(new ExactLinearProgram.Constraint(terms, bound));
         }
-        // Select disjoint uniform capacity rows. Saturating them is a witness
-        // face, not an inferred equality: all other rows are still validated.
-        for (var row : reduced) {
-            charge();
-            if (row.terms().size() < 2 || row.terms().size() > 8) continue;
-            var a = row.terms().values().iterator().next();
-            if (a.signum() <= 0 || row.upper().signum() < 0) continue;
-            var capacity = row.upper().divide(a);
-            if (capacity.signum() <= 0 || !wide && capacity.compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0) continue;
-            boolean valid = true;
-            for (var term : row.terms().entrySet()) {
+        // Keep exact capacity rows first. In shifted nonnegative coordinates
+        // a uniform row sum(x) <= c also entails x_i <= c. Larger declared
+        // or absent widths do not obstruct a disjoint residual group.
+        boolean loose = false;
+        for (int pass = 0; pass < 2 && unassigned > 0; pass++) {
+            if (pass == 1 && !loose) break;
+            for (var row : reduced) {
                 charge();
-                int id = term.getKey();
-                valid &= owner[id] < 0 && term.getValue().equals(a) && upper[id].subtract(lower[id]).equals(capacity);
+                if (row.terms().size() < 2 || row.terms().size() > MAX_BINS) continue;
+                var a = row.terms().values().iterator().next();
+                if (a.signum() <= 0 || row.upper().signum() < 0) continue;
+                var capacity = row.upper().divide(a);
+                if (capacity.signum() <= 0) continue;
+                boolean valid = true, exact = true;
+                for (var term : row.terms().entrySet()) {
+                    charge();
+                    int id = term.getKey();
+                    int cmp = upper[id] == null ? 1 : upper[id].subtract(lower[id]).compareTo(capacity);
+                    valid &= owner[id] < 0 && term.getValue().equals(a) && cmp >= 0;
+                    exact &= cmp == 0;
+                }
+                if (!valid) continue;
+                if (!exact && pass == 0) {
+                    loose = true;
+                    continue;
+                }
+                var group = new Group(row.terms().keySet().stream().mapToInt(Integer::intValue).toArray(), capacity);
+                for (int id : group.variables) owner[id] = groups.size();
+                groups.add(group);
+                // Select the backend from all accepted capacity rows. Each
+                // term accounts for one previously unowned live coordinate.
+                wide |= capacity.compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0;
+                unassigned -= group.variables.length;
             }
-            if (!valid) continue;
-            var group = new Group(row.terms().keySet().stream().mapToInt(Integer::intValue).toArray(), capacity);
-            for (int id : group.variables) owner[id] = groups.size();
-            groups.add(group);
         }
-        if (groups.size() < 2) throw new Declined();
-        for (int i = 0; i < lower.length; i++) {
-            charge();
-            if (!lower[i].equals(upper[i]) && owner[i] < 0) throw new Declined();
-        }
+        if (groups.size() < 2 || unassigned != 0) throw new Declined();
         for (var row : reduced) {
             charge();
             if (row.terms().size() == 1) continue;
@@ -207,7 +234,7 @@ final class CountGroupedPartition implements CountContinuation {
             if (a.signum() > 0) target.high = target.high == null ? quotient : target.high.min(quotient);
             else target.low = target.low.max(quotient.negate());
         }
-        if (bins.size() < 2 || bins.size() > 8) throw new Declined();
+        if (bins.size() < 2 || bins.size() > MAX_BINS) throw new Declined();
         weights = new BigInteger[groups.size()];
         var seen = new BitSet(lower.length);
         for (Bin target : bins) {

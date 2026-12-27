@@ -148,12 +148,12 @@ final class CapturedPairTree<K> {
     private final Map<K, Stock> stocks = new LinkedHashMap<>();
     private final List<Stock> exclusive = new ArrayList<>();
     private final boolean commonUnit;
-    private final long end;
+    private final java.util.function.LongSupplier remaining;
     private BigInteger cheapest;
 
     CapturedPairTree(List<CapturedEdgeCounts.Group<K>> groups, PlanningBudget budget,
-                     long end, boolean commonUnit) {
-        this.end = end;
+                     java.util.function.LongSupplier remaining, boolean commonUnit) {
+        this.remaining = remaining;
         this.commonUnit = commonUnit;
         this.budget = budget;
         this.groups = groups;
@@ -228,7 +228,7 @@ final class CapturedPairTree<K> {
     }
 
     private boolean room(long work) {
-        return end - budget.nodes() >= work;
+        return remaining.getAsLong() >= work;
     }
 
     private boolean orient() {

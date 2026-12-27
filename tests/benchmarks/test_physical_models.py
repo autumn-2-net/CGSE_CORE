@@ -262,11 +262,19 @@ class PhysicalModelsTest(unittest.TestCase):
 
     def test_wrong_preview_does_not_count_as_success(self):
         instance = next(population(1764, 1, 2))
-        def measure(mode, status, credit, work=1200, ns=1234, stop="-"):
+        def measure(mode, status, credit, work=1200, ns=1234, stop="-", compile_work=810):
             return result(instance, mode, 10000, "\t".join(
-                map(str, [status, credit, work, 810, 123, ns, 80000, stop, "false", ""])))
+                map(str, [status, credit, work, compile_work, 123, ns, 80000, stop, "false", ""])))
         raw = instance["proof"]["raw"][0]
         accepted = measure("funded", "ok", "")
+        # The request has two separate ceilings. An explicit stop can
+        # coexist with a retained result even at an exact boundary.
+        self.assertFalse(measure("funded", "ok", "", work=10000, compile_work=10000)["over"])
+        self.assertTrue(measure("funded", "ok", "", work=10001)["over"])
+        self.assertTrue(measure("funded", "ok", "", compile_work=10001)["over"])
+        limited = measure("funded", "ok", "", work=10000, stop="SEARCH_LIMIT")
+        self.assertTrue(limited["over"])
+        self.assertEqual("exact", limited["category"])
         wrong = measure("funded", "preview", raw + "=1")
         self.assertEqual(wrong["category"], "false_gap")
         self.assertGreater(fitness([wrong]), fitness([accepted]))

@@ -173,6 +173,7 @@ final class ConservationAnalysis<K> implements AutoCloseable {
             return beginElimination();
         }
         if (phase == 2) {
+            if (matrix == null && !tryWorkspace()) return finish(false);
             if (index < recipes.size()) {
                 BigInteger[] values = matrix[index];
                 Arrays.fill(values, BigInteger.ZERO);
@@ -297,14 +298,23 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         // matrix can therefore exceed the basis limit. Check after cache
         // and donor reuse, before allocating or reducing a single row.
         if (keys.size() - recipes.size() > BASIS_LIMIT) return finish(false);
-        long workspace = 576L * keys.size() * (recipes.size() + 16L);
-        if (!budget.tryReserve(workspace)) return finish(false);
-        memory += workspace;
-        matrix = new BigInteger[recipes.size()][keys.size()];
-        pivots = new int[Math.min(keys.size(), recipes.size())];
         index = 0;
         phase = 2;
         return false;
+    }
+
+    long workspaceBytes() {
+        return 576L * keys.size() * (recipes.size() + 16L);
+    }
+
+    // A parked analysis has not touched or reserved a dense row yet.
+    private boolean tryWorkspace() {
+        long workspace = workspaceBytes();
+        if (!budget.tryReserve(workspace)) return false;
+        memory += workspace;
+        matrix = new BigInteger[recipes.size()][keys.size()];
+        pivots = new int[Math.min(keys.size(), recipes.size())];
+        return true;
     }
 
     private boolean restore(ConservationKernel<K> kernel, boolean probe) {
@@ -400,6 +410,17 @@ final class ConservationAnalysis<K> implements AutoCloseable {
         releaseSources();
         budget.release(memory);
         memory = 0;
+    }
+
+    // A finite target bound gets its normal priority. More reactions than
+    // material balances guarantee a nontrivial right nullspace, not feasible
+    // counts. Give sparse propagation a turn before dense elimination when
+    // activation bounded some inputs but left the target open. If no
+    // finite input bound propagated, keep conservation first.
+    boolean deferForCountBounds() {
+        return phase == 2 && matrix == null && !external.contains(target) &&
+                !upper.isEmpty() && !upper.containsKey(target) && recipes.size() > keys.size() &&
+                budget.availableBytes() >= workspaceBytes() + RecipeCountModel.BASE_WORKSPACE;
     }
 
     boolean blocked() {

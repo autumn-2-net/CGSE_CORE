@@ -81,20 +81,39 @@ final class QuantityAnalysis<K> {
         }
         // This stage already charges its own step, including the first scan.
         if (phase == 5) {
-            if (!conservation.step()) return false;
-            if (conservation.blocked()) return finish(true);
-            needsMultipleSources = conservation.needsMultipleSources(forceCraft);
-            conservation = null;
-            model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
-            if (model == null) return finish(false);
+            if (!conservation.deferForCountBounds()) {
+                if (!conservation.step()) return false;
+                if (conservation.blocked()) return finish(true);
+                needsMultipleSources = conservation.needsMultipleSources(forceCraft);
+                conservation = null;
+            }
+            if (conservation == null) {
+                model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
+                if (model == null) return finish(false);
+            }
             startup = new MissingStockAnalysis<>(compiler, target, stock, external, goals.keySet(), excluded, forceCraft, budget);
             phase = 7;
             return false;
+        }
+        // Use the existing heavy phase, including the ordinary count scout.
+        // A declined bounds workspace resumes the same conservation proof
+        // directly. Neither case may restart its accumulated work.
+        if (phase == 12) return conservation.step() && finish(conservation.blocked());
+        if (phase == 8 && conservation != null) {
+            if (!conservation.step()) return false;
+            if (conservation.blocked()) return finish(true);
+            conservation = null;
         }
         budget.check();
         if (phase == 7) {
             if (!startup.step()) return false;
             if (startup.blocked()) return finish(true);
+            if (model == null) {
+                model = RecipeCountModel.forBounds(compiler, target, amount, stock, goals, external, excluded, budget);
+                // Decline optional reordering if the model would crowd out
+                // the retained proof. No speculative dense allocation.
+                if (model == null || budget.availableBytes() < conservation.workspaceBytes()) return finishBounds();
+            }
             if (compiler.mode() == GraphMode.FULL) returns = new ReturnedStockBounds<>(model);
             phase = 10;
         }
@@ -162,7 +181,7 @@ final class QuantityAnalysis<K> {
             bounds = null;
             if (returns != null) { returns.close(); returns = null; }
             if ((model.recipes.size() > 192 || model.keys.size() > 128) && !binaryChoices && !largeChoices && !recoveryChoices &&
-                    !QuantityPotential.applicable(model, target, budget)) return finish(false);
+                    !QuantityPotential.applicable(model, target, budget)) return finishBounds();
             // Keep the exact model, but let the caller try cheap executable
             // witnesses before paying for simplex and continuous coverability.
             phase = 8;
@@ -204,6 +223,14 @@ final class QuantityAnalysis<K> {
             return weights.isEmpty() ? finish(false) : certified(weights);
         }
         return true;
+    }
+
+    private boolean finishBounds() {
+        if (conservation == null) return finish(false);
+        if (startup != null) { startup.close(); startup = null; }
+        if (model != null) { model.close(); model = null; }
+        phase = 12;
+        return false;
     }
 
     private boolean certified(Map<K, BigInteger> weights) {

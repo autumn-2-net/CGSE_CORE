@@ -158,9 +158,37 @@ final class ExactRevisedProgram implements AutoCloseable {
         }
     }
 
+    static boolean sameMatrix(List<ExactLinearProgram.Constraint> saved,
+                              List<ExactLinearProgram.Constraint> current, PlanningBudget budget) {
+        if (saved.size() != current.size()) return false;
+        // A single parameter can move in either direction. A variable's
+        // two original bound rows belong to the same parameter.
+        Integer moved = null;
+        for (int i = 0; i < saved.size(); i++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            var old = saved.get(i).terms();
+            var next = current.get(i).terms();
+            if (!saved.get(i).upper().equals(current.get(i).upper())) {
+                int id = old.size() == 1 ? old.keySet().iterator().next() : -1;
+                if (moved != null && (id < 0 || id != moved)) return false;
+                moved = id;
+            }
+            if (old == next) continue;
+            if (old.size() != next.size()) return false;
+            for (var term : old.entrySet()) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                if (!term.getValue().equals(next.get(term.getKey()))) return false;
+            }
+        }
+        return true;
+    }
+
     private void warm(ExactLinearProgram.Basis ancestor) {
-        if (ancestor.revised == null || ancestor.variables != n || ancestor.constraints.size() > m) return;
-        for (int i = 0; i < ancestor.constraints.size(); i++) if (!rows.get(i).equals(ancestor.constraints.get(i))) return;
+        if (ancestor.revised == null || ancestor.variables != n || ancestor.constraints.size() > m ||
+                ancestor.revised.length != ancestor.constraints.size() || !Arrays.equals(objective, ancestor.objective)) return;
+        if (ancestor.constraints.size() == m) {
+            if (!sameMatrix(ancestor.constraints, rows, budget)) return;
+        } else for (int i = 0; i < ancestor.constraints.size(); i++) if (!rows.get(i).equals(ancestor.constraints.get(i))) return;
         int[] candidate = Arrays.copyOf(ancestor.revised, m);
         for (int r = ancestor.revised.length; r < m; r++) candidate[r] = n + r;
         for (int id : candidate) if (id < 0 || id >= n + m) return;

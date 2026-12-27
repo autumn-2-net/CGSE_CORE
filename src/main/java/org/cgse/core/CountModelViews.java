@@ -121,8 +121,15 @@ final class CountModelViews implements AutoCloseable {
     static CountModelViews create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                                   PlanningBudget budget) {
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        if (!admissible(low.length, rows.size(), terms, budget)) return null;
         long bytes = 1024L + 32L * low.length + 16L * rows.size();
+        if (!admissible(low.length, rows.size(), terms, budget)) {
+            // Include shape collection and the possible Boolean domain
+            // scan before paying the first visit and the original checks.
+            long scan = CountCdcl.supportsShape(low.length, rows.size(), terms) ? low.length : 0;
+            long remaining = budget.remainingWork() - terms - scan;
+            if (!fitsSparseRoot(low.length, rows.size(), terms, remaining) ||
+                    bytes + CountLcg.workspaceBytes(low.length, rows.size(), terms) > budget.availableBytes()) return null;
+        }
         if (!budget.tryReserve(bytes)) return null;
         try {
             return new CountModelViews(rows, low, high, budget, bytes);
@@ -137,8 +144,19 @@ final class CountModelViews implements AutoCloseable {
         // Permit large sparse models when their actual indexing work fits.
         // Outer limits bound Java allocations even with an enormous caller
         // budget; each representation separately reserves its real workspace.
-        return variables <= 8192 && rows <= 32768 && terms <= 1_048_576 &&
-                4L * variables + rows + terms <= budget.remainingWork();
+        return representable(variables, rows, terms) && 4L * variables + rows + terms <= budget.remainingWork();
+    }
+
+    private static boolean representable(int variables, int rows, long terms) {
+        return variables <= 8192 && rows <= 32768 && terms <= 1_048_576;
+    }
+
+    static boolean fitsSparseRoot(int variables, int rows, long terms, long remaining) {
+        if (!representable(variables, rows, terms)) return false;
+        long first = CountLcg.rootVisit(variables, rows, terms);
+        // Leave the original-coordinate checks funded. The view owner
+        // offers up to one quarter; the lazy solver can pause inside it.
+        return first <= remaining / 4 && first + variables + terms <= remaining;
     }
 
     List<View> available() {

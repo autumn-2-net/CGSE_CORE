@@ -101,22 +101,59 @@ public final class StockViewFeedbackTest {
         var plan = new GraphPlan<>("C", 3, false,
                 new PlanStep.Sequence(List.of(new PlanStep.Batch("seed", 1), new PlanStep.Batch("make", 1))),
                 Map.of("seed", first, "make", main), Map.of("A", 1L, "B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        // One indivisible make already produces the entire order. No smaller
+        // output submultiset can preserve its positive gain.
+        production(plan, ForceCraftProof.Outcome.PROVED, ForceCraftProof.Outcome.PROVED);
+
+        var grow = recipe("grow", Map.of("C", 1L), Map.of("C", 2L));
+        var growOnce = new PlanStep.Batch("grow", 1);
+        // Two grows gain two. Under the two-output cap only one grow fits.
+        production(new GraphPlan<>("C", 3, false, new PlanStep.Sequence(List.of(growOnce, growOnce)),
+                Map.of("grow", grow), Map.of("C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                ForceCraftProof.Outcome.PROVED, ForceCraftProof.Outcome.PROVED);
+
+        // Each make produces one C. Two makes match the required net gain
+        // exactly, so the strict ratio bound cannot decide either case.
+        var once = new PlanStep.Batch("make", 1);
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("seed", 1), once, once, once));
+        var catalyst = recipe("make", Map.of("A", 1L, "B", 1L), Map.of("A", 1L, "C", 1L));
+        // Without A in stock every productive subsequence must first spend C.
+        production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", catalyst),
+                Map.of("B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                ForceCraftProof.Outcome.WORK_LIMIT, ForceCraftProof.Outcome.PROVED);
+
+        var consumable = recipe("make", Map.of("A", 1L, "B", 1L), Map.of("C", 1L));
+        var stock = Map.of("A", 2L, "B", 3L, "C", 1L);
+        // A physical counterexample: omit the seed and the third make. The
+        // resulting word still gains two C and uses exactly two production runs.
+        PlanVerifier.verify(new GraphPlan<>("C", 3, false, new PlanStep.Batch("make", 2),
+                Map.of("make", consumable), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", consumable),
+                stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
+                ForceCraftProof.Outcome.WORK_LIMIT, ForceCraftProof.Outcome.RELAXATION_INCONCLUSIVE);
+    }
+
+    private static void production(GraphPlan<String> plan, ForceCraftProof.Outcome low, ForceCraftProof.Outcome full) {
         var budget = budget();
         try (var verification = new PlanVerification<>(plan, budget)) {
             while (!verification.step()) {}
-            var low = new PlanningBudget(0, 1000, () -> false);
-            try (var proof = new ForceCraftProof<>(plan, verification, Map.of(), low)) {
-                while (!proof.step()) {}
-                check(proof.outcome() == ForceCraftProof.Outcome.WORK_LIMIT && proof.feedback() == CandidateFeedback.INCONCLUSIVE,
-                        "A proof cutoff became a rejected/global-negative witness");
-            }
-            check(low.reservedBytes() == 0, "Cutoff leaked");
-            try (var proof = new ForceCraftProof<>(plan, verification, Map.of(), budget)) {
-                while (!proof.step()) {}
-                check(proof.feedback() == CandidateFeedback.ACCEPTED, "Productive seed-consuming cycle rejected");
-            }
+            var limited = new PlanningBudget(0, 1000, () -> false);
+            checkProduction(plan, verification, limited, low);
+            check(limited.reservedBytes() == 0, "Cutoff leaked");
+            checkProduction(plan, verification, budget, full);
         }
         check(budget.reservedBytes() == 0, "Proof leaked");
+    }
+
+    private static void checkProduction(GraphPlan<String> plan, PlanVerification<String> verification,
+                                        PlanningBudget budget, ForceCraftProof.Outcome expected) {
+        try (var proof = new ForceCraftProof<>(plan, verification, Map.of(), budget)) {
+            while (!proof.step()) {}
+            var feedback = expected == ForceCraftProof.Outcome.PROVED
+                    ? CandidateFeedback.ACCEPTED : CandidateFeedback.INCONCLUSIVE;
+            check(proof.outcome() == expected && proof.feedback() == feedback,
+                    "Expected " + expected + " but got " + proof.outcome() + "/" + proof.feedback());
+        }
     }
 
     private static void sameSourcesDifferentExecution() {

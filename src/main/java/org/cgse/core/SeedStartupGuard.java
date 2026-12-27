@@ -586,7 +586,10 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     }
 
     private void enqueue(K key) {
-        if (!visited.add(key)) return;
+        // The backward walk only follows positive producers. A key without
+        // one is a leaf and cannot be reached from the root by a forward
+        // producer edge. Keep its debit on every physical recipe.
+        if (!producers.containsKey(key) || !visited.add(key)) return;
         if (visited.size() > visitedCapacity) { reserve(96); visitedCapacity = visited.size(); }
         pending.add(key);
     }
