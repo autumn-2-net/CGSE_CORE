@@ -408,6 +408,13 @@ final class CountSchedule<K> implements AutoCloseable {
         }
     }
 
+    /** The first productive scan visits each selected action at most once.
+     * Finishing it or checking an existing word does not start an order retry. */
+    boolean deliveringOrder() {
+        return checkingOrder() || passes == 0 && !pass.isEmpty() && !reconsiderOrder()
+                && !repairingOrder && !guiding && !rejectedWitness;
+    }
+
     boolean checkingOrder() {
         return period != null && !pausedWindow && period.checkingOrder();
     }

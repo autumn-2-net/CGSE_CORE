@@ -324,18 +324,19 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     }
                 } else advance(before, turn, quantum, stopped);
                 if (inSchedule) schedulingWork += scheduleCharges.add(budget, scheduleBefore);
-                // When all domains are singletons there is no other vector
-                // to scout. Keep advancing this schedule in normal slices.
-                if (scheduling != null && speculativeCandidate() && schedulingWork >= 8192 &&
-                        (ratioCoordinates == null || ratioCoordinates.length != 0)) {
-                    rejectSpeculativeCandidate(true);
-                    return;
-                }
-                if (scheduling != null && !partitioned && schedulingWork >= 8192) {
-                    // Keep this exact scheduling continuation, while other counts
-                    // get disjoint sibling subspaces and their own work slices.
-                    partitionCounts();
-                    return;
+                // The speculation threshold pays for alternative order search.
+                // Never move a productive first scan into the optional continuation
+                // cache: memory pressure can immediately discard its only copy.
+                // The normal slice and the request's hard limits still apply.
+                if (scheduling != null && schedulingWork >= 8192 && !scheduling.deliveringOrder()) {
+                    if (speculativeCandidate() && (ratioCoordinates == null || ratioCoordinates.length != 0)) {
+                        rejectSpeculativeCandidate(true);
+                        return;
+                    }
+                    if (!partitioned) {
+                        partitionCounts();
+                        return;
+                    }
                 }
             } while (state == State.OPEN && budget.serviceSince(turn) < quantum);
         } catch (ExactRational.PrecisionLimit precision) {
