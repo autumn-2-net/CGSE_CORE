@@ -42,12 +42,29 @@ public final class RefillCycleCompletionTest {
         for (var e : p.missingExact().entrySet()) check(e.getValue().compareTo(f.plan.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)) <= 0, "Primary supply regressed");
         return p;
     }
+    // In these fixtures all new self-returns are unit tools, already
+    // present at the start and still owed at the end of their own word.
+    // The original suffix does not use them. Ordinary intermediates
+    // continue to have exactly the old final obligations.
+    static Map<String, Long> obligations(GraphPlan<String> primary, GraphPlan<String> option) {
+        var expected = new LinkedHashMap<>(primary.seeds());
+        if (option.preserveSeeds()) {
+            for (var id : option.patternTimes().keySet()) {
+                var row = option.recipes().get(id);
+                for (var input : row.inputs().entrySet()) {
+                    if (input.getValue().equals(row.executionOutputs().get(input.getKey())))
+                        expected.merge(input.getKey(), input.getValue(), Math::max);
+                }
+            }
+        }
+        return expected;
+    }
     static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
         RefillWordPruningTest.literalVerify(plan, stock, Set.of()); check(plan.alternatives().size() <= 4, "Archive cap");
         var all = new ArrayList<GraphPlan<String>>(); all.add(plan); all.addAll(plan.alternatives());
         for (var p : plan.alternatives()) {
             RefillWordPruningTest.literalVerify(p, stock, Set.of());
-            check(p.seeds().equals(plan.seeds()) && p.alternatives().isEmpty(), "Seed scope or nested archive");
+            check(p.seeds().equals(obligations(plan, p)) && p.alternatives().isEmpty(), "Seed scope or nested archive");
         }
         for (int i = 0; i < all.size(); i++) for (int j = i + 1; j < all.size(); j++)
             check(!SeedPortfolio.dominates(all.get(i), all.get(j)) && !SeedPortfolio.dominates(all.get(j), all.get(i)), "Dominated option");
@@ -173,7 +190,8 @@ public final class RefillCycleCompletionTest {
             check(!p.alternatives().isEmpty(), "Lost joint/tool route");
             for (var option : p.alternatives()) {
                 check(!option.missing().containsKey("feed") && option.missing().containsKey("ore"), "Unexpanded feed");
-                if (tool) check(option.initial().get("tool") == 1L, "Duplicated shared tool");
+                if (tool) check(option.initial().get("tool") == 1L && option.seeds().get("tool") == 1L,
+                        "Duplicated or unrecorded shared tool");
             }
         }
         var f = fixture(3, 2, 1, 0, false, Map.of());

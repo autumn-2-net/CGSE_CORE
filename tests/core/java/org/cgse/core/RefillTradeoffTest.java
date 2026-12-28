@@ -52,7 +52,7 @@ public final class RefillTradeoffTest {
         check(p.alternatives().size() <= 4, "Unbounded archive");
         for (var q : all) {
             RefillWordPruningTest.literalVerify(q, stock, external);
-            check(q.seeds().equals(p.seeds()), "Changed final seed obligations");
+            check(q.seeds().equals(RefillCycleCompletionTest.obligations(p, q)), "Changed final seed obligations");
             if (q != p) check(q.alternatives().isEmpty(), "Nested archive");
         }
         for (int i = 0; i < all.size(); i++) for (int j = i + 1; j < all.size(); j++)
@@ -77,11 +77,27 @@ public final class RefillTradeoffTest {
                     check(!raw || !option.missing().containsKey("feed"), "New feedstock stopped at a craftable intermediate");
                 }
             }
-        for (boolean tool : List.of(false, true)) for (boolean joint : List.of(false, true)) {
-            var f = fixture(2, 1, true, tool, joint, Map.of());
+        for (boolean tool : List.of(false, true)) for (boolean joint : List.of(false, true))
+                for (boolean refined : List.of(false, true)) {
+            var f = fixture(2, 1, refined, tool, joint, Map.of());
             var p = solve(f, Map.of(), Set.of(), Set.of(), true, false);
             check(!p.alternatives().isEmpty(), "Lost tool/coproduct tradeoff");
-            if (tool) for (var option : p.alternatives()) check(option.initial().get("tool") == 1, "Multiplied returned tool");
+            if (tool) for (var option : p.alternatives()) {
+                check(option.initial().get("tool") == 1 && option.seeds().get("tool") == 1, "Wrong tool return");
+                check(!p.seeds().containsKey("tool"), "A tool obligation escaped its own route");
+            }
+        }
+        // A direct reduction doesn't visit the alternate-route expander.
+        // Give that same physical return to both a paid and a stocked word.
+        for (long held : new long[]{0, 1}) for (long reserve : new long[]{0, 1}) {
+            var start = Map.of("B", held, "feed", 12L, "tool", 1L);
+            var direct = fixture(2, reserve, false, true, false, start);
+            var paid = solve(direct, start, Set.of(), Set.of(), true, false);
+            check(paid.feasible() == (held == 1) && paid.initial().get("tool") == 1, "Direct prefix not exercised");
+            check(paid.seeds().equals(reserve == 0 ? Map.of() : Map.of("A", 1L, "tool", 1L)),
+                    "Tool not scoped to the selected PRESERVE prefix");
+            if (paid.feasible()) PlanVerifier.verify(paid);
+            else check(paid.missing().equals(Map.of("B", 1L)), "Extra tool charged to the supply bill");
         }
         var f = fixture(2, 0, false, false, false, Map.of());
         var p = solve(f, Map.of(), Set.of(), Set.of(), true, false);

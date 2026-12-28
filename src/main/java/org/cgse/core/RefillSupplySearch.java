@@ -49,6 +49,8 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     private SequenceSummary<K> summary;
     private PlanVerification<K> verifying;
     private SeedStartupGuard<K> startup;
+    private SeedLoops.Word<K> circulation;
+    private boolean inspectReturns;
     private PlanStep prefix;
     private boolean strict, mergingBindings, accelerated, shortcutsRelevant, resizing;
     private PlanStep retainedWord;
@@ -151,12 +153,16 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 // added prefix consumes no net finished target, even externally.
                 if (force && summary.delta(base.target()).signum() < 0) { endTrial(); return false; }
                 initial = new LinkedHashMap<>(); deficits = new LinkedHashMap<>(); bindings = new LinkedHashMap<>();
+                inspectReturns = !summary.required().isEmpty();
                 mergingBindings = false;
                 entries = base.initialExact().entrySet().iterator(); phase = Phase.COPY; return false;
             }
             if (phase == Phase.VERIFY) {
                 if (!verifying.step()) return false;
                 if (candidate.preserveSeeds()) {
+                    // A funded prefix can become the final order here, without
+                    // going through the tradeoff expander's return checks.
+                    if (inspectReturns && (!trading || candidate.feasible()) && !checkReturns()) return false;
                     if (startup == null) startup = new SeedStartupGuard<>(
                             tradeoffCompiler == null ? bindings.values() : tradeoffCompiler.verificationCatalog(),
                             tradeoffCompiler == null ? Set.of() : tradeoffExcluded, verifying.summary(),
@@ -411,6 +417,49 @@ final class RefillSupplySearch<K> implements AutoCloseable {
         return false;
     }
 
+    private boolean checkReturns() {
+        var fold = verifying.summary();
+        if (circulation == null) circulation = new SeedLoops.Word<>(candidate, budget);
+        if (!circulation.step(fold, external)) return false;
+        inspectReturns = false;
+        var returned = circulation.additional();
+        if (!returned.isEmpty()) {
+            Map<K, Long> seeds = null;
+            for (var entry : returned.entrySet()) {
+                budget.check();
+                var key = entry.getKey();
+                if (base.seeds().containsKey(key) && !summary.delta().containsKey(key)) continue;
+                var reserve = entry.getValue();
+                var end = initial.getOrDefault(key, BigInteger.ZERO).add(fold.delta(key));
+                if (key.equals(base.target())) end = end.subtract(BigInteger.valueOf(base.amount()));
+                // A strict improvement cannot raise its bill for a new
+                // loan. Decline only the optional candidate in this case.
+                if (reserve.bitLength() > 63 || end.compareTo(reserve) < 0) {
+                    rejectCandidate();
+                    return false;
+                }
+                if (seeds == null) {
+                    reserve(320L + 160L * (candidate.seeds().size() + (long) returned.size()) +
+                            96L * (initial.size() + (long) bindings.size() + deficits.size()));
+                    seeds = new LinkedHashMap<>(candidate.seeds());
+                }
+                seeds.put(key, reserve.longValueExact());
+            }
+            if (seeds != null) {
+                candidate = new GraphPlan<>(candidate.target(), candidate.amount(), true, candidate.steps(),
+                        bindings, initial, seeds, deficits, candidate.result(), budget.nodes(), candidate.planningNanos());
+                circulation.close();
+                circulation = null;
+                verifying.close();
+                verifying = PlanVerification.refillFolded(candidate.fundedForVerification(), budget, candidate.steps(), fold);
+                return false;
+            }
+        }
+        circulation.close();
+        circulation = null;
+        return true;
+    }
+
     private BigInteger available(K key) { return ignoreTargetStock && original.target().equals(key) ? BigInteger.ZERO : PlanningInventory.exactAmount(stock, key); }
     private void rejectCandidate() { if (resizing || trading) endTrial(); else endRoot(); }
     private void endTrial() {
@@ -418,6 +467,8 @@ final class RefillSupplySearch<K> implements AutoCloseable {
         if (summarizing != null) { summarizing.close(); summarizing = null; }
         if (verifying != null) { verifying.close(); verifying = null; }
         if (startup != null) { startup.close(); startup = null; }
+        if (circulation != null) { circulation.close(); circulation = null; }
+        inspectReturns = false;
         if (refining != null) { refining.close(); refining = null; }
         summary = null; prefix = null; candidate = null; entries = null; bindingEntries = null; ports = null;
         sizing = null; phase = trading ? Phase.OPTIONS : resizing ? Phase.WORDS : Phase.TRIAL;
