@@ -204,11 +204,11 @@ final class CountPackingStructure implements AutoCloseable {
             var bounds = new ArrayList<Long>();
             var sources = new ArrayList<Integer>();
             Directions directions = null;
-            long pending = 0;
+            long pending = 0, reconsider = 0;
             boolean mixed = false;
             int grossRow = -1;
             long[] gross = null;
-            long threshold = 0;
+            long threshold = 0, support = 0;
             long rowBytes = 48L + 8L * ids.size();
             long[] vector = null;
             for (int rowId = 0; rowId < view.rows().size(); rowId++) {
@@ -223,7 +223,8 @@ final class CountPackingStructure implements AutoCloseable {
                 if (vector == null) vector = new long[ids.size()];
                 else Arrays.fill(vector, 0);
                 // At most 512 signed terms, each smaller than 2^50.
-                long min = 0, max = 0;
+                long min = 0, max = 0, negative = 0;
+                int folded = 0;
                 for (var term : row.terms().entrySet()) {
                     budget.check();
                     int id = term.getKey(), column = map[id];
@@ -241,18 +242,31 @@ final class CountPackingStructure implements AutoCloseable {
                     }
                     long coefficient = vector[column] = a.longValueExact();
                     if (coefficient > 0) max += coefficient;
-                    else min += coefficient;
+                    else if (coefficient < 0) {
+                        min += coefficient;
+                        negative |= 1L << column;
+                        folded++;
+                    }
                 }
+                if (folded > 0) budget.wordOperations(2 * folded, 0);
                 if (bound.compareTo(BigInteger.valueOf(max)) >= 0) continue;
                 if (max - min >= 1L << 50 || bound.compareTo(BigInteger.valueOf(min)) < 0) return null;
                 if (max == 0 && gross != null) {
                     long other = -bound.longValueExact();
-                    int direction = compareDemand(gross, threshold, vector, other, budget);
+                    // Domination requires support containment. Folding column
+                    // numbers modulo 64 can hide a mismatch, never invent one.
+                    budget.wordOperations(2, 0);
+                    int direction = (support & ~negative) != 0 && (negative & ~support) != 0 ?
+                            0 : compareDemand(gross, threshold, vector, other, budget);
                     if (direction < 0) continue;
                     if (direction > 0) {
                         budget.wordOperations(gross.length, gross.length);
                         for (int i = 0; i < gross.length; i++) gross[i] = -vector[i];
                         grossRow = rowId;
+                        // Previously incomparable rows only need comparing
+                        // again if the winning demand has changed since then.
+                        reconsider = pending;
+                        support = negative;
                         threshold = other;
                         continue;
                     }
@@ -267,6 +281,7 @@ final class CountPackingStructure implements AutoCloseable {
                 // addition to the net production constraint. Keep it aside
                 // until all signs are known, regardless of row order.
                 if (max == 0 && gross == null) {
+                    support = negative;
                     gross = vector;
                     budget.wordOperations(gross.length, gross.length);
                     for (int i = 0; i < gross.length; i++) gross[i] = -gross[i];
@@ -280,13 +295,13 @@ final class CountPackingStructure implements AutoCloseable {
                     long extra = 768L + 24L * ids.size();
                     if (!admission.reserve(budget, extra, bytes + scratch)) return null;
                     scratch += extra;
-                    directions = new Directions(ids.size());
+                    directions = new Directions(ids.size(), map);
                     for (int r = 0; r < packed.size(); r++)
-                        if (!directions.add(r, packed.get(r), bounds, budget)) return null;
+                        if (!directions.add(r, packed.get(r), view.rows().get(sources.get(r)), bounds, budget)) return null;
                 }
                 bounds.add(bound.longValueExact());
                 mixed |= min < 0 && max > 0;
-                if (pending == 0 && directions != null && !directions.add(packed.size(), vector, bounds, budget)) return null;
+                if (pending == 0 && directions != null && !directions.add(packed.size(), vector, row, bounds, budget)) return null;
                 sources.add(rowId);
                 packed.add(vector);
                 vector = null;
@@ -298,7 +313,8 @@ final class CountPackingStructure implements AutoCloseable {
                 while (pending != 0) {
                     int k = Long.SIZE - 1 - Long.numberOfLeadingZeros(pending);
                     pending ^= 1L << k;
-                    if (compareDemand(gross, threshold, packed.get(k), -bounds.get(k), budget) < 0) {
+                    if ((reconsider & 1L << k) != 0 &&
+                            compareDemand(gross, threshold, packed.get(k), -bounds.get(k), budget) < 0) {
                         budget.wordOperations(0, 3 * (packed.size() - k));
                         packed.remove(k);
                         bounds.remove(k);
@@ -309,7 +325,7 @@ final class CountPackingStructure implements AutoCloseable {
                 }
                 if (!mixed) directions = null;
                 else for (int r = first; r < packed.size(); r++)
-                    if (!directions.add(r, packed.get(r), bounds, budget)) return null;
+                    if (!directions.add(r, packed.get(r), view.rows().get(sources.get(r)), bounds, budget)) return null;
             }
             boolean[] reversed = null;
             if (directions != null) {
@@ -319,7 +335,7 @@ final class CountPackingStructure implements AutoCloseable {
                     budget.wordOperations(gross.length, gross.length);
                     for (int i = 0; i < gross.length; i++) gross[i] = -gross[i];
                     bounds.add(-threshold);
-                    if (!directions.add(packed.size(), gross, bounds, budget)) return null;
+                    if (!directions.add(packed.size(), gross, view.rows().get(grossRow), bounds, budget)) return null;
                     sources.add(grossRow);
                     declared = packed.size();
                     packed.add(gross);
@@ -402,12 +418,25 @@ final class CountPackingStructure implements AutoCloseable {
         int source = -1;
         long sourceBound;
 
-        Directions(int n) { positive = new long[n]; negative = new long[n]; }
+        private final int[] columns;
 
-        boolean add(int r, long[] row, List<Long> bounds, PlanningBudget budget) {
+        Directions(int n, int[] columns) {
+            positive = new long[n];
+            negative = new long[n];
+            this.columns = columns;
+        }
+
+        boolean add(int r, long[] row, ExactLinearProgram.Constraint sourceRow,
+                    List<Long> bounds, PlanningBudget budget) {
             long mask = 1L << r, min = 0, max = 0;
-            budget.wordOperations(3 * row.length, row.length);
-            for (int i = 0; i < row.length; i++) {
+            // Shifting, scaling and complementing cannot introduce new
+            // columns. A dense scan can still be cheaper after fixing many.
+            int count = Math.min(row.length, sourceRow.terms().size());
+            var sparse = count < row.length ? sourceRow.terms().keySet().iterator() : null;
+            budget.wordOperations(3 * count, sparse == null ? count : 2 * count);
+            for (int entry = 0; entry < count; entry++) {
+                int i = sparse == null ? entry : columns[sparse.next()];
+                if (i < 0) continue;
                 long a = row[i];
                 if (a == 0) continue;
                 if (a < 0) { min += a; row[i] = -a; negative[i] |= mask; }

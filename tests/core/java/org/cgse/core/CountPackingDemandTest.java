@@ -12,6 +12,10 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 /** Dominance is exact even for 88-bit cross-products and a late common parent. */
 public final class CountPackingDemandTest {
     public static void main(String[] args) {
+        for (int gap : new int[]{1, 64}) {
+            folded(gap, false);
+            folded(gap, true);
+        }
         for (boolean signed : new boolean[]{false, true}) {
             for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) if (a != b) {
                 verify(signed, new int[]{a, b, 3 - a - b}, false);
@@ -75,6 +79,43 @@ public final class CountPackingDemandTest {
             }
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Workspace leaked");
+    }
+
+    // The incomparable supports can collide modulo 64. Both become
+    // redundant only after a stronger common request arrives.
+    private static void folded(int gap, boolean common) {
+        int n = 130;
+        var lo = new BigInteger[n];
+        var hi = new BigInteger[n];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, ONE);
+        lo[n - 1] = ONE;
+        var rows = new ArrayList<Constraint>();
+        var minus = ONE.negate();
+        rows.add(new Constraint(Map.of(0, ONE, gap, ONE, 2 * gap, ONE, n - 1, ONE), TWO));
+        rows.add(new Constraint(Map.of(0, minus, gap, minus), minus));
+        rows.add(new Constraint(Map.of(0, minus, 2 * gap, minus), minus));
+        if (common) rows.add(new Constraint(Map.of(0, minus), minus));
+        var view = new CountModelViews.View("common", List.copyOf(rows), lo, hi,
+                new CountModelViews.Shape(n, common ? 9 : 8, 1, n - 1), null,
+                CountModelViews.Semantics.EQUIVALENT, null);
+        var budget = new PlanningBudget(0, 2_000_000, 2L << 20, () -> false, System::nanoTime);
+        try (var s = CountPackingStructure.create(view, new CountModelViews.Domains(lo, hi, 0), budget)) {
+            if (s == null) {
+                if (common) throw new AssertionError("Missed a late common demand");
+                return;
+            }
+            for (int bits = 0; bits < 8; bits++) {
+                var x = lo.clone();
+                for (int i = 0; i < 3; i++) if ((bits & (1 << i)) != 0) x[i * gap] = ONE;
+                boolean feasible = dot(s, s.profit, x) >= s.target;
+                for (int i = 0; i < s.matrix.length; i++) feasible &= dot(s, s.matrix[i], x) <= s.rhs[i];
+                if (feasible != s.accepts(x) || feasible != (bits == 1))
+                    throw new AssertionError("Incorrect sparse support or fixed offset");
+            }
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Retained sparse view");
+        }
     }
 
     private static long dot(CountPackingStructure s, long[] row, BigInteger[] x) {
