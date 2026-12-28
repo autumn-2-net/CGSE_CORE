@@ -45,6 +45,10 @@ final class CountPackingPopulation implements CountContinuation {
     // the ordinary crossover, or its conditional sampler, is suspended.
     private Member[] parked;
     private long parkedBytes, generationWork, walkCredit;
+    private CountPackingSection section;
+    private long firstCredit, sectionEnd;
+    private int cardinality;
+    private double[] priceHint;
     private CountPackingWalk walk;
     private CountPackingPairs pairs;
     private boolean attempted, joined;
@@ -93,9 +97,49 @@ final class CountPackingPopulation implements CountContinuation {
             if (Math.min(available, firstPass) < CountPackingWalk.setupWork(n, parents, m)) return false;
             attempted = true;
             walkCredit = available;
-            tail = Math.max(0, walkCredit - firstPass);
+            firstCredit = Math.min(firstPass, available);
+            tail = available - firstCredit;
         }
-        return walkCredit > 0;
+        if (walkCredit > 0) return true;
+        // A rejected price model can propose one new frontier. Its single
+        // window cannot exceed either the original or the current first pass.
+        // The walk itself cannot restart, even if the relay is still active.
+        if (sectionEnd == 0 && priceHint != null && firstPass > 0 && grant > 0) {
+            long trial = Math.min(firstCredit, Math.min(firstPass, grant));
+            if (Math.min(trial, budget.remainingWork()) <= verification + CountPackingSection.setup(n, m)) return false;
+            sectionEnd = CountContinuation.deadline(work, trial, budget);
+            exchangeLead = 0;
+        }
+        return work < sectionEnd;
+    }
+
+    // The relay owns the fitted prices while it is live. Move their
+    // existing charge only if the next pass still needs them at retirement.
+    private void retireRelay() {
+        if (priceHint != null) memory += relay.closeKeepingPrices();
+        else relay.close();
+        relay = null;
+    }
+
+    // Spend from a fixed window, including competing relay service.
+    // Consume the proposal once, even when workspace is no longer available.
+    private boolean exploreSection() {
+        long room = Math.min(sectionEnd - work, budget.remainingWork()) - verification;
+        if (section == null) {
+            section = CountPackingSection.create(structure.matrix, capacity, structure.profit, target,
+                    cardinality, priceHint, budget, room);
+            if (relay == null) {
+                long bytes = CountPackingDiagram.priceBytes(priceHint);
+                budget.release(bytes);
+                memory -= bytes;
+            }
+            priceHint = null;
+        }
+        if (section != null && !section.advance(room)) return false;
+        sectionEnd = 0;
+        if (section == null) return false;
+        try { return acceptDiagram(section.result()); }
+        finally { section.close(); section = null; }
     }
 
     private boolean exploreDiagram() {
@@ -122,6 +166,8 @@ final class CountPackingPopulation implements CountContinuation {
         if (diagram.rejected()) {
             relay = diagram;
             diagram = null;
+            cardinality = relay.suggestedCount();
+            if (cardinality > 0 && cardinality < n) priceHint = relay.completionPrices();
             // The rejected diagram still owns its prices. Use only the frozen
             // walk grant, while the live or parked parents cannot change.
             consensus = CountPackingConsensus.create(structure.matrix, capacity, structure.profit, target,
@@ -178,13 +224,12 @@ final class CountPackingPopulation implements CountContinuation {
             boolean accepted = acceptDiagram(consensus.result());
             consensus.close();
             consensus = null;
-            if (accepted) { relay.close(); relay = null; }
+            if (accepted) retireRelay();
             return accepted;
         }
         if (relay.rejected() ? differences(room) : !relay.advance(room, borrowed)) return false;
         boolean result = acceptDiagram(relay);
-        relay.close();
-        relay = null;
+        retireRelay();
         return result;
     }
 
@@ -629,8 +674,15 @@ final class CountPackingPopulation implements CountContinuation {
         // generation turn did not own any of the metric's remaining grant.
         boolean shared = competing && volume != null;
         boolean alternate = shared || competing && relay != null;
-        boolean proposed = deciding;
+        // A ready transfer must not wait for a speculative refit. Reuse the
+        // same paid-service alternation during setup. Once a layer is ready,
+        // finish this finite pass or return the remainder to the portfolio.
+        boolean preparing = sectionEnd > work && section != null && section.preparing()
+                && relay != null && !relay.parked();
+        boolean serving = sectionEnd > 0 && (!preparing || exchangeLead <= 0);
+        boolean proposed = deciding || serving;
         try {
+            if (serving) return exploreSection();
             if (deciding) return relay != null ? transfer() : exploreDiagram();
             if (pairs != null) {
                 proposed = true;
@@ -692,7 +744,7 @@ final class CountPackingPopulation implements CountContinuation {
             work += paid;
             // The request and the outer portfolio see every operation once.
             // An interrupted subproblem spends none of the other's credit.
-            if (alternate) exchangeLead += proposed ? paid : -paid;
+            if (alternate || preparing) exchangeLead += proposed ? paid : -paid;
             if (proposed || shared) walkCredit = Math.max(0, walkCredit - paid);
             if (walkCredit == 0 && diagram != null) { diagram.close(); diagram = null; }
             if (!proposed) generationWork += paid;
@@ -718,12 +770,15 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     @Override public void close() {
+        if (section != null) { section.close(); section = null; }
         if (diagram != null) { diagram.close(); diagram = null; }
         if (consensus != null) { consensus.close(); consensus = null; }
         if (relay != null) { relay.close(); relay = null; }
         if (volume != null) { volume.close(); volume = null; }
         if (pairs != null) { pairs.close(); pairs = null; }
         finishWalk();
+        priceHint = null;
+        sectionEnd = 0;
         prior = null;
         budget.release(memory); memory = 0;
     }

@@ -11,10 +11,10 @@ import java.util.Arrays;
  * only choose states to retain. The final balances are checked in integers.
  */
 final class CountPackingDiagram implements AutoCloseable {
-    private static final int BLOCK = 6, PATTERNS = 1 << BLOCK;
+    private static final int BLOCK = CountPackingLayer.BLOCK, PATTERNS = 1 << BLOCK;
     // A single 4 KiB grade page. Each layer uses at most this much
     // breadth, scaled by the current choice's Bernoulli variance.
-    private static final int WIDTH = 512;
+    private static final int WIDTH = CountPackingLayer.WIDTH;
     private enum Stage {
         PRICE,
         FACE,
@@ -64,7 +64,7 @@ final class CountPackingDiagram implements AutoCloseable {
     private final boolean[] fixed;
     private double[][] columns, basis;
     private double[] blocks;
-    private int n, groups, j, t, pass, start, end, size, width, count, cursor, row, skip;
+    private int n, groups, j, t, pass, size, width, count, cursor, row, skip;
     private int integers, scans;
     private double lo, hi, potential, target, stepSize, descent, beta, tilt;
     private boolean accepted;
@@ -79,7 +79,12 @@ final class CountPackingDiagram implements AutoCloseable {
     private double dispersion;
     private enum Adjustment { NONE, PREFIX, RECENTER, LEVERAGE }
     private Adjustment adjustment = Adjustment.NONE;
-    private int observed = -1;
+    private int observed = -1, exterior, suggested;
+    private final CountPackingLayer layer = new CountPackingLayer();
+
+    // Only a completed, unconstrained posterior may propose a fresh section.
+    int suggestedCount() { return rejected() && !conditioned ? suggested : 0; }
+
     private double center, predicted, uncertainty;
 
     // The leading packing is an independent, soft observation. Item count
@@ -196,7 +201,10 @@ final class CountPackingDiagram implements AutoCloseable {
         for (int i = n; i < all; i++) {
             int id = rank[i];
             fixed[id] = x[id] > .5;
-            if (fixed[id]) observed--;
+            if (fixed[id]) {
+                observed--;
+                exterior++;
+            }
         }
         integers += all - n;
         scans += 2 * all;
@@ -392,7 +400,9 @@ final class CountPackingDiagram implements AutoCloseable {
             if (++j < n) return;
             diffuse = conditioned = dispersion >= 0.;
             if (!conditioned && observed >= 0) {
-                boolean original = Math.rint(center) == observed;
+                double predictedCount = Math.rint(center);
+                if (predictedCount >= 0 && predictedCount <= n) suggested = exterior + (int) predictedCount;
+                boolean original = predictedCount == observed;
                 displaced = !original;
                 boolean revised = Math.rint(predicted) == observed;
                 if (Math.abs(center - predicted) >= 1.) {
@@ -534,23 +544,8 @@ final class CountPackingDiagram implements AutoCloseable {
     // H is the inverse covariance of still undecided columns at each depth.
     // Store H.a, a'.H.a and the rank-one update coefficient for later scoring.
     private void inverse() {
-        double level = 0;
-        var w = columns[j];
-        for (int r = 0; r < d; r++) {
-            double sum = 0;
-            for (int l = 0; l < d; l++) sum += w[l] * h[r][l];
-            v[r] = sum;
-            level += sum * w[r];
-        }
-        double variance = prob[j] * (1 - prob[j]), weight = variance / (1 + level * variance);
-        for (int r = 0; r < d; r++) {
-            double gain = v[r] * weight;
-            for (int l = 0; l <= r; l++) {
-                double entry = h[r][l] - gain * v[l];
-                h[l][r] = h[r][l] = entry;
-            }
-        }
-        System.arraycopy(v, 0, basis[j], 0, d);
+        double level = CountPackingLayer.project(h, columns[j], basis[j]);
+        double weight = CountPackingLayer.include(h, basis[j], prob[j] * (1 - prob[j]), level);
         curvature[j] = level;
         norm[j] = weight;
         integers += d * (3 * d + 5) + 8;
@@ -630,35 +625,16 @@ final class CountPackingDiagram implements AutoCloseable {
         integers += t + 15;
         scans += 2 * t + 10;
         if (++cursor == size) {
-            start = 0;
-            end = 2 * size - 1;
+            layer.reset(2 * size);
             stage = width == size * 2 ? Stage.COPY : Stage.SELECT;
             cursor = 0;
         }
     }
 
     private void select() {
-        int l = start, r = end;
-        double pivot = score[position[(start + end) >>> 1]];
-        while (l <= r) {
-            while (score[position[l]] < pivot) l++;
-            while (score[position[r]] > pivot) r--;
-            if (l <= r) {
-                int id = position[l];
-                position[l++] = position[r];
-                position[r--] = id;
-                scans += 4;
-            }
-        }
-        integers += l - start + end - r + 1;
-        scans += 2 * (l - start + end - r) + 2;
-        if (width <= r)
-            end = r;
-        else if (width >= l)
-            start = l;
-        else
-            stage = Stage.COPY;
-        if (start >= end) stage = Stage.COPY;
+        if (layer.select(score, position, width)) stage = Stage.COPY;
+        integers += layer.comparisons;
+        scans += layer.scans;
     }
 
     private void copy() {
@@ -784,6 +760,18 @@ final class CountPackingDiagram implements AutoCloseable {
     }
 
     double[] completionPrices() { return z; }
+
+    // After a rejected diagram the prices are read-only. A consumer
+    // outliving the relay can keep the vector with its existing charge.
+    static long priceBytes(double[] prices) { return 24L + 8L * prices.length; }
+
+    long closeKeepingPrices() {
+        if (memory == 0) throw new IllegalStateException("Diagram already closed");
+        long bytes = priceBytes(z);
+        memory -= bytes;
+        close();
+        return bytes;
+    }
     int completionWidth() { return rejected() && !conditioned && !displaced ? width : 0; }
 
     boolean rejected() { return rejected && n < all && memory != 0; }
@@ -1745,7 +1733,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 case INVERSE -> 3L*d*d+6*d+10;
                 case INITIALIZE -> 2L*d + (blend == null ? 0 : 4);
                 case BLOCKS -> BLOCK*(2L*d+3)+PATTERNS;
-                case SELECT -> 5L*(end-start+2);
+                case SELECT -> 5L * (layer.span() + 1);
                 case SCORE,COPY -> groups+16L;
                 case ROW -> 2L*PATTERNS + (balance == null || blend != null ? 0L : 3L * (limit - n));
                 case TEST -> groups+2L*n+(blend == null ? 4 : 16);

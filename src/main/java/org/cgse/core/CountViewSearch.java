@@ -1326,8 +1326,9 @@ final class CountViewSearch implements AutoCloseable {
             if (search.work < search.continuationLimit) return search;
             if (search.specialist instanceof CountPackingPopulation population &&
                     policy.mode() != CountPortfolioPolicy.Mode.PROOF) {
-                // Same initial search as before. Preserve at least as much
-                // service for unrelated frontiers as for all follow-ups combined.
+                // The walk can claim half the remaining work. One subsequent
+                // cardinality proposal can earn at most a third of the new
+                // remainder. Other frontiers keep at least a third overall.
                 long remaining = budget.remainingWork();
                 if (population.offerWalk(remaining / 3, remaining / 2)) return search;
             }
