@@ -156,6 +156,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long alternativeMemory;
     private GraphPlan<K> candidate, best, verified, result;
     private SeriesBatchAllocation<K> series;
+    private GraphPlan<K> mandatoryShipment;
     private boolean balanceBeforeRouting;
     private RefillPublication<K> seriesBills;
     private BalanceTrial<K> balance;
@@ -1105,7 +1106,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             stockInterruptedOrigin = null;
             validatingStockProposal = false;
         }
-        if (startSharedCounts(candidate, 4)) return false;
+        // The debit floor belongs only to this exact approved word.
+        // It skips a componentwise comparison, never a seed or proof pass.
+        if (candidate != mandatoryShipment && startSharedCounts(candidate, 4)) return false;
         if (optimizeSeeds(candidate)) return false;
         return acceptVerified();
     }
@@ -1895,6 +1898,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (minimal) receiveShortage(proposal, series.assembly(), series.hasReturns());
         boolean returned = series.hasReturns();
         terminalLots |= series.packing();
+        if (series.mandatoryDebits()) mandatoryShipment = proposal;
         series.close();
         series = null;
         if (proposal != null && proposal.feasible()) {
@@ -2488,6 +2492,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void beginVerification(PlanningBudget.CandidateOrigin origin) {
+        if (candidate != mandatoryShipment) mandatoryShipment = null;
         candidateOrigin = origin;
         if (validationPending) throw new IllegalStateException("Previous candidate has no validation outcome");
         validationPending = true;
@@ -3642,6 +3647,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         budget.release(supplyBytes); supplyBytes = 0; supplyFold = null;
         if (seriesBills != null) { seriesBills.close(); seriesBills = null; }
         if (series != null) { series.close(); series = null; }
+        mandatoryShipment = null;
         if (balance != null) { balance.close(); balance = null; }
         if (prices != null) { prices.close(); prices = null; }
         if (display != null) { display.close(); display = null; }

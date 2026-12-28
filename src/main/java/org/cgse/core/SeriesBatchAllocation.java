@@ -405,7 +405,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         final List<K> ports = new ArrayList<>();
         int port, next, open;
         boolean triedRouting;
-        boolean allocatingRequired = true, paired;
+        boolean allocatingRequired = true, paired, rawOnly = true;
         BigInteger largest, others = BigInteger.ZERO;
         GraphRecipe<K> best;
         double score;
@@ -416,6 +416,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             for (var entry : sink.inputs().entrySet()) {
                 K key = entry.getKey();
                 var held = PlanningInventory.exactAmount(stock, key);
+                if (held.signum() > 0 && !compiler.producers(key).isEmpty()) rawOnly = false;
                 budget.operation(PlanningBudget.Operation.INTEGER, 128);
                 budget.operation(PlanningBudget.Operation.INTEGER, Math.max(held.bitLength(), 128));
                 // Reserve every terminal input once, including any raw
@@ -474,9 +475,16 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             if (next < sources.size()) {
                 var candidate = sources.get(next++);
                 if (candidate.inputs().size() != 1 || !candidate.configurationInputs().isEmpty() ||
-                        !candidate.reusableInputs().isEmpty()) return;
+                        !candidate.reusableInputs().isEmpty()) {
+                    rawOnly = false;
+                    return;
+                }
                 var raw = candidate.inputs().entrySet().iterator().next();
-                if (!compiler.producers(raw.getKey()).isEmpty()) return;
+                if (!compiler.producers(raw.getKey()).isEmpty()) {
+                    rawOnly = false;
+                    return;
+                }
+                if (candidate.hasInputReturns()) rawOnly = false;
                 var held = funds(raw.getKey());
                 if (held.compareTo(BigInteger.valueOf(raw.getValue())) < 0) return;
                 if (allocatingRequired) {
@@ -721,6 +729,18 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         // A shared two-way debit can use the joint balance trial even
         // before the greedy scan has spent either side.
         return phase == Phase.ROUTE && (deferred || shipment != null && shipment.paired);
+    }
+
+    // Each earlier withdrawal is unavoidable under the same stock.
+    // Given those withdrawals, even spending all the residual feed on
+    // *each* alternative needs at least the lots charged by credit().
+    // With only raw debits and no reserves, no funded shipment can
+    // reduce a debit without increasing another. This says nothing
+    // about another objective, an invoice, or a failed search.
+    boolean mandatoryDebits() {
+        return !routed && shipment != null && shipment.rawOnly && shipment.allocatingRequired &&
+                result != null && result.feasible() && result.missingExact().isEmpty() && result.seeds().isEmpty() &&
+                seeds.isEmpty() && (force || PlanningInventory.exactAmount(stock, target).signum() == 0);
     }
 
     boolean packing() { return blend != null && blend.packing(); }
