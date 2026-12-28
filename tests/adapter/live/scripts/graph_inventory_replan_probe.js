@@ -42,13 +42,36 @@ ServerEvents.tick(event=>{
   }
   if(s.phase==='flight') {
    if(graph.waiting(irKey('iron_ingot'))!==1||irChestCount(level,'stone')!==1)return;
-   irBlock(level,2,0).getLogic().getPatternInv().setItemDirect(1,irPattern(['iron_ingot',['coal',2]],'gold_ingot'));
+   if(graph.waiting(irKey('copper_ingot'))!==1||irChestCount(level,'cobblestone')!==1)return;
+   // Change a pending binding before its input arrives. The independent stone -> iron
+   // flight must stay owned across both failed and successful suffix replacement.
+   irBlock(level,2,0).getLogic().getPatternInv().setItemDirect(1,irPattern(['copper_ingot',['coal',2]],'redstone'));
+   s.phase='registration';return;
+  }
+  if(s.phase==='registration') {
+   var patterns=irGrid(level).getCraftingService().getCraftingFor(irKey('redstone'));
+   if(patterns.size()!==1||patterns.iterator().next().getInputs().length!==2)return;
+   if(irFailures(graph)!==0||irField(graph,'replanning').checkpoint()!==null)throw new Error('Unfunded suffix triggered eager replanning');
+   irConsume(level,'cobblestone');irChange(level,'copper_ingot',true);
    s.phase='failure';return;
   }
   var failures=irFailures(graph);
   if(s.phase==='failure') {
-   if(failures===0)return;
-   if(String(irField(graph,'runtime').reason()).indexOf('REPLAN_MISSING_INPUT')!==0)throw new Error('Expected missing-coal replan failure');
+   if(failures===0||failures===s.preNotified)return;
+   // Once the original plan is released it may update runtime.reason() on this same tick.
+   var coordinator=irField(graph,'replanning'),host=irField(graph,'replanHost');
+   if(String(irField(irField(coordinator,'retry'),'loggedFailure')).indexOf('REPLAN_MISSING_INPUT')!==0||
+      !coordinator.waitingForDependency()||host===null||!irField(host,'missing').contains(irKey('coal')))
+    throw new Error('Expected missing-coal replan failure with dependency watch');
+   // A capture may overlap the preceding copper return. Check the actual
+   // signal before introducing unrelated traffic, including its backoff.
+   if(s.preNotified!==undefined&&(failures!==s.preNotified+1||s.tick-s.preTick<40))
+    throw new Error('Unexpected retry before the first unrelated event');
+   if(irField(irField(coordinator,'active'),'changed').get()){
+    if(s.preNotified!==undefined)throw new Error('Repeated wakeup on stationary inputs');
+    s.preNotified=failures;s.preTick=s.tick;
+    console.info('[Inventory Replan] dependency signalled before quartz, tick='+s.tick);return;
+   }
    s.firstFailures=failures;s.phase='unrelated';s.since=s.tick;s.failureTicks.push(s.tick);
    console.info('[Inventory Replan] first missing-coal failure tick='+s.tick+' required_coal=2');return;
   }
@@ -85,16 +108,18 @@ ServerEvents.tick(event=>{
    var replanning=irField(graph,'replanning');if(replanning.checkpoint()!==null||replanning.hasRequest())return;
    if(!graph.ownsTask()||graph.waiting(irKey('iron_ingot'))!==1)throw new Error('Original accepted iron ownership lost');
    if(irChestCount(level,'stone')!==1)throw new Error('In-flight physical stone changed during replanning');
+   if(irChestCount(level,'copper_ingot')!==1||irChestCount(level,'coal')!==2)return;
+   irConsume(level,'copper_ingot');irConsume(level,'coal');irConsume(level,'coal');irChange(level,'redstone',true);
    irConsume(level,'stone');irChange(level,'iron_ingot',true);s.phase='physical';return;
   }
   if(s.phase==='physical') {
-   if(irChestCount(level,'iron_ingot')!==1||irChestCount(level,'coal')!==2)return;
-   irConsume(level,'iron_ingot');irConsume(level,'coal');irConsume(level,'coal');irChange(level,'gold_ingot',true);s.phase='finish';return;
+   if(irChestCount(level,'iron_ingot')!==1||irChestCount(level,'redstone')!==1)return;
+   irConsume(level,'iron_ingot');irConsume(level,'redstone');irChange(level,'gold_ingot',true);s.phase='finish';return;
   }
   if(s.phase==='finish') {
    if(graph.ownsTask())return;var stock=irGrid(level).getStorageService().getInventory().getAvailableStacks();
    if(stock.get(irKey('gold_ingot'))!==1)throw new Error('Final gold not exactly one');
-   for(var id of ['stone','iron_ingot','coal','quartz'])if(stock.get(irKey(id))!==0||irChestCount(level,id)!==0)throw new Error('Unexpected leftover '+id);
+   for(var id of ['stone','iron_ingot','cobblestone','copper_ingot','redstone','coal','quartz'])if(stock.get(irKey(id))!==0||irChestCount(level,id)!==0)throw new Error('Unexpected leftover '+id);
    if(irFailures(graph)!==0)throw new Error('Retry counter not reset after recovery');
    console.info('[Inventory Replan] PASS ticks='+s.tick+' unrelated_stock_transitions='+s.unrelatedEvents+' related_stock_transitions='+s.relatedEvents+' bounded_failures='+s.totalFailed+' consumed_coal=2 gold=1');
    invReplanState=null;
@@ -108,11 +133,13 @@ ServerEvents.commandRegistry(event=>{
   server.runCommandSilent('setblock 3 65 0 minecraft:air');server.runCommandSilent('setblock 3 65 0 minecraft:chest');
   irBlock(level,0,1).getInternalInventory().setItemDirect(0,Item.of('ae2:item_storage_cell_64k'));
   var inv=irBlock(level,2,0).getLogic().getPatternInv();for(var i=0;i<inv.size();i++)inv.setItemDirect(i,Item.of('minecraft:air'));
-  inv.setItemDirect(0,irPattern(['stone'],'iron_ingot'));inv.setItemDirect(1,irPattern(['iron_ingot'],'gold_ingot'));
+   inv.setItemDirect(0,irPattern(['stone'],'iron_ingot'));inv.setItemDirect(1,irPattern(['copper_ingot'],'redstone'));
+   inv.setItemDirect(2,irPattern(['cobblestone'],'copper_ingot'));inv.setItemDirect(3,irPattern(['iron_ingot','redstone'],'gold_ingot'));
   console.info('[Inventory Replan] PREPARED');
  });
  command('inventoryreplanstart',level=>{
   if(invReplanState!==null)throw new Error('Already active');irChange(level,'stone',true);
+  irChange(level,'cobblestone',true);
   var source=new IRSource(irBlock(level,1,0)),strategy=Java.loadClass('appeng.api.networking.crafting.CalculationStrategy');
   invReplanState={phase:'calculate',tick:0,unrelatedEvents:0,relatedEvents:0,quartzPresent:false,coalPresent:false,quartzMin:2,quartzMax:-1,coalMin:2,coalMax:-1,failureTicks:[],future:irGrid(level).getCraftingService().beginCraftingCalculation(level,()=>source,irKey('gold_ingot'),1,strategy.REPORT_MISSING_ITEMS)};
   console.info('[Inventory Replan] STARTED');

@@ -26,6 +26,11 @@ ROUTER_REUSE_DESCRIPTOR = ROUTER_DESCRIPTOR.replace(
 ROUTER_INVENTORY_DESCRIPTOR = ROUTER_REUSE_DESCRIPTOR.replace(
     "ReuseCandidate;)", "ReuseCandidate;Lorg/gtlcore/gtlcore/integration/ae2/crafting/ManualCraftingInventoryLock$AvailabilityContext;)")
 
+# Unified catalog hosts no longer pass the explicit refresh flag.
+ROUTER_CAPTURED_DESCRIPTOR = ROUTER_INVENTORY_DESCRIPTOR.replace("Checkpoint;ZZ", "Checkpoint;Z")
+ROUTER_DESCRIPTORS = (ROUTER_DESCRIPTOR, ROUTER_REUSE_DESCRIPTOR, ROUTER_INVENTORY_DESCRIPTOR,
+                      ROUTER_CAPTURED_DESCRIPTOR)
+
 
 def require(condition, message):
     if not condition:
@@ -52,11 +57,9 @@ def static_checks():
     for name in config["mixins"]:
         require((JAVA / "mixin" / (name + ".java")).is_file(), "Missing mixin source: " + name)
     router = (JAVA / "mixin/RouterMixin.java").read_text(encoding="utf-8")
-    require('method = "begin' + ROUTER_DESCRIPTOR + '"' in router, "Router JVM descriptor does not name the extracted checkpoint")
-    require('method = "begin' + ROUTER_REUSE_DESCRIPTOR + '"' in router, "Missing current host reuse handoff descriptor")
-    require('method = "begin' + ROUTER_INVENTORY_DESCRIPTOR + '"' in router,
-            "Missing host inventory ownership handoff descriptor")
-    require(router.count('@Group(name = "cgseBegin", min = 1, max = 1)') == 3,
+    selectors = re.findall(r'@WrapMethod\(\s*method\s*=\s*"begin([^"]+)"', router)
+    require(sorted(selectors) == sorted(ROUTER_DESCRIPTORS), "Missing, duplicate or unknown Router.begin selector")
+    require(router.count('@Group(name = "cgseBegin", min = 1, max = 1)') == len(selectors),
             "Exactly one supported host begin descriptor must bind")
     script = (TOOL / "build-with-core.init.gradle").read_text(encoding="utf-8")
     require("findProperty('cgseAeDumpDir')" in script and "p.file(location).canonicalFile" in script,
@@ -105,9 +108,9 @@ def main():
         bytecode = subprocess.check_output([executable("javap"), "-private", "-s", "-classpath", args.host_classes,
                                            "org.gtlcore.gtlcore.integration.ae2.graph.CraftingEngineRouter"],
                                           text=True, encoding="utf-8", timeout=30)
-        require(any(re.search(r"\bbegin\([^\n]*\);\s+descriptor: " + re.escape(descriptor), bytecode)
-                    for descriptor in (ROUTER_DESCRIPTOR, ROUTER_REUSE_DESCRIPTOR, ROUTER_INVENTORY_DESCRIPTOR)),
-                "Actual GTL Router.begin bytecode does not match a supported AEDUMP Mixin selector")
+        descriptors = re.findall(r"\bbegin\([^\n]*\);\s+descriptor: (\S+)", bytecode)
+        matches = [descriptor for descriptor in descriptors if descriptor in ROUTER_DESCRIPTORS]
+        require(len(matches) == 1, "Expected exactly one supported Router.begin overload, found " + str(matches))
         print("AEDUMP Router Mixin descriptor matches compiled GTL host bytecode", flush=True)
 
 
