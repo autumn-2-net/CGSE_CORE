@@ -1651,8 +1651,26 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         supplySearch = null;
     }
 
+    private boolean offeredOpening;
+
     private void stepSupplySearch() {
-        if (!supplySearch.step() && (missingPreview || !supplySearch.blocked())) return;
+        if (!supplySearch.step() && (missingPreview || !supplySearch.blocked())) {
+            // The price and balance passes can outlive the first fully
+            // checked bill. Publish that word now, without claiming that
+            // a purchase is necessary or that the active view is complete.
+            if (missingPreview && !offeredOpening && supplySearch.result() != null) {
+                offeredOpening = true;
+                var paid = supplySearch.result();
+                if (latest().plan() == null && PlanRetention.preview(paid) && !targetStockRebaseRequired(paid)) {
+                    long bytes = supplySearch.takeOpeningCharge();
+                    if (bytes > 0) {
+                        supplyBytes += bytes;
+                        admitBill(MissingMaterialExpansion.terminalResult(paid.restrictedChoice()));
+                    }
+                }
+            }
+            return;
+        }
         cyclicStockTried |= supplySearch.fundedStockTried();
         var proposal = supplyResult();
         boolean blocked = supplySearch.blocked(), tight = supplySearch.tight();

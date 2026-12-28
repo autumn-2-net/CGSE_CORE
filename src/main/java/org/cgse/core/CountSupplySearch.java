@@ -924,6 +924,17 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     PlanVerification.Fold<K> fold() { return checkedFold; }
 
+    // The owner may retain the first verified physical word while we
+    // continue improving it. Fold, model and later alternatives stay here.
+    long takeOpeningCharge() {
+        if (checked == null || checked.feasible() || !checked.alternatives().isEmpty() ||
+                savedBytes <= 0 || savedBytes > retained) return 0;
+        long bytes = savedBytes;
+        savedBytes = 0;
+        retained -= bytes;
+        return bytes;
+    }
+
     long takeCharge() {
         if (checked == null) throw new IllegalStateException();
         long bytes = retained;
