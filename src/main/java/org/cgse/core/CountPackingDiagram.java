@@ -783,6 +783,9 @@ final class CountPackingDiagram implements AutoCloseable {
         stage = Stage.DONE;
     }
 
+    double[] completionPrices() { return z; }
+    int completionWidth() { return rejected() && !conditioned && !displaced ? width : 0; }
+
     boolean rejected() { return rejected && n < all && memory != 0; }
     boolean preparing() { return blend == null && (rejected() || stage == Stage.ROW || stage == Stage.TEST); }
 

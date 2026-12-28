@@ -22,6 +22,7 @@ final class CountPackingWalk implements AutoCloseable {
     private final long target;
     private final int[] columns, recent, blocked, offsets, order, opposite, lead;
     private final Integer[] rank;
+    private final int[] incidence;
     private final CountPackingVolume.Prior prior;
     private final double[] freedom, penalty, scale, rate, pressure, forecast, score;
     private final double[][] vectors;
@@ -46,7 +47,7 @@ final class CountPackingWalk implements AutoCloseable {
             long grant) {
         if (prior == null || size < 2 || parents[0].amount != null || grant <= 0) return null;
         int n = value.length, d = prior.price.length + 1;
-        long bytes = 8192L + 128L * n + 8L * n * d + 128L * d + 4L * HISTORY;
+        long bytes = 8192L + 24 + 132L * n + 8L * n * d + 128L * d + 4L * HISTORY;
         if (Math.min(grant, budget.remainingWork()) < setupWork(n, size, prior.price.length) || !budget.tryReserveSpare(bytes))
             return null;
         try {
@@ -75,6 +76,7 @@ final class CountPackingWalk implements AutoCloseable {
         width = Math.min(n, (int) Math.ceil(Math.sqrt(d)));
         random = new SplittableRandom(0x9e3779b97f4a7c15L ^ ((long) n << 32) ^ d);
         rank = new Integer[n];
+        incidence = new int[n];
         recent = new int[HISTORY];
         offsets = new int[n];
         blocked = new int[n];
@@ -307,13 +309,14 @@ final class CountPackingWalk implements AutoCloseable {
         int used = 0;
         for (int i = 0; i < size; i++)
             if ((parents[i].bits[j >>> 6] & (1L << j)) != 0) ++used;
+        incidence[columns[j]] = used;
         double agreement = 2. * used / size - 1.;
         double x = prior.point[columns[j]], cost = prior.cost[columns[j]];
         penalty[j] = (x > .5 ? cost : -cost) * d / gap;
         double confidence = agreement * agreement * (2 * x - 1.);
         freedom[j] = confidence * confidence * Math.min(1., cost * n / (gap * d));
         arithmetic += size * 2 + 22;
-        scans += size;
+        scans += size + 1;
         if (cursor == n) {
             cursor = 0;
             stage = Stage.ORDER;
@@ -504,6 +507,11 @@ final class CountPackingWalk implements AutoCloseable {
         for (int r = 0; r < d - 1; r++) slack[r] -= direction * load[j][r];
         arithmetic += 2 * d + 8;
     }
+
+    // Read-only, in the original packing order. prepareMetric() is possible
+    // only after every column's count has been collected.
+    int[] incidence() { return incidence; }
+    int population() { return size; }
 
     CountPackingPairs takePairs() {
         var pending = pairs;

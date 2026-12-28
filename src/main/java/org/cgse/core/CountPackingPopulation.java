@@ -52,6 +52,7 @@ final class CountPackingPopulation implements CountContinuation {
     private boolean diagramVisited;
     private long verification;
     private CountPackingDiagram diagram, relay;
+    private CountPackingConsensus consensus;
 
     // Preserve the correlations which a population restart discards.
     private void saveParents() {
@@ -121,6 +122,11 @@ final class CountPackingPopulation implements CountContinuation {
         if (diagram.rejected()) {
             relay = diagram;
             diagram = null;
+            // The rejected diagram still owns its prices. Use only the frozen
+            // walk grant, while the live or parked parents cannot change.
+            consensus = CountPackingConsensus.create(structure.matrix, capacity, structure.profit, target,
+                    relay.completionPrices(), relay.completionWidth(), walk.population(), walk.incidence(),
+                    budget, walkCredit - verification);
             return false;
         }
         boolean delivered = acceptDiagram(diagram);
@@ -130,7 +136,10 @@ final class CountPackingPopulation implements CountContinuation {
     }
 
     private boolean acceptDiagram(CountPackingDiagram diagram) {
-        var assignment = diagram.result();
+        return acceptDiagram(diagram.result());
+    }
+
+    private boolean acceptDiagram(boolean[] assignment) {
         if (assignment != null) {
             var candidate = structure.lower.clone();
             for (int i = 0; i < n; i++)
@@ -164,6 +173,14 @@ final class CountPackingPopulation implements CountContinuation {
         if (relay.preparing()) room = Math.min(room, walkCredit);
         else if (borrowed) room = volumeUntil - generationWork;
         room -= verification;
+        if (consensus != null) {
+            if (!consensus.advance(room)) return false;
+            boolean accepted = acceptDiagram(consensus.result());
+            consensus.close();
+            consensus = null;
+            if (accepted) { relay.close(); relay = null; }
+            return accepted;
+        }
         if (relay.rejected() ? differences(room) : !relay.advance(room, borrowed)) return false;
         boolean result = acceptDiagram(relay);
         relay.close();
@@ -702,6 +719,7 @@ final class CountPackingPopulation implements CountContinuation {
 
     @Override public void close() {
         if (diagram != null) { diagram.close(); diagram = null; }
+        if (consensus != null) { consensus.close(); consensus = null; }
         if (relay != null) { relay.close(); relay = null; }
         if (volume != null) { volume.close(); volume = null; }
         if (pairs != null) { pairs.close(); pairs = null; }
