@@ -351,7 +351,8 @@ public final class GraphJobRuntime<K> {
     // binding with a fresh clock and let other handoffs move its origin
     // by at most one grid of stride x stride ordinary retry intervals.
     // Thereafter the binding drifts through all residues independently,
-    // even while another branch keeps the CPU busy.
+    // even while another branch keeps the CPU busy. A shared provider
+    // can only apply one of these clocks per alarm (see JitRetryQueue).
     private long providerRetry(GraphRecipe<K> recipe, long tick) {
         int stride = PROVIDER_RETRY_TICKS;
         var work = pendingWork;
@@ -376,9 +377,13 @@ public final class GraphJobRuntime<K> {
         long phase = (now - since) / stride;
         if (work.deniedAt > since)
             phase = Math.max(phase - stride * stride, (now - work.deniedAt) / stride);
-        if (phase <= stride) return tick + stride;
+        return providerDeadline(tick, phase, work.quantum);
+    }
+
+    static long providerDeadline(long tick, long phase, int quantum) {
+        if (phase <= PROVIDER_RETRY_TICKS) return tick + PROVIDER_RETRY_TICKS;
         long root = (long) Math.sqrt(phase);
-        return tick + stride + (root * root == phase ? work.quantum : 0);
+        return tick + PROVIDER_RETRY_TICKS + (root * root == phase ? quantum : 0);
     }
 
     private void retry(long tick) {
@@ -694,7 +699,8 @@ public final class GraphJobRuntime<K> {
                 if (selection == null) retry(due);
                 else if (unpowered > 0 && Double.isFinite(unpowered)) selection.waitPower(due, unpowered);
                 else if (!probe) selection.providerBlocked(due, 0, false);
-                else if (providerPool != null) selection.retryPool(due, providerPool, requestedCapacity, inline);
+                else if (providerPool != null)
+                    selection.retryPool(due, providerPool, requestedCapacity, inline, pendingWork.quantum);
                 else {
                     // A recorded peer may still produce an earlier release.
                     long ticket = retryTicket(recipe, adapter, inline);

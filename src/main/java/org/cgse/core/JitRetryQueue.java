@@ -38,7 +38,7 @@ final class JitRetryQueue {
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
         boolean delivery, receiving, reclaim;
-        long probeAt;
+        long probeAt, denials;
         long receipts, granted, candidates;
 
         @Override boolean ahead(Provider other) {
@@ -48,6 +48,18 @@ final class JitRetryQueue {
         Provider(Object token, long sequence) {
             this.token = token;
             this.sequence = sequence;
+        }
+
+        long renew(long now, long due, int quantum) {
+            // Rotating callers can skip every phase change of their own
+            // clocks. Preserve ordinary service while it still varies. One
+            // unchanged retry grid per waiter gives the shared alarm its
+            // own clock until payment. Count probes, never paused time.
+            int stride = GraphJobRuntime.PROVIDER_RETRY_TICKS;
+            long grid = (long) stride * stride * waiters.size();
+            if (denials < grid && (due != now + stride || now - alarm.due >= quantum)) denials = 0;
+            else if (++denials >= grid) return GraphJobRuntime.providerDeadline(now, denials, quantum);
+            return due;
         }
     }
 
@@ -90,7 +102,7 @@ final class JitRetryQueue {
     }
 
     void schedule(int node, long now, long due, long ticket, boolean split, boolean inline) {
-        schedule(node, now, due, ticket, null, 0, false, split, inline);
+        schedule(node, now, due, ticket, null, 0, false, split, inline, 0);
     }
 
     void schedule(int node, long now, long due, long ticket, Object pool, long score) {
@@ -98,15 +110,19 @@ final class JitRetryQueue {
     }
 
     void schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery) {
-        schedule(node, now, due, ticket, pool, score, delivery, false, false);
+        schedule(node, now, due, ticket, pool, score, delivery, false, false, 0);
     }
 
     void schedulePool(int node, long now, long due, Object pool, long score, boolean delivery, boolean inline) {
-        schedule(node, now, due, 0, pool, score, delivery, false, inline);
+        schedulePool(node, now, due, pool, score, delivery, inline, 0);
+    }
+
+    void schedulePool(int node, long now, long due, Object pool, long score, boolean delivery, boolean inline, int quantum) {
+        schedule(node, now, due, 0, pool, score, delivery, false, inline, quantum);
     }
 
     private Retry schedule(int node, long now, long due, long ticket, Object pool, long score, boolean delivery,
-                           boolean split, boolean inline) {
+                           boolean split, boolean inline, int quantum) {
         if (pool != null) {
             var blocked = pools.get(pool);
             if (blocked != null && blocked.candidates != 0) {
@@ -169,7 +185,10 @@ final class JitRetryQueue {
             // of the same alarm. Neither borrow a slot nor change its due.
             if (original != null && original == group.alarm && now < original.due && !probe.borrowed
                     && group.receiving && !group.delivery && group.receipts > 0) group.reclaim = true;
-            group.waiters.add(node, score, node == dueNode && group.probeAt == now);
+            boolean periodic = node == dueNode && group.probeAt == now;
+            group.waiters.add(node, score, periodic);
+            if (periodic && quantum > 0 && group.alarm != null && now >= group.alarm.due)
+                due = group.renew(now, due, quantum);
             if (group.alarm == null || group.alarm.due < due) {
                 group.reclaim = false;
                 if (group.alarm != null) timers.remove(group.alarm);
@@ -218,7 +237,7 @@ final class JitRetryQueue {
             promoted.remove(node);
             due = Math.min(due, wake.alarm.due);
         }
-        var retry = schedule(node, now, due, 0, null, 0, false, false, false);
+        var retry = schedule(node, now, due, 0, null, 0, false, false, false, 0);
         if (now >= retry.due - 1 || powerWait != null && amount >= demand) return;
         var cooldown = cooldowns.get(node);
         if (cooldown != null && now < cooldown.until) return;
@@ -416,6 +435,7 @@ final class JitRetryQueue {
         if (pool == null || pools.isEmpty()) return;
         var group = pools.get(pool);
         if (group == null) return;
+        group.denials = 0;
         group.reclaim = false;
         if (group.receipts != 0) {
             group.receiving = true;

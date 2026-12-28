@@ -1246,10 +1246,10 @@ final class JitGraphScheduler<K> {
     }
 
     void retryPool(long due, Object pool, long requested) {
-        retryPool(due, pool, requested, false);
+        retryPool(due, pool, requested, false, 0);
     }
 
-    void retryPool(long due, Object pool, long requested, boolean inline) {
+    void retryPool(long due, Object pool, long requested, boolean inline, int quantum) {
         if (active < 0 || declineAdvance()) return;
         splitBlockedRing();
         // At a shared slot favor work that unlocks a long route, adjusted
@@ -1271,7 +1271,7 @@ final class JitGraphScheduler<K> {
             long weight = terminal ? 1 : (long) stage.depth() * (64 - Long.numberOfLeadingZeros(requested));
             score = JitShadowPlanner.times(weight, priority(active));
         }
-        retries.schedulePool(active, lastPoll, due, pool, score, tail > 0, inline);
+        retries.schedulePool(active, lastPoll, due, pool, score, tail > 0, inline, quantum);
         clear();
     }
 
