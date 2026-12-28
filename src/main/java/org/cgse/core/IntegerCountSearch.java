@@ -57,7 +57,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private boolean complete, repairScheduled, paused;
     private boolean scouting;
     private boolean repairScoutExtended;
-    private boolean finiteTailAttempted;
+    private boolean completionTailAttempted;
     private boolean portfolioScheduled;
     private record Exchange(int free, long work, long bytes) {}
     private Exchange rootSplit;
@@ -319,15 +319,20 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         if (!scouting && work >= allowance && best == null && pending.size() == 1 && pending.peekFirst().matching != null)
             allowance = preprocessingAllowance;
-        if (!scouting && !finiteTailAttempted && work >= allowance && best == null &&
-                pending.size() == 1 && deferred.isEmpty() && pending.peekFirst().finiteProbing()) {
-            // Once a table is built, allow one small probing tail before paying
-            // another outer strategy's setup. Never grant this to construction,
-            // renew it within the same turn, or increase the shared order cap.
-            finiteTailAttempted = true;
-            long extra = Math.min(262144, Math.min(allowance / 16, budget.remainingWork() / 16));
-            allowance += Math.min(extra, Long.MAX_VALUE - allowance);
-            budget.note("integer_counts_tail", "completed_signature_table; allowance=" + allowance);
+        if (!scouting && !completionTailAttempted && work >= allowance && best == null &&
+                pending.size() == 1 && deferred.isEmpty()) {
+            // Once per unbounded visit, finish already funded allocation
+            // service or let an established signature table probe briefly.
+            var branch = pending.peekFirst();
+            boolean probing = branch.finiteProbing();
+            long extra = probing ? Math.min(262144, Math.min(allowance / 16, budget.remainingWork() / 16)) :
+                    branch.proofTask || branch.viewSearch == null ? 0 : branch.viewSearch.allocationCompletionQuantum();
+            if (probing || extra > 0) {
+                completionTailAttempted = true;
+                allowance += Math.min(extra, Long.MAX_VALUE - allowance);
+                budget.note("integer_counts_tail", (probing ? "completed_signature_table" : "allocation_completion") +
+                        "; allowance=" + allowance);
+            }
         }
         if (work >= allowance || work >= improvementUntil) {
             if (best == null && (!pending.isEmpty() || !deferred.isEmpty() || scheduleContinuations.hasPending() || reachability != null)) {
@@ -561,7 +566,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         allowance = work > Long.MAX_VALUE - extra ? Long.MAX_VALUE : work + extra;
         scouting = bounded;
         scoutMaximum = allowance;
-        finiteTailAttempted = false;
+        completionTailAttempted = false;
         paused = false;
         if (exchange != null && !acceptRootProof()) exchange.receive();
         budget.note("integer_counts_resume", "work=" + work + "; allowance=" + allowance + "; branches=" + branches);

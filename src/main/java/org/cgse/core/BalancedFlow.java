@@ -272,7 +272,12 @@ final class BalancedFlow<K> implements AutoCloseable {
         phase = Phase.DESCENT;
     }
 
-    boolean restarted() { return restarted; }
+    // The paired-demand path can reuse these rows after a count scout.
+    // Reaching a local exploration limit says nothing about feasibility.
+    boolean preferCounts() {
+        return restarted || tryPaired && phase == Phase.SIMPLEX && work >= allowance &&
+                tableau.zeroCreditPrice();
+    }
 
     boolean needsExchange() {
         return restarted || phase == Phase.SIMPLEX && tableau.preferExchange(work, allowance - work);

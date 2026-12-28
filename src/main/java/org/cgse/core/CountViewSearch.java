@@ -1302,7 +1302,8 @@ final class CountViewSearch implements AutoCloseable {
                         budget.remainingWork() / 3 :
                         search.specialist instanceof CountPackingCore packing ?
                         Math.min(packing.remainingAllowance(), budget.remainingWork() / 3) :
-                        Math.min(4_194_304, budget.remainingWork() / 8);
+                        Math.min(4_194_304, search.specialist instanceof CountVectorPartition vector ?
+                                continuationGrant(vector.remainingAllowance()) : budget.remainingWork() / 8);
                 search.continuationLimit = saturatedAdd(search.work, opportunity);
             }
             extendVectorCompletion(search);

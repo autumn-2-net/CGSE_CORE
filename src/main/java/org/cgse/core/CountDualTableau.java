@@ -813,10 +813,13 @@ final class CountDualTableau implements AutoCloseable {
     }
     private int separationWindow() { return Integer.SIZE - Integer.numberOfLeadingZeros(variables); }
 
+    // Dispatch hint only. The objective omits integral purchase offsets.
+    boolean zeroCreditPrice() { return cost.rhs.signum() == 0; }
+
     // The first separation window exposes the primitive-period option.
     // A second one with no credit required is a scheduling signal only.
     boolean stalledAtZeroCredit() {
-        return cost.rhs.signum() == 0 && cuts >= 2 * separationWindow();
+        return zeroCreditPrice() && cuts >= 2 * separationWindow();
     }
 
     // These sets are disjoint. Compare outstanding repairs with the

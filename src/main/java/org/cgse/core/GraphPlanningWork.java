@@ -1735,10 +1735,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void stepBalance() {
-        // A degenerate stock basis is about to retry with a different pivot
-        // order. First let the integer views try the same material model.
-        // The flow keeps both its compiled rows and its own service clock.
-        if (balance != null && balance.restarted() && !balance.checking() && supplySearch == null &&
+        // Try integer views before a stalled pivot restart or a paired
+        // demand fallback. Keep the current rows and local service clock.
+        if (balance != null && balance.preferCounts() && !balance.checking() && supplySearch == null &&
                 !countAttempted && !quantityDeferred && !external.contains(target)) {
             countResumePhase = phase;
             startCountSearch();
