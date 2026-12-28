@@ -545,7 +545,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
             begin();
             // Compare the weighted deficit with a unit in root-mean-square
             // supplier rates. Prefer the ordinary single-move scan near completion.
-            if (stage == Stage.MOVE && stock != null && score * groups.size() > 1 && beginTrade()) {
+            if (stage == Stage.MOVE && stock != null && score * groups.size() > 1 && beginTrade(true)) {
                 trade.remaining = groups.size();
                 stage = Stage.TRADE;
             }
@@ -607,7 +607,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
         if (cursor == order.length) {
             if (lowest < score) apply();
             else if (root != null && !deferred && cover()) stage = Stage.LIFT;
-            else if (stock != null && beginTrade()) stage = Stage.TRADE;
+            else if (stock != null && beginTrade(false)) stage = Stage.TRADE;
             else { cursor = source = 0; stage = Stage.EXCHANGE; }
         }
     }
@@ -678,7 +678,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     // when no individual transfer improves it. Index pairs of one-lot
     // transfers by their combined product change. The index is lossy,
     // so a miss says nothing about feasibility.
-    private boolean beginTrade() {
+    private boolean beginTrade(boolean probe) {
         int n = groups.size();
         // The exchange index targets exact deliveries. For net
         // slack the usual two-column descent can trade it directly.
@@ -691,25 +691,53 @@ final class CountSplitRepair<K> implements AutoCloseable {
         long slots = Math.min(budget.remainingWork(), moves * moves);
         if (slots < moves) return false;
         int length = Integer.highestOneBit((int) Math.min(slots, Integer.MAX_VALUE));
-        long bytes = 768L + 32L * n + 8L * length;
+        // Head zero needs a table linear in the signed move count.
+        int start = probe ? (int) Math.min(length, 2L * Integer.highestOneBit((int) moves)) : length;
+        long bytes = 768L + 32L * n + 8L * start;
         if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
-        trade = new Trade(length);
+        trade = new Trade(length, start);
         return true;
     }
 
     private final class Trade {
         final int[] gain = new int[groups.size()];
         final int[] moves = new int[2 * groups.size() + 1];
-        final long[] pairs;
+        final int limit;
+        boolean changed;
+        long[] pairs;
         final SplittableRandom weights = new SplittableRandom(0);
         int product, eligible = 1, head, next, goal;
         final SplittableRandom offers = new SplittableRandom(0);
         int remaining;
 
-        Trade(int length) {
-            budget.wordOperations(1, length);
-            pairs = new long[length];
+        Trade(int length, int start) {
+            this.limit = length;
+            budget.wordOperations(1, start);
+            pairs = new long[start];
+        }
+
+        void rebase() {
+            // Preserve the original order. Rebuild only after a change, using
+            // the same column keys. The upper triangle including the diagonal
+            // contains at most k(k+1)/2 index entries for k legal moves.
+            if (changed) eligibleMoves();
+            long slots = eligible * (eligible + 1L) / 2;
+            int length = slots >= limit ? limit : (int) Long.highestOneBit(2 * slots - 1);
+            budget.wordOperations(6, 0);
+            if (length > pairs.length && budget.tryReserveSpare(8L * length)) {
+                memory += 8L * length;
+                budget.wordOperations(1, length);
+                long bytes = 8L * pairs.length;
+                pairs = new long[length];
+                budget.release(bytes);
+                memory -= bytes;
+            } else {
+                if (!changed) return;
+                budget.wordOperations(1, pairs.length);
+                Arrays.fill(pairs, 0L);
+            }
+            head = next = 0;
         }
 
         int code(int id) {
@@ -724,7 +752,12 @@ final class CountSplitRepair<K> implements AutoCloseable {
             budget.wordOperations(3 * gain.length + 5, gain.length);
             goal -= weight * (int) (long) band.balance;
             for (int i = 0; i < gain.length; i++) gain[i] += weight * (int) (long) band.change[i];
-            if (product < bands.size()) return;
+            if (product == bands.size()) eligibleMoves();
+        }
+
+        void eligibleMoves() {
+            head = next = 0;
+            eligible = 1;
             budget.wordOperations(4 * gain.length, gain.length);
             for (int i = 0; i < gain.length; i++) {
                 var g = groups.get(i);
@@ -776,21 +809,29 @@ final class CountSplitRepair<K> implements AutoCloseable {
             }
             budget.wordOperations(8 * visits, 4 * visits);
             if (!(loss < score)) return;
-            budget.wordOperations(6 * bands.size() + 8, 4 * bands.size() + 5);
+            budget.wordOperations(6 * bands.size() + 13, 4 * bands.size() + 7);
             move(a, 1);
             move(b, 1);
             for (var r : bands) r.balance += change(r, a) + change(r, b);
+            // Only a probe key. Every hit must still survive the original
+            // integer balance and physical checks.
+            goal -= code(a) + code(b);
+            changed = true;
             score = loss;
             if (loss == 0) { cursor = 0; stage = Stage.LIFT; }
         }
 
         void step() {
-            if (remaining > 0) {
-                reroute();
-                return;
-            }
             if (product < bands.size()) { index(bands.get(product++)); return; }
             if (head >= eligible) { stage = Stage.DONE; return; }
+            // Trade already tests all one- and two-move complements in
+            // its first scan (moves[0] = 0). Keep that opportunity before
+            // changing the rounded point. Reuse the column weights.
+            if (remaining > 0 && head != 0) {
+                reroute();
+                if (remaining == 0 && stage == Stage.TRADE) rebase();
+                return;
+            }
             int a = moves[head], first = code(a);
             int start = next, end = next + Math.min(64, eligible - next);
             while (next < end) {
