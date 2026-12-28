@@ -284,6 +284,11 @@ final class SeedOptimization<K> implements AutoCloseable {
                 supplied = funding.typeTrial();
                 for (int i : combination) funding.allow(supplied, choices.get(i), ExactAmounts.LONG_MAX);
                 if (cardinality == 0 || enumerateSupports) advanceCombination();
+                if (funding.pricesLaunch() && funding.needsLoan(supplied, support)) {
+                    requireAnotherSource();
+                    supportPrunes++;
+                    return false;
+                }
                 beginSearch();
             }
             case 3 -> {
@@ -302,10 +307,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         // If the largest allowed loan in this support cannot
                         // work, neither can any subset. Every future solution
                         // must add at least one loan outside this support.
-                        BitSet outside = new BitSet();
-                        outside.set(0, choices.size());
-                        outside.andNot(selected);
-                        addSupportCut(outside);
+                        requireAnotherSource();
                     }
                     phase = 2;
                 } else {
@@ -412,17 +414,41 @@ final class SeedOptimization<K> implements AutoCloseable {
                     // would falsely certify a Pareto-minimal quantity vector.
                     low = BigInteger.valueOf(mandatory.getOrDefault(key, 0L));
                     high = BigInteger.valueOf(best.seeds().get(key));
+                    if (cardinalityProven) low = low.max(BigInteger.ONE);
+                    if (low.compareTo(high) < 0 && key.equals(original.target()) && funding.pricesLaunch()) {
+                        var floor = funding.launchMinimum(quantityOpening(key, high), support);
+                        if (floor.compareTo(high) <= 0) low = low.max(floor);
+                    }
+                    // If even the immediate predecessor cannot unlock a
+                    // gain in the optimistic closure, no smaller cap can.
+                    if (low.compareTo(high) < 0 && !key.equals(original.target())
+                            && support.blocked(quantityOpening(key, high.subtract(BigInteger.ONE))))
+                        return nextQuantity();
                 }
                 if (low.compareTo(high) >= 0) return nextQuantity();
                 middle = low.add(high).shiftRight(1);
-                supplied = funding.start();
-                best.seeds().forEach((seed, value) ->
-                        funding.allow(supplied, seed, seed.equals(key) ? middle : BigInteger.valueOf(value)));
+                supplied = quantityOpening(key, middle);
                 beginSearch();
             }
             default -> throw new IllegalStateException("Invalid seed optimization phase");
         }
         return false;
+    }
+
+    // Only for a support proved insufficient even with its largest
+    // allowed loans. Trial rejection and exhaustion do not justify a cut.
+    private void requireAnotherSource() {
+        var outside = new BitSet();
+        outside.set(0, choices.size());
+        outside.andNot(selected);
+        addSupportCut(outside);
+    }
+
+    private Map<K, BigInteger> quantityOpening(K key, BigInteger cap) {
+        var opening = funding.start();
+        best.seeds().forEach((seed, value) ->
+                funding.allow(opening, seed, seed.equals(key) ? cap : BigInteger.valueOf(value)));
+        return opening;
     }
 
     private boolean nextQuantity() {

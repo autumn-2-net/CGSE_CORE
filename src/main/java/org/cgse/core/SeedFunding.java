@@ -20,7 +20,7 @@ final class SeedFunding<K> {
     private final Set<K> ordinary = new HashSet<>();
     private final Map<K, BigInteger> held = new LinkedHashMap<>();
     private final Set<K> withoutReturn = new HashSet<>();
-    private boolean targetInput, physicalTargetInput, readers, direct;
+    private boolean targetInput, physicalTargetInput, readers, direct, prelude;
     private final Set<K> readable = new HashSet<>();
     private int row;
 
@@ -103,6 +103,7 @@ final class SeedFunding<K> {
     void observe(GraphRecipe<K> recipe) {
         readers |= !recipe.reusableInputs().isEmpty();
         K root = original.target();
+        prelude |= recipe.outputs().getOrDefault(root, 0L) <= recipe.inputs().getOrDefault(root, 0L);
         if (recipe.inputs().containsKey(root)) {
             targetInput = true;
             physicalTargetInput |= recipe.inputs().get(root) > recipe.reusableInputs().getOrDefault(root, 0L);
@@ -124,6 +125,10 @@ final class SeedFunding<K> {
     boolean hasReaders() { return readers; }
 
     boolean hasTargetInput() { return targetInput; }
+
+    // Without a prelude a gain must be the very first action.
+    // Support closure already checked its actual gross inputs.
+    boolean pricesLaunch() { return physicalTargetInput && prelude; }
 
     boolean canSpend(K key) { return raw.containsKey(key); }
 
@@ -179,6 +184,45 @@ final class SeedFunding<K> {
             if (entry.getValue().compareTo(limit) <= 0 || readable.contains(key)) continue;
             if (!support.independent(key, supply))
                 supply.put(key, raw.getOrDefault(key, BigInteger.ZERO).add(limit));
+        }
+    }
+
+    // This relaxation is for lower bounds only. Keep the unprojected
+    // marking for the search, including any actually usable deposits.
+    boolean needsLoan(Map<K, BigInteger> opening, SeedSupport<K> support) {
+        var limit = limits.getOrDefault(original.target(), BigInteger.ZERO);
+        return launchMinimum(opening, support).compareTo(limit) > 0;
+    }
+
+    BigInteger launchMinimum(Map<K, BigInteger> opening, SeedSupport<K> support) {
+        K target = original.target();
+        var available = opening.getOrDefault(target, BigInteger.ZERO);
+        if (!force && available.compareTo(BigInteger.valueOf(original.amount())) >= 0) return BigInteger.ZERO;
+        var cash = raw.getOrDefault(target, BigInteger.ZERO);
+        if (held.isEmpty()) return support.floor(opening).subtract(cash).max(BigInteger.ZERO);
+        long bytes = 256L + 128L * opening.size();
+        if (!budget.tryReserveSpare(bytes)) return BigInteger.ZERO;
+        try {
+            // Consider any accepted word. Ignore pure reads and order the
+            // material/firing SCCs topologically, retaining chronology
+            // inside each SCC. No internal prefix loses a prior credit or
+            // gains a later debit. Predecessor pools cover all their
+            // consumers by final non-negativity.
+            //
+            // Using more than cash + cap requires repayment (no net
+            // debit) and no physical return loop through that key.
+            // Otherwise SeedLoops would require the whole prefix as a
+            // loan. All its producers thus precede all its consumers in
+            // this order, so even the excess deposit can be removed.
+            var projected = new LinkedHashMap<>(opening);
+            for (K key : held.keySet()) {
+                budget.check();
+                var cap = limits.getOrDefault(key, BigInteger.ZERO);
+                projected.computeIfPresent(key, (k, v) -> v.min(raw.getOrDefault(k, BigInteger.ZERO).add(cap)));
+            }
+            return support.floor(projected).subtract(cash).max(BigInteger.ZERO);
+        } finally {
+            budget.release(bytes);
         }
     }
 

@@ -71,6 +71,21 @@ final class SeedSupport<K> {
         return result;
     }
 
+    // Before the first strictly increasing firing for a coordinate
+    // its balance cannot exceed its opening value. Pure returns and
+    // net debits therefore never justify an unlimited supply.
+    private boolean grows(GraphRecipe<K> recipe, K key) {
+        return recipe.batchSensitiveInputs() || recipe.outputs().get(key) > recipe.inputs().getOrDefault(key, 0L);
+    }
+
+    BigInteger floor(Map<K, BigInteger> opening) {
+        return SeedLaunch.floor(recipes, target, opening, external, budget);
+    }
+
+    boolean blocked(Map<K, BigInteger> opening) {
+        return blocked(opening, closure(opening));
+    }
+
     private boolean blocked(Map<K, BigInteger> initial, Set<K> unlimited) {
         BigInteger reserve = force || returned.contains(target) ? initial.getOrDefault(target, BigInteger.ZERO) : BigInteger.ZERO;
         return !unlimited.contains(target) && initial.getOrDefault(target, BigInteger.ZERO).compareTo(reserve.add(amount)) < 0;
@@ -129,7 +144,7 @@ final class SeedSupport<K> {
                 }
                 for (K output : watch.recipe.outputs().keySet()) {
                     budget.check();
-                    if (!unlimited.add(output)) continue;
+                    if (!grows(watch.recipe, output) || !unlimited.add(output)) continue;
                     if ((omitted == null ? target : omitted).equals(output)) return unlimited;
                     for (var wake = waiting.remove(output); wake != null; wake = wake.next) {
                         budget.check();
@@ -166,7 +181,7 @@ final class SeedSupport<K> {
                 // spent. Failure of this relaxation is a necessary condition.
                 if (enabled) for (K output : recipe.outputs().keySet()) {
                     budget.check();
-                    changed |= unlimited.add(output);
+                    if (grows(recipe, output)) changed |= unlimited.add(output);
                 }
             }
         } while (changed);
