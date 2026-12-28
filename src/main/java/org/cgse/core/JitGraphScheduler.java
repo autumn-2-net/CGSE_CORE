@@ -47,7 +47,7 @@ final class JitGraphScheduler<K> {
     private final JitShadowPlanner shadow;
     private final JitExecutionGraph<K> graph;
     private final Map<K, K> releasing = new HashMap<>();
-    private int acceptedNode = -1;
+    private int acceptedNode = -1, secondSlot = -1;
     private long splitTick;
     private String splitRecipe;
     private long inlineTick;
@@ -444,15 +444,14 @@ final class JitGraphScheduler<K> {
         // The forecast already includes this stage's observed service time.
         long priority = shadow != null && shadow.ranked(stage) ? shadow.priority(stage) :
                 JitShadowPlanner.plus(stage.priority(), timing.score(recipe));
-        if (!waiting.hasNeeds()) return priority;
+        return waiting.hasNeeds() && feedsWaiter(recipe) ? JitShadowPlanner.plus(priority, stage.depth()) : priority;
+    }
+
+    private boolean feedsWaiter(GraphRecipe<K> recipe) {
         var outputs = recipe.dispatch().outputs();
-        for (int i = 0; i < outputs.size(); i++) {
-            if (waiting.needs(outputs.get(i).key())) {
-                priority = JitShadowPlanner.plus(priority, stage.depth());
-                break;
-            }
-        }
-        return priority;
+        for (int i = 0; i < outputs.size(); i++)
+            if (waiting.needs(outputs.get(i).key())) return true;
+        return false;
     }
 
     // A fully synchronous batch has no future receipt to wake a busy provider.
@@ -493,6 +492,15 @@ final class JitGraphScheduler<K> {
         if (!timing.enabled()) return;
         var outputs = recipe.dispatch().outputs();
         retries.accepted(pool, lastPoll);
+        // A second physical release can supply a waiting consumer.
+        // Nominate its waiter only against an immediate repeat grant.
+        if (pool != null && !preferWake && !waking.isEmpty() && forks.isEmpty() && waiting.hasNeeds()
+                && ready.isEmpty() && flow.size() == 1 && flow.peek(true) == acceptedNode) {
+            int next = waking.peek(true);
+            if (next >= flowStart && next < ringStart && retries.pendingRelease(next, pool)
+                    && !feedsWaiter(recipe) && feedsWaiter(recipes.get(leaves.get(next).recipe())))
+                secondSlot = next;
+        }
         if (receivedHere) inlineReceipt(recipe, expected, pool);
         if (outputs.size() > 1) {
             // Permit a second release signal only for a wait registered
@@ -703,6 +711,8 @@ final class JitGraphScheduler<K> {
         if (offered != null) return offered;
         optimizer.onPoll();
         drained = false;
+        int second = lastPoll == tick ? secondSlot : -1;
+        secondSlot = -1;
         lastPoll = tick;
         // Missed callbacks must not strand the serial head. Probe a single waiter
         // periodically, rotating keys rather than rescanning their entire fan-out.
@@ -729,12 +739,15 @@ final class JitGraphScheduler<K> {
             } else waiting.probe(this::enqueue);
         }
         // Drain a bounded share of each event source per poll, even with a busy ready queue.
-        int due = retries.due(tick);
-        boolean fork = !forks.isEmpty() && (preferFork || waking.isEmpty());
         boolean idle = ready.isEmpty() && flow.isEmpty();
+        int due = retries.due(tick, !idle);
+        boolean fork = !forks.isEmpty() && (preferFork || waking.isEmpty());
         int producer = idle && !fork && !waking.isEmpty() && timing.enabled() && available != null
                 ? pollProducer(due, available) : -1;
         if (due >= 0) enqueue(due);
+        else if (second >= 0 && forks.isEmpty() && ready.isEmpty() && flow.size() == 1
+                && flow.peek(true) == acceptedNode && waking.peek(true) == second)
+            preferWake = true;
         boolean wake = producer >= 0 || (fork || !waking.isEmpty()) && (preferWake || (idle && due < 0));
         if (wake) {
             if (fork) {

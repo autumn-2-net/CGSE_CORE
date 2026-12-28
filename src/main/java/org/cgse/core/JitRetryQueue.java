@@ -37,7 +37,8 @@ final class JitRetryQueue {
         final long sequence;
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
-        boolean delivery;
+        boolean delivery, receiving;
+        long probeAt;
         long receipts, granted, candidates;
 
         @Override boolean ahead(Provider other) {
@@ -66,7 +67,8 @@ final class JitRetryQueue {
         var probe = promoted.get(node);
         return probe == null ? null : probe.alarm;
     }
-    private Retry dueAlarm;
+    private Retry dueAlarm, deferred;
+    private int dueNode = -1;
     private final Map<Integer, Cooldown> cooldowns = new HashMap<>();
     private long early, misses;
     private long firstDue = Long.MAX_VALUE;
@@ -162,7 +164,7 @@ final class JitRetryQueue {
             // Do not erase outstanding returns on an unrelated timer renewal.
             spare.remove(group);
             group.delivery |= delivery;
-            group.waiters.add(node, score);
+            group.waiters.add(node, score, node == dueNode && group.probeAt == now);
             if (group.alarm == null || group.alarm.due < due) {
                 if (group.alarm != null) timers.remove(group.alarm);
                 if (inlineRetry == group.alarm) inlineRetry = null;
@@ -234,7 +236,19 @@ final class JitRetryQueue {
     }
 
     int due(long tick) {
+        return due(tick, false);
+    }
+
+    int due(long tick, boolean ready) {
         dueAlarm = null;
+        // A wake won the previous poll. Give the queued deadline probe
+        // one poll to run before nominating another from that same alarm.
+        // Never park a timer, skip an empty ready queue or cross a tick.
+        if (deferred != null) {
+            boolean pending = ready && deferred == timers.first() && deferred.pool.probeAt == tick;
+            deferred = null;
+            if (pending) return -1;
+        }
         if (inlineRetry != null && tick >= inlineAt && tick < firstDue) {
             var signal = inlineRetry;
             inlineRetry = null;
@@ -250,9 +264,11 @@ final class JitRetryQueue {
         if (powerWait == retry) powerWait = null;
         if (inlineRetry == retry) inlineRetry = null;
         if (retry.pool != null) dueAlarm = retry;
+        if (retry.pool != null) retry.pool.probeAt = tick;
         int node = retry.pool == null ? retry.node : take(retry.pool, true);
         firstDue = timers.isEmpty() ? Long.MAX_VALUE : timers.first().due;
         if (retry.ticket != 0) watching.remove(retry.ticket);
+        dueNode = node;
         return node;
     }
 
@@ -340,11 +356,23 @@ final class JitRetryQueue {
         return node;
     }
 
+    // Require an unspent return on this exact pool. A new deadline,
+    // changed binding, tentative return or inline hint cannot qualify.
+    boolean pendingRelease(int node, Object token) {
+        var probe = promoted.get(node);
+        if (probe == null || probe.borrowed) return false;
+        var group = probe.alarm.pool;
+        return group != null && group.token == token && group.receipts > 0
+                && group.alarm == probe.alarm && pools.get(token) == group;
+    }
+
     private int take(Provider group, boolean probe) {
         if (group.alarm == inlineRetry) inlineRetry = null;
-        // Rotate timer checks on a competing fork. Repeated failed
-        // probes must not spend the priority turns of actual releases.
-        int node = probe && group.delivery ? group.waiters.poll(false) : group.waiters.pollProvider();
+        // Preserve delivery-fork rotation. Once a physical return has
+        // paid for a grant, rotate deadline checks independently of the
+        // service order so that busy probes cannot spend FIFO turns.
+        int node = probe && group.delivery ? group.waiters.poll(false)
+                : probe && group.receiving ? group.waiters.probe() : group.waiters.pollProvider();
         if (group.waiters.isEmpty()) {
             spare.remove(group);
             pools.remove(group.token);
@@ -362,6 +390,8 @@ final class JitRetryQueue {
     }
 
     void selected(int node, long now) {
+        if (dueAlarm != null && node != dueNode && dueAlarm.pool.receiving && !dueAlarm.pool.delivery)
+            deferred = dueAlarm;
         dueAlarm = null;
         if (promoted.isEmpty()) return;
         var retry = alarmFor(node);
@@ -379,7 +409,10 @@ final class JitRetryQueue {
         if (pool == null || pools.isEmpty()) return;
         var group = pools.get(pool);
         if (group == null) return;
-        if (group.receipts != 0) group.receipts--;
+        if (group.receipts != 0) {
+            group.receiving = true;
+            group.receipts--;
+        }
         else if (group.candidates != 0) group.candidates--;
         else return;
         spare.remove(group);
@@ -399,6 +432,7 @@ final class JitRetryQueue {
     }
 
     void clear(int node, boolean accepted) {
+        if (node == dueNode) dueNode = -1;
         if (!promoted.isEmpty() && promoted.remove(node) != null && accepted) cooldowns.remove(node);
     }
 
