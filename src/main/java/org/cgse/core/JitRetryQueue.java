@@ -299,6 +299,18 @@ final class JitRetryQueue {
         return release.pool.waiters.peek(true);
     }
 
+    // No capacity check has taken place. Transfer this exact release,
+    // never an inline, borrowed, spent or superseded speculation.
+    int passRelease(int node, int next) {
+        if (next < 0 || nextOnReleasedPool(node) != next) return -1;
+        var probe = promoted.get(node);
+        var pool = probe.alarm.pool;
+        if (probe.borrowed || pool.receipts == 0 || pools.get(pool.token) != pool) return -1;
+        promoted.remove(node);
+        spare.remove(pool);
+        return promote(pool, probe);
+    }
+
     // The other candidate actually used the shared release. Reuse its
     // original alarm, including time already spent waiting. On refusal or
     // a renewed alarm the first candidate keeps its immediate probe.

@@ -1303,6 +1303,17 @@ final class JitGraphScheduler<K> {
         if (declineAdvance()) return;
         splitBlockedRing();
         subscribe(active, missing, capacity);
+        // The binding could not use its machine turn. If the next waiter
+        // supplies this same input, let it try without waiting for the timer.
+        // It must still pass the ordinary inventory and provider checks.
+        if (!capacity && active >= flowStart && active < ringStart) {
+            int next = retries.nextOnReleasedPool(active);
+            if (next >= flowStart && next < ringStart &&
+                    recipes.get(leaves.get(next).recipe()).executionOutputs().containsKey(missing)) {
+                int peer = retries.passRelease(active, next);
+                if (peer >= 0) wakeOne(peer);
+            }
+        }
         clear();
     }
 
