@@ -74,7 +74,9 @@ final class CountLpLearning {
                 helper.integerDomains = integerDomains;
                 if (projection != null) {
                     if (projection.matches(rows, lower, upper, helper)) {
-                        long bytes = projectionMemory;
+                        // A suspended tableau owns the projected matrix. Only the
+                    // dual weights, exact row sum and lifted point need scratch.
+                    long bytes = 4096L + 1024L * lower.length + 640L * rows.size();
                         if (!budget.tryReserve(bytes)) {
                             numerical.close();
                             clearProjection();
@@ -106,7 +108,7 @@ final class CountLpLearning {
                 var result = CountLpLearning.solve(rows, lower, upper, budget,
                         maximumWork - helper.spent(), numerical, structure, integerDomains, this);
                 if (!pending()) clearProjection();
-                if (result == null) {
+                if (result == null && !pending()) {
                     if (!retainCold) numerical.close();
                     if (structure != null) {
                         // Cached metadata is optional. Release it before the
@@ -147,17 +149,23 @@ final class CountLpLearning {
         boolean pending() { return numerical.pending() || ready != null; }
         long continuationWork() { return continuationWork; }
 
-        private void retainProjection(Projection next) {
-            if (!retainCold || projection != null) return;
-            long terms = 0;
-            for (var row : next.reduced()) terms += row.terms().size();
-            long bytes = 4096L + 512L * next.map().length + 640L * next.reduced().size() + 512L * terms;
-            if (!budget.tryReserve(bytes)) {
-                numerical.close();
-                return;
+        private void retainProjection(Projection next, CountNumericRelaxation.Result proposal) {
+            if (!retainCold) return;
+            if (projection == null) {
+                // The numerical session holds and accounts for the immutable
+                // reduced rows while a pivot sequence is unfinished. The
+                // exact proposal needs only the inverse map and its scope.
+                long bytes = 4096L + 768L * next.map().length + 128L * next.rows().size();
+                if (!budget.tryReserve(bytes)) {
+                    numerical.close();
+                    return;
+                }
+                projectionMemory = bytes;
+                projection = next.snapshot(proposal == null);
+            } else if (proposal != null && ready == null) {
+                projection = projection.withoutMatrix();
             }
-            projectionMemory = bytes;
-            projection = next.snapshot();
+            ready = proposal;
         }
 
         private void clearProjection() {
@@ -205,9 +213,13 @@ final class CountLpLearning {
     private record Projection(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                               int[] map, List<ExactLinearProgram.Constraint> reduced, List<Integer> source,
                               BigInteger[] cost, int objective, int originals) {
-        Projection snapshot() {
+        Projection snapshot(boolean keepRows) {
             return new Projection(List.copyOf(rows), low.clone(), high.clone(), map,
-                    List.copyOf(reduced), List.copyOf(source), cost, objective, originals);
+                    keepRows ? List.copyOf(reduced) : List.of(), List.copyOf(source), cost, objective, originals);
+        }
+
+        Projection withoutMatrix() {
+            return new Projection(rows, low, high, map, List.of(), source, cost, objective, originals);
         }
 
         boolean matches(List<ExactLinearProgram.Constraint> next, BigInteger[] lower, BigInteger[] upper,
@@ -415,9 +427,6 @@ final class CountLpLearning {
 
     private Result solveProjected(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                                   long bytes, CountNumericRelaxation.Session session, Projection projection, Session owner) {
-        int variables = low.length, originals = projection.originals(), objective = projection.objective();
-        int[] map = projection.map();
-        var source = projection.source();
         var reduced = projection.reduced();
         var cost = projection.cost();
         long numericalAllowance = Math.max(1, allowance - spent());
@@ -425,16 +434,26 @@ final class CountLpLearning {
                 session == null ? CountNumericRelaxation.solve(cost.length, reduced, cost, budget, numericalAllowance) :
                 session.solve(cost.length, reduced, cost, budget, numericalAllowance);
         if (numerical == null) {
-            if (owner != null && session.pending()) owner.retainProjection(projection);
+            if (owner != null && session.pending()) owner.retainProjection(projection, null);
             return null;
         }
-        // Completing the floating tableau near the end of a visit must not
-        // discard its proposal while exact coordinate lifting/cut checks pause.
-        // This state is still only a proposal and shares the projection's scope.
-        if (owner != null && owner.retainCold) {
-            owner.retainProjection(projection);
-            if (owner.projection != null) owner.ready = numerical;
+        try {
+            var result = lift(rows, low, high, bytes, projection, numerical);
+            if (owner != null) owner.ready = null;
+            return result;
+        } catch (Stop stopped) {
+            // Snapshot only an interrupted lift, never every completed pivot
+            // sequence. The proposal is not a witness or an exact cut.
+            if (stopped.workExhausted && owner != null) owner.retainProjection(projection, numerical);
+            throw stopped;
         }
+    }
+
+    private Result lift(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, long bytes,
+                        Projection projection, CountNumericRelaxation.Result numerical) {
+        int variables = low.length, originals = projection.originals(), objective = projection.objective();
+        int[] map = projection.map();
+        var source = projection.source();
         double[] point = null;
         BigInteger[] integerPoint = null;
         if (numerical.point() != null) {
@@ -490,7 +509,6 @@ final class CountLpLearning {
                 if (cut != null) break;
             }
         }
-        if (owner != null) owner.ready = null;
         return new Result(point, cut, numerical.phaseOneInfeasible(), numerical.work(), budget, bytes, integerPoint);
     }
 

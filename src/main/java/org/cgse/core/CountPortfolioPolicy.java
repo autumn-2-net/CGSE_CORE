@@ -17,6 +17,14 @@ final class CountPortfolioPolicy {
 
     static final long MIN_QUANTUM = 4096, MAX_QUANTUM = 32768;
 
+    /** Extend the previous local deadline. Incomplete grants accumulate,
+     * and an atomic operation crossing the deadline is paid back exactly
+     * once. Actual charges remain on the request throughout. */
+    static long extendTurn(long deadline, long spent, long grant, long remaining) {
+        long limit = spent + Math.min(remaining, Long.MAX_VALUE - spent);
+        return deadline >= limit ? limit : deadline + Math.min(grant, limit - deadline);
+    }
+
     enum Mode {
         FIRST_WITNESS,
         PROOF,

@@ -191,11 +191,10 @@ final class CountLpSearch implements AutoCloseable {
                 coreAfter = until;
                 return false;
             }
-            if (search.paused()) search.resume(Math.min(262144, until - work));
-            if (!search.step()) return false;
+            if (!search.stepWithin(until - work)) return false;
             complete = !search.paused();
             if (complete) accept(search.counts());
-            return complete || work + charges.pending(budget, before) >= until;
+            return true;
         } finally {
             long spent = charges.add(budget, before);
             work += spent;
@@ -214,10 +213,14 @@ final class CountLpSearch implements AutoCloseable {
     boolean continueOnCuts() {
         long remaining = progressRemaining();
         if (!retained() || remaining <= 0) return false;
+        if (search.paused() && search.relaxationMinimum() > remaining) {
+            progressFinished = true;
+            return false;
+        }
         // Finish at most one bounded root neighborhood. This is retained work,
         // not a fresh grant on each resume or a claimed cut/proof improvement.
-        if (proximity != null && !proximity.complete() || core != null && !core.complete()) {
-            resume(Math.min(262144, remaining));
+        if (search.pendingRelaxation() || proximity != null && !proximity.complete() || core != null && !core.complete()) {
+            resumePriority(remaining);
             return true;
         }
         long cuts = search.cutProgress();
@@ -230,7 +233,7 @@ final class CountLpSearch implements AutoCloseable {
             progressFinished = true;
             return false;
         }
-        resume(Math.min(262144, remaining));
+        resumePriority(remaining);
         return true;
     }
 
@@ -269,7 +272,14 @@ final class CountLpSearch implements AutoCloseable {
     void resume(long allowance) {
         if (!retained() || allowance <= 0) throw new IllegalStateException("No retained LP search");
         sliceStarted = work;
-        until = work + Math.min(allowance, budget.remainingWork());
+        // A replacement before the first visit sets the initial grant.
+        long previous = work == 0 && !search.paused() ? 0 : until;
+        until = CountPortfolioPolicy.extendTurn(previous, work, allowance, budget.remainingWork());
+    }
+
+    private void resumePriority(long remaining) {
+        resume(262144);
+        until = work + Math.min(until - work, remaining);
     }
 
     /** Owned effort since the last handoff, excluding work in other frontiers. */

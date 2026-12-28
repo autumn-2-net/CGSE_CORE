@@ -280,6 +280,7 @@ final class CountLcg implements AutoCloseable {
     private int relaxationFocus = -1;
     private int originalRows, relaxationDecisions = -1, relaxationConflicts = -1;
     private long relaxationCalls, relaxationCuts, relaxationMisses, relaxationNumericalWork;
+    private boolean awaitingRelaxation;
     private double[] relaxationPoint;
     private ExactLinearProgram.Constraint relaxationPreference;
     private Set<ExactLinearProgram.Constraint> relaxationKnown;
@@ -359,7 +360,7 @@ final class CountLcg implements AutoCloseable {
         learnedRelaxation = true;
         integerRelaxation = integers;
         if (integers) integerLpSession = new CountIntegerLpLearning();
-        else lpSession = new CountLpLearning.Session();
+        else lpSession = new CountLpLearning.Session(false, true);
         if (!integers) reliability = new CountLcgReliability(low.length, budget, this::charge, this::integerCost);
         rowPool = new CountLcgRowPool(originalRows, rowActivity.length, low.length, budget, this::charge);
         return this;
@@ -613,6 +614,15 @@ final class CountLcg implements AutoCloseable {
             return finish("local_pause");
         }
         try {
+            if (awaitingRelaxation) {
+                // A fixed point has already been checked. Rechecking it on
+                // every grant can consume the entire grant indefinitely.
+                // A newly learned fact must still propagate first.
+                awaitingRelaxation = false;
+                if (queue.isEmpty() && conflict == null && pendingClause == null &&
+                        (holePending == null || holePending.isEmpty()) && visitRelaxation())
+                    return counts != null ? finish("verified_lp_rounding") : paused || complete;
+            }
             charge();
             if (!differenceChecked) {
                 differenceChecked = true;
@@ -694,14 +704,8 @@ final class CountLcg implements AutoCloseable {
                 return false;
             }
             if (flowBranching && conflicts == 0 && branchSupply()) return false;
-            if (integerRelaxation && integerLpSession.pending()) {
-                long required = integerLpSession.continuationWork();
-                if (required > Math.min(65536, budget.remainingWork() / 8)) integerLpSession.abandonPending();
-                else if (allowance - work < required) return paused = true;
-            }
-            if (learnedRelaxation && (relaxationDecisions != decisions || relaxationConflicts != conflicts ||
-                    integerRelaxation && integerLpSession.pending()) && relax())
-                return counts != null ? finish("verified_lp_rounding") : complete;
+            if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation())
+                return counts != null ? finish("verified_lp_rounding") : paused || complete;
             finiteHint();
             if (counts != null) return finish("verified_lp_rounding");
             CountLockBranch.Decision preferred = null;
@@ -1123,24 +1127,62 @@ final class CountLcg implements AutoCloseable {
         }
     }
 
+    private boolean newRelaxation() {
+        return relaxationDecisions != decisions || relaxationConflicts != conflicts;
+    }
+
+    long relaxationMinimum() {
+        if (pendingRelaxation()) {
+            return integerRelaxation ? integerLpSession.continuationWork() : lpSession.continuationWork();
+        }
+        // A short visit before an LP starts must not skip that relaxation.
+        return lpSession != null && newRelaxation() ? CountLpLearning.MIN_VISIT : 0;
+    }
+
+    boolean pendingRelaxation() {
+        return learnedRelaxation && (integerRelaxation ? integerLpSession.pending() : lpSession.pending());
+    }
+
+    private long relaxationRoom() {
+        if (integerRelaxation) return Math.min(65536, budget.remainingWork() / 8);
+        // Pivots can resume at a policy quantum. A pending exact lift can
+        // request a larger contiguous visit from the same paid allowance.
+        return Math.min(Math.max(CountPortfolioPolicy.MAX_QUANTUM, lpSession.continuationWork()),
+                budget.remainingWork() / 4);
+    }
+
     /** A numerical result can only propose an exact row combination or a checked integer point. */
-    private boolean relax() {
-        long integerAllowance = Math.min(65536, Math.min(budget.remainingWork() / 8, Math.max(0, allowance - work)));
-        if (integerRelaxation && integerAllowance < CountIntegerLpLearning.MIN_VISIT) return false;
+    private boolean visitRelaxation() {
+        long needed = relaxationMinimum();
+        long room = relaxationRoom();
+        if (needed > room) {
+            if (pendingRelaxation()) {
+                if (integerRelaxation) integerLpSession.abandonPending();
+                else lpSession.close();
+            }
+            return false;
+        }
+        if (allowance - work < needed && needed != 0) {
+            budget.checkpoint();
+            awaitingRelaxation = true;
+            return paused = true;
+        }
+        long grant = Math.min(room, Math.max(0, allowance - work));
+        if (integerRelaxation && grant < CountIntegerLpLearning.MIN_VISIT) return false;
         relaxationDecisions = decisions;
         relaxationConflicts = conflicts;
         long mark = nestedMark();
         try (var result = integerRelaxation ? integerLpSession.solve(rows.subList(0, originalRows), low, high,
-                relaxationFocus, budget, integerAllowance) :
-                lpSession.solve(rows.subList(0, originalRows), low, high, budget,
-                        Math.min(200000, budget.remainingWork() / 4))) {
+                relaxationFocus, budget, grant) :
+                lpSession.solve(rows.subList(0, originalRows), low, high, budget, grant)) {
             relaxationCalls++;
             if (result == null) {
                 relaxationMisses++;
                 // Finish the exact same cold numerical problem on the next
                 // visit before branching changes its bounds. A pause is neither
                 // numerical infeasibility nor an integer-search conclusion.
-                return integerRelaxation && integerLpSession.pending();
+                awaitingRelaxation = pendingRelaxation();
+                return awaitingRelaxation;
             }
             relaxationNumericalWork += result.numericalWork;
             relaxationPoint = result.point;
@@ -2136,17 +2178,23 @@ final class CountLcg implements AutoCloseable {
         allowance = Math.max(0, allowance - spent);
     }
 
+    // A parent sharing this turn with other strategies supplies its
+    // remaining room, not another grant. Never add unused credits twice.
+    boolean stepWithin(long room) {
+        if (complete && !paused) return true;
+        if (room <= 0) throw new IllegalArgumentException("Empty turn");
+        allowance = work + Math.min(room, Long.MAX_VALUE - work);
+        if (paused) reopen();
+        return step();
+    }
+
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Integer search is not paused");
-        long remaining = budget.requireSearchRoom();
-        if (integerRelaxation && integerLpSession.pending()) {
-            // Waiting for a complete exact interpretation must accumulate the
-            // unspent part of prior local grants. Resetting it on each resume
-            // would make any requirement above the scheduler's quantum stall.
-            long room = Math.min(remaining, Long.MAX_VALUE - work);
-            long carried = Math.min(room, Math.max(0, allowance - work));
-            allowance = work + carried + Math.min(quantum, room - carried);
-        } else allowance = work + Math.min(quantum, remaining);
+        allowance = CountPortfolioPolicy.extendTurn(allowance, work, quantum, budget.requireSearchRoom());
+        reopen();
+    }
+
+    private void reopen() {
         paused = false;
         complete = false;
         certificate = null;
