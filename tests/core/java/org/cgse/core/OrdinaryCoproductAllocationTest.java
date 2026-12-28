@@ -42,18 +42,54 @@ public final class OrdinaryCoproductAllocationTest {
         check(budget.reservedBytes() == 0, "joint ordinary allocation leaked workspace");
     }
     private static void limitedIncumbent(boolean funded, GraphMode mode) throws Exception {
+        limitedIncumbent(funded, mode, false);
+        if (!funded) limitedIncumbent(false, mode, true);
+    }
+
+    private static void limitedIncumbent(boolean funded, GraphMode mode, boolean reserve) throws Exception {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+        // With no opening stock the original order now closes immediately
+        // on a proved two-raw minimum. Give the interrupted order one real
+        // unit, also needed at completion. It still lacks exactly two.
+        var reserved = reserve ? Map.of("raw", 1L) : Map.<String, Long>of();
         var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes(false, false)), "T", 1,
-                funded ? Map.of("raw", 3L) : Map.of(), Set.of(), Map.of(), true, true, budget, mode);
+                funded ? Map.of("raw", 3L) : reserved, Set.of(), reserved, true, true, budget, mode);
         var pending = GraphPlanningWork.class.getDeclaredField("sharedCountsBase"); pending.setAccessible(true);
         try {
-            for (int steps = 0; pending.get(work) == null; steps++) check(steps < 10000 && !work.step(), "ordinary joint allocation boundary not reached");
+            for (int steps = 0; pending.get(work) == null; steps++) {
+                check(steps < 10000, "ordinary joint allocation boundary not reached");
+                if (!work.step()) continue;
+                check(!reserve && !funded && mode == GraphMode.FULL, "required interruption not reached");
+                var early = work.result();
+                physical(early);
+                // A and B each have one private producer consuming a raw
+                // unit. Two is an independent lower bound for this order.
+                check(work.originalProofComplete() && early.result() == GraphPlan.Result.MISSING_INPUT,
+                        "unproved early exit");
+                check(early.initialExact().equals(Map.of("raw", BigInteger.TWO)), "wrong opening debit");
+                check(early.missingExact().equals(Map.of("raw", BigInteger.TWO)) && early.seeds().isEmpty() &&
+                        early.patternTimesExact().equals(Map.of("a", BigInteger.ONE, "b", BigInteger.ONE, "finish", BigInteger.ONE)),
+                        "wrong early co-product cover");
+                return;
+            }
+            var incumbent = (GraphPlan<?>) pending.get(work);
             try { budget.charge(budget.remainingWork() + 1); } catch (PlanningBudget.Exhausted expected) {}
             while (!work.step()) {}
             var retained = work.result(); physical(retained);
             check(funded ? retained.feasible() : !retained.missingExact().isEmpty(), "optional joint limit erased a verified incumbent");
-        } finally { work.close(); }
-        check(budget.reservedBytes() == 0, "limited ordinary joint allocation leaked workspace");
+            if (!funded) {
+                check(retained.seeds().equals(reserved), "joint recovery dropped terminal reserve");
+                // The old route is an upper bound. Interruption can
+                // arrive before the two-unit minimum is discovered.
+                var counts = retained.patternTimesExact();
+                var bought = counts.get("a").add(counts.get("b"));
+                check(retained.missingExact().equals(Map.of("raw", bought)), "joint recovery double-counted stock");
+                check(bought.compareTo(incumbent.missingExact().get("raw")) <= 0, "regressed incumbent");
+            }
+        } finally {
+            work.close();
+            check(budget.reservedBytes() == 0, "limited ordinary joint allocation leaked workspace");
+        }
     }
     private static void skewedRatios(GraphMode mode) {
         var recipes = List.of(recipe("a", Map.of("raw", 1L), Map.of("A", 1L, "shared", 1L)),

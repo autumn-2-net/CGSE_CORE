@@ -30,10 +30,12 @@ import static java.math.BigInteger.ZERO;
  * before this pass. Direct choices drawing several raw materials can
  * instead attain separate mandatory debit bounds (TerminalBlend).
  * Other cycles, co-products, unmatched arms or incomplete
- * minima end the trial. Only original recipes go to physical replay.
+ * minima end the exact trial. For a shared co-product one additional
+ * stock-only ranker may offer a fully payable shipment for replay. It
+ * cannot publish a bill or a lower bound. Only physical recipes run.
  */
 final class SeriesBatchAllocation<K> implements AutoCloseable {
-    private enum Phase { DISCOVER, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, BLEND, TAKE, PRICE, MIX, EMIT, REFUND, VERIFY }
+    private enum Phase { DISCOVER, SHIP, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, BLEND, TAKE, PRICE, MIX, EMIT, REFUND, VERIFY }
     private record Lot<K>(K input, BigInteger cost, BigInteger output, BigInteger runs, BigInteger free) {}
 
     private final class Node {
@@ -78,6 +80,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private long memory;
     private boolean done, intermediate, severalInputs, minimum;
     private TerminalBlend<K> blend;
+    private Shipment shipment;
     private boolean preview;
 
     void allowBill() { preview = true; }
@@ -114,7 +117,8 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     }
 
     private boolean reserve(long bytes) {
-        if (!budget.tryReserve(bytes)) {
+        boolean acquired = shipment == null ? budget.tryReserve(bytes) : budget.tryReserveSpare(bytes);
+        if (!acquired) {
             done = true;
             return false;
         }
@@ -160,6 +164,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 service.compilation() >= compileAllowance)) return done = true;
         switch (phase) {
             case DISCOVER -> discover();
+            case SHIP -> shipment.step();
             case RETURNS -> validateReturns();
             case ROOTS -> {
                 if (roots.hasNext()) {
@@ -228,7 +233,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             case VERIFY -> {
                 if (!assembly.step()) return false;
                 result = assembly.plan;
-                minimum = exactShortfall();
+                minimum = shipment == null && exactShortfall();
                 budget.note("series_batches", "groups=" + groups + "; original_batches=" + batches.size());
                 done = true;
             }
@@ -268,7 +273,10 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             var pool = pools.get(key);
             if (pool == null) {
                 pool = ReturnedBatchPool.open(compiler, key, external);
-                if (pool == null) { done = true; return; }
+                if (pool == null) {
+                    if (!tryShipment()) done = true;
+                    return;
+                }
                 pools.put(key, pool);
             }
             if (pool.key().equals(current.key) || !pool.accepts(recipe)) { done = true; return; }
@@ -276,7 +284,11 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             current.sources.add(recipe);
             return;
         }
-        if (recipe.outputs().size() != 1 || !recipe.configurationInputs().isEmpty() ||
+        if (recipe.outputs().size() != 1) {
+            if (!tryShipment()) done = true;
+            return;
+        }
+        if (!recipe.configurationInputs().isEmpty() ||
                 !reserve(192L + 128L * recipe.inputs().size())) { done = true; return; }
         current.sources.add(recipe);
         for (var input : recipe.inputs().keySet()) {
@@ -284,6 +296,153 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             var n = node(input);
             if (n == null) return;
             n.incoming++;
+        }
+    }
+
+    // A coproduct invalidates the series floor. Before declining, try
+    // funding this assembly from independent raw debits. The attempt has
+    // no proof authority, including when a port lacks a supported source.
+    private boolean tryShipment() {
+        if (!external.isEmpty() || !seeds.isEmpty() || !pools.isEmpty()) return false;
+        var heads = compiler.producers(target);
+        if (heads.size() != 1) return false;
+        var sink = heads.get(0);
+        if (sink.inputs().size() < 2 || !sink.inputs().containsKey(current.key) ||
+                sink.outputs().size() != 1 || sink.hasInputReturns() ||
+                !sink.configurationInputs().isEmpty() || !sink.reusableInputs().isEmpty()) return false;
+        var units = BigInteger.valueOf(amount);
+        if (!force) {
+            var held = PlanningInventory.exactAmount(stock, target);
+            if (held.compareTo(units) >= 0) return false;
+            units = units.subtract(held);
+        }
+        budget.check();
+        var lots = CheckedAmounts.ceilDiv(units, BigInteger.valueOf(sink.outputs().get(target)));
+        long bytes = 512L + 240L * sink.inputs().size();
+        boolean choice = false;
+        for (K key : sink.inputs().keySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            choice |= compiler.producers(key).size() > 1;
+            bytes += wideBytes(key);
+        }
+        if (!choice || !budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        shipment = new Shipment(sink, lots);
+        // emit() builds in reverse. Every selected operation consumes
+        // only raw inputs, so reversing those debits is harmless.
+        emit(sink, lots);
+        if (!done && shipment.open == 0) verify();
+        else phase = Phase.SHIP;
+        return true;
+    }
+
+    private long wideBytes(K key) {
+        var count = PlanningInventory.exactAmount(stock, key);
+        return count.bitLength() <= 63 ? 0 : (count.bitLength() + 7L) / 8;
+    }
+
+    private final class Shipment {
+        final GraphRecipe<K> sink;
+        final BigInteger lots;
+        final Map<K, BigInteger> balance = new LinkedHashMap<>();
+        final List<K> ports = new ArrayList<>();
+        int port, next, open;
+        GraphRecipe<K> best;
+        double score;
+
+        Shipment(GraphRecipe<K> sink, BigInteger lots) {
+            this.sink = sink;
+            this.lots = lots;
+            for (var entry : sink.inputs().entrySet()) {
+                K key = entry.getKey();
+                var held = PlanningInventory.exactAmount(stock, key);
+                budget.operation(PlanningBudget.Operation.INTEGER, 128);
+                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(held.bitLength(), 128));
+                // Reserve every terminal input once, including any raw
+                // feed that will also be delivered without processing.
+                var left = held.subtract(lots.multiply(BigInteger.valueOf(entry.getValue())));
+                balance.put(key, left);
+                if (left.signum() < 0) ports.add(key);
+            }
+            open = ports.size();
+            ports.sort((a, b) -> {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                return Integer.compare(compiler.producers(a).size(), compiler.producers(b).size());
+            });
+        }
+
+        BigInteger funds(K raw) {
+            var left = balance.get(raw);
+            return left == null ? PlanningInventory.exactAmount(stock, raw) : left;
+        }
+
+        void step() {
+            budget.check();
+            K part = ports.get(port);
+            var gap = balance.get(part).negate();
+            if (gap.signum() <= 0) {
+                port++;
+                return;
+            }
+            var sources = compiler.producers(part);
+            if (next < sources.size()) {
+                var candidate = sources.get(next++);
+                if (candidate.inputs().size() != 1 || !candidate.configurationInputs().isEmpty() ||
+                        !candidate.reusableInputs().isEmpty()) return;
+                var raw = candidate.inputs().entrySet().iterator().next();
+                if (!compiler.producers(raw.getKey()).isEmpty()) return;
+                var held = funds(raw.getKey());
+                if (held.compareTo(BigInteger.valueOf(raw.getValue())) < 0) return;
+                // Rank primary coverage and useful co-products relative
+                // to the share of the raw feed used. Only ranking rounds.
+                budget.check();
+                double credit = Math.min(1.0, candidate.outputs().get(part) / gap.doubleValue());
+                if (sources.size() > 1) for (var output : candidate.outputs().entrySet()) {
+                    budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
+                    var key = output.getKey();
+                    var left = balance.get(key);
+                    if (left == null || left.signum() >= 0 || key.equals(part)) continue;
+                    budget.check();
+                    double wanted = sink.inputs().get(key) * lots.doubleValue();
+                    budget.check();
+                    credit += -left.doubleValue() / wanted * Math.min(1.0, output.getValue() / wanted);
+                }
+                budget.check();
+                credit *= held.doubleValue() / raw.getValue();
+                if (best == null || credit > score) {
+                    best = candidate;
+                    score = credit;
+                }
+                return;
+            }
+            if (best == null) { done = true; return; }
+            var raw = best.inputs().entrySet().iterator().next();
+            if (!balance.containsKey(raw.getKey()) && !reserve(208L + wideBytes(raw.getKey()))) return;
+            var held = funds(raw.getKey());
+            var unit = BigInteger.valueOf(raw.getValue());
+            budget.operation(PlanningBudget.Operation.INTEGER, held.bitLength());
+            var paid = held.divide(unit);
+            budget.operation(PlanningBudget.Operation.INTEGER, gap.bitLength());
+            var runs = paid.min(CheckedAmounts.ceilDiv(gap, BigInteger.valueOf(best.outputs().get(part))));
+            budget.operation(PlanningBudget.Operation.INTEGER, runs.bitLength() + 63);
+            budget.operation(PlanningBudget.Operation.INTEGER, Math.max(held.bitLength(), 128));
+            balance.put(raw.getKey(), held.subtract(runs.multiply(unit)));
+            for (var output : best.outputs().entrySet()) {
+                budget.check();
+                K key = output.getKey();
+                var left = balance.get(key);
+                if (left == null || left.signum() >= 0) continue;
+                budget.operation(PlanningBudget.Operation.INTEGER, runs.bitLength() + 63);
+                var made = runs.multiply(BigInteger.valueOf(output.getValue()));
+                budget.operation(PlanningBudget.Operation.INTEGER, Math.max(left.bitLength(), made.bitLength()));
+                var after = left.add(made);
+                balance.put(key, after);
+                if (after.signum() >= 0) open--;
+            }
+            emit(best, runs);
+            next = 0;
+            best = null;
+            if (!done && open == 0) verify();
         }
     }
 
@@ -367,7 +526,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private void verify() {
         Collections.reverse(batches);
         assembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(batches), bindings, target, amount,
-                stock, seeds, external, preserve, force, true, budget, start, compiler.mode())
+                stock, seeds, external, preserve, force, shipment == null, budget, start, compiler.mode())
                 .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() :
                         compiler.catalog(), Set.of());
         phase = Phase.VERIFY;
@@ -441,7 +600,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         bindings.put(r.id(), r);
         // The terminal sweep has already debited the original raw inputs.
         // Physical assembly independently checks its bill against the floor.
-        if (blend != null) return;
+        if (blend != null || shipment != null) return;
         for (var input : r.inputs().entrySet()) {
             budget.check();
             var n = nodes.get(input.getKey());

@@ -13,6 +13,10 @@ public final class PhysicalCompletionBoundaryTest {
         public long getAsLong() { return late ? 1_000_001L : 1L; }
     }
     private static void run(String test) {
+        run(test, false);
+        if (test.equals("force")) run(test, true);
+    }
+    private static void run(String test, boolean dependent) {
         var clock = new Clock();
         var b = new PlanningBudget(1, 1_000_000, 1_000_000, 8192, 64L<<20, () -> false, clock, true);
         var recipes = new LinkedHashMap<String,GraphRecipe<String>>();
@@ -22,10 +26,13 @@ public final class PhysicalCompletionBoundaryTest {
             recipes.put(id,new GraphRecipe<>(id,id, List.of(new GraphRecipe.Slot<>("X"+(i-1),1)), Map.of("X"+i,1L)));
             steps.add(new PlanStep.Batch(id,1));
         }
+        // The original pair has an immediate gain/output-ratio proof.
+        // In the incremental variant the second operation has a better
+        // ratio but needs a token made exclusively by the first one.
         recipes.put("grow",new GraphRecipe<>("grow","grow", List.of(new GraphRecipe.Slot<>("T",1),
-                new GraphRecipe.Slot<>("X32",1)), Map.of("T",2L)));
+                new GraphRecipe.Slot<>("X32",1)), dependent ? Map.of("T",2L,"tag",1L) : Map.of("T",2L)));
         steps.add(new PlanStep.Batch("grow",1));
-        recipes.put("grow2",new GraphRecipe<>("grow2","grow2", List.of(new GraphRecipe.Slot<>("T",1),
+        recipes.put("grow2",new GraphRecipe<>("grow2","grow2", List.of(new GraphRecipe.Slot<>(dependent ? "tag" : "T",1),
                 new GraphRecipe.Slot<>("Y",1)), Map.of("T",3L)));
         steps.add(new PlanStep.Batch("grow2",1));
         var word = new PlanStep.Sequence(steps);
@@ -58,7 +65,13 @@ public final class PhysicalCompletionBoundaryTest {
                         if (!proof.proved()) throw new AssertionError("cannot skip growth");
                     }
                     System.out.println("force slices="+slices+" extra="+extra);
-                    if (slices==0 || extra!=0) throw new AssertionError("repeated paid fold");
+                    if (slices == 0) {
+                        if (dependent) throw new AssertionError("no interrupted proof");
+                        long paid = b.searchWork();
+                        if (!v.step() || !v.step()) throw new AssertionError("completed verifier regressed");
+                        extra += b.searchWork() - paid;
+                    }
+                    if (extra!=0) throw new AssertionError("repeated paid fold");
                 } else {
                     if (deadline) clock.late = true;
                     else if (cancel) b.cancel();
