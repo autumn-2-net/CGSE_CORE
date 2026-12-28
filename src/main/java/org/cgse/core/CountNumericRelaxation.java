@@ -153,7 +153,7 @@ final class CountNumericRelaxation {
                 // their maps and finite-double (at most 1024-bit) integer data,
                 // plus the separately retained objective, before copying them.
                 long workspace = workspaceBytes(variables, rows.size());
-                long bytes = workspace + 256L * (rows.size() + variables + terms);
+                long bytes = retainedBytes(variables, rows.size(), terms);
                 // A lift reads the caller's projection. Retain the new snapshot
                 // only after the previous snapshot and tableau are unlinked.
                 long extra = growing && previous != null ? Math.max(workspace, bytes - previous.memory()) : bytes;
@@ -511,6 +511,21 @@ final class CountNumericRelaxation {
 
     static long workspaceBytes(int variables, int rows) {
         return 4096L + (rows + 2L) * (variables + 2L) * Double.BYTES + 96L * (variables + rows);
+    }
+
+    static long retainedBytes(int variables, int rows, long terms) {
+        return workspaceBytes(variables, rows) + 256L * (rows + variables + terms);
+    }
+
+    // Initialization visits each sparse entry and each cost twice. Once a
+    // pivot commits, cover a full entering/leaving scan and terminal readout.
+    // Neither estimate grants work or asserts convergence.
+    static long initialWork(int variables, long terms) {
+        return 1 + 2L * (terms + variables) / OPERATIONS_PER_UNIT;
+    }
+
+    static long continuationWork(int variables, int rows) {
+        return 1 + 2L * (rows + variables + 1L) / OPERATIONS_PER_UNIT;
     }
 
     private CountNumericRelaxation(int variables, int rowCount, PlanningBudget budget, long maximumWork) {

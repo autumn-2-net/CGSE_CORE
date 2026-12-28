@@ -20,6 +20,8 @@ final class CountRelaxationNeighborhood implements CountContinuation {
     private int[] free;
     private CountQuickSolve repair;
     private long memory, repairMemory, work, until, lpWork, trialStarted, visits;
+    private static final long LP_BATCH = 262144;
+    private long batchEnd;
     private int attempt;
     private boolean complete, paused;
 
@@ -55,18 +57,30 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         if (complete || paused) return true;
         budget.checkpoint();
         if (work >= maximumWork) return finish("local_limit");
-        if (work >= until) { paused = true; return true; }
+        // Split the historical LP batch into interruptible steps. The owner
+        // may hand off between steps without treating every pivot as a failed
+        // portfolio trial or discarding unfinished numerical service.
+        if (work >= until && (point != null || lpWork >= batchEnd)) { paused = true; return true; }
         long before = budget.threadTicks();
         try {
             if (point == null) {
-                if (lpWork >= maximumWork / 2) return finish("relaxation_limit");
+                // Copying an already completed point is part of exact candidate
+                // processing. It cannot start another numerical visit.
+                long allowance = relaxation.ready() ? maximumWork - work : maximumWork / 2 - lpWork;
                 var admission = new CountLpHint.Attempt();
-                long grant = Math.min(Math.min(262144, maximumWork / 2 - lpWork), budget.remainingWork());
-                // A retained hint declines smaller visits without charging any
-                // work. Spending the last fragment by retrying cannot advance it.
-                if (grant < 1024) return finish("relaxation_limit");
-                try (var result = relaxation.pending() ? relaxation.resume(grant, admission) :
-                        relaxation.start(rows, lower, upper, budget, grant, admission)) {
+                long remaining = budget.remainingWork();
+                long grant = Math.min(Math.min(LP_BATCH, allowance), remaining);
+                long minimum = relaxation.minimumVisit();
+                // The local service may end at the next committed pivot.
+                // Keep the existing request guard for entering a numerical
+                // step when a different worker has drained that account.
+                if (grant < minimum || !relaxation.ready() && remaining < CountLpHint.MIN_VISIT)
+                    return finish("relaxation_limit");
+                if (lpWork >= batchEnd) batchEnd = lpWork + LP_BATCH;
+                long visit = Math.max(minimum,
+                        Math.min(CountPortfolioPolicy.MAX_QUANTUM, batchEnd - lpWork));
+                try (var result = relaxation.pending() ? relaxation.resume(Math.min(grant, visit), admission) :
+                        relaxation.start(rows, lower, upper, budget, grant, visit, admission)) {
                     if (result == null) {
                         if (!relaxation.pending()) return finish("no_relaxation_point");
                         // Another worker can consume the shared allowance after
