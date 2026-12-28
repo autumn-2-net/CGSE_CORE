@@ -1,5 +1,6 @@
 """Serialize portable corpus inputs without adding a Java JSON dependency."""
 from pathlib import Path
+import hashlib
 import importlib.util
 import json
 import random
@@ -9,6 +10,55 @@ import struct
 BASE=Path(__file__).resolve().parent
 
 
+def load_case(record):
+    """The canonical source and the index must agree, including explicit UNKNOWN."""
+    case = json.loads((BASE.parent / record['path']).read_text(encoding='utf-8'))
+    if (case.get('expected') not in ('UNKNOWN', 'SAT', 'UNSAT')
+            or case.get('expectation_conflict') or record.get('expectation_conflict')
+            or any(case[k] != record[k] for k in ('id', 'kind', 'expected'))):
+        raise ValueError('Inconsistent source label or identity in ' + record['path'])
+    return case
+
+
+def count_reference(record, required, evidence):
+    """Return a separate boundary assertion. Never relabel the corpus input."""
+    label = record['expected']
+    if required not in ('SAT', 'UNSAT', 'UNKNOWN') or (label != 'UNKNOWN' and required != label):
+        raise ValueError('Invalid or conflicting boundary for ' + record['id'])
+    if required == label:
+        return None
+    # SAT requires an actual witness checked against the input rows. A new
+    # negative assertion needs matching independent results on that exact input.
+    if required == 'UNSAT':
+        raw = (BASE.parent / record['path']).read_bytes().replace(b'\r\n', b'\n')
+        hashes = {hashlib.sha256(data).hexdigest() for data in (raw, raw.replace(b'\n', b'\r\n'))}
+        replies = evidence.get('oracles', {})
+        if (evidence.get('id') != record['id'] or evidence.get('sha256') not in hashes
+                or evidence.get('expected') != label or evidence.get('truth') != required
+                or any(reply.get('status') == 'SAT' for reply in replies.values())
+                or sum(reply.get('status') == 'UNSAT' for reply in replies.values()) < 2):
+            raise ValueError('Missing or contradictory independent evidence for ' + record['id'])
+    return required
+
+
+def execution_variant(source, entry, order):
+    case = json.loads(source)
+    stock = case['model']['stock']
+    adjusted = {**stock, **entry.get('stock', {})}
+    if case.get('expectation_conflict') or entry['expected'] not in ('SAT', 'UNSAT', 'UNKNOWN'):
+        raise ValueError('Invalid execution reference for ' + case['id'])
+    if adjusted != stock:
+        # A different stock defines a new question with its own reference.
+        case['model']['stock'] = adjusted
+        case['expected'] = entry['expected']
+    elif case['expected'] != entry['expected']:
+        raise ValueError('Execution boundary would overwrite the label for ' + case['id'])
+    case['id'] += '/' + entry['name'] + '/order=' + str(order)
+    if order:
+        random.Random(order).shuffle(case['model']['recipes'])
+    return case
+
+
 def count_model_order(records, order):
     """One deterministic corpus order, including its original coordinate mapping."""
     if order < 0:
@@ -16,7 +66,7 @@ def count_model_order(records, order):
     rng = random.Random(20261009 + order)
     result = []
     for record in records:
-        case = json.loads((BASE.parent / record['path']).read_text(encoding='utf-8'))
+        case = load_case(record)
         if order:
             model = case['model']
             old_ids = list(range(len(model['lower'])))
@@ -86,7 +136,7 @@ def run(args,output,execute):
         selected=[c for i,c in enumerate(selected) if i%shards==shard]
         batch_size=getattr(args,'corpus_batch_size',32)
         for offset in range(0,len(selected),batch_size):
-            cases=[json.loads((BASE.parent/c['path']).read_text(encoding='utf-8')) for c in selected[offset:offset+batch_size]]
+            cases=[load_case(c) for c in selected[offset:offset+batch_size]]
             path=output/(kind+'-'+str(offset)+'.bin')
             if kind=='graph':
                 write_graphs(path,cases)

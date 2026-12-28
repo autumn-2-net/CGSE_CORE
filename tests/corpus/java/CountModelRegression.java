@@ -92,6 +92,14 @@ public final class CountModelRegression {
         String engine = args.length > 3 ? args[3] : "lcg-first";
         if (!Set.of("lcg-first", "lcg-retained", "lp-retained", "integer-lp-retained", "pb-retained", "affine-retained", "mitm-retained", "views", "main-counts").contains(engine))
             throw new IllegalArgumentException("Unknown model engine: " + engine);
+        Map<String, String> references = new HashMap<>();
+        for (int i = 5; i < args.length; i++) {
+            int split = args[i].lastIndexOf('=');
+            String label = args[i].substring(split + 1);
+            if (split < 1 || !Set.of("SAT", "UNSAT").contains(label)
+                    || references.put(args[i].substring(0, split), label) != null)
+                throw new IllegalArgumentException("Invalid boundary assertion " + args[i]);
+        }
         long memory = Long.getLong("cgse.test.memoryBytes", 256L << 20);
         if (memory <= 0) throw new IllegalArgumentException("Non-positive memory cap");
         System.out.println("ENGINE " + engine + " milliseconds=" + args[1] + " work=" + args[2] + " memory_bytes=" + memory);
@@ -99,6 +107,11 @@ public final class CountModelRegression {
         try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of(args[0]))))) {
             for (int left = input.readInt(); left > 0; left--) {
                 String id = PrimitivePlanOracle.string(input), expected = PrimitivePlanOracle.string(input);
+                String reference = references.remove(id);
+                if (reference != null) {
+                    if (!expected.equals("UNKNOWN")) throw new IOException("Cannot replace source label of " + id);
+                    System.out.println("REFERENCE " + id + " source=" + expected + " required=" + reference);
+                }
                 int size = input.readInt();
                 BigInteger[] lower = new BigInteger[size], upper = new BigInteger[size];
                 for (int i = 0; i < size; i++) { lower[i] = integer(input); upper[i] = integer(input); }
@@ -123,6 +136,12 @@ public final class CountModelRegression {
                             : CountModelReplay.solve(engine, request, low, high, budget, cap);
                     if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased solver memory: " + budget.reservedBytes());
                     String negative = check(expected, rows, lower, upper, result);
+                    if (reference != null) {
+                        if (reference.equals("SAT") && result.infeasible()
+                                || reference.equals("UNSAT") && result.counts() != null)
+                            throw new AssertionError("Contradicted independent boundary " + reference);
+                        if (negative.equals("pending")) negative = "independent_reference";
+                    }
                     if (result.counts() == null && (!result.infeasible() || negative.equals("pending"))) {
                         unresolved++;
                         System.out.println(id + "\tUNRESOLVED\twork=" + budget.nodes() +
@@ -143,6 +162,7 @@ public final class CountModelRegression {
                     if (budget.reservedBytes() != 0) throw new AssertionError("Unreleased solver memory after exit: " + budget.reservedBytes());
                 }
             }
+            if (!references.isEmpty()) throw new IOException("Unused boundary assertions " + references.keySet());
             if (input.read() != -1) throw new AssertionError("Trailing count-model bytes");
         }
         System.out.println("SUMMARY solved=" + solved + " unresolved=" + unresolved + " unsupported=" + unsupported + " failed=" + failed);

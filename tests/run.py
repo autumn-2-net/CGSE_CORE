@@ -250,31 +250,31 @@ def main():
             # not the different permutation obtained by shuffling a subset.
             ordered = {order: {c['id']: c for c in boundaries_helper.count_model_order(records, order)}
                        for order in {c.get('corpus_order', 0) for c in boundary['cases']}}
-            cases = []
-            for entry in boundary['cases']:
-                order = entry.get('corpus_order', 0)
-                case_id = entry['id'] + ('/order=' + str(order) if order else '')
-                cases.append(ordered[order][case_id])
+            evidence = json.loads((BASE / 'provenance/numeric-oracles-20261009.json').read_text(encoding='utf-8'))
+            references = {item['id']: item for item in evidence['cases']}
+            by_id = {item['id']: item for item in records}
             batches = {}
-            for case, oracle in zip(cases, boundary['cases']):
-                # Maintained witnesses / independent oracle verdicts override
-                # this check only; keep historical corpus records unchanged.
-                case['expected'] = oracle['expected']
+            for oracle in boundary['cases']:
+                order = oracle.get('corpus_order', 0)
+                source = oracle['id']
+                case = ordered[order][source + ('/order=' + str(order) if order else '')]
+                reference = boundaries_helper.count_reference(by_id[source], oracle['expected'], references.get(source, {}))
                 work = oracle.get('work', boundary['work'])
                 if not isinstance(work, int) or work <= 0:
                     raise ValueError('Invalid count boundary work cap')
                 engine = oracle.get('engine', 'main-counts')
                 if engine not in ('main-counts', 'mitm-retained', 'integer-lp-retained'):
                     raise ValueError('Invalid count boundary engine')
-                batches.setdefault((engine, work), []).append(case)
+                batches.setdefault((engine, work), []).append((case, reference))
             for (engine, work), batch in sorted(batches.items()):
                 suffix = '' if work == boundary['work'] else '-' + str(work)
                 if engine != 'main-counts':
                     suffix = '-' + engine + suffix
                 path = output / ('count-boundaries' + suffix + '.bin')
-                boundaries_helper.write_models(path, batch)
+                boundaries_helper.write_models(path, [case for case, _ in batch])
+                assertions = [case['id'] + '=' + label for case, label in batch if label]
                 run('CountModelBoundaries' + suffix, 'org.cgse.core.CountModelRegression',
-                    [path, 0, work, engine, 'true'])
+                    [path, 0, work, engine, 'true', *assertions])
         if shard == 0 and re.search(args.case, 'GraphCandidateBoundaries'):
             spec = importlib.util.spec_from_file_location('graph_boundaries', BASE / 'regression/run.py')
             helper = importlib.util.module_from_spec(spec)
@@ -288,7 +288,6 @@ def main():
                 run('GraphCandidateBoundaries-' + str(work), 'org.cgse.core.GraphFixtureRegression', [path, 0, work])
         if shard == 0 and re.search(args.case, 'GraphExecutionBoundaries'):
             import hashlib
-            import random
             spec = importlib.util.spec_from_file_location('execution_boundaries', BASE / 'cases/run.py')
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
@@ -301,12 +300,7 @@ def main():
                 if hashlib.sha256(raw.encode('utf-8')).hexdigest() != entry['sha256_lf']:
                     raise ValueError('Execution boundary source changed: ' + str(source))
                 for order in entry['orders']:
-                    case = json.loads(raw)
-                    case['id'] += '/' + entry['name'] + '/order=' + str(order)
-                    case['expected'] = entry['expected']
-                    case['model']['stock'].update(entry.get('stock', {}))
-                    if order:
-                        random.Random(order).shuffle(case['model']['recipes'])
+                    case = helper.execution_variant(raw, entry, order)
                     if 'maximum_observed_work' in entry:
                         cost_limits[case['id']] = entry['maximum_observed_work']
                     batches.setdefault((entry['work'], entry.get('workers', 0), entry.get('expanded_budget', False)), []).append(case)

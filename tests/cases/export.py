@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+from run import load_case
 
 BASE = Path(__file__).resolve().parent
 
@@ -17,7 +18,7 @@ def main():
     for entry in manifest['cases']:
         if entry['kind'] != 'count-model' or not re.search(args.case, entry['id'] + ' ' + ' '.join(entry['names'])):
             continue
-        case = json.loads((BASE.parent / entry['path']).read_text(encoding='utf-8'))
+        case = load_case(entry)
         selected.append({**case['model'], 'id': case['id'], 'expected': case['expected'],
                          'source': case['origins']})
     if not selected:

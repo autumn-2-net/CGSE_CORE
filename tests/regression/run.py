@@ -46,6 +46,7 @@ def fixture_truth(case):
     except (ValueError, TypeError):
         details = None  # Free-form solver diagnostics.
     labels = [case[field] for field in ('truth', 'expected') if field in case]
+    explicit = set(labels)
     if isinstance(details, dict) and 'truth' in details:
         labels.append(details['truth'])
     if any(label not in ('SAT', 'UNSAT', 'UNKNOWN') for label in labels):
@@ -53,6 +54,9 @@ def fixture_truth(case):
     claims = set(labels) - {'UNKNOWN'}
     if len(claims) > 1:
         raise ValueError('Conflicting oracles for ' + case['name'])
+    # A nested diagnostic is only a fallback for legacy, unlabelled inputs.
+    if explicit == {'UNKNOWN'}:
+        return 'UNKNOWN'
     return next(iter(claims), 'UNKNOWN')
 
 

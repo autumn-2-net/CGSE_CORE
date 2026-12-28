@@ -58,6 +58,45 @@ class BoundaryCosts(unittest.TestCase):
         self.assertEqual(['a'], pending['cost_not_measured'])
         self.assertEqual(3, pending['outcomes']['a']['search'])
 
+    def test_corpus_labels_and_independent_boundaries(self):
+        import hashlib
+        import tempfile
+        spec = importlib.util.spec_from_file_location('corpus_runner', BASE / 'cases/run.py')
+        corpus = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(corpus)
+        with tempfile.TemporaryDirectory() as temp:
+            corpus.BASE = Path(temp) / 'cases'
+            record = dict(id='k', kind='count-model', expected='UNKNOWN', path='model.json')
+            model = dict(lower=[0], upper=[1], rows=[dict(terms={'0': '1'}, upper=-1)])
+            source = Path(temp) / record['path']
+            source.write_text(json.dumps({**record, 'model': model}), encoding='utf-8')
+            proof = dict(id='k', expected='UNKNOWN', truth='UNSAT', sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                         oracles={'first': dict(status='UNSAT'), 'second': dict(status='UNSAT')})
+            for order in (0, 7):
+                [case] = corpus.count_model_order([record], order)
+                self.assertEqual('UNSAT', corpus.count_reference(record, 'UNSAT', proof))
+                self.assertEqual('UNKNOWN', case['expected'])
+                corpus.write_models(Path(temp) / 'out.bin', [case])
+                self.assertIn(b'UNKNOWN', (Path(temp) / 'out.bin').read_bytes())
+            for bad in ({}, dict(proof, id='other'), dict(proof, oracles={'one': dict(status='UNSAT')}),
+                        dict(proof, oracles={**proof['oracles'], 'third': dict(status='SAT')})):
+                with self.assertRaises(ValueError):
+                    corpus.count_reference(record, 'UNSAT', bad)
+            with self.assertRaises(ValueError):
+                corpus.load_case(dict(record, expected='UNSAT'))
+            model['rows'][0]['upper'] = 0  # now feasible, same ID, stale negative
+            source.write_text(json.dumps({**record, 'model': model}), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                corpus.count_reference(record, 'UNSAT', proof)
+            self.assertEqual('SAT', corpus.count_reference(record, 'SAT', {}))
+            self.assertEqual('UNKNOWN', corpus.load_case(record)['expected'])
+            raw = json.dumps(dict(id='g', expected='UNKNOWN', model=dict(stock={'a': 1}, recipes=[])))
+            boundary = dict(expected='UNSAT', name='other')
+            for change in ({}, {'a': 1}):
+                with self.assertRaises(ValueError):
+                    corpus.execution_variant(raw, dict(boundary, stock=change), 9)
+            self.assertEqual('UNSAT', corpus.execution_variant(raw, dict(boundary, stock={'a': 0}), 9)['expected'])
+
     def test_fixture_provenance(self):
         spec = importlib.util.spec_from_file_location('fixture_runner', BASE / 'regression/run.py')
         fixtures = importlib.util.module_from_spec(spec)
@@ -70,7 +109,10 @@ class BoundaryCosts(unittest.TestCase):
         self.assertEqual('SAT', forced['forced-selfcopy-billion'])
         self.assertTrue(all(label(case) == case['expected'] for case in recorded if 'expected' in case))
         self.assertEqual('UNKNOWN', label(dict(name='a', detail='CGSE Result[status=FEASIBLE]')))
-        self.assertEqual('SAT', label(dict(name='a', truth='UNKNOWN', detail='{"truth":"SAT"}')))
+        for verdict in ('SAT', 'UNSAT'):
+            detail = json.dumps({'truth': verdict})
+            self.assertEqual('UNKNOWN', label(dict(name='a', truth='UNKNOWN', detail=detail)))
+            self.assertEqual(verdict, label(dict(name='a', detail=detail)))
         with self.assertRaises(ValueError):
             label(dict(name='a', truth='SAT', expected='UNSAT'))
         with self.assertRaises(ValueError):

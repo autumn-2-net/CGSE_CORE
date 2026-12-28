@@ -30,6 +30,13 @@ Read the outcome, evidence and cost separately.
   recognize a few sufficient contradictions, including a row violating its
   best possible box bound. Other negatives remain unresolved with
   `negative=pending`. Keep existing external labels and their scope intact.
+  The source label survives indexing, permutations, export and replay. A
+  count boundary records a separate `REFERENCE` line. An additional UNSAT
+  assertion requires independent agreement on the same source digest and
+  no SAT reply. A positive assertion still requires an exact checked witness.
+  A changed initial inventory defines a new problem. A reordering alone
+  cannot change its label. Use the corpus runner for pass/fail decisions.
+  Archived binary-label probes are historical diagnostics only.
 * Execution boundaries retain the original strict performance gates.
   `results.json` separates `process_status`, validation errors, unresolved
   inputs and historical work overruns, even if a batch contains both solved
@@ -165,7 +172,7 @@ budget runs out. An unresolved result is never accepted as UNSAT or reported as 
 | Suite | Command / location | Coverage |
 | --- | --- | --- |
 | Stable core | `--suite core` | Compiler, planning, exact amounts, cancellation, retained requests, runtime, scheduling, pipeline, recovery, geometry and extracted services |
-| Stable oracles | `--suite oracles` | 25 independent oracle programs, 61 pinned count-model boundaries and one archived graph-order boundary at explicit work caps |
+| Stable oracles | `--suite oracles` | 25 independent oracle programs, 64 pinned count-model boundaries and one archived graph-order boundary at explicit work caps |
 | View | `--suite view` | Exact summary/ring data plus optional headless SVG/PNG exporter |
 | Fixed counterexamples | `--suite fixtures --keep-going` | All 247 curated fixtures, three deterministic order permutations by default |
 | Full graph corpus | `--suite corpus --keep-going` | All graph and count-model records listed in `cases/manifest.json` |
