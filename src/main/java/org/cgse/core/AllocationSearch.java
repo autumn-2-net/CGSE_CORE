@@ -562,18 +562,16 @@ final class AllocationSearch<K> {
         final Deque<PlanStep> collecting = new ArrayDeque<>();
         final Set<PlanStep> collected = Collections.newSetFromMap(new IdentityHashMap<>());
         final Map<String, GraphRecipe<K>> used = new LinkedHashMap<>();
-        final Map<K, List<GraphRecipe<K>>> producers = new HashMap<>();
+        final SeedLoops<K> loops = new SeedLoops<>();
+        private Set<String> dormant;
         final Map<K, Long> seeds = new LinkedHashMap<>();
         final Map<K, BigInteger> initial = new LinkedHashMap<>();
         boolean initialBeyondLong;
         final Map<K, BigInteger> missing = new LinkedHashMap<>();
-        final Deque<K> todo = new ArrayDeque<>();
-        final Set<K> walked = new HashSet<>();
         SummaryComputation<K> computation;
         SequenceSummary<K> summary;
         CountProgramSummaries<K> sharedSummaries;
         Iterator<K> keys;
-        K checkingKey;
         private boolean checkStartup;
         private boolean intermediateDeficit;
 
@@ -708,7 +706,7 @@ final class AllocationSearch<K> {
         // outputs include every net producer. The startup relaxation has
         // no roots unless delivery spends one of those keys.
         private boolean startupRoot(K key) {
-            return producers.containsKey(key) && !external.contains(key) &&
+            return loops.produces(key) && !external.contains(key) &&
                     SeedStartupGuard.spendsAfterDelivery(summary, key, target, amount);
         }
 
@@ -737,13 +735,19 @@ final class AllocationSearch<K> {
                         }
                         return false;
                     }
-                    String id = ((PlanStep.Batch) step).recipe();
+                    var batch = (PlanStep.Batch) step;
+                    String id = batch.recipe();
                     GraphRecipe<K> recipe = relevant.get(id);
-                    if (used.putIfAbsent(id, recipe) == null) {
-                        if (scheduleFold != null && scheduleFold.bindings().get(id) != recipe) releaseFold();
-                        if (preserve && mode == GraphMode.FULL) {
-                            for (K key : recipe.executionOutputs().keySet())
-                                producers.computeIfAbsent(key, ignored -> new ArrayList<>()).add(recipe);
+                    boolean first = used.putIfAbsent(id, recipe) == null;
+                    if (first && scheduleFold != null && scheduleFold.bindings().get(id) != recipe) releaseFold();
+                    if (preserve && mode == GraphMode.FULL) {
+                        // A zero-run opcode still names a binding but adds
+                        // no edge until a live occurrence uses that recipe.
+                        if (batch.runs() > 0) {
+                            if (first || dormant != null && dormant.remove(id)) loops.include(recipe);
+                        } else if (first) {
+                            if (dormant == null) dormant = new HashSet<>();
+                            dormant.add(id);
                         }
                     }
                 } else {
@@ -782,40 +786,21 @@ final class AllocationSearch<K> {
                     stage = 3;
                     return false;
                 }
-                if (checkingKey != null) {
-                    if (todo.isEmpty()) {
-                        checkingKey = null;
-                        return false;
-                    }
-                    K key = todo.removeFirst();
-                    if (!walked.add(key)) return false;
-                    for (GraphRecipe<K> recipe : producers.getOrDefault(key, List.of())) for (K input : recipe.inputs().keySet()) {
-                        budget.check();
-                        if (input.equals(checkingKey)) {
-                            // A batched cycle can borrow more than one seed
-                            // ledger can represent even when a different order
-                            // needs only a small startup. Reject this proposal,
-                            // not the request; never truncate its preservation
-                            // obligation or turn it into an infeasibility proof.
-                            if (summary.required(checkingKey).compareTo(ExactAmounts.LONG_MAX) > 0) {
-                                budget.note("allocation_seed", "candidate_declined; reason=seed_capacity");
-                                return true;
-                            }
-                            seeds.merge(checkingKey, CheckedAmounts.amount(summary.required(checkingKey)), Math::max);
-                            checkingKey = null;
-                            todo.clear();
-                            return false;
+                if (loops.pending() != null) {
+                    K key = loops.pending();
+                    if (loops.advance(budget)) {
+                        // A batched loan may not fit the ledger. Decline
+                        // this order only, never truncate the obligation.
+                        if (summary.required(key).compareTo(ExactAmounts.LONG_MAX) > 0) {
+                            budget.note("allocation_seed", "candidate_declined; reason=seed_capacity");
+                            return true;
                         }
-                        if (!walked.contains(input)) todo.add(input);
+                        seeds.merge(key, CheckedAmounts.amount(summary.required(key)), Math::max);
                     }
                 } else if (keys.hasNext()) {
                     K key = keys.next();
                     if (!checkStartup) checkStartup = startupRoot(key);
-                    if (summary.required(key).signum() > 0 && summary.delta(key).signum() >= 0) {
-                        checkingKey = key;
-                        todo.add(key);
-                        walked.clear();
-                    }
+                    if (summary.required(key).signum() > 0 && summary.delta(key).signum() >= 0) loops.begin(key);
                 } else {
                     if (!checkStartup) { stage = 3; return false; }
                     startupGuard = new SeedStartupGuard<>(startupRecipes, startupExcluded, summary, stock, seeds, external, target, amount, budget);

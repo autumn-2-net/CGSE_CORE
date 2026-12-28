@@ -17,8 +17,11 @@ final class SeedFunding<K> {
     private final boolean force, externalTarget;
     private final PlanningBudget budget;
     private final Map<K, BigInteger> raw = new LinkedHashMap<>(), limits = new LinkedHashMap<>();
-    private final Set<K> debited = new HashSet<>();
-    private boolean targetInput, physicalTargetInput;
+    private final Set<K> ordinary = new HashSet<>();
+    private final Map<K, BigInteger> held = new LinkedHashMap<>();
+    private final Set<K> withoutReturn = new HashSet<>();
+    private boolean targetInput, physicalTargetInput, readers, direct;
+    private final Set<K> readable = new HashSet<>();
     private int row;
 
     SeedFunding(GraphPlan<K> original, Map<K, Long> stock, Map<K, Long> mandatory,
@@ -45,13 +48,24 @@ final class SeedFunding<K> {
             undecided = new LinkedHashSet<>();
             for (K key : discovered) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
-                if (external.contains(key) || force && key.equals(original.target())) continue;
+                if (external.contains(key)) continue;
+                // A forced word must produce the target. If every such
+                // producer consumes it, or every use returns it, its
+                // starting balance is necessarily a cyclic loan.
+                boolean bridge = direct && withoutReturn.contains(key);
+                if (force && !bridge && key.equals(original.target())) continue;
                 var cash = spendable(key);
+                if (withoutReturn.contains(key) && !original.feasible()) {
+                    var deposit = original.missingExact().getOrDefault(key, BigInteger.ZERO)
+                            .min(BigInteger.valueOf(original.seeds().getOrDefault(key, 0L)));
+                    if (deposit.signum() > 0) held.put(key, deposit);
+                }
                 if (cash.signum() == 0) continue;
-                if (debited.contains(key) || key.equals(original.target())) raw.put(key, cash);
+                if (ordinary.contains(key) || key.equals(original.target())) raw.put(key, cash);
                 else if (seen < catalog.size()) undecided.add(key);
             }
-            debited.clear();
+            ordinary.clear();
+            withoutReturn.clear();
         }
         if (undecided.isEmpty()) return true;
         if (row == 0 && consumers == null) {
@@ -87,20 +101,33 @@ final class SeedFunding<K> {
     }
 
     void observe(GraphRecipe<K> recipe) {
+        readers |= !recipe.reusableInputs().isEmpty();
         K root = original.target();
         if (recipe.inputs().containsKey(root)) {
             targetInput = true;
             physicalTargetInput |= recipe.inputs().get(root) > recipe.reusableInputs().getOrDefault(root, 0L);
+        } else if (recipe.executionOutputs().containsKey(root)) {
+            direct = true;
         }
         for (K key : recipe.inputs().keySet()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            if (spends(recipe, key)) debited.add(key);
+            // A pure read can be paid from stock without creating a
+            // circulating loan. A real return on another route must not
+            // exclude that option. Reclassify the selected word on replay.
+            if (spends(recipe, key) || recipe.reusableInputs().containsKey(key)) ordinary.add(key);
+            if (recipe.reusableInputs().containsKey(key)) readable.add(key);
+            if ((root.equals(key) || original.seeds().containsKey(key)) &&
+                    !recipe.executionOutputs().containsKey(key)) withoutReturn.add(key);
         }
     }
+
+    boolean hasReaders() { return readers; }
 
     boolean hasTargetInput() { return targetInput; }
 
     boolean canSpend(K key) { return raw.containsKey(key); }
+
+    boolean hasFunds(K key) { return canSpend(key) || held.containsKey(key); }
 
     // In a preview the bill can buy both a retained unit and a spent
     // unit of the same material. Keep those accounts distinct.
@@ -116,7 +143,7 @@ final class SeedFunding<K> {
     BigInteger opening(K key, BigInteger limit) {
         var available = raw.getOrDefault(key, BigInteger.ZERO);
         return original.feasible() ? available.max(limit.min(PlanningInventory.exactAmount(stock, key))) :
-                available.add(limit);
+                available.add(limit.max(held.getOrDefault(key, BigInteger.ZERO)));
     }
 
     void allow(Map<K, BigInteger> supply, K key, BigInteger cap) {
@@ -126,13 +153,33 @@ final class SeedFunding<K> {
 
     Map<K, BigInteger> start() {
         limits.clear();
-        return new LinkedHashMap<>(raw);
+        var opening = new LinkedHashMap<>(raw);
+        held.forEach((key, credit) -> {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            opening.merge(key, credit, BigInteger::add);
+        });
+        return opening;
     }
 
     Map<K, BigInteger> typeTrial() {
         var base = start();
         for (K key : mandatory.keySet()) allow(base, key, ExactAmounts.LONG_MAX);
         return base;
+    }
+
+    // Existing collateral can serve a pure read. If it is consumed
+    // and comes back, a word with no cyclic loan must contain a
+    // producer independent of this key. A closed optimistic reachability
+    // check rules out only the extra collateral, never the ordinary loan.
+    void restrictCollateral(Map<K, BigInteger> supply, SeedSupport<K> support) {
+        for (var entry : held.entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            K key = entry.getKey();
+            var limit = limits.getOrDefault(key, BigInteger.ZERO);
+            if (entry.getValue().compareTo(limit) <= 0 || readable.contains(key)) continue;
+            if (!support.independent(key, supply))
+                supply.put(key, raw.getOrDefault(key, BigInteger.ZERO).add(limit));
+        }
     }
 
     boolean allowed(Map<K, Long> seeds) {
@@ -142,6 +189,18 @@ final class SeedFunding<K> {
                 return false;
         }
         return true;
+    }
+
+    // The prepaid, retained part of an old invoice can finance a
+    // noncyclic prefix as well. It is never additional spendable stock
+    // and cannot be counted a second time on top of a new loan.
+    boolean repaid(K key, BigInteger need, BigInteger delta) {
+        BigInteger deposit = held.get(key);
+        if (deposit == null || delta.signum() < 0) return false;
+        var cash = spendable(key);
+        if (original.target().equals(key) && cash.add(delta).compareTo(BigInteger.valueOf(original.amount())) < 0)
+            return false;
+        return need.compareTo(cash.add(deposit)) <= 0;
     }
 
     boolean covers(K key, BigInteger need, long retained) {
@@ -200,7 +259,7 @@ final class SeedFunding<K> {
         for (var entry : original.seeds().entrySet()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             K loan = entry.getKey();
-            if ((raw.containsKey(loan) || purchased.contains(loan)) &&
+            if ((hasFunds(loan) || purchased.contains(loan)) &&
                     BigInteger.valueOf(entry.getValue()).compareTo(limits.getOrDefault(loan, BigInteger.ZERO)) > 0) {
                 return true;
             }

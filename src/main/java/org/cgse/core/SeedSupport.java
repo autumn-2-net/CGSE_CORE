@@ -91,17 +91,32 @@ final class SeedSupport<K> {
     // on its first unsatisfied input and resume just after that input as soon
     // as it is supplied. Each physical arc is tested at most once per probe.
     private Set<K> closure(Map<K, BigInteger> initial) {
+        return closure(initial, null);
+    }
+
+    // Can any producer be supplied before using this material?
+    // Its own input cannot be supplied by a recipe reading it, even
+    // indirectly, without forming a physical return path.
+    boolean independent(K key, Map<K, BigInteger> initial) {
+        return closure(initial, key).contains(key);
+    }
+
+    private Set<K> closure(Map<K, BigInteger> initial, K omitted) {
         long memory = 512L + 224L * recipes.size();
-        if (!budget.tryReserve(memory)) return scan(initial);
+        if (!budget.tryReserve(memory)) return scan(initial, omitted);
         try {
             Set<K> unlimited = new HashSet<>(external);
-            if (!blocked(initial, unlimited)) return unlimited;
+            if (omitted == null && !blocked(initial, unlimited)) return unlimited;
             Map<K, Watch<K>> waiting = new HashMap<>();
             Deque<Watch<K>> ready = new ArrayDeque<>();
             var pending = recipes.iterator();
             loop:
             while (!ready.isEmpty() || pending.hasNext()) {
                 Watch<K> watch = ready.isEmpty() ? new Watch<>(pending.next()) : ready.removeLast();
+                if (omitted != null && watch.recipe.inputs().containsKey(omitted)) {
+                    budget.check();
+                    continue;
+                }
                 while (watch.inputs.hasNext()) {
                     budget.check();
                     var input = watch.inputs.next();
@@ -115,7 +130,7 @@ final class SeedSupport<K> {
                 for (K output : watch.recipe.outputs().keySet()) {
                     budget.check();
                     if (!unlimited.add(output)) continue;
-                    if (target.equals(output)) return unlimited;
+                    if ((omitted == null ? target : omitted).equals(output)) return unlimited;
                     for (var wake = waiting.remove(output); wake != null; wake = wake.next) {
                         budget.check();
                         ready.addLast(wake);
@@ -128,12 +143,16 @@ final class SeedSupport<K> {
         }
     }
 
-    private Set<K> scan(Map<K, BigInteger> initial) {
+    private Set<K> scan(Map<K, BigInteger> initial, K omitted) {
         Set<K> unlimited = new HashSet<>(external);
         boolean changed;
         do {
             changed = false;
             for (var recipe : recipes) {
+                if (omitted != null && recipe.inputs().containsKey(omitted)) {
+                    budget.check();
+                    continue;
+                }
                 boolean enabled = true;
                 for (var input : recipe.inputs().entrySet()) {
                     budget.check();
