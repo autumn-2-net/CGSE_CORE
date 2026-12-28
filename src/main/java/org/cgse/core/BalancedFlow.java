@@ -102,12 +102,18 @@ final class BalancedFlow<K> implements AutoCloseable {
     private static final class Slot {
         final int first, choices;
         CapturedFeedProjection.Payment<?> direct;
-        int selected, generation;
+        int selected, generation, lead;
         BigInteger available;
 
         Slot(int first, int choices) {
             this.first = first;
             this.choices = choices;
+        }
+
+        // Rotate just this slot's uncontracted columns. Discovery and
+        // recovery keep the original order and mixed-radix binding ranks.
+        int column(int ordinal) {
+            return first + (ordinal == lead ? 0 : ordinal < lead ? ordinal + 1 : ordinal);
         }
     }
 
@@ -163,6 +169,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private boolean coupled, success, backEdge;
     private Action<K> action;
     private Material<K> token;
+    private Slot pricing;
     private Iterator<Map.Entry<K, Long>> inputs, outputs;
     private Iterator<Map.Entry<Integer, BigInteger>> terms;
     private CountBalance balance;
@@ -1153,6 +1160,28 @@ final class BalancedFlow<K> implements AutoCloseable {
         }
     }
 
+    // Does a visible fixed demand repay this input at the producer's
+    // exact exchange rate? This only orders pivots. It cannot establish
+    // that the funds are uncommitted, nor that a cycle can start.
+    private boolean repaid(CapturedRecipe<K> recipe, CapturedRecipe.Input<K> port) {
+        var item = port.candidates().get(choice).stack();
+        var wallet = materials.get(item.what());
+        if (wallet == null || wallet.refunds != null || item.amount() <= 0 ||
+                item.amount() > Long.MAX_VALUE / port.multiplier()) return false;
+        var row = order.get(at);
+        var debit = row.terms.entrySet().iterator().next();
+        var credit = wallet.terms.get(debit.getKey());
+        if (credit == null || credit.signum() <= 0 || debit.getValue().signum() >= 0) return false;
+        var cost = valueOf(item.amount() * port.multiplier());
+        // Keep the normal tie-break on unfunded loans and on surplus
+        // which could serve a competing source of the same intermediate.
+        var held = PlanningInventory.exactAmount(stock, item.what());
+        int room = held.compareTo(credit);
+        if (room < 0 || held.compareTo(cost) < 0 || room > 0 && producers.get(row.key).size() > 1) return false;
+        return credit.multiply(valueOf(recipe.outputs().get(0).amount()))
+                .equals(debit.getValue().negate().multiply(cost));
+    }
+
     private void capture(CapturedRecipe<K> r) {
         if (slot == r.inputs().size()) {
             if (output == r.outputs().size()) { action = null; return; }
@@ -1162,15 +1191,26 @@ final class BalancedFlow<K> implements AutoCloseable {
         }
         var port = r.inputs().get(slot);
         int n = port.candidates().size();
-        if (choice == 0) {
+        if (pricing != null) {
+            // One metered step per tested column. A probe never fixes a binding.
+            if (repaid(r, port)) pricing.lead = choice;
+            else if (++choice < n) return;
+            choice = 0;
+            pricing = null;
+        } else if (choice == 0) {
             if (n == 0 || port.multiplier() <= 0 ||
                     n > 1 && port.multiplier() > 1 && r.mixed(port)) { phase = Phase.DONE; return; }
             if (n > 1) {
-                if (!overlap && (feed != null || producers.containsKey(port.candidates().get(0).stack().what()))) {
-                    if (project(port)) return;
-                }
+                boolean internal = !overlap && (feed != null || producers.containsKey(port.candidates().get(0).stack().what()));
+                if (internal && project(port)) return;
                 if (!openToken(action.column)) return;
-                action.slots.add(new Slot(columns, n));
+                var selection = new Slot(columns, n);
+                action.slots.add(selection);
+                if (internal && periodic() && at > 0 && r.outputs().size() == 1 &&
+                        r.outputs().get(0).what().equals(order.get(at).key) && order.get(at).terms.size() == 1) {
+                    pricing = selection;
+                    return;
+                }
             }
         }
         var c = port.candidates().get(choice++);
@@ -1180,8 +1220,10 @@ final class BalancedFlow<K> implements AutoCloseable {
             phase = Phase.DONE;
             return;
         }
-        if (n > 1) select(item, port.multiplier());
-        else input(item.what(), item.amount() * port.multiplier(), action.column);
+        if (n > 1) {
+            var selection = action.slots.get(action.slots.size() - 1);
+            select(item, port.multiplier(), selection.column(choice - 1));
+        } else input(item.what(), item.amount() * port.multiplier(), action.column);
         if (choice == n) { slot++; choice = 0; }
     }
 
@@ -1195,10 +1237,9 @@ final class BalancedFlow<K> implements AutoCloseable {
         return true;
     }
 
-    private void select(CapturedRecipe.Amount<K> item, long multiplier) {
+    private void select(CapturedRecipe.Amount<K> item, long multiplier, int column) {
         if (!reserve(176)) return;
-        int column = columns++;
-        token.term(column, ONE);
+        token.term(columns++, ONE);
         input(item.what(), item.amount() * multiplier, column);
     }
 
@@ -1249,7 +1290,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 if (!openToken(parent.column)) return;
                 parent.slots.set(grant.index(), new Slot(columns, n));
             }
-            select(port.candidates().get(choice++).stack(), port.multiplier());
+            select(port.candidates().get(choice++).stack(), port.multiplier(), columns);
             if (choice < n) return;
             choice = 0;
         } else {
@@ -1839,7 +1880,7 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (s.selected == s.choices) { phase = Phase.DONE; return; }
             // Retain the complete marginal for later rematching, even
             // when several bindings share this selection.
-            if (s.available == null) s.available = count(s.first + s.selected);
+            if (s.available == null) s.available = count(s.column(s.selected));
             if (s.available.signum() == 0) { s.selected++; s.available = null; return; }
             copies = copies.min(s.available);
             rank = rank.multiply(valueOf(s.choices)).add(valueOf(s.selected));
