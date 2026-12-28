@@ -399,10 +399,14 @@ final class JitGraphScheduler<K> {
     }
 
     private void activate(int index, ToLongFunction<K> owned) {
+        activate(index, owned, false);
+    }
+
+    private void activate(int index, ToLongFunction<K> owned, boolean funded) {
         if (leaves.get(index).runs() == 0) return;
         var recipe = recipes.get(leaves.get(index).recipe());
         if (index >= materialStart && index < materialEnd && !material.ready(recipe.id())) return;
-        K blocked = missing(recipe, owned);
+        K blocked = funded ? null : missing(recipe, owned);
         if (blocked == null) enqueue(index);
         else subscribe(index, blocked, false);
     }
@@ -1095,6 +1099,10 @@ final class JitGraphScheduler<K> {
     }
 
     void accepted(long runs, ToLongFunction<K> owned, java.util.function.Predicate<K> inFlight) {
+        accepted(runs, owned, inFlight, false);
+    }
+
+    void accepted(long runs, ToLongFunction<K> owned, java.util.function.Predicate<K> inFlight, boolean funded) {
         if (offered == null || runs <= 0 || runs > offered.runs()) throw new IllegalArgumentException("Invalid dispatch");
         acceptedNode = active;
         dispatches++;
@@ -1120,7 +1128,10 @@ final class JitGraphScheduler<K> {
             leaves.set(active, new PlanStep.Batch(offered.recipe(), left));
             if (active >= materialStart && active < materialEnd)
                 material.accepted(offered.recipe(), runs, left == 0, id -> activate(materialNodes.get(id), owned));
-            if (left > 0) activate(active, owned);
+            // Runtime preflight covered one more run of this exact flow
+            // recipe. Without fixed debits, paying a smaller grant leaves
+            // at least that run. The next dispatch still checks every key.
+            if (left > 0) activate(active, owned, funded);
             if (active >= mounted) {
                 Integer next = dormantNext.remove(active);
                 if (next != null) activate(next, owned);

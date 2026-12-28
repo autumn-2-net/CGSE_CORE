@@ -831,7 +831,8 @@ public final class GraphJobRuntime<K> {
                 obligations.confirm(owner, returns.isEmpty() ? providerPool : null);
                 adaptive.confirm(preparingOwner);
                 recoveryStage = CheckedAmounts.add(recoveryStage, 1);
-                if (selection != null) selection.accepted(batch, availableAfterPush, pendingCredit);
+                if (selection != null) selection.accepted(batch, availableAfterPush, pendingCredit,
+                        batch < inputLimit && recipe.configurationInputs().isEmpty());
                 else if (dag == null) pipeline.accepted(batch);
                 else dag.accepted(batch);
                 acceptedRuns.add(recipe.id(), batch);
