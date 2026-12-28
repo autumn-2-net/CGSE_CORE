@@ -102,8 +102,7 @@ final class CountConditionalSearch implements AutoCloseable {
 
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Conditional search is not paused");
-        if (budget.remainingWork() == 0) budget.check();
-        allowance = work + Math.min(quantum, budget.remainingWork());
+        allowance = work + Math.min(quantum, budget.requireSearchRoom());
         complete = paused = false;
     }
 

@@ -916,7 +916,8 @@ public final class PlanningBudget {
     }
 
     long remainingCompilationWork() {
-        return Math.max(0, maxCompilationNodes - compilationWork());
+        long ticks = compilationNodes.get();
+        return ticks == Long.MAX_VALUE ? 0 : Math.max(0, maxCompilationNodes - units(ticks));
     }
 
     long remainingWork() {
@@ -926,8 +927,12 @@ public final class PlanningBudget {
 
     /** A new integer search turn needs a positive whole-unit grant. Deny
      * admission without inventing an extra solver step or charging a probe. */
-    void requireSearchRoom() {
-        if (remainingWork() > 0) return;
+    long requireSearchRoom() {
+        // Return the same positive snapshot that justified admission. A
+        // second read could observe a sibling's debit and issue a zero
+        // grant to a paused child. Each actual debit is checked as usual.
+        long room = remainingWork();
+        if (room > 0) return room;
         checkpoint();
         throw exhausted(Limit.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + maxNodes);
     }

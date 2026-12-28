@@ -35,8 +35,7 @@ interface CountContinuation extends AutoCloseable {
     static long deadline(long work, long quantum, PlanningBudget budget) {
         if (quantum <= 0) throw new IllegalArgumentException("Nonpositive continuation quantum");
         budget.checkpoint();
-        if (budget.remainingWork() == 0) budget.check();
-        long next = Math.min(quantum, budget.remainingWork());
+        long next = Math.min(quantum, budget.requireSearchRoom());
         return next > Long.MAX_VALUE - work ? Long.MAX_VALUE : work + next;
     }
 }

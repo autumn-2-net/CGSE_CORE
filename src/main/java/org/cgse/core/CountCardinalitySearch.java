@@ -504,8 +504,7 @@ final class CountCardinalitySearch implements AutoCloseable {
 
     void resume(long quantum) {
         if (!retaining || complete || quantum <= 0) throw new IllegalStateException("Cardinality search cannot resume");
-        if (budget.remainingWork() == 0) budget.check();
-        allowance = work + Math.min(quantum, budget.remainingWork());
+        allowance = work + Math.min(quantum, budget.requireSearchRoom());
         paused = false;
     }
 

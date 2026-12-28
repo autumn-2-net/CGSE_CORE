@@ -2138,15 +2138,15 @@ final class CountLcg implements AutoCloseable {
 
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Integer search is not paused");
-        if (budget.remainingWork() == 0) budget.check();
+        long remaining = budget.requireSearchRoom();
         if (integerRelaxation && integerLpSession.pending()) {
             // Waiting for a complete exact interpretation must accumulate the
             // unspent part of prior local grants. Resetting it on each resume
             // would make any requirement above the scheduler's quantum stall.
-            long room = Math.min(budget.remainingWork(), Long.MAX_VALUE - work);
+            long room = Math.min(remaining, Long.MAX_VALUE - work);
             long carried = Math.min(room, Math.max(0, allowance - work));
             allowance = work + carried + Math.min(quantum, room - carried);
-        } else allowance = work + Math.min(quantum, budget.remainingWork());
+        } else allowance = work + Math.min(quantum, remaining);
         paused = false;
         complete = false;
         certificate = null;

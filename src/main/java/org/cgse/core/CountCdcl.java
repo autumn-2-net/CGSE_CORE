@@ -225,8 +225,7 @@ final class CountCdcl implements AutoCloseable {
 
     void resume(long quantum) {
         if (!retaining || !paused || quantum <= 0) throw new IllegalStateException("Boolean search is not paused");
-        if (budget.remainingWork() == 0) budget.check();
-        allowance = work + Math.min(quantum, budget.remainingWork());
+        allowance = work + Math.min(quantum, budget.requireSearchRoom());
         paused = false;
     }
 

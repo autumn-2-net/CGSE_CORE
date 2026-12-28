@@ -112,11 +112,10 @@ final class CountStructureSearch implements AutoCloseable {
 
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Structural search is not paused");
-        if (budget.remainingWork() == 0) budget.check();
-        long next = Math.min(quantum, budget.remainingWork());
-        allowance = work + next;
+        long next = Math.min(quantum, budget.requireSearchRoom());
         if (cardinality != null) cardinality.resume(next);
         if (packing != null) packing.resume(next);
+        allowance = work + next;
         paused = false;
     }
 
