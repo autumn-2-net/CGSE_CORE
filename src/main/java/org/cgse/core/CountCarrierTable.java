@@ -94,6 +94,8 @@ final class CountCarrierTable implements CountContinuation {
 
     public long work() { return service.search(); }
 
+    boolean buildingBlocks() { return stage == Stage.TABLE && position >= 0; }
+
     // A failed branch removes a disjoint part of this finite search.
     // Marginal credit falls as the same depth is revisited.
     public long progress() { return completed + depthMark + (long) StrictMath.sqrt(failures); }

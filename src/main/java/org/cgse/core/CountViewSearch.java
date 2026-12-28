@@ -921,8 +921,24 @@ final class CountViewSearch implements AutoCloseable {
             // The startup call precedes ordinary presolve. A quiet batch
             // hands control back to the owner, retaining the exact frontier.
             if (active.engine.initialTrial() &&
-                    searches.stream().allMatch(s -> s == active || s.done && s.engine.initialTrial()))
-                return active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0;
+                    searches.stream().allMatch(s -> s == active || s.done && s.engine.initialTrial())) {
+                if (active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0) return true;
+                // During local enumeration a completed block says nothing
+                // about the joint allocation. Yield to a runnable partition
+                // after startup, retaining the table for its next turn.
+                if (active.specialist instanceof CountCarrierProjection table && table.buildingBlocks() &&
+                        policy.selections(active.scheduling) == 1) {
+                    long started = budget.threadTicks();
+                    try {
+                        addGroupedPartition();
+                        return groupedPartitionAttempted;
+                    } finally {
+                        scoutTicks = budget.threadTicks() - started;
+                        commonWork(shared.addTicks(scoutTicks));
+                    }
+                }
+                return false;
+            }
             // Let complementary arithmetic/source strategies run when every
             // live representation has stalled. A later resume keeps the exact
             // queues and clauses; this handoff is neither failure nor closure.

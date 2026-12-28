@@ -280,6 +280,7 @@ final class CountCarrierProjection implements CountContinuation {
 
     public long work() { return service.search(); }
     public boolean paused() { return paused; }
+    boolean buildingBlocks() { return table != null && table.buildingBlocks(); }
     public long progress() { return table == null ? 0 : table.progress(); }
     public BigInteger[] counts() { return stage != Stage.DONE || point == null ? null : point.clone(); }
 
