@@ -380,6 +380,16 @@ public final class GraphCompiler<K> {
         }
     }
 
+    // Borrow existing catalog coordinates without requesting a new index
+    // or changing cache preparation policy. A null answer means unknown.
+    synchronized int[] knownConsumers(K key) {
+        if (catalogIndex != null) return catalogIndex.consumers(key);
+        if (sourceIndex == null) return null;
+        return sourceIndex.consumers.getOrDefault(key, NO_CONSUMERS);
+    }
+
+    private static final int[] NO_CONSUMERS = {};
+
     synchronized GraphSourceIndex<K> sourceIndex() {
         return lookup("source_index", sourceIndex);
     }

@@ -27,6 +27,7 @@ final class SeedSupport<K> {
         this.external = external;
         returned = new HashSet<>(choices);
         returned.addAll(mandatory);
+        if (!force && base.containsKey(target)) returned.remove(target);
         this.target = target;
         this.amount = BigInteger.valueOf(amount);
         this.force = force;
