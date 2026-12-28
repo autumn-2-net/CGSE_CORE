@@ -193,6 +193,15 @@ final class CountDemandSearch<K> implements AutoCloseable {
             if (topology != null) {
                 if (!topology.step()) return false;
                 structuredSchedule = topology.available();
+                if (physicalSupply != null && structuredSchedule && topology.largestGroup() > 1 &&
+                        projection != null && (counts == projection.result() || untrimmed == projection.result()) &&
+                        projection.refineClosed(topology, counts)) {
+                    topology.close(); topology = null;
+                    structuredSchedule = false;
+                    untrimmed = null;
+                    projectionPending = true;
+                    return false;
+                }
                 schedule = structuredSchedule ? CountSchedule.componentOrdered(model, counts, topology, budget) :
                         new CountSchedule<>(model, counts, budget, true);
                 topology.close();

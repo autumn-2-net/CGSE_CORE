@@ -14,6 +14,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private record Path(List<ExactLinearProgram.Constraint> extra, long bytes) {}
 
     private static final int MAX_BRANCHES = 64;
+    private static final int PROJECTION_START = 1024;
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
     private final long allowance;
@@ -148,7 +149,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             }
             if (path == null && nextPath()) return true;
             long remaining = allowance - work;
-            if (remaining < 1024) return finish();
+            if (remaining < PROJECTION_START) return finish();
             long bytes = 128L + 16L * (original.size() + path.extra().size());
             if (!budget.tryReserve(bytes)) return finish();
             rowMemory = bytes;
@@ -280,6 +281,26 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         checking = result; result = null;
         rejected = true; refinePools = true; evidenceEnabled = true; done = false;
         return true;
+    }
+
+    // Try this before spending the projection's remaining work on an
+    // impossible firing order. Both the point and its trimmed copy must
+    // fail the same implication. Omitted coordinates need their own lift.
+    boolean refineClosed(CountScheduleTopology<K> topology, BigInteger[] scheduled) {
+        if (bare || result == null || path == null || projection != null ||
+                branches != 0 || omittedColumn >= 0 || model.graphMode != GraphMode.FULL ||
+                allowance - work < PROJECTION_START + (long) model.rowKeys.size()) return false;
+        long before = budget.threadTicks();
+        try {
+            return CountLastOutput.separate(model, topology, result, scheduled, budget, guard -> {
+                refined = true;
+                result = null;
+                done = false;
+                branch(guard);
+            });
+        } finally {
+            work += charges.add(budget, before);
+        }
     }
 
     boolean refined() { return refined; }
