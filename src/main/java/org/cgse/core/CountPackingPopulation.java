@@ -160,10 +160,11 @@ final class CountPackingPopulation implements CountContinuation {
 
     private boolean transfer() {
         long room = budget.remainingWork();
+        boolean borrowed = !relay.preparing() && volume != null && volumeUntil - generationWork < room;
         if (relay.preparing()) room = Math.min(room, walkCredit);
-        else if (volume != null) room = Math.min(room, volumeUntil - generationWork);
+        else if (borrowed) room = volumeUntil - generationWork;
         room -= verification;
-        if (relay.rejected() ? differences(room) : !relay.advance(room)) return false;
+        if (relay.rejected() ? differences(room) : !relay.advance(room, borrowed)) return false;
         boolean result = acceptDiagram(relay);
         relay.close();
         relay = null;
@@ -633,7 +634,7 @@ final class CountPackingPopulation implements CountContinuation {
             }
             // The metric keeps its existing turns. The optional transfer
             // consumes a population turn, sharing any active sampling grant.
-            if (relay != null) return transfer();
+            if (relay != null && (volume == null || !relay.parked())) return transfer();
             if (volume != null) {
                 if (!volume.advance(volumeUntil - generationWork)) return false;
                 counts = volume.result();

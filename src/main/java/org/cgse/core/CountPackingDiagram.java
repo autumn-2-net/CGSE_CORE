@@ -41,6 +41,10 @@ final class CountPackingDiagram implements AutoCloseable {
         EXCHANGES,
         ESCAPE,
         CHOOSE,
+        ROOTS,
+        RESTORE,
+        ROOT_COST,
+        PROJECT,
         PARTNER,
         SWAP,
         DONE
@@ -70,7 +74,8 @@ final class CountPackingDiagram implements AutoCloseable {
     private int active;
     private int limit, lead, peer, kept, free, pivot;
     private double merit;
-    private boolean conditioned;
+    private boolean conditioned, displaced, diffuse;
+    private boolean refit;
     private double dispersion;
     private enum Adjustment { NONE, PREFIX, RECENTER, LEVERAGE }
     private Adjustment adjustment = Adjustment.NONE;
@@ -385,9 +390,10 @@ final class CountPackingDiagram implements AutoCloseable {
                 scans += 4;
             }
             if (++j < n) return;
-            conditioned = dispersion >= 0.;
+            diffuse = conditioned = dispersion >= 0.;
             if (!conditioned && observed >= 0) {
                 boolean original = Math.rint(center) == observed;
+                displaced = !original;
                 boolean revised = Math.rint(predicted) == observed;
                 if (Math.abs(center - predicted) >= 1.) {
                     // A whole-item displacement: use the corroborated center,
@@ -556,19 +562,26 @@ final class CountPackingDiagram implements AutoCloseable {
         if (--j < 0) {
             stage = Stage.INITIALIZE;
             j = 0;
-            size = 1;
+            size = blend == null ? 1 : blend.routes;
         }
     }
 
     private void prepare() {
+        if (blend != null && !refit) {
+            // Restore the scalar saved in the reused scratch vector.
+            double variance = prob[j] * (1 - prob[j]);
+            norm[j] = variance / (1 + variance * curvature[j]);
+            integers += 5;
+            scans += 3;
+        }
         double slot = 0;
         var direction = basis[j];
         for (int r = 0; r < d; r++) slot += direction[r] * err[r];
         beta = slot;
         integers += 2 * d;
         scans += 2 * d;
-        t = 0;
-        stage = Stage.BLOCKS;
+        cursor = t = 0;
+        stage = blend == null ? Stage.BLOCKS : Stage.PROJECT;
     }
 
     private void block() {
@@ -592,6 +605,7 @@ final class CountPackingDiagram implements AutoCloseable {
             cursor = 0;
             width = Math.max(1, (int) (4 * WIDTH * prob[j] * (1 - prob[j])));
             width = Math.min(width, 2 * size);
+            if (blend != null && j + 1 == n) width = Math.min(width, balance.length);
         }
     }
 
@@ -600,6 +614,11 @@ final class CountPackingDiagram implements AutoCloseable {
     private void score() {
         var mask = current[cursor];
         double u = beta;
+        if (blend != null) {
+            u += blend.offset[blend.path[cursor]];
+            integers++;
+            scans += 2;
+        }
         for (int a = 0; a < t; a++) u -= blocks[a * PATTERNS + mask[a]];
         // chi' = chi + (v/(1+vh))*u*u - 2*(x-p)*u + (x-p)^2*h.
         double p = prob[j], h = curvature[j];
@@ -649,12 +668,21 @@ final class CountPackingDiagram implements AutoCloseable {
         if (j % BLOCK == 0) out[j / BLOCK] = 0;
         if (k >= size) out[j / BLOCK] |= (byte) (1 << (j % BLOCK));
         grade[cursor] = score[k];
+        if (blend != null) {
+            blend.destination[cursor] = blend.path[r];
+            scans += 2;
+        }
         integers += 4;
         scans += 4 + (j + BLOCK - 1) / BLOCK;
         if (++cursor == width) {
             var old = current;
             current = next;
             next = old;
+            if (blend != null) {
+                int[] lanes = blend.path;
+                blend.path = blend.destination;
+                blend.destination = lanes;
+            }
             size = width;
             if (++j == n) {
                 row = m;
@@ -670,7 +698,7 @@ final class CountPackingDiagram implements AutoCloseable {
         for (int b = 1; b < (1 << (stop - first)); b++)
             table[offset + b] =
                     table[offset + (b & (b - 1))] + coefficient(row, ids[first + Integer.numberOfTrailingZeros(b)]);
-        if (balance != null) {
+        if (balance != null && blend == null) {
             if (first == 0) step[row] = 0;
             step[row] += table[offset + (1 << (stop - first)) - 1];
             if (stop == n) {
@@ -706,12 +734,26 @@ final class CountPackingDiagram implements AutoCloseable {
         integers += groups + 1;
         scans += 2 * groups + 3;
         if (balance != null) {
+            if (blend != null) {
+                int id = blend.flipped();
+                remaining += fixed[id] ? coefficient(row, id) : -coefficient(row, id);
+                blend.blocked[cursor] |= remaining < 0;
+                scans += 8;
+                integers += 4;
+                if (row == 0 && !blend.blocked[cursor]) {
+                    completeRoot();
+                    accepted = true;
+                    stage = Stage.DONE;
+                    return;
+                }
+            }
             balance[cursor][row] = remaining;
             if (++cursor == size) {
                 cursor = t = 0;
                 if (--row >= 0) stage = Stage.ROW;
                 else {
                     j = n;
+                    if (blend != null) conditioned = true;
                     stage = Stage.NEIGHBORHOOD;
                 }
             }
@@ -742,7 +784,7 @@ final class CountPackingDiagram implements AutoCloseable {
     }
 
     boolean rejected() { return rejected && n < all && memory != 0; }
-    boolean preparing() { return rejected() || stage == Stage.ROW || stage == Stage.TEST; }
+    boolean preparing() { return blend == null && (rejected() || stage == Stage.ROW || stage == Stage.TEST); }
 
     // The ordinary row filter only permutes terminal masks. On failure,
     // try the priced endpoints or a fixed choice contradicted by the live
@@ -822,6 +864,150 @@ final class CountPackingDiagram implements AutoCloseable {
         if (++j < limit) return;
         j = n;
         if (++cursor == width) stage = Stage.CHOOSE;
+    }
+
+    // An unresolved exterior may require more than an exchange. Each
+    // route reverses one frozen choice, with the same active covariance.
+    // The categorical decision is carried alongside the ordinary masks.
+    private Blend blend;
+    private final class Blend {
+        private final int[] source = new int[Math.min(WIDTH, all - n)];
+        private final double[] offset = new double[source.length];
+        private int[] path = new int[WIDTH], destination = new int[WIDTH];
+        private final boolean[] blocked = new boolean[WIDTH];
+        private final double cutoff = Math.log(width - 1.);
+        private int routes;
+
+        private int flipped() { return source[path[cursor]]; }
+
+        // No new masks have been inserted yet. If all suggested roots
+        // are unusable, the original one-exchange ledger is still valid.
+        private void decline() {
+            cursor = 0;
+            j = n;
+            long bytes = rootBytes();
+            budget.release(bytes);
+            memory -= bytes;
+            blend = null;
+            stage = Stage.ESCAPE;
+        }
+
+        private void restore() {
+            // The exchange stage may have reused columns, err and basis.
+            int id = ids[j];
+            norm[id] = 1;
+            double[] col = columns[j];
+            for (int r = 0; r <= m; r++) {
+                if (j == 0) err[r] = z[r] * bound[r] - 1;
+                col[r] = z[r] * coefficient(r, id);
+                err[r] -= prob[j] * col[r];
+            }
+            col[d - 1] = 10.;
+            if (j == 0) err[d - 1] = 0.;
+            err[d - 1] += prob[j];
+            integers += 6 * d + 6;
+            scans += 10 * d + 6;
+            if (++j != n) return;
+            // Conditional on the material rows, the last coordinate
+            // minimizes the quadratic at k* = p.sum - H_last.e / (10 H_kk).
+            // Try the other adjacent count as a soft observation only.
+            double count = err[d - 1] - dot(h[d - 1], err) / (10. * h[d - 1][d - 1]);
+            double seats = Math.floor(count) + Math.ceil(count) - Math.rint(count);
+            integers += 2 * d + 14;
+            scans += 2 * d;
+            if (!Double.isFinite(seats) || seats < 0 || seats > n) {
+                decline();
+                return;
+            }
+            err[d - 1] = 10. * (seats - err[d - 1]);
+            j = 0;
+            stage = Stage.ROOT_COST;
+        }
+
+        private void root() {
+            int id = rank[j++];
+            scans += 2;
+            if (norm[id] == 0) {
+                double item = reversalCost(id);
+                if (item <= cutoff) {
+                    double value = 0.;
+                    // On a diffuse face use conditional mass. If this
+                    // approximation depends strongly on a single item,
+                    // start all retained roots with equal weight.
+                    if (diffuse) {
+                        double sign = fixed[id] ? -1. : 1.;
+                        for (int r = 0; r <= m; r++)
+                            v[r] = err[r] - sign * z[r] * coefficient(r, id);
+                        v[d - 1] = err[d - 1] - 10. * sign;
+                        value = item;
+                        for (int r = 0; r < d; r++)
+                            value += .5 * v[r] * (dot(h[r], v) + h[r][d - 1] * v[d - 1]);
+                        integers += d * (2 * d + 9) + 6;
+                        scans += d * (2 * d + 10) + 4;
+                    }
+                    if (Double.isFinite(value)) {
+                        source[routes] = id;
+                        path[routes] = routes;
+                        grade[routes++] = value;
+                        scans += 3;
+                    }
+                }
+            }
+            if (j < all && routes < source.length) return;
+            if (routes == 0) {
+                decline();
+                return;
+            }
+            if (!refit) {
+                // Only the pair search overwrites the suffix directions.
+                j = 0;
+                size = routes;
+                stage = Stage.INITIALIZE;
+                return;
+            }
+            for (int r = 0; r < d; r++) {
+                Arrays.fill(h[r], 0);
+                h[r][r] = 1;
+            }
+            scans += d * d;
+            j = n - 1;
+            stage = Stage.INVERSE;
+        }
+
+        private void project() {
+            int id = source[cursor];
+            double v = 10. * basis[j][d - 1];
+            for (int r = 0; r <= m; r++)
+                v += coefficient(r, id) * z[r] * basis[j][r];
+            offset[cursor] = fixed[id] ? v : -v;
+            integers += 3 * d + 4;
+            scans += 4 * d + 4;
+            if (++cursor == routes) stage = Stage.BLOCKS;
+        }
+    }
+
+    private double reversalCost(int id) {
+        double value = 0.;
+        for (int r = 0; r <= m; r++) value += z[r] * coefficient(r, id);
+        scans += 3 * d + 5;
+        integers += 2 * d + 4;
+        return fixed[id] ? -value : value;
+    }
+
+    private long rootBytes() { return 512L + 9L * WIDTH + 12L * Math.min(WIDTH, all - n); }
+
+    private void roots(long room, boolean borrowed) {
+        long bytes = rootBytes();
+        stage = Stage.ESCAPE;
+        integers += 24;
+        if (width <= 1 || !(h[d - 1][d - 1] > 0.) ||
+                (!borrowed && room < (long) n * d * (refit ? d : 1)) || !budget.tryReserveSpare(bytes)) return;
+        memory += bytes;
+        blend = new Blend();
+        j = 0;
+        Arrays.fill(norm, 0.);
+        scans += all;
+        stage = Stage.RESTORE;
     }
 
     private void choose() {
@@ -923,16 +1109,27 @@ final class CountPackingDiagram implements AutoCloseable {
         }
     }
 
-    private void complete(int give, int take) {
+    private void completeRoot() {
         for (int k = 0; k < n; k++) fixed[ids[k]] = (current[cursor][k / BLOCK] & (1 << (k % BLOCK))) != 0;
+        if (blend != null) {
+            int id = blend.flipped();
+            fixed[id] = !fixed[id];
+            scans += 4;
+        }
+        integers += 2 * n;
+        scans += 2 * n;
+    }
+
+    private void complete(int give, int take) {
+        completeRoot();
         fixed[lead] = !fixed[lead];
         fixed[peer] = !fixed[peer];
         if (give >= 0) {
             fixed[give] = false;
             fixed[take] = true;
         }
-        integers += 2 * n + 2;
-        scans += 2 * n + 6;
+        integers += 2;
+        scans += 6;
         accepted = true;
         stage = Stage.DONE;
     }
@@ -951,14 +1148,14 @@ final class CountPackingDiagram implements AutoCloseable {
         private final int[] donors = new int[all], buyers = new int[all], source = new int[all];
         private final double cutoff = Math.log(width - 1.);
         private final long bytes;
-        private int giveCount = n, takeCount = n, from, to, axis, lane, offered;
+        private int giveCount = n, takeCount = n, from, to, axis, lane, offered, ranked;
         private boolean checking;
 
         private Bridge(long bytes) {
             this.bytes = bytes;
             // Revisit ambiguous interior decisions by decreasing influence.
             // The exterior is reserved for the diffuse covariance case.
-            boolean interior = adjustment != Adjustment.NONE;
+            boolean interior = blend == null && adjustment != Adjustment.NONE;
             if (interior) offered = all;
             for (int i = 0; i < n; i++) {
                 int id = ids[i];
@@ -973,17 +1170,18 @@ final class CountPackingDiagram implements AutoCloseable {
 
         private void offer() {
             int i = rank[offered++];
-            if (source[i] == 0) {
-                double score = 0;
-                for (int r = 0; r <= m; r++) score += z[r] * coefficient(r, i);
+            if (source[i] != 0 && blend != null) {
+                // Visit the LP's unresolved endpoints first after a displacement.
+                donors[ranked] = buyers[ranked++] = i;
+                integers++;
+                scans += 2;
+            } else if (source[i] == 0) {
                 // The soft tail spends less than one expected seat per
                 // omitted column, including choices unanimous in the pool.
-                if ((fixed[i] ? -score : score) <= cutoff) {
+                if (reversalCost(i) <= cutoff) {
                     if (fixed[i]) donors[giveCount++] = i;
                     else buyers[takeCount++] = i;
                 }
-                scans += 3 * d + 5;
-                integers += 2 * d + 4;
             }
             scans += 2;
         }
@@ -1072,6 +1270,10 @@ final class CountPackingDiagram implements AutoCloseable {
 
         private boolean selected(int id) {
             int pos = source[id] - 1;
+            if (pos < 0 && blend != null) {
+                scans += 2;
+                return fixed[id] ^ (id == blend.flipped());
+            }
             return pos < 0 ? fixed[id] : (current[cursor][pos / BLOCK] & (1 << (pos % BLOCK))) != 0;
         }
 
@@ -1118,7 +1320,7 @@ final class CountPackingDiagram implements AutoCloseable {
     private Exchanges exchanges;
 
     private void neighborhood(long room) {
-        stage = Stage.ESCAPE;
+        stage = displaced ? Stage.ROOTS : Stage.ESCAPE;
         if (conditioned && width > 1) {
             conditioned = false;
             long span = (width + 63L) >>> 6;
@@ -1133,6 +1335,10 @@ final class CountPackingDiagram implements AutoCloseable {
                 stage = Stage.BRIDGE;
                 return;
             }
+        }
+        if (blend != null) {
+            stage = Stage.DONE;
+            return;
         }
         // A unanimous pool may still enter the priced transfer. If no
         // dissent remains, the original escape has no exterior to visit.
@@ -1150,6 +1356,7 @@ final class CountPackingDiagram implements AutoCloseable {
         if (!budget.tryReserveSpare(bytes)) return;
         memory += bytes;
         exchanges = new Exchanges(bytes);
+        refit = true;
         row = 0;
         Arrays.fill(norm, 0);
         scans += all;
@@ -1339,7 +1546,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 exchanges = null;
                 cursor = 0;
                 j = n;
-                stage = Stage.ESCAPE;
+                stage = Stage.ROOTS;
                 return;
             }
             grade[cursor] = Double.POSITIVE_INFINITY;
@@ -1505,10 +1712,19 @@ final class CountPackingDiagram implements AutoCloseable {
     }
 
     boolean[] result() { return accepted ? fixed : null; }
-    // allowance is the monotonically decreasing total grant. A temporary
-    // scheduler slice never closes the frontier. The caller keeps the
-    // instance across slices, including a transfer to a different worker.
+    private boolean parked;
+
+    boolean parked() { return parked; }
+
+    // A normal visit owns its decreasing grant, even across worker migration.
     boolean advance(long allowance) {
+        return advance(allowance, false);
+    }
+
+    // A sampler may lend only its remaining turn. Hitting that turn's
+    // boundary yields the diagram without consuming the sampler's next step.
+    boolean advance(long allowance, boolean borrowed) {
+        parked = false;
         if (stage == Stage.DONE) return true;
         budget.checkpoint();
         long room = Math.min(allowance, budget.remainingWork());
@@ -1524,12 +1740,16 @@ final class CountPackingDiagram implements AutoCloseable {
                 case LINE,PRIOR,SHRINK -> 12L*d+32;
                 case SORT -> 8L*n+d*d;
                 case INVERSE -> 3L*d*d+6*d+10;
-                case INITIALIZE -> 2L*d;
+                case INITIALIZE -> 2L*d + (blend == null ? 0 : 4);
                 case BLOCKS -> BLOCK*(2L*d+3)+PATTERNS;
                 case SELECT -> 5L*(end-start+2);
                 case SCORE,COPY -> groups+16L;
-                case ROW -> 2L*PATTERNS + (balance == null ? 0L : 3L * (limit - n));
-                case TEST -> groups+2L*n+4;
+                case ROW -> 2L*PATTERNS + (balance == null || blend != null ? 0L : 3L * (limit - n));
+                case TEST -> groups+2L*n+(blend == null ? 4 : 16);
+                case ROOTS -> all + 16L;
+                case RESTORE -> 8L*d+16;
+                case ROOT_COST -> 2L*d*d+11*d+20;
+                case PROJECT -> 3L*d+6;
                 case NEIGHBORHOOD -> 2L * groups + (conditioned ?
                         (adjustment == Adjustment.NONE ? 2L : 3L) * all + 32 : all + 12);
                 case BRIDGE -> bridge.need();
@@ -1540,7 +1760,11 @@ final class CountPackingDiagram implements AutoCloseable {
                 case SWAP -> 2L*d+2L*n+16;
                 case DONE -> 0L;
             };
-            if(available<need){ stage=Stage.DONE; break;}
+            if (available < need) {
+                if (borrowed) parked = true;
+                else stage = Stage.DONE;
+                break;
+            }
             if (2*integers+scans>0 && ((2*integers+scans+3)>>2)+need>CountPortfolioPolicy.MIN_QUANTUM) break;
             switch(stage) {
                 case PRICE -> price();
@@ -1568,6 +1792,10 @@ final class CountPackingDiagram implements AutoCloseable {
                 case EXCHANGES -> exchanges.act();
                 case ESCAPE -> escape();
                 case CHOOSE -> choose();
+                case ROOTS -> roots(available, borrowed);
+                case RESTORE -> blend.restore();
+                case ROOT_COST -> blend.root();
+                case PROJECT -> blend.project();
                 case PARTNER -> partner();
                 case SWAP -> swap();
                 case DONE -> {}
@@ -1579,7 +1807,9 @@ final class CountPackingDiagram implements AutoCloseable {
 
     @Override public void close() {
         stage = Stage.DONE;
+        parked = false;
         bridge = null;
+        blend = null;
         budget.release(memory);
         memory = 0;
     }
