@@ -35,6 +35,10 @@ final class CountPackingDiagram implements AutoCloseable {
         COPY,
         ROW,
         TEST,
+        ESCAPE,
+        CHOOSE,
+        PARTNER,
+        SWAP,
         DONE
     }
     private Stage stage = Stage.PRICE;
@@ -56,6 +60,12 @@ final class CountPackingDiagram implements AutoCloseable {
     private int integers, scans;
     private double lo, hi, potential, target, stepSize, descent, beta, tilt;
     private boolean accepted;
+    private boolean rejected;
+    private long[][] balance;
+    private int[] sides, axes;
+    private int active;
+    private int limit, lead, peer, kept, free, pivot;
+    private double merit;
     // The caller establishes CountPackingStructure's long-safe literal
     // binary domain. All retained input arrays are immutable.
     static CountPackingDiagram create(long[][] a, long[] rhs, long[] c, long wanted, double[] x, double[] price,
@@ -534,6 +544,25 @@ final class CountPackingDiagram implements AutoCloseable {
         for (int b = 1; b < (1 << (stop - first)); b++)
             table[offset + b] =
                     table[offset + (b & (b - 1))] + coefficient(row, ids[first + Integer.numberOfTrailingZeros(b)]);
+        if (balance != null) {
+            if (first == 0) step[row] = 0;
+            step[row] += table[offset + (1 << (stop - first)) - 1];
+            if (stop == n) {
+                step[row] /= n;
+                // The worst possible loss among omitted choices bounds
+                // which rows can contribute to this mask's deficit.
+                temp[row] = Double.POSITIVE_INFINITY;
+                for (int e = n; e < limit; e++) {
+                    int id = ids[e];
+                    double delta = coefficient(row, id) - step[row];
+                    temp[row] = Math.min(temp[row], fixed[id] ? delta : -delta);
+                }
+                integers += 3 * (limit - n);
+                scans += 3 * (limit - n);
+            }
+            integers += 2;
+            scans++;
+        }
         integers += PATTERNS;
         scans += 3 * PATTERNS;
         if (++t == groups) {
@@ -548,14 +577,27 @@ final class CountPackingDiagram implements AutoCloseable {
         var mask = current[cursor];
         long remaining = bound[row];
         for (int j = 0; j < groups; j++) remaining -= table[j * PATTERNS + mask[j]];
+        integers += groups + 1;
+        scans += 2 * groups + 3;
+        if (balance != null) {
+            balance[cursor][row] = remaining;
+            if (++cursor == size) {
+                cursor = t = 0;
+                if (--row >= 0) stage = Stage.ROW;
+                else {
+                    j = n;
+                    stage = Stage.ESCAPE;
+                }
+            }
+            return;
+        }
         if (remaining >= 0) {
             current[cursor] = current[count];
             current[count++] = mask;
         }
-        integers += groups + 1;
-        scans += 2 * groups + 3;
         if (++cursor < size) return;
         if (count == 0) {
+            rejected = true;
             stage = Stage.DONE;
             return;
         }
@@ -569,6 +611,202 @@ final class CountPackingDiagram implements AutoCloseable {
         for (int j = 0; j < n; j++) fixed[ids[j]] = (mask[j / BLOCK] & (1 << (j % BLOCK))) != 0;
         scans += n * 2;
         integers += 2 * n;
+        accepted = true;
+        stage = Stage.DONE;
+    }
+
+    boolean rejected() { return rejected && n < all && memory != 0; }
+    boolean preparing() { return rejected() || stage == Stage.ROW || stage == Stage.TEST; }
+
+    // The ordinary row filter only permutes terminal masks. On failure,
+    // reopen one fixed choice contradicted by the live population. Neither
+    // a unanimous choice nor a truncated layer implies a domain restriction.
+    boolean reopen(long[] differences, int[] order, long room) {
+        if (!rejected()) return false;
+        budget.checkpoint();
+        room = Math.min(room, budget.remainingWork());
+        rejected = false;
+        int arithmetic = 4 * all;
+        int reads = 6 * all + width;
+        // Every proposal requires all rows, every mask and at least one
+        // axis per external choice before the first complete pair.
+        room -= (2 * arithmetic + reads + 3) / 4 + (m + 1L) * (groups * PATTERNS + (groups + 1L) * width);
+        if (room < width + 2L * n) return false;
+        budget.wordOperations(arithmetic, reads);
+        Arrays.fill(norm, 0);
+        for (int w = 0; w < differences.length; w++) {
+            long diverse = differences[w];
+            while (diverse != 0) {
+                norm[order[64 * w + Long.numberOfTrailingZeros(diverse)]] = 1;
+                diverse &= diverse - 1;
+            }
+        }
+        for (int i = 0; i < n; i++) norm[ids[i]] = 0;
+        limit = n;
+        for (int i = 0; i < all; i++) if (norm[i] != 0) ids[limit++] = i;
+        if (limit == n || room < (long) (limit - n) * width + 2L * n) return false;
+        long bytes = 128L + 4L * (n + d) + width * (32L + 8L * (m + 1));
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        balance = new long[width][m + 1];
+        sides = new int[n];
+        axes = new int[d];
+        Arrays.fill(grade, 0, width, Double.POSITIVE_INFINITY);
+        row = m;
+        size = width;
+        t = 0;
+        stage = Stage.ROW;
+        return true;
+    }
+
+    // A move outside the face must replace an active item of the opposite
+    // sign. Use the mean column as its stand-in for the first estimate.
+    private void escape() {
+        int e = ids[j];
+        var slack = balance[cursor];
+        if (j == n) {
+            active = 0;
+            for (int r = m; r >= 0; r--) {
+                if (slack[r] + temp[r] >= 0) continue;
+                axes[active++] = r;
+                rhs[r] = slack[r] - step[r];
+                err[r] = slack[r] + step[r];
+            }
+            integers += d + 2 * active;
+            scans += 2 * d + 4 * active;
+        }
+        double loss = 0;
+        for (int k = 0; k < active; k++) {
+            int r = axes[k];
+            double amount = fixed[e] ? rhs[r] + coefficient(r, e) : err[r] - coefficient(r, e);
+            integers++;
+            scans += 3;
+            if (amount < 0) {
+                integers += 2;
+                scans++;
+                loss -= z[r] * amount;
+                if (loss >= grade[cursor]) break;
+            }
+        }
+        if (loss < grade[cursor]) {
+            grade[cursor] = loss;
+            position[cursor] = e;
+        }
+        scans += 5;
+        if (++j < limit) return;
+        j = n;
+        if (++cursor == width) stage = Stage.CHOOSE;
+    }
+
+    private void choose() {
+        cursor = 0;
+        for (int i = 1; i < width; i++) if (grade[i] < grade[cursor]) cursor = i;
+        scans += 2 * width;
+        if (!Double.isFinite(grade[cursor])) {
+            stage = Stage.DONE;
+            return;
+        }
+        grade[cursor] = Double.POSITIVE_INFINITY;
+        lead = position[cursor];
+        var slack = balance[cursor];
+        for (int r = 0; r <= m; r++)
+            slack[r] += fixed[lead] ? coefficient(r, lead) : -coefficient(r, lead);
+        integers += d;
+        scans += 3 * d;
+        merit = Double.POSITIVE_INFINITY;
+        kept = j = 0;
+        free = n;
+        peer = -1;
+        stage = Stage.PARTNER;
+    }
+
+    // Find the best weighted deficit after one actual swap. The second
+    // swap may reallocate resources in either direction, using other columns.
+    private void partner() {
+        var slack = balance[cursor];
+        boolean chosen = (current[cursor][j / BLOCK] & (1 << (j % BLOCK))) != 0;
+        int id = ids[j];
+        sides[chosen ? kept++ : --free] = id;
+        integers += 2;
+        scans += 4;
+        if (chosen != fixed[lead]) {
+            double loss = 0;
+            for (int r = m; r >= 0; r--) {
+                long amount = slack[r] + (chosen ? coefficient(r, id) : -coefficient(r, id));
+                integers++;
+                scans += 2;
+                if (amount < 0) {
+                    integers += 2;
+                    scans++;
+                    loss -= z[r] * amount;
+                    if (loss >= merit) break;
+                }
+            }
+            if (loss < merit) {
+                merit = loss;
+                peer = id;
+            }
+        }
+        if (++j != n) return;
+        if (peer < 0) {
+            stage = Stage.CHOOSE;
+            return;
+        }
+        pivot = -1;
+        for (int r = 0; r <= m; r++) {
+            slack[r] += fixed[lead] ? -coefficient(r, peer) : coefficient(r, peer);
+            if (slack[r] < 0 && (pivot < 0 || z[r] * slack[r] < z[pivot] * slack[pivot])) pivot = r;
+        }
+        integers += 3 * d;
+        scans += 6 * d;
+        if (pivot < 0) {
+            complete(-1, -1);
+            return;
+        }
+        j = 0;
+        t = free;
+        stage = kept == 0 || free == n ? Stage.CHOOSE : Stage.SWAP;
+    }
+
+    private void swap() {
+        int give = sides[j], take = sides[t];
+        scans += 3;
+        var slack = balance[cursor];
+        if (give != peer && take != peer) {
+            integers++;
+            scans += 3;
+            if (slack[pivot] + coefficient(pivot, give) >= coefficient(pivot, take)) {
+                int r = m;
+                while (r >= 0) {
+                    if (r != pivot) {
+                        integers++;
+                        scans += 3;
+                        if (slack[r] + coefficient(r, give) < coefficient(r, take)) break;
+                    }
+                    r--;
+                }
+                if (r < 0) {
+                    complete(give, take);
+                    return;
+                }
+            }
+        }
+        if (++t == n) {
+            t = free;
+            if (++j == kept) stage = Stage.CHOOSE;
+        }
+    }
+
+    private void complete(int give, int take) {
+        for (int k = 0; k < n; k++) fixed[ids[k]] = (current[cursor][k / BLOCK] & (1 << (k % BLOCK))) != 0;
+        fixed[lead] = !fixed[lead];
+        fixed[peer] = !fixed[peer];
+        if (give >= 0) {
+            fixed[give] = false;
+            fixed[take] = true;
+        }
+        integers += 2 * n + 2;
+        scans += 2 * n + 6;
         accepted = true;
         stage = Stage.DONE;
     }
@@ -595,8 +833,12 @@ final class CountPackingDiagram implements AutoCloseable {
                 case BLOCKS -> BLOCK*(2L*d+3)+PATTERNS;
                 case SELECT -> 5L*(end-start+2);
                 case SCORE,COPY -> groups+16L;
-                case ROW -> 2L*PATTERNS;
+                case ROW -> 2L*PATTERNS + (balance == null ? 0L : 3L * (limit - n));
                 case TEST -> groups+2L*n+4;
+                case ESCAPE -> (j == n ? 6L : 3L) * d + 12;
+                case CHOOSE -> width+2L*d+12;
+                case PARTNER -> 6L*d+2L*n+18;
+                case SWAP -> 2L*d+2L*n+16;
                 case DONE -> 0L;
             };
             if(available<need){ stage=Stage.DONE; break;}
@@ -621,6 +863,10 @@ final class CountPackingDiagram implements AutoCloseable {
                 case COPY -> copy();
                 case ROW -> row();
                 case TEST -> test();
+                case ESCAPE -> escape();
+                case CHOOSE -> choose();
+                case PARTNER -> partner();
+                case SWAP -> swap();
                 case DONE -> {}
             }
         }
@@ -628,5 +874,9 @@ final class CountPackingDiagram implements AutoCloseable {
         return stage==Stage.DONE;
     }
 
-    @Override public void close() { stage=Stage.DONE;budget.release(memory); memory=0; }
+    @Override public void close() {
+        stage = Stage.DONE;
+        budget.release(memory);
+        memory = 0;
+    }
 }

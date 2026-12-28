@@ -51,7 +51,7 @@ final class CountPackingPopulation implements CountContinuation {
     private long tail, exchangeLead;
     private boolean diagramVisited;
     private long verification;
-    private CountPackingDiagram diagram;
+    private CountPackingDiagram diagram, relay;
 
     // Preserve the correlations which a population restart discards.
     private void saveParents() {
@@ -116,6 +116,18 @@ final class CountPackingPopulation implements CountContinuation {
             return false;
         }
         if (!diagram.advance(walkCredit - verification)) return false;
+        if (diagram.rejected()) {
+            relay = diagram;
+            diagram = null;
+            return false;
+        }
+        boolean delivered = acceptDiagram(diagram);
+        diagram.close();
+        diagram = null;
+        return delivered;
+    }
+
+    private boolean acceptDiagram(CountPackingDiagram diagram) {
         var assignment = diagram.result();
         if (assignment != null) {
             var candidate = structure.lower.clone();
@@ -124,9 +136,36 @@ final class CountPackingPopulation implements CountContinuation {
             budget.wordOperations(0, candidate.length + 2 * n);
             if (structure.accepts(candidate)) counts = candidate;
         }
-        diagram.close();
-        diagram = null;
         return counts != null;
+    }
+
+    private boolean differences(long room) {
+        var parents = parked == null ? pool : parked;
+        int length = parked == null ? size : parked.length;
+        int terms = words * (length - 1);
+        long bytes = 24L + 8L * words;
+        if (terms <= 0 || room < 2L * terms || !budget.tryReserveSpare(bytes)) return false;
+        try {
+            var changed = new long[words];
+            for (int i = 1; i < length; i++)
+                for (int w = 0; w < words; w++) changed[w] |= parents[0].bits[w] ^ parents[i].bits[w];
+            budget.wordOperations(2 * terms, 4 * terms);
+            return relay.reopen(changed, order, room - 2L * terms);
+        } finally {
+            budget.release(bytes);
+        }
+    }
+
+    private boolean transfer() {
+        long room = budget.remainingWork();
+        if (relay.preparing()) room = Math.min(room, walkCredit);
+        else if (volume != null) room = Math.min(room, volumeUntil - generationWork);
+        room -= verification;
+        if (relay.rejected() ? differences(room) : !relay.advance(room)) return false;
+        boolean result = acceptDiagram(relay);
+        relay.close();
+        relay = null;
+        return result;
     }
 
     private boolean exchange() {
@@ -561,11 +600,14 @@ final class CountPackingPopulation implements CountContinuation {
         // with the metric using paid service, independent of worker slices.
         // Join the first walk and the paired search before trying a new
         // restriction. All three and the final metric share one frozen grant.
-        boolean deciding = joined && walk != null && pairs == null && walkCredit > 0 && (!diagramVisited || diagram != null);
+        // Capture dissent while the saved parents still belong to this
+        // diagram. Its integer ledger stays part of the same bounded visit.
+        boolean deciding = joined && walk != null && pairs == null && walkCredit > 0 &&
+                (!diagramVisited || diagram != null || relay != null && relay.preparing());
         boolean shared = !deciding && joined && walk != null && pairs == null && volume != null && walkCredit > 0;
         boolean proposed = deciding;
         try {
-            if (deciding) return exploreDiagram();
+            if (deciding) return relay != null ? transfer() : exploreDiagram();
             if (pairs != null) {
                 proposed = true;
                 if (!pairs.step(walkCredit)) return false;
@@ -583,6 +625,9 @@ final class CountPackingPopulation implements CountContinuation {
                 proposed = true;
                 return exchange();
             }
+            // The metric keeps its existing turns. The optional transfer
+            // consumes a population turn, sharing any active sampling grant.
+            if (relay != null) return transfer();
             if (volume != null) {
                 if (!volume.advance(volumeUntil - generationWork)) return false;
                 counts = volume.result();
@@ -650,6 +695,7 @@ final class CountPackingPopulation implements CountContinuation {
 
     @Override public void close() {
         if (diagram != null) { diagram.close(); diagram = null; }
+        if (relay != null) { relay.close(); relay = null; }
         if (volume != null) { volume.close(); volume = null; }
         if (pairs != null) { pairs.close(); pairs = null; }
         finishWalk();
