@@ -59,7 +59,11 @@ final class JitFlowQueue {
     }
 
     int probe() {
-        return single < 0 ? index.poll(true, true, true) : pollProvider();
+        return probe(false);
+    }
+
+    int probe(boolean unspentRelease) {
+        return single < 0 ? index.probe(unspentRelease) : pollProvider();
     }
 
     int pollProvider() {
@@ -67,7 +71,7 @@ final class JitFlowQueue {
     }
 
     private int poll(boolean intelligent, boolean sharedSlot) {
-        if (single < 0) return index.poll(intelligent, sharedSlot, false);
+        if (single < 0) return index.remove(index.select(intelligent), sharedSlot, false);
         int node = single;
         single = -1;
         return node;
@@ -133,9 +137,16 @@ final class JitFlowQueue {
             return intelligent && !preferFifo && ranked != null && !ranked.isEmpty() ? ranked.first() : head;
         }
 
-        private int poll(boolean intelligent, boolean sharedSlot, boolean probe) {
-            Entry selected = probe && cursor != null ? cursor : select(intelligent);
-            if (probe || selected == cursor)
+        private int probe(boolean unspentRelease) {
+            // A missed release can revisit the service order once. It is
+            // still a probe: no FIFO debit and no skipped cursor entry.
+            if (unspentRelease) return remove(select(true), true, true);
+            if (cursor == null) cursor = select(true);
+            return remove(cursor, true, true);
+        }
+
+        private int remove(Entry selected, boolean sharedSlot, boolean probe) {
+            if (selected == cursor)
                 cursor = selected.next != null || size == 1 ? selected.next : head;
             parked = probe && size > 1 ? selected : null;
             // Ordinary queues alternate. A shared provider must serve its oldest

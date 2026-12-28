@@ -37,7 +37,7 @@ final class JitRetryQueue {
         final long sequence;
         final JitFlowQueue waiters = new JitFlowQueue();
         Retry alarm;
-        boolean delivery, receiving;
+        boolean delivery, receiving, reclaim;
         long probeAt;
         long receipts, granted, candidates;
 
@@ -164,8 +164,14 @@ final class JitRetryQueue {
             // Do not erase outstanding returns on an unrelated timer renewal.
             spare.remove(group);
             group.delivery |= delivery;
+            // A competing owner can take a slot before this exact early
+            // wake gets to pay. Use the service order on the next probe
+            // of the same alarm. Neither borrow a slot nor change its due.
+            if (original != null && original == group.alarm && now < original.due && !probe.borrowed
+                    && group.receiving && !group.delivery && group.receipts > 0) group.reclaim = true;
             group.waiters.add(node, score, node == dueNode && group.probeAt == now);
             if (group.alarm == null || group.alarm.due < due) {
+                group.reclaim = false;
                 if (group.alarm != null) timers.remove(group.alarm);
                 if (inlineRetry == group.alarm) inlineRetry = null;
                 group.alarm = new Retry(due, -1, 0, group, false);
@@ -372,7 +378,8 @@ final class JitRetryQueue {
         // paid for a grant, rotate deadline checks independently of the
         // service order so that busy probes cannot spend FIFO turns.
         int node = probe && group.delivery ? group.waiters.poll(false)
-                : probe && group.receiving ? group.waiters.probe() : group.waiters.pollProvider();
+                : probe && group.receiving ? group.waiters.probe(group.reclaim) : group.waiters.pollProvider();
+        group.reclaim = false;
         if (group.waiters.isEmpty()) {
             spare.remove(group);
             pools.remove(group.token);
@@ -409,6 +416,7 @@ final class JitRetryQueue {
         if (pool == null || pools.isEmpty()) return;
         var group = pools.get(pool);
         if (group == null) return;
+        group.reclaim = false;
         if (group.receipts != 0) {
             group.receiving = true;
             group.receipts--;
