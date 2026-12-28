@@ -13,6 +13,14 @@ public final class PropagationArithmeticTest {
             BigInteger.ONE.shiftLeft(63), BigInteger.ONE.shiftLeft(129).negate()};
 
     public static void main(String[] args) throws Exception {
+        for (BigInteger a : VALUES) for (BigInteger b : VALUES)
+            check(a.multiply(b).equals(CheckedAmounts.product(a, b)), "signed product");
+        for (int i = 0; i <= 64; i++) for (int j = 0; j <= 64; j++) {
+            var a = BigInteger.ONE.shiftLeft(i).negate();
+            var b = BigInteger.ONE.shiftLeft(j).negate();
+            check(a.multiply(b).equals(CheckedAmounts.product(a, b)), "negative powers of two");
+            check(a.multiply(b.negate()).equals(CheckedAmounts.product(a, b.negate())), "mixed signs");
+        }
         var addProduct = CountBounds.class.getDeclaredMethod("addProduct", BigInteger.class, BigInteger.class, BigInteger.class);
         addProduct.setAccessible(true);
         for (BigInteger sum : VALUES) for (BigInteger a : VALUES) for (BigInteger b : VALUES)

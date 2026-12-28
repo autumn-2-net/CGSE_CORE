@@ -8,6 +8,7 @@ import java.util.*;
 
 import static java.math.BigInteger.*;
 import static org.cgse.core.CheckedAmounts.gcd;
+import static org.cgse.core.CheckedAmounts.product;
 import static org.cgse.core.CheckedAmounts.quotient;
 
 /**
@@ -1489,14 +1490,6 @@ final class CountDualTableau implements AutoCloseable {
 
     private static boolean longOperands(BigInteger a, BigInteger b, BigInteger c, BigInteger d) {
         return (a.bitLength() | b.bitLength() | c.bitLength() | d.bitLength()) < Long.SIZE;
-    }
-
-    private static BigInteger product(BigInteger x, BigInteger y) {
-        if (y.equals(ONE)) return x;
-        if (x.equals(ONE)) return y;
-        if (y.signum() < 0 && y.bitLength() == 0) return x.negate();
-        if (x.bitLength() <= 62 - y.bitLength()) return valueOf(x.longValue() * y.longValue());
-        return x.multiply(y);
     }
 
     // bitLength omits the sign bit, so the magnitude of a negative

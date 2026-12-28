@@ -1546,10 +1546,13 @@ final class CountLcg implements AutoCloseable {
         long available = infinities == 0 && residual.bitLength() <= 63 ? residual.longValue() : -1;
         List<Literal> candidates = null;
         List<LinearReason> explanations = null;
-        for (var term : row.terms().entrySet()) {
+        // The row has stable iteration and constant-time lookup. Reuse
+        // its boxed keys instead of wrapping each immutable map entry.
+        for (Integer column : row.terms().keySet()) {
             charge();
-            int id = term.getKey();
-            BigInteger a = term.getValue();
+            int id = column;
+            if (low[id].equals(high[id])) continue;
+            BigInteger a = row.terms().get(column);
             if (a.signum() == 0 || infinities == 1 && id != infinite) continue;
             BigInteger first = low[id], last = high[id], value, slack;
             // A variable may have had no upper bound at the root. Recheck
@@ -1597,20 +1600,23 @@ final class CountLcg implements AutoCloseable {
 
     private List<Literal> antecedents(ExactLinearProgram.Constraint row, int except, BigInteger slack, int prefix, long until) {
         var result = new ArrayList<Literal>();
-        for (var term : row.terms().entrySet()) {
+        for (Integer column : row.terms().keySet()) {
             if (work >= until) return null;
             charge();
-            int id = term.getKey();
-            if (id == except || term.getValue().signum() == 0) continue;
-            boolean minimum = term.getValue().signum() > 0;
-            BigInteger value = endpoint(id, minimum, prefix);
+            int id = column;
+            if (id == except) continue;
+            BigInteger a = row.terms().get(column);
+            if (a.signum() == 0) continue;
+            boolean minimum = a.signum() > 0;
+            var bound = endpoint(id, minimum, prefix);
+            BigInteger value = bound == null ? (minimum ? rootLow[id] : rootHigh[id]) : bound.value;
             if (value == null) throw new IllegalStateException("Infinite implication endpoint");
             BigInteger root = minimum ? levelZeroLow[id] : levelZeroHigh[id];
             if (root != null && (minimum ? root.compareTo(value) >= 0 : root.compareTo(value) <= 0)) continue;
             if (slack.signum() > 0) {
                 // A change smaller than one coefficient cannot weaken this
                 // literal. Reaching the root retires it without allocating it.
-                BigInteger magnitude = term.getValue().abs();
+                BigInteger magnitude = a.abs();
                 if (slack.compareTo(magnitude) >= 0) {
                     BigInteger distance = CheckedAmounts.quotient(slack, magnitude);
                     BigInteger gap = root == null ? null : minimum ? value.subtract(root) : root.subtract(value);
@@ -1622,19 +1628,21 @@ final class CountLcg implements AutoCloseable {
                     value = minimum ? value.subtract(distance) : value.add(distance);
                 }
             }
-            result.add(new Literal(id, minimum, value));
+            // Trail entries never change. A relaxed bound needs its own
+            // literal, otherwise retain the exact frozen endpoint.
+            result.add(bound != null && bound.value == value ? bound : new Literal(id, minimum, value));
         }
         return result;
     }
 
-    private BigInteger endpoint(int variable, boolean minimum, int prefix) {
+    private Literal endpoint(int variable, boolean minimum, int prefix) {
         // A row's implications all use the same frozen trail prefix. Reading
         // live bounds during conflict analysis could introduce a later bound,
         // including the very implication whose reason is being explained.
         List<Integer> indices = boundTrail.get(boundKey(variable, minimum));
         int size = indices.size();
-        if (size == 0) return minimum ? rootLow[variable] : rootHigh[variable];
-        if (indices.get(size - 1) < prefix) return trail.get(indices.get(size - 1)).literal.value;
+        if (size == 0) return null;
+        if (indices.get(size - 1) < prefix) return trail.get(indices.get(size - 1)).literal;
         int left = 0, right = size;
         while (left < right) {
             charge();
@@ -1642,7 +1650,7 @@ final class CountLcg implements AutoCloseable {
             if (indices.get(middle) < prefix) left = middle + 1;
             else right = middle;
         }
-        return left == 0 ? (minimum ? rootLow[variable] : rootHigh[variable]) : trail.get(indices.get(left - 1)).literal.value;
+        return left == 0 ? null : trail.get(indices.get(left - 1)).literal;
     }
 
     private List<Literal> explain(LinearReason linear) {
