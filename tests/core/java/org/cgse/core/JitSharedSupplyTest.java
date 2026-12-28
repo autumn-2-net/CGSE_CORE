@@ -23,6 +23,13 @@ public final class JitSharedSupplyTest {
             run(width, 1, 0, false);
             run(width, 1, 0, true);
         }
+        // Same real machine, distinct bindings. The source delivers one
+        // unit every 17 ticks and the shared slot frees in 3. No two
+        // payable consumers can ever be competing for that slot.
+        for (int units : new int[] {1, 3}) {
+            run(256, 1, units, false, true, -1);
+            run(256, 1, units, false, true, 19);
+        }
         System.out.println("JitSharedSupplyTest PASS");
     }
 
@@ -31,6 +38,10 @@ public final class JitSharedSupplyTest {
     }
 
     private static void run(int width, int burst, int fixed, boolean additional) {
+        run(width, burst, fixed, additional, false, -1);
+    }
+
+    private static void run(int width, int burst, int fixed, boolean additional, boolean shared, int restore) {
         var stock = new LinkedHashMap<String, Long>();
         var random = new java.util.SplittableRandom(34052771L + width);
         long demand = 0;
@@ -51,7 +62,7 @@ public final class JitSharedSupplyTest {
                 stock.put("side" + i, 17L);
             }
             recipes.put(id, new GraphRecipe<>(id, id, inputs, Map.of("target", 1L)));
-            providers.put(id, new Provider(id, 3));
+            providers.put(id, new Provider(shared ? "machine" : id, 3));
             steps.add(new PlanStep.Batch(id, 1));
         }
         steps.add(0, new PlanStep.Batch("source", demand));
@@ -60,12 +71,17 @@ public final class JitSharedSupplyTest {
                 stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
         PlanVerifier.verify(plan);
         var host = new JitMachineSimulation(plan, Backend.JIT_GRAPH, providers);
-        var result = host.run(32, Math.toIntExact(demand * 100), -1, true, Costs.ZERO);
+        var result = host.run(32, Math.toIntExact(demand * 100), restore, true, Costs.ZERO);
         long deliveries = (demand + burst - 1) / burst;
         System.out.printf("width=%d burst=%d demand=%d side=%b ticks=%d checks=%d probes=%d dispatches=%d%n",
                 width, burst, demand, additional, result.ticks(), result.checks(), result.probes(), result.dispatches());
         if (!result.refunds().isEmpty() || result.dispatches() != width + deliveries)
             throw new AssertionError("wrong settlement " + result);
+        if (shared) {
+            var machine = result.machines().get("machine");
+            if (machine.peak() != 1 || machine.busy() != 3L * width || machine.pushes() != width)
+                throw new AssertionError("shared service " + machine);
+        }
         if (result.ticks() != deliveries * 17 + 3)
             throw new AssertionError("unnecessary delay " + result.ticks());
         // Each logical tick can end in an empty poll. A delivery may also

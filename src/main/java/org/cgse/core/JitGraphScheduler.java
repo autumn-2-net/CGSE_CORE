@@ -1220,7 +1220,10 @@ final class JitGraphScheduler<K> {
     void providerQueue(GraphRecipe.Dispatch<K> ports, Object token, boolean busy) {
         if (timing.hasDeliveries() && active >= materialStart && active < materialEnd)
             timing.bound(ports, token, busy);
-        if (!rankWakes || active < flowStart || active >= ringStart) return;
+        // A shared binding alone is not evidence of competition. A thin
+        // input stream can keep even a single shared machine mostly idle.
+        // Preserve the material bound until a binding actually has to wait.
+        if (!busy || !rankWakes || active < flowStart || active >= ringStart) return;
         if (ports.inputs().size() == 1) sharedMachine(ports.inputs().get(0).key());
         for (int i = 0; i < ports.outputs().size(); i++) sharedMachine(ports.outputs().get(i).key());
     }
