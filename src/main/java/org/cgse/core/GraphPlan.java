@@ -25,6 +25,7 @@ public final class GraphPlan<K> {
     // This instance only. Never read from a save, inherited by a copy,
     // or inferred from the planner's net production or refill proofs.
     private volatile boolean fundingChecked;
+    private volatile boolean allBindingsUsed;
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
     private Map<K, MissingSource> missingSources = Map.of();
     private java.util.List<java.util.List<GraphRecipe<K>>> refillCycles = java.util.List.of();
@@ -40,6 +41,13 @@ public final class GraphPlan<K> {
     /** Existing, immutable first-use index. Callers with sliced work must
      * build a missing index cooperatively instead of blocking here. */
     Map<String, BigInteger> knownPatternTimes() { return exactTimes; }
+
+    // Positive occurrences only. Other binding tables may include
+    // dormant recipes. Do not build a missing index for this query.
+    java.util.Set<String> activeBindings() {
+        var counts = exactTimes;
+        return counts != null ? counts.keySet() : allBindingsUsed ? recipes.keySet() : null;
+    }
 
     void retainBatches(SummaryComputation<K> fold) {
         retainBatches(fold, recipes);
@@ -206,6 +214,7 @@ public final class GraphPlan<K> {
         targetAdvanceVerified = original.targetAdvanceVerified;
         initialView = original.initialView; missingView = original.missingView; exactTimes = original.exactTimes;
         shape = original.shape;
+        allBindingsUsed = original.allBindingsUsed;
         executionDependencies = original.executionDependencies;
         jitGraph = original.jitGraph;
         initializeSources(original);
@@ -406,6 +415,7 @@ public final class GraphPlan<K> {
                 executionDependencies = original.executionDependencies;
                 jitGraph = original.jitGraph;
                 shape = original.shape;
+                allBindingsUsed = original.allBindingsUsed;
             }
         }
     }
@@ -438,6 +448,7 @@ public final class GraphPlan<K> {
         // This assembly priced every input from the exact same summary.
         if (paid.proposed != this || paid.witness != steps)
             throw new IllegalArgumentException("Different physical assembly");
+        allBindingsUsed = paid.allBindingsUsed();
         if (paid.summary.delta(target).compareTo(BigInteger.valueOf(amount)) >= 0)
             netProductionVerified = targetAdvanceVerified = true;
     }

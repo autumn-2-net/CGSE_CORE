@@ -235,6 +235,11 @@ final class CapturedCertification<K> implements AutoCloseable {
             return false;
         }
         if (question == null) {
+            if (checking == REFILL_PARETO && invoiceProbe && !checkedBindings && live != null && word != null) {
+                if (!inspectDebits()) return false;
+                checkedBindings = true;
+                releaseDebits();
+            }
             subject = keys.next();
             boolean support = checking == REFILL_TYPES;
             if (!covers(subject, support)) {
@@ -555,7 +560,10 @@ final class CapturedCertification<K> implements AutoCloseable {
                     break;
                 }
                 if (separation == null) {
-                    separation = new CapturedPriceSearch<>(rules, order, bill, !claims.contains(ORIGINAL_INFEASIBLE), budget, bounds.activation(), units);
+                    var activation = bounds.activation();
+                    boolean stock = !claims.contains(ORIGINAL_INFEASIBLE);
+                    if (!stock && fractionalSaving && activation.deficits().isEmpty()) return true;
+                    separation = new CapturedPriceSearch<>(rules, order, bill, stock, budget, activation, units);
                 }
                 if (!separation.step()) break;
                 price = separation.price();
@@ -599,6 +607,67 @@ final class CapturedCertification<K> implements AutoCloseable {
         return phase == Phase.DONE;
     }
 
+    private Iterator<String> bindings;
+    private Map<K, Long> firstDebit;
+    private boolean checkedBindings, fractionalSaving;
+    private long bindingBytes;
+
+    private void releaseDebits() {
+        firstDebit = null;
+        bindings = null;
+        budget.release(bindingBytes);
+        memory -= bindingBytes;
+        bindingBytes = 0;
+    }
+
+    // This pass can skip optional separations, never establish a cut.
+    // Only the live, checked word can supply this optional index.
+    private boolean inspectDebits() {
+        if (firstDebit == null) {
+            var support = live.activeBindings();
+            long bytes = 512L + 192L * bill.size();
+            if (support == null || !budget.tryReserveSpare(bytes)) return true;
+            memory += bytes;
+            bindingBytes = bytes;
+            firstDebit = new HashMap<>();
+            bindings = support.iterator();
+        }
+        if (!bindings.hasNext() || fractionalSaving && triedUnit.size() == bill.size()) return true;
+        budget.check();
+        var recipe = word.recipes().get(bindings.next());
+        long q = 0;
+        for (var input : recipe.inputs().entrySet()) {
+            budget.check();
+            K key = input.getKey();
+            if (!bill.containsKey(key)) continue;
+            long debit = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L);
+            if (debit <= 0) continue;
+            q = Math.max(q, debit);
+            // Closure caps each rule separately. Different fixed raw
+            // debits prove that neither rule spends the entire supply.
+            // Skip only that gate test, retaining the integer challenge.
+            if (!units.alternatives() && units.rawKeys().contains(key)) {
+                var prior = firstDebit.putIfAbsent(key, debit);
+                if (prior != null && prior != debit) triedUnit.add(key);
+            }
+        }
+        // Without startup prices the final LP must exclude EVERY one-unit
+        // cut. Reducing this firing by 1/q saves a unit, with untouched
+        // stock covering all lost outputs. This settles no integer claim.
+        if (fractionalSaving || q == 0 || recipe.outputs().containsKey(order.target())) return false;
+        for (var output : recipe.executionOutputs().entrySet()) {
+            budget.check();
+            K key = output.getKey();
+            if (order.external().contains(key)) continue;
+            long lost = 1 + (output.getValue() - 1) / q;
+            var initial = word.initial().getOrDefault(key, BigInteger.ZERO);
+            if (PlanningInventory.exactAmount(order.stock(), key).compareTo(initial.add(BigInteger.valueOf(lost))) < 0)
+                return false;
+        }
+        fractionalSaving = true;
+        return false;
+    }
+
     private void publish() {
         if (claims.size() != paid.claims().size() || checked.size() != paid.prices().size()) {
             paid = new CapturedBounds.Facts<>(claims, checked, proved).funded(bill);
@@ -639,6 +708,7 @@ final class CapturedCertification<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (bindingBytes != 0) releaseDebits();
         if (quote != null) quote.close();
         if (separation != null) separation.close();
         separation = null;

@@ -580,6 +580,11 @@ final class AllocationSearch<K> {
          * still needs normalization and replay by its owner. */
         boolean terminalDeficits() { return !intermediateDeficit; }
 
+        // Only this path tracks zero-run bindings during collection.
+        boolean allBindingsUsed() {
+            return mode == GraphMode.FULL && preserve && (dormant == null || dormant.isEmpty());
+        }
+
         boolean checkedBill(GraphPlan<K> bill, GraphCompiler<K> source, Map<K, Long> opening, Set<K> emitted) {
             return plan == bill && PlanRetention.preview(plan) && stock == opening &&
                     external == emitted && startupRecipes == (source.mode() == GraphMode.FULL ?
