@@ -719,7 +719,10 @@ final class CountBounds implements AutoCloseable {
     private boolean advanceRatios() {
         long start = budget.threadTicks();
         try {
-            if (work < allowance && candidate != null) {
+            // A local propagation stop applies to generating another offer.
+            // Finish checking an existing one under the request's work and
+            // cancellation limits, or leave the rows pending on rejection.
+            if (candidate != null) {
                 // A complete count witness can skip slow fixed-point waves.
                 // Retain the queue in the snapshot. An invalid candidate
                 // leaves the entire queue for ordinary propagation.

@@ -25,6 +25,8 @@ public final class CountParameterSearchTest {
         bands.solve();
         quotas.solve();
         balance.solve();
+        stopDuringCheck(coupled, false);
+        stopDuringCheck(coupled, true);
         interrupted(bands);
         interrupted(quotas);
         interrupted(coupled);
@@ -73,6 +75,31 @@ public final class CountParameterSearchTest {
             }
         }
         return new Model(n, List.copyOf(rows), point);
+    }
+
+    private static void stopDuringCheck(Model model, boolean cancel) {
+        // Inject the local boundary after exactly one accepted row. Avoid
+        // coupling the test to the proposal's construction cost.
+        var b = budget(100000, 4L << 20);
+        try (var q = new CountBounds(model.n, model.rows, b, model.rows.size())) {
+            q.enableCandidates();
+            var checked = CountBounds.class.getDeclaredField("checkedRows");
+            var allowance = CountBounds.class.getDeclaredField("allowance");
+            checked.setAccessible(true);
+            allowance.setAccessible(true);
+            while (checked.getInt(q) == 0) check(!q.step(), "No candidate in validation");
+            allowance.setLong(q, 0);
+            if (cancel) b.cancel();
+            while (!q.step()) {}
+            check(!cancel && !q.blocked() && q.proposal() != null && valid(model.rows, q.proposal().counts()),
+                    "Lost or misclassified an offer across the propagation stop");
+            check(b.diagnostics().contains("count_parameter_witness"), "Offer did not finish validation");
+        } catch (CancellationException expected) {
+            check(cancel, "Unexpected cancellation during row checks");
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+        check(b.reservedBytes() == 0, "Leaked interrupted candidate");
     }
 
     private static void interrupted(Model model) {
