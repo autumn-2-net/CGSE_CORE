@@ -63,7 +63,28 @@ public final class SeriesShipmentTest {
 
     private static final long FULL = 32L << 20;
 
+    // Both presses make a plate. The faster one can spend the only
+    // feed for the cover. Scrap can fund the wire instead. The two
+    // presses draw different lots, so a one-for-one swap cannot help.
+    private static void reserveCover(GraphMode mode, boolean reverse) {
+        var wire = recipe("wire", Map.of("ore", 1L), Map.of("plate", 1L, "wire", 2L));
+        var cover = recipe("cover", Map.of("ore", 2L), Map.of("plate", 1L, "cover", 1L));
+        var wind = recipe("wind", Map.of("scrap", 1L), Map.of("wire", 2L));
+        var cast = recipe("cast", Map.of("scrap", 2L), Map.of("cover", 1L));
+        var finish = new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("plate", 1L, 0),
+                new GraphRecipe.Slot<>("wire", 2L, 1), new GraphRecipe.Slot<>("cover", 1L, 2)), Map.of("T", 1L));
+        var rows = reverse ? List.of(finish, cast, cover, wind, wire) : List.of(wire, wind, cover, cast, finish);
+        var stock = Map.of("ore", 2L, "scrap", 1L);
+        var word = solve(rows, mode, stock, Map.of(), Set.of(), 1, true, FULL, 0);
+        if (word == null || !word.patternTimesExact().keySet().equals(Set.of("cover", "wind", "finish")))
+            throw new AssertionError("Committed ore before checking the cover");
+        var shortOne = Map.of("ore", 1L, "scrap", 1L);
+        if (solve(rows, mode, shortOne, Map.of(), Set.of(), 1, true, FULL, 0) != null)
+            throw new AssertionError("Used the same ore twice");
+    }
+
     public static void main(String[] args) {
+        for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true)) reserveCover(mode, reverse);
         for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true))
             for (long scale : new long[]{1, 1000}) {
                 var rules = sources(scale, reverse);

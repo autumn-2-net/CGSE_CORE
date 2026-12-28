@@ -378,7 +378,9 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private void startShipment() {
         // All upstream operations consume raw inputs. Reversing them
         // during assembly preserves every physical prefix.
-        emit(shipment.sink, shipment.lots);
+        // A route that could not price this model may return to the
+        // partially funded shipment. Its assembly was already recorded.
+        if (batches.isEmpty()) emit(shipment.sink, shipment.lots);
         if (done) return;
         if (shipment.open == 0) verify();
         else phase = Phase.SHIP;
@@ -403,6 +405,8 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         final List<K> ports = new ArrayList<>();
         int port, next, open;
         boolean triedRouting;
+        boolean allocatingRequired = true, paired;
+        BigInteger largest, others = BigInteger.ZERO;
         GraphRecipe<K> best;
         double score;
 
@@ -432,8 +436,34 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             return left == null ? PlanningInventory.exactAmount(stock, raw) : left;
         }
 
+        // Credit each eligible source its entire feed, even if several
+        // compete for it. Only the deficit beyond all the other credits
+        // requires a particular source. If any source is indispensable,
+        // the largest is one of them. This is local to this stock trial.
+        void credit(GraphRecipe<K> source, long cost, BigInteger held, K part, BigInteger gap) {
+            budget.operations(PlanningBudget.Operation.INTEGER, Math.max(held.bitLength() + 63, gap.bitLength()), 3);
+            var capacity = held.divide(BigInteger.valueOf(cost))
+                    .multiply(BigInteger.valueOf(source.outputs().get(part))).min(gap);
+            if (largest == null || capacity.compareTo(largest) > 0) {
+                if (largest != null) others = others.add(largest);
+                largest = capacity;
+                best = source;
+            } else others = others.add(capacity);
+        }
+
         void step() {
             budget.check();
+            if (port >= ports.size()) {
+                // Resolve the remaining choices together before committing
+                // any ambiguous batch. Keep the greedy scan for models
+                // outside the routing domain.
+                allocatingRequired = false;
+                port = 0;
+                if (!triedRouting && route(sink, lots)) {
+                    triedRouting = true;
+                    return;
+                }
+            }
             K part = ports.get(port);
             var gap = balance.get(part).negate();
             if (gap.signum() <= 0) {
@@ -449,6 +479,12 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 if (!compiler.producers(raw.getKey()).isEmpty()) return;
                 var held = funds(raw.getKey());
                 if (held.compareTo(BigInteger.valueOf(raw.getValue())) < 0) return;
+                if (allocatingRequired) {
+                    if (best != null && sources.size() == 2 && best.inputs().equals(candidate.inputs())) paired = true;
+                    credit(candidate, raw.getValue(), held, part, gap);
+                    if (others.compareTo(gap) >= 0) next = sources.size();
+                    return;
+                }
                 // Rank primary coverage and useful co-products relative
                 // to the share of the raw feed used. Only ranking rounds.
                 budget.check();
@@ -470,6 +506,17 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                     score = credit;
                 }
                 return;
+            }
+            if (allocatingRequired) {
+                gap = gap.subtract(others);
+                largest = null;
+                others = BigInteger.ZERO;
+                if (gap.signum() <= 0 || best == null) {
+                    next = 0;
+                    best = null;
+                    port++;
+                    return;
+                }
             }
             if (best == null) {
                 deferred = true;
@@ -670,7 +717,11 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
-    boolean deferredRouting() { return deferred && phase == Phase.ROUTE; }
+    boolean deferredRouting() {
+        // A shared two-way debit can use the joint balance trial even
+        // before the greedy scan has spent either side.
+        return phase == Phase.ROUTE && (deferred || shipment != null && shipment.paired);
+    }
 
     boolean packing() { return blend != null && blend.packing(); }
     boolean hasReturns() { return !pools.isEmpty(); }
