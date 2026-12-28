@@ -129,7 +129,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
             budget.failureDetail(failure);
-            return finish();
+            return deferred == null ? finish() : resumeScheduledMix();
         } finally {
             if (!fundedTurn) work += charges.add(budget, before);
         }
@@ -378,10 +378,40 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         keepCorner = false;
     }
 
+    private CountCyclicStockSearch<K> deferred;
+    private boolean deferredOnce;
+
+    private boolean resumeScheduledMix() {
+        if (replay != null) {
+            replay.reset(); replay = null;
+            budget.release(candidateBytes);
+            retained -= candidateBytes;
+        }
+        closeDemand();
+        candidate = null;
+        cyclic = deferred;
+        deferred = null;
+        phase = Phase.PROPOSE;
+        return false;
+    }
+
     private boolean propose(long left) {
         AllocationSearch.Candidate<K> assembly;
         if (cyclic != null) {
-            if (!cyclic.step()) return false;
+            if (!cyclic.step()) {
+                // Two active routes left at least one spare lot. For a bulk
+                // shortage, try a joint count projection on the same paid
+                // terminal before scheduling that mix. Keep its continuation.
+                if (!deferredOnce && blocked && bulkShortfall && left > DEMAND_WINDOW &&
+                        required.size() == external.size() + 1 && cyclic.mixedSurplus() &&
+                        checked == null && floors.competingSources()) {
+                    deferredOnce = true;
+                    deferred = cyclic;
+                    cyclic = null;
+                    return proposeDemand(left, required, null);
+                }
+                return false;
+            }
             candidate = cyclic.result();
             mixedSurplus = candidate != null && cyclic.mixedSurplus();
             assembly = cyclic.assembly();
@@ -409,6 +439,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             if (!demand.advanceProposal(checkingAlternative)) return false;
             candidate = demand.result();
             if (candidate == null) {
+                if (deferred != null) return resumeScheduledMix();
                 closeDemand();
                 if (checkingAlternative && blocked && mixedSurplus) {
                     // A restricted projection can decline while the shared
@@ -435,7 +466,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             return assess();
         }
         long bytes = assembly.witnessBytes();
-        if (!budget.tryReserve(bytes)) return finish();
+        if (!budget.tryReserve(bytes)) return deferred == null ? finish() : resumeScheduledMix();
         candidateBytes = bytes;
         retained += bytes;
         replay = new RefillWitnessCheck<>(compiler, stock, external, Map.of(), Set.of(), true, budget);
@@ -491,7 +522,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             if (polishing && work >= allowance) return finish();
             return polishing ? resumeDebits() : assess();
         }
-        if (!replay.accepted()) return finish();
+        if (!replay.accepted()) return deferred == null ? finish() : resumeScheduledMix();
+        boolean projectedMix = deferred != null;
+        if (projectedMix) { deferred.close(); deferred = null; }
         // This replay certifies a single physical word. Publish it before
         // retiring the old assembly or starting price/lot comparisons.
         if (!candidate.alternatives().isEmpty()) candidate = candidate.withAlternatives(List.of());
@@ -536,7 +569,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             if (blocked) index = attained = matched = aboveFloor = 0;
             return assess();
         }
-        if (blocked && (bulkShortfall ||
+        // The verified alternative can now fund an ordinary strict
+        // descent. All other bills keep the previous repricing policy.
+        if (blocked && !projectedMix && (bulkShortfall ||
                 checked.missingExact().size() <= required.size() - external.size() && !abovePairedLot()))
             phase = Phase.REFINE;
         else if (compiler.mode() == GraphMode.FULL && !splitOnly &&
@@ -957,6 +992,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         releaseModel();
         if (descent != null) { descent.close(); descent = null; }
         if (publication != null) { publication.close(); publication = null; }
+        if (deferred != null) { deferred.close(); deferred = null; }
         if (cyclic != null) { cyclic.close(); cyclic = null; }
         if (demand != null) { demand.close(); demand = null; }
         if (replay != null) { replay.reset(); replay = null; }
