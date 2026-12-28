@@ -156,6 +156,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private long alternativeMemory;
     private GraphPlan<K> candidate, best, verified, result;
     private SeriesBatchAllocation<K> series;
+    private boolean balanceBeforeRouting;
+    private RefillPublication<K> seriesBills;
     private BalanceTrial<K> balance;
     private CountSupplySearch<K> supplySearch;
     private long balanceStart, supplyBytes;
@@ -1001,7 +1003,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             series = new SeriesBatchAllocation<>(compiler, target, amount, stock, requiredSeeds, external,
                     forceCraft, preserve, budget, started);
-            if (missingPreview && positiveRefillVerified == null) series.allowBill();
+            if (missingPreview) series.allowBill();
             phase = 29;
             return false;
         }
@@ -1723,7 +1725,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // A selected region can consume the entire request budget
             // while another source is already payable from stock.
             if (tryStockFirst) scoutAllocation();
-        } else afterSeries();
+        } else if (balanceBeforeRouting && series != null) phase = 29;
+        else afterSeries();
     }
 
     // A minimum joint purchase can use more of a particular input.
@@ -1831,21 +1834,55 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // A complete physical bill is useful while stock-only search continues.
     // A failed packing heuristic does not close the original inventory.
     private void collectSeriesBill() {
-        if (missingPreview && positiveRefillVerified == null && series.directBill()) {
-            refillDeficitMemory += series.takeWitnessBytes();
-            retainPositiveRefill(MissingMaterialExpansion.terminalResult(series.result()));
-            positiveRefillTried = true;
+        if (!missingPreview || !series.directBill()) return;
+        var previous = positiveRefillVerified;
+        var offer = MissingMaterialExpansion.terminalResult(series.result());
+        if (previous != null) {
+            if (refillChoice != previous || !PlanRetention.preview(previous) ||
+                    !previous.alternatives().isEmpty() && !alternativesApproved(previous)) return;
+            // A verified one-unit purchase can lead the comparison without
+            // implying that a different material is more expensive. Keep
+            // the earlier word live until the metered frontier decides.
+            offer = offer.restrictedChoice();
+            var lead = PlanRetention.unitBill(offer) && !PlanRetention.unitBill(previous) ? offer : previous;
+            seriesBills = RefillPublication.merge(previous, offer, lead, budget);
         }
+        refillDeficitMemory += series.takeWitnessBytes();
+        if (seriesBills == null) retainPositiveRefill(offer);
+        else publishSeriesBills();
+        positiveRefillTried = true;
+    }
+
+    private void publishSeriesBills() {
+        var bill = seriesBills.result();
+        if (PlanRetention.sameArchive(bill, positiveRefillVerified)) return;
+        alternativesVerified = bill;
+        retainPositiveRefill(bill);
+        outcomes.selectArchive(positiveRefillVerified, completeDomain());
     }
 
     private void stepSeries() {
         GraphPlan<K> proposal = null;
         boolean minimal = false;
         try {
-            if (!series.step()) return;
+            if (!series.step()) {
+                // A failed greedy scan can still be followed by the joint
+                // balance trial. Retain the optional repair as continuation.
+                if (phase == 29 && !balanceBeforeRouting && series.deferredRouting()) {
+                    balanceBeforeRouting = true;
+                    startBalance(32);
+                }
+                return;
+            }
             proposal = series.result();
             minimal = series.minimumShortfall();
             if (!minimal) collectSeriesBill();
+            if (seriesBills != null) {
+                if (!seriesBills.step()) return;
+                publishSeriesBills();
+                seriesBills.close();
+                seriesBills = null;
+            }
             if (phase != 33 && !minimal && proposal != null && !proposal.missingExact().isEmpty()) {
                 if (seriesComparison == null) seriesComparison = new RefillFrontier.Comparison<>(proposal, candidate, budget);
                 if (!seriesComparison.step()) return;
@@ -1878,7 +1915,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         // The pooled single-output cover has first refusal on a DAG.
         // Unselected suppliers can still hide coupled co-products.
-        if (terminalLots || !startBalance(32)) afterSeries();
+        if (terminalLots || balanceBeforeRouting || !startBalance(32)) afterSeries();
     }
 
     private void afterSeries() {
@@ -1980,7 +2017,28 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void publishImprovement(GraphPlan<K> plan) {
-        if (publishable(plan)) outcomes.improve(plan, completeDomain());
+        if (publishable(plan)) publishTrial(plan);
+    }
+
+    // A local improvement need not beat the request's incumbent. Only
+    // the primary of a trial has been checked here. Preserve incomparable
+    // choices until the owning frontier finishes its metered comparison.
+    private void publishTrial(GraphPlan<K> plan) {
+        var previous = latest().plan();
+        if (plan.feasible() || !PlanRetention.preview(refillChoice) ||
+                !PlanRetention.preview(previous) || PlanRetention.sameWitness(previous, plan)) {
+            outcomes.improve(plan, completeDomain());
+            return;
+        }
+        if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
+        if (!plan.conditionalPreview())
+            plan = plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos());
+        outcomes.selectArchive(combineBills(previous, plan), completeDomain());
+    }
+
+    private GraphPlan<K> combineBills(GraphPlan<K> saved, GraphPlan<K> next) {
+        var winner = PlanRetention.interruptedRefill(saved, next, budget);
+        return RefillPublication.interrupted(winner, winner == saved ? next : saved, budget);
     }
 
     private GraphPlan<K> takeSeedWinner() {
@@ -2067,11 +2125,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private void publishExpansion(GraphPlan<K> plan) {
         if (!missingExpansion.productionVerifiedResult(plan) ||
                 missingExpansionRequiresDeficits && targetStockRebaseRequired(plan)) return;
-        if (!plan.feasible()) {
-            if (!missingPreview || !PlanRetention.preview(plan)) return;
-            if (refillChoice != null && PlanRetention.interruptedRefill(refillChoice, plan, budget) != plan) return;
-        }
-        outcomes.improve(plan, completeDomain());
+        if (plan.feasible() || missingPreview && PlanRetention.preview(plan)) publishTrial(plan);
     }
 
     private boolean stepMissingExpansion() {
@@ -3416,11 +3470,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillChoice != null && !retained.feasible() && retained.result() != GraphPlan.Result.INFEASIBLE &&
                 (PlanRetention.preview(retained) || conditionalRefillMayReplace(retained))) {
             var saved = approvedPrefix(refillChoice);
-            var winner = PlanRetention.interruptedRefill(saved, retained, budget);
             // These receipts belong to one request, unlike comparisons
             // between catalyst policies or unapproved trial proposals.
-            retained = productionVerified = PlanRetention.preview(retained) ?
-                    RefillPublication.interrupted(winner, winner == saved ? retained : saved, budget) : winner;
+            retained = productionVerified = PlanRetention.preview(retained) ? combineBills(saved, retained) : saved;
         }
         var answer = publishDomainResult(retained);
         var status = PlanRetention.interruptedStatus(answer);
@@ -3588,6 +3640,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (supplySearch != null) { supplySearch.close(); supplySearch = null; }
         releaseSourceFold();
         budget.release(supplyBytes); supplyBytes = 0; supplyFold = null;
+        if (seriesBills != null) { seriesBills.close(); seriesBills = null; }
         if (series != null) { series.close(); series = null; }
         if (balance != null) { balance.close(); balance = null; }
         if (prices != null) { prices.close(); prices = null; }

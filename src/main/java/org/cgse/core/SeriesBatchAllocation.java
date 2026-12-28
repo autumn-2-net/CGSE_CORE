@@ -29,13 +29,12 @@ import static java.math.BigInteger.ZERO;
  * private, fully exchangeable return pool can be collapsed to a leaf
  * before this pass. Direct choices drawing several raw materials can
  * instead attain separate mandatory debit bounds (TerminalBlend).
- * Other cycles, co-products, unmatched arms or incomplete
- * minima end the exact trial. For a shared co-product one additional
- * stock-only ranker may offer a fully payable shipment for replay. It
- * cannot publish a bill or a lower bound. Only physical recipes run.
+ * Other cycles, co-products, unmatched arms or incomplete minima end
+ * the exact trial. A co-product shipment may still yield a stock plan
+ * or a terminal bill. Neither heuristic can certify a minimum.
  */
 final class SeriesBatchAllocation<K> implements AutoCloseable {
-    private enum Phase { DISCOVER, SHIP, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, BLEND, TAKE, PRICE, MIX, EMIT, REFUND, VERIFY }
+    private enum Phase { DISCOVER, SHIP, ROUTE, PACK, RETURNS, ROOTS, SORT, CONTRACT, DEMAND, BLEND, TAKE, PRICE, MIX, EMIT, REFUND, VERIFY }
     private record Lot<K>(K input, BigInteger cost, BigInteger output, BigInteger runs, BigInteger free) {}
 
     private final class Node {
@@ -81,6 +80,9 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private boolean done, intermediate, severalInputs, minimum;
     private TerminalBlend<K> blend;
     private Shipment shipment;
+    private ShipmentRouting<K> routing;
+    private int nextLoad;
+    private boolean deferred, routed, claimed;
     private boolean preview;
 
     void allowBill() { preview = true; }
@@ -88,14 +90,16 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     long takeWitnessBytes() {
         // The direct path already holds a reservation per node, input,
         // producer and emitted batch. Transfer the actual plan share only.
+        if (claimed) throw new IllegalStateException("Direct bill already transferred");
         long bytes = assembly.witnessBytes();
         if (bytes > memory) throw new IllegalStateException("Unfunded direct bill");
+        claimed = true;
         memory -= bytes;
         return bytes;
     }
 
     boolean directBill() {
-        return blend != null && !minimum && assembly != null && assembly.terminalDeficits() &&
+        return !claimed && (blend != null || routed) && !minimum && assembly != null && assembly.terminalDeficits() &&
                 assembly.checkedBill(result, compiler, stock, external);
     }
 
@@ -117,7 +121,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     }
 
     private boolean reserve(long bytes) {
-        boolean acquired = shipment == null ? budget.tryReserve(bytes) : budget.tryReserveSpare(bytes);
+        boolean acquired = shipment == null && !routed ? budget.tryReserve(bytes) : budget.tryReserveSpare(bytes);
         if (!acquired) {
             done = true;
             return false;
@@ -160,11 +164,34 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
         // The scout allowance is for finding counts. Once the complete word
         // exists, finish normal physical validation under the shared budget.
-        if (phase != Phase.VERIFY && (service.search() >= allowance ||
-                service.compilation() >= compileAllowance)) return done = true;
+        if (phase != Phase.VERIFY && phase != Phase.PACK && phase != Phase.ROUTE &&
+                (service.search() >= allowance || service.compilation() >= compileAllowance)) return done = true;
         switch (phase) {
             case DISCOVER -> discover();
             case SHIP -> shipment.step();
+            case ROUTE -> {
+                if (!routing.step(allowance - service.search())) return false;
+                if (routing.best == null || !preview && routing.paid()) {
+                    routing.close();
+                    routing = null;
+                    if (!deferred && shipment != null) startShipment();
+                    else done = true;
+                    return done;
+                }
+                routed = true;
+                batches.clear(); bindings.clear();
+                emit(routing.sink, routing.lots);
+                phase = Phase.PACK;
+            }
+            case PACK -> {
+                long count = routing.best[nextLoad];
+                if (count > 0) emit(routing.sources.get(nextLoad), BigInteger.valueOf(count));
+                if (++nextLoad == routing.best.length && !done) {
+                    routing.close();
+                    routing = null;
+                    verify();
+                }
+            }
             case RETURNS -> validateReturns();
             case ROOTS -> {
                 if (roots.hasNext()) {
@@ -232,8 +259,16 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             }
             case VERIFY -> {
                 if (!assembly.step()) return false;
-                result = assembly.plan;
-                minimum = shipment == null && exactShortfall();
+                var plan = assembly.plan;
+                // Admission may hit the deadline. Expose nothing to the
+                // interrupt handler until the whole bill is transferable.
+                minimum = shipment == null && !routed && exactShortfall(plan);
+                if (!minimum && (routed || blend != null) && PlanRetention.preview(plan)) {
+                    if (routed && !assembly.terminalDeficits()) return done = true;
+                    long needed = assembly.witnessBytes() - memory;
+                    if (needed > 0 && !reserve(needed)) return done = true;
+                }
+                result = plan;
                 budget.note("series_batches", "groups=" + groups + "; original_batches=" + batches.size());
                 done = true;
             }
@@ -300,10 +335,10 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     }
 
     // A coproduct invalidates the series floor. Before declining, try
-    // funding this assembly from independent raw debits. The attempt has
+    // funding this assembly from available raw debits. The attempt has
     // no proof authority, including when a port lacks a supported source.
     private boolean tryShipment() {
-        if (!external.isEmpty() || !seeds.isEmpty() || !pools.isEmpty()) return false;
+        if (!external.isEmpty() || !pools.isEmpty()) return false;
         var heads = compiler.producers(target);
         if (heads.size() != 1) return false;
         var sink = heads.get(0);
@@ -327,12 +362,32 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         }
         if (!choice || !budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
+        if (!seeds.isEmpty()) return route(sink, lots);
         shipment = new Shipment(sink, lots);
-        // emit() builds in reverse. Every selected operation consumes
-        // only raw inputs, so reversing those debits is harmless.
-        emit(sink, lots);
-        if (!done && shipment.open == 0) verify();
+        // Most constrained port first. When even it has more suppliers
+        // than open ports, avoid repeating the wide scan per withdrawal.
+        if (shipment.open > 0 && compiler.producers(shipment.ports.get(0)).size() > shipment.open &&
+                route(sink, lots)) {
+            shipment.triedRouting = true;
+            return true;
+        }
+        startShipment();
+        return true;
+    }
+
+    private void startShipment() {
+        // All upstream operations consume raw inputs. Reversing them
+        // during assembly preserves every physical prefix.
+        emit(shipment.sink, shipment.lots);
+        if (done) return;
+        if (shipment.open == 0) verify();
         else phase = Phase.SHIP;
+    }
+
+    private boolean route(GraphRecipe<K> sink, BigInteger lots) {
+        if (!budget.tryReserveSpare(2048)) return false;
+        routing = new ShipmentRouting<>(compiler, budget, stock, seeds, sink, lots, 2048);
+        phase = Phase.ROUTE;
         return true;
     }
 
@@ -347,6 +402,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         final Map<K, BigInteger> balance = new LinkedHashMap<>();
         final List<K> ports = new ArrayList<>();
         int port, next, open;
+        boolean triedRouting;
         GraphRecipe<K> best;
         double score;
 
@@ -415,7 +471,11 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 }
                 return;
             }
-            if (best == null) { done = true; return; }
+            if (best == null) {
+                deferred = true;
+                done = triedRouting || !route(sink, lots);
+                return;
+            }
             var raw = best.inputs().entrySet().iterator().next();
             if (!balance.containsKey(raw.getKey()) && !reserve(208L + wideBytes(raw.getKey()))) return;
             var held = funds(raw.getKey());
@@ -526,7 +586,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private void verify() {
         Collections.reverse(batches);
         assembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(batches), bindings, target, amount,
-                stock, seeds, external, preserve, force, shipment == null, budget, start, compiler.mode())
+                stock, seeds, external, preserve, force, routed ? preview : shipment == null, budget, start, compiler.mode())
                 .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() :
                         compiler.catalog(), Set.of());
         phase = Phase.VERIFY;
@@ -600,7 +660,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
         bindings.put(r.id(), r);
         // The terminal sweep has already debited the original raw inputs.
         // Physical assembly independently checks its bill against the floor.
-        if (blend != null || shipment != null) return;
+        if (blend != null || shipment != null || routed) return;
         for (var input : r.inputs().entrySet()) {
             budget.check();
             var n = nodes.get(input.getKey());
@@ -610,12 +670,14 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
 
+    boolean deferredRouting() { return deferred && phase == Phase.ROUTE; }
+
     boolean packing() { return blend != null && blend.packing(); }
     boolean hasReturns() { return !pools.isEmpty(); }
 
     AllocationSearch.Candidate<K> assembly() { return assembly; }
     boolean minimumShortfall() { return minimum; }
-    private boolean exactShortfall() {
+    private boolean exactShortfall(GraphPlan<K> result) {
         return result != null && (blend == null || !blend.conditional()) && !shortfall.isEmpty() && seeds.isEmpty() && external.isEmpty() &&
                 (!force || PlanningInventory.exactAmount(stock, target).signum() == 0) &&
                 shortfall.equals(result.missingExact());
@@ -624,6 +686,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     @Override public void close() {
         if (cover != null) { cover.close(); cover = null; }
         if (assembly != null) { assembly.close(); assembly = null; }
+        if (routing != null) { routing.close(); routing = null; }
         budget.release(memory);
         memory = 0;
     }
