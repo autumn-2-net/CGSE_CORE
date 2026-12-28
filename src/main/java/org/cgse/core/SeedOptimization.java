@@ -465,7 +465,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 ? output.search(actions, supplied, goals, searchExternal(), room)
                 : new BackwardCoverability<>(actions, supplied, goals, searchExternal(),
                         displaced ? List.of() : macros, budget, room);
-        searching.retainFrontier();
+        searching.retainFrontier(displaced ? funding::restrictedReturn : null);
         trials++;
         phase = 3;
     }

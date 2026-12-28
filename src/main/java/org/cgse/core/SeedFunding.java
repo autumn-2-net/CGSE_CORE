@@ -209,6 +209,13 @@ final class SeedFunding<K> {
         return need.compareTo(available) <= 0;
     }
 
+    // Search priority only. In a preview distinguish purchases and
+    // tools that can instead be read without a circulating loan.
+    boolean restrictedReturn(Object key, BigInteger supplied) {
+        return (original.feasible() || readable.contains(key) || original.missingExact().containsKey(key)) &&
+                supplied.compareTo(limits.getOrDefault(key, BigInteger.ZERO)) > 0;
+    }
+
     Set<K> selected() { return limits.keySet(); }
 
     // A net-consuming word may still need bridge financing. Declare

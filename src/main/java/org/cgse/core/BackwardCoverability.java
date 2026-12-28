@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.BiPredicate;
 
 /** Exact backward antichain; budgets return UNKNOWN, a checked fixpoint proves absence. */
 final class BackwardCoverability<K> implements AutoCloseable {
@@ -18,7 +19,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     record Action<K>(PlanStep program, SequenceSummary<K> summary) {}
 
-    private record Node(List<BigInteger> required, Node next, PlanStep edge, int depth) {}
+    private record Node(List<BigInteger> required, Node next, PlanStep edge, int depth, int risk) {}
 
     private static final class LocalLimit extends RuntimeException {
 
@@ -42,6 +43,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private long work, stepStarted;
     private Node active;
     private boolean retain, rejected, singlePending;
+    private BiPredicate<? super K, BigInteger> restricted;
+    private int currentRisk;
     private int cursor, verifyNode, verifyRecipe;
     private boolean verifying;
     private boolean startupDone, startupChanged, startupVerifying;
@@ -88,7 +91,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         actions.addAll(macros);
         for (var recipe : recipes) actions.add(new Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
         try {
-            remember(new Node(goal, null, null, 0));
+            remember(new Node(goal, null, null, 0, 0));
         } catch (LocalLimit limit) {
             finish(Result.UNKNOWN);
         } catch (PlanningBudget.Exhausted | java.util.concurrent.CancellationException failure) {
@@ -102,8 +105,54 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     // A cover of a relaxed marking may fail a physical constraint.
     // Keep the original queue and debit meter until its owner responds.
-    void retainFrontier() {
+    void retainFrontier() { retainFrontier((key, initial) -> initial.signum() > 0); }
+
+    void retainFrontier(BiPredicate<? super K, BigInteger> restricted) {
         retain = true;
+        this.restricted = restricted;
+    }
+
+    // A relaxed marking can hide a clean tool read behind a physical
+    // self-return. Keep their suffixes distinct. Macros are opaque and
+    // positions above 30 share a bit. Collisions may hide alternatives.
+    // Only frontier diversity uses this mask. Never use it for closure
+    // or to assert that a physical word satisfies a seed bound.
+    private int suffixRisk() {
+        if (restricted == null) return 0;
+        budget.wordOperations(3, 1);
+        int row = cursor - 1 - (actions.size() - recipes.size());
+        if (row < 0 || active.risk() == -1) return -1;
+        var recipe = recipes.get(row);
+        int mask = active.risk();
+        if (!recipe.hasInputReturns()) return mask;
+        var consumed = recipe.inputs();
+        var produced = recipe.executionOutputs();
+        boolean scanInputs = consumed.size() < produced.size();
+        var other = scanInputs ? produced : consumed;
+        for (var key : (scanInputs ? consumed : produced).keySet()) {
+            budget.wordOperations(1, 2);
+            if (usedWork() >= allowance) throw new LocalLimit();
+            if (!other.containsKey(key)) continue;
+            budget.wordOperations(3, 2);
+            var pos = positions.get(key);
+            if (pos != null && restricted.test(key, initial.get(pos)))
+                mask |= 1 << Math.min(31, pos);
+        }
+        return mask;
+    }
+
+    private boolean subsumes(Node x, Node y) {
+        if (!leq(x.required(), y.required())) return false;
+        if (restricted == null) return true;
+        charge();
+        if ((x.risk() & ~y.risk()) == 0) return true;
+        // Outside the startup box there is no executable prefix. Keep
+        // ordinary dominance there. Closure always rechecks raw arcs.
+        for (int k = 0; k < keys.size(); k++) {
+            charge();
+            if (!unbounded.get(k) && initial.get(k).compareTo(y.required().get(k)) < 0) return true;
+        }
+        return false;
     }
 
     boolean resumeAfterRejection() {
@@ -195,6 +244,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 return false;
             }
             var action = actions.get(cursor++);
+            currentRisk = suffixRisk();
             // Long demand is represented by a calculated repetition as well as
             // the original edge. The latter remains, so this shortcut cannot
             // remove an alternative start or interleaving.
@@ -206,7 +256,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
             }
             if (times.compareTo(BigInteger.ONE) > 0) {
                 var repeated = repeat(action.summary(), times);
-                remember(new Node(predecessor(active.required(), repeated), active, PlanStep.repeat(action.program(), times), active.depth() + 1));
+                remember(new Node(predecessor(active.required(), repeated), active,
+                        PlanStep.repeat(action.program(), times), active.depth() + 1, currentRisk));
                 if (result != null) {
                     singlePending = retain;
                     return true;
@@ -219,7 +270,8 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private boolean single(Action<K> action) {
-        remember(new Node(predecessor(active.required(), action.summary()), active, action.program(), active.depth() + 1));
+        remember(new Node(predecessor(active.required(), action.summary()), active,
+                action.program(), active.depth() + 1, currentRisk));
         return result != null;
     }
 
@@ -292,7 +344,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     private void remember(Node node) {
-        if (covered(node.required())) return;
+        for (Node old : basis) if (subsumes(old, node)) return;
         // A terminal predecessor needs no new antichain entry or sibling.
         // The caller still checks bindings, stock and the full physical word.
         if (leq(node.required(), initial)) {
@@ -305,7 +357,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         long bytes = 192L + keys.size() * 96L;
         if (!budget.tryReserve(bytes)) throw new LocalLimit();
         memory += bytes;
-        basis.removeIf(old -> leq(node.required(), old.required()));
+        basis.removeIf(old -> subsumes(node, old));
         basis.add(node);
         pending.addLast(node);
     }
@@ -392,6 +444,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         forward = null;
         if (pdr != null) pdr.close();
         pdr = null;
+        restricted = null;
         basis.clear();
         pending.clear();
         active = null;
