@@ -44,6 +44,15 @@ def run(args,java,classes,output,execute,results,save):
                             'coverage_note':probe.get('coverage_note'), 'external_imports':probe['external_imports']})
         save()
     chosen=[p for i,p in enumerate(eligible) if i%shards==shard and re.search(args.case,p['id'])]
+    # Some historical helpers have conflicting class names. Keep their replacements
+    # in the existing per-probe javac sandbox rather than adding them to the core path.
+    isolated = {}
+    for probe in chosen:
+        entry = migrated.get(probe['id'])
+        if entry and entry.get('isolated'):
+            if probe['class'] != entry['class'] or not probe['main']:
+                raise ValueError('Isolated migration requires the original main class: ' + probe['id'])
+            isolated[probe['id']] = migrated.pop(probe['id'])['replacement']
     executed={r['main_class']:r.copy() for r in results if r.get('main_class')}
     for probe in chosen:
         entry=migrated.get(probe['id'])
@@ -86,7 +95,7 @@ def run(args,java,classes,output,execute,results,save):
         directory=output/'probes'/probe['id']
         destination=directory/'classes'
         destination.mkdir(parents=True,exist_ok=True)
-        source=TESTS/probe['path']
+        source=TESTS/isolated.get(probe['id'], probe['path'])
         command=[java('javac'),'-J-Duser.language=en','-J-Dfile.encoding=UTF-8','--release','17','-encoding','UTF-8','-cp',os.pathsep.join(x for x in [str(classes),args.classpath] if x),
                  '-sourcepath',str(helpers),'-d',str(destination),str(source)]
         with (directory/'compile.log').open('w',encoding='utf-8') as log:
@@ -112,6 +121,9 @@ def run(args,java,classes,output,execute,results,save):
                     results.append({'name':probe['id'],'status':'ARGUMENTS_REQUIRED','coverage':probe.get('equivalent'),'log':str((destination.parent/'compile.log').relative_to(output))})
                     save();print(probe['id']+': ARGUMENTS_REQUIRED',flush=True);continue
             execute(probe['id'],probe['class'],args.argument or probe.get('arguments',[]),str(destination))
+            if probe['id'] in isolated:
+                results[-1]['migration'] = isolated[probe['id']]
+                save()
 
 
 if __name__=='__main__':

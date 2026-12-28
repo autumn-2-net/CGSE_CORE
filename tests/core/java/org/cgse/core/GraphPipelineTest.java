@@ -10,6 +10,7 @@ public final class GraphPipelineTest {
     private static int checks;
 
     public static void run() {
+        dependencyCases();
         partialStages();
         reservePrefix();
         reserveOnlyRequiredAmount();
@@ -25,6 +26,7 @@ public final class GraphPipelineTest {
 
     /** Can also run against the previous production JAR to compare identical simulated machines. */
     public static void main(String[] args) {
+        run();
         for (int i = 0; i < 5; i++) ring(4, 20).useRealClock().finish();
         for (int seeds : new int[] { 1, 2, 4, 8 }) {
             var machines = ring(seeds, 100).useRealClock();
@@ -42,6 +44,106 @@ public final class GraphPipelineTest {
         var body = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", seeds), new PlanStep.Batch("b", seeds), new PlanStep.Batch("c", seeds)));
         return new Machines(plan(List.of(a, b, c), new PlanStep.Repeat(body, rounds), seeds * (long) rounds,
                 Map.of("C", (long) seeds, "R", seeds * (long) rounds), Map.of("C", (long) seeds)), 741);
+    }
+
+    private static void dependencyCases() {
+        for (int trial = 0; trial < 60; trial++) {
+            Random random = new Random(trial);
+            int branches = 2 + random.nextInt(8), rounds = 20 + random.nextInt(60);
+            var recipes = new ArrayList<GraphRecipe<String>>();
+            var stock = new LinkedHashMap<String, Long>();
+            var seeds = new LinkedHashMap<String, Long>();
+            var outputs = new LinkedHashMap<String, Long>();
+            var steps = new ArrayList<PlanStep>();
+            stock.put("sharedRaw", (long)branches * rounds);
+            for (int i = 0; i < branches; i++) {
+                recipes.add(recipe("open"+i, Map.of("seed"+i,1L,"sharedRaw",1L), Map.of("mid"+i,1L)));
+                recipes.add(recipe("close"+i, Map.of("mid"+i,1L), Map.of("seed"+i,1L,"out"+i,1L)));
+                stock.put("seed"+i,1L); seeds.put("seed"+i,1L); outputs.put("out"+i,1L);
+                steps.add(new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("open"+i,1),new PlanStep.Batch("close"+i,1))),rounds));
+            }
+            // Equal priority / witness ordering must not determine which independent branch can run.
+            Collections.shuffle(steps,random);
+            Collections.shuffle(recipes,random);
+            String first = ((PlanStep.Batch)((PlanStep.Sequence)((PlanStep.Repeat)steps.get(0)).body()).children().get(0)).recipe();
+            recipes.add(recipe("join",outputs,Map.of("P",1L)));
+            steps.add(new PlanStep.Batch("join",rounds));
+            var m = new Machines(plan(recipes,new PlanStep.Sequence(steps),rounds,stock,seeds),trial);
+            m.blocked.add(first);
+            for (int tick=0;tick<15;tick++) m.step();
+            for (int i=0;i<branches;i++) if (!first.equals("open"+i))
+                check(m.accepted.getOrDefault("close"+i,0L)>0,"Every unrelated cyclic branch runs while the first is blocked");
+            eq(null,m.accepted.get("join"),"A join cannot consume a predicted output from the blocked branch");
+            m.runtime=new GraphJobRuntime<>(m.runtime.snapshot());
+            m.blocked.clear();
+            m.finish();
+            eq(seeds,m.refunded,"All independent physical seeds recovered after random order and repeated reloads");
+        }
+        headroomWakeup();
+        sharedSeedConsumer();
+        crossLaneWakeup();
+        cancelledParallel();
+    }
+
+    private static void headroomWakeup() {
+        var a=recipe("a",Map.of("C",1L),Map.of("I",1L,"R",9L));
+        var b=recipe("b",Map.of("I",1L),Map.of("C",1L,"R",2L));
+        var consumer=recipe("consume",Map.of("R",2L),Map.of("P",1L));
+        var steps=new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1),new PlanStep.Batch("consume",1)));
+        var m=new Machines(plan(List.of(a,b,consumer),steps,1,Map.of("C",1L,"I",1L,"R",Long.MAX_VALUE-10),Map.of("C",1L)),80);
+        m.reload=false;
+        m.blocked.addAll(Set.of("a","consume"));
+        for(int i=0;i<20;i++)m.step();
+        eq(null,m.accepted.get("b"),"Prefix output headroom initially protects the earlier producer");
+        m.blocked.remove("consume");
+        for(int i=0;i<20;i++)m.step();
+        eq(1L,m.accepted.get("b"),"Consuming in another lane wakes the blocked prefix headroom reservation");
+        m.blocked.clear();m.finish();
+    }
+
+    private static void sharedSeedConsumer() {
+        var a=recipe("a",Map.of("C",1L,"R",1L),Map.of("I",1L));
+        var b=recipe("b",Map.of("I",1L),Map.of("C",1L,"A",1L));
+        var steal=recipe("seed-to-B",Map.of("C",1L),Map.of("B",1L));
+        var independent=recipe("independent",Map.of("S",1L),Map.of("Q",1L));
+        var join=recipe("join",Map.of("A",40L,"B",1L,"Q",1L),Map.of("P",1L));
+        var loop=new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1))),40);
+        var steps=new PlanStep.Sequence(List.of(loop,new PlanStep.Batch("seed-to-B",1),new PlanStep.Batch("independent",1),new PlanStep.Batch("join",1)));
+        var m=new Machines(plan(List.of(a,b,steal,independent,join),steps,1,Map.of("C",1L,"R",40L,"S",1L),Map.of()),87);
+        m.blocked.add("a");
+        for(int i=0;i<30;i++)m.step();
+        eq(null,m.accepted.get("seed-to-B"),"Downstream consumer outside the SCC must not steal its restart seed");
+        eq(1L,m.accepted.get("independent"),"Independent raw input is not reserved by the cycle");
+        m.blocked.clear();m.finish();
+    }
+
+    private static void crossLaneWakeup() {
+        // Distinct lanes can depend on each other at different stages. Actual
+        // returns must wake them without treating either entire lane as a barrier.
+        var a=recipe("a",Map.of("C",1L),Map.of("I",1L,"A",1L));
+        var b=recipe("b",Map.of("I",1L,"B",1L),Map.of("C",1L,"P",1L));
+        var feed=recipe("feed",Map.of("A",1L),Map.of("B",1L));
+        var steps=new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("feed",1),new PlanStep.Batch("b",1)));
+        var m=new Machines(plan(List.of(a,feed,b),steps,1,Map.of("C",1L),Map.of("C",1L)),14);
+        m.finish();
+    }
+
+    private static void cancelledParallel() {
+        var a=recipe("a",Map.of("C",1L,"R",1L),Map.of("I",1L));
+        var b=recipe("b",Map.of("I",1L),Map.of("C",1L,"P",1L));
+        var independent=recipe("independent",Map.of("S",1L),Map.of("Q",1L));
+        var loop=new PlanStep.Repeat(new PlanStep.Sequence(List.of(new PlanStep.Batch("a",1),new PlanStep.Batch("b",1))),1000);
+        var m=new Machines(plan(List.of(a,b,independent),new PlanStep.Sequence(List.of(loop,new PlanStep.Batch("independent",1000))),1000,
+                Map.of("C",1L,"R",1000L,"S",1000L),Map.of("C",1L)),81);
+        for(int i=0;i<5;i++)m.step();
+        long pushes=m.pushes;
+        var physical=new LinkedHashMap<>(m.physical);
+        m.runtime.cancel();
+        m.runtime=new GraphJobRuntime<>(m.runtime.snapshot());
+        for(int i=0;i<100&&!m.runtime.finished();i++)m.step();
+        eq(pushes,m.pushes,"Cancel does not redispatch any independent lane");
+        eq(physical,m.refunded,"Cancel refunds only the physical holdings once");
+        eq(GraphJobRuntime.State.CANCELLED,m.runtime.state(),"All independent flight owners settle on cancellation");
     }
 
     private static void partialStages() {
@@ -237,6 +339,8 @@ public final class GraphPipelineTest {
         final Random random;
         long tick, pushes, overlaps, nanos;
 
+        boolean reload = true;
+
         Machines(GraphPlan<String> plan, long seed) {
             submitted = plan;
             runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
@@ -262,7 +366,7 @@ public final class GraphPipelineTest {
             nanos += System.nanoTime() - start;
             physical.values().removeIf(v -> v == 0);
             eq(physical, runtime.owned(), "Independent physical ledger agrees with runtime");
-            if (random.nextInt(7) == 0) runtime = new GraphJobRuntime<>(runtime.snapshot());
+            if (reload && random.nextInt(7) == 0) runtime = new GraphJobRuntime<>(runtime.snapshot());
         }
 
         void finish() {

@@ -553,6 +553,16 @@ including its original arguments/dependencies and obsolete assertions. Explicit
 `--argument` and `--compile-only` also select the original source. A shared
 replacement executes once per invocation; alias result rows name the actual check.
 
+Probes under probes/maintained retain their isolated historical helper classes.
+The migration manifest identifies the archived file by digest and records the
+contract for each updated check. The default run compiles these checks into the
+same isolated destinations as the originals. Replay certificates and inventory
+balances decide correctness. Exact branch order, cache object identity and the
+timing of optional diagnostic copies belong to the original implementation.
+A forced request can be valid with net gain below the request when the recipe
+physically produces the required amount and uses an initial seed. The routing
+test also rejects an actual one-unit gross shortfall.
+
 Successful early proofs and valid witnesses no longer fail merely because a
 particular old strategy did not run. Numerical, execution, memory and proof
 assertions remain enforced. UNKNOWN and exhausted budgets are still unresolved;

@@ -165,7 +165,37 @@ public final class HistoricalNeighborhoodTest {
         catch (PlanningBudget.Exhausted expected) { exhausted++; }
         check(budget.reservedBytes() == 0, "lifecycle leak stop=" + cancellation + " bytes=" + bytes);
     }
+    static void exactPause() throws Exception {
+        Model m = coloring(2);
+        var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(16L << 20); budget.proofJournal(journal);
+        try (var candidate = new CountNeighborhood(m.rows, m.low, m.high, m.point, budget).pump(false)) {
+            CountLcg lcg = null;
+            for (int step = 0; step < 10000 && lcg == null; step++) {
+                check(!candidate.step(), "pause fixture prematurely complete");
+                lcg = (CountLcg) get(candidate, "relaxedSearch");
+            }
+            check(lcg != null, "no live wide search for pause boundary");
+            Field allowance = CountLcg.class.getDeclaredField("allowance"); allowance.setAccessible(true);
+            allowance.setLong(lcg, (long) get(lcg, "work")); // Test-only exact cooperative boundary.
+            var beforePause = List.copyOf(journal.entries());
+            long before = budget.nodes(), reward = (long) get(candidate, "sliceProgress");
+            check(!candidate.step(), "local pause completed neighborhood");
+            check(get(candidate, "relaxedSearch") == lcg, "small full-domain pause discarded solver");
+            check(!lcg.paused() && !lcg.infeasible() && lcg.counts() == null, "pause/resume became a conclusion");
+            check((int) get(candidate, "relaxedAttempt") == 1, "pause did not consume bounded retry");
+            check((long) get(candidate, "sliceProgress") == reward, "pause received exact completion reward");
+            check(budget.nodes() >= before && allowance.getLong(lcg) > (long) get(lcg, "work"), "resume refunded or omitted allowance");
+            // Paused proof state belongs to the resumable solver. A pause cannot export a contradiction.
+            check(journal.entries().equals(beforePause), "paused search published over earlier scoped proofs");
+            paused++;
+            while (!candidate.step()) {}
+            check(candidate.counts() != null && valid(m, candidate.counts()), "resumed wide search lost witness");
+        }
+        check(budget.reservedBytes() == 0, "pause reservation leak"); verifyJournal(journal);
+    }
     public static void main(String[] args) throws Exception {
+        exactPause();
         Random random = new Random(720261003L);
         for (int test = 0; test < 1500; test++) random(random, test);
         fairness(0, false); fairness(4, false); fairness(6, false); fairness(6, true);

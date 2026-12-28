@@ -459,6 +459,124 @@
       "migration": "Preserve all17 inputs, exact amounts, funded physical checks and131072 work/16MiB budget. Run both shared-primary modes. Original positive physical-tool-return cases remain FULL obligations and explicitly become restricted ACYCLIC negatives; ordinary positive cases remain positive in both modes. Verify every supply witness and preserve original archived source.",
       "source_artifact_sha256": "1327265cbffaddd9b5b7dfc70b4ad7383333a2f1c200955fc07bc94c7ba1d5ad",
       "original_sha256_lf": "b24fa6f061ac1c54a8c5d7fbd42825e71e106d899162123131fe6ae11e63700f"
+    },
+    {
+      "id": "GraphDependencyTest-340f678490bf",
+      "original_path": "probes/java/execution-dependencies-20261002/GraphDependencyTest-340f678490bf/GraphDependencyTest.java",
+      "replacement": "core/java/org/cgse/core/GraphPipelineTest.java",
+      "class": "org.cgse.core.GraphPipelineTest",
+      "migration": "Preserve 60 blocked cyclic branch trials, every lane deadline, random reload and conservation. Use GraphPipelineTest’s injected clock for dispatch counts and run its wall-clock campaign separately.",
+      "source_artifact_sha256": "340f678490bf0e0f5260f306eacdadbe9e14f18c5b622b10e86e08778538f931",
+      "original_sha256_lf": "b3e1189df78d8a4be704ee302e70ad77c2bb3e15bc5b736df0a121072914be85"
+    },
+    {
+      "id": "JumpGainProbe-49f1b893f7dd",
+      "original_path": "probes/java/solver-continuation-20261003/JumpGainProbe-49f1b893f7dd/JumpGainProbe.java",
+      "replacement": "probes/maintained/JumpGainProbe.java",
+      "class": "org.cgse.core.JumpGainProbe",
+      "migration": "Exercise exact gains and refusal with the archived 600 models and scaled versions of the infeasible triangle that actually qualify for the wide gain cache.",
+      "source_artifact_sha256": "49f1b893f7dda7d15457aae6689865f0e6e6f64a0a25a1c57e301d0b5776ef1d",
+      "original_sha256_lf": "c1f5e0c1d8909567415881c8231510cb337dc4573bfdc983a6a25af04216f023",
+      "isolated": true
+    },
+    {
+      "id": "CompilerProbe-783e532dfddc",
+      "original_path": "probes/java/mixed-jei-fix-20261007/CompilerProbe-783e532dfddc/CompilerProbe.java",
+      "replacement": "probes/maintained/CompilerProbe.java",
+      "class": "org.cgse.core.CompilerProbe",
+      "migration": "Compare every published graph with the private cached view by value and key order. Public containers must be detached. Retain repeated reads, cancellation and memory checks.",
+      "source_artifact_sha256": "783e532dfddc9bfac6bdfa922d2c4e29eef9c9acdd06d2c7dbdd2738d99b26ce",
+      "original_sha256_lf": "91244cf8ec791ef1128a4256307228156a60df1397611089f0b8ab8f2f10a735",
+      "isolated": true
+    },
+    {
+      "id": "CandidateGuardProbe-7978b56da012",
+      "original_path": "probes/java/solver-benchmarks-20261003/CandidateGuardProbe-7978b56da012/CandidateGuardProbe.java",
+      "replacement": "probes/maintained/CandidateGuardProbe.java",
+      "class": "org.cgse.core.CandidateGuardProbe",
+      "migration": "Verify physical force production with external inputs and preview, including a genuine one-unit shortage, cancellation, mixed quota and zero-run cases.",
+      "source_artifact_sha256": "7978b56da01233c84caec3cc826eea467d6f17194c144a24bd355b70d1f2596d",
+      "original_sha256_lf": "510eee832c9435eaf666ad4d6b2f468d53d91144024ed61309e6235a5269f2f9",
+      "isolated": true
+    },
+    {
+      "id": "NeighborhoodIndependentSafety-8bc9c22c0fd3",
+      "original_path": "probes/java/solver-remaining-20261003/NeighborhoodIndependentSafety-8bc9c22c0fd3/NeighborhoodIndependentSafety.java",
+      "replacement": "core/java/org/cgse/core/HistoricalNeighborhoodTest.java",
+      "class": "org.cgse.core.HistoricalNeighborhoodTest",
+      "migration": "Keep truth tables, scopes, interruption and exact pause. An interrupted wide run owns its proof state and cannot replace any prior scoped certificates before resuming.",
+      "source_artifact_sha256": "8bc9c22c0fd3c629a9dc5abac7b17ed1ea3cd683db1130058efb990312221319",
+      "original_sha256_lf": "39ecbcb1e14f73ab8364e49b398d87712eba7d50d855c31e374529678069a78a"
+    },
+    {
+      "id": "RejectedRoutingProbe-8e2b33a7d5a3",
+      "original_path": "probes/java/solver-expansion-20261003/RejectedRoutingProbe-8e2b33a7d5a3/RejectedRoutingProbe.java",
+      "replacement": "probes/maintained/RejectedRoutingProbe.java",
+      "class": "org.cgse.core.RejectedRoutingProbe",
+      "migration": "Check the valid one-seed gross production and a real one-unit shortfall. Verify recovery and reject incomplete placeholders on exhaustion.",
+      "source_artifact_sha256": "8e2b33a7d5a363df14b9ff8154bb5d86b41cbf93a2541ec74b152c5bdd0904b4",
+      "original_sha256_lf": "5a69f2a7b041eca67c83ddf97d8fad9e5136b5e8573f851740bd982cc21cd2bd",
+      "isolated": true
+    },
+    {
+      "id": "PbFrontierProbe-9b1b82956888",
+      "original_path": "probes/java/solver-next-20261004/PbFrontierProbe-9b1b82956888/PbFrontierProbe.java",
+      "replacement": "probes/maintained/PbFrontierProbe.java",
+      "class": "org.cgse.core.PbFrontierProbe",
+      "migration": "Check each arm against the exhaustive oracle on 4000 models. Independently replay both journals and refute any learned conflict that excludes an actual satisfying assignment. Retain incremental propagation and backtracking checks.",
+      "source_artifact_sha256": "9b1b8295688810a0cab6f187afcae0f0eeef6e2fa764d4854e1a03857d16e071",
+      "original_sha256_lf": "434e54611d286fab8d3c3d50984afb18cbdcf7a7090fd7d70d92333fc886efe9",
+      "isolated": true
+    },
+    {
+      "id": "JumpTrajectoryProbe-b00577cafb95",
+      "original_path": "probes/java/solver-reuse-20261003/JumpTrajectoryProbe-b00577cafb95/JumpTrajectoryProbe.java",
+      "replacement": "probes/maintained/JumpTrajectoryProbe.java",
+      "class": "org.cgse.core.JumpTrajectoryProbe",
+      "migration": "Verify repeatability of current per-step work, movement and rollback across independent executions and constrained memory. Check returned witnesses against the original rows. Retain historical trajectory for explicit cross-version runs.",
+      "source_artifact_sha256": "b00577cafb95302a0a1dd7ecf2e1f6b901fca30cf4384acb855022105b75891a",
+      "original_sha256_lf": "84db18e61f27350af952ae8bb1d5190e33764b9bf5f17e7d8b8a4ee12122f6ca",
+      "isolated": true
+    },
+    {
+      "id": "ProgramOracle-b78dc0fd2dd3",
+      "original_path": "probes/java/algorithm-review-20260928/ProgramOracle-b78dc0fd2dd3/ProgramOracle.java",
+      "replacement": "probes/maintained/ProgramOracle.java",
+      "class": "org.cgse.core.ProgramOracle",
+      "migration": "Check exact plan words and LP hot versus cold branches. Allow proven no-op widths to avoid the linear scan while retaining the original upper cost bound.",
+      "source_artifact_sha256": "b78dc0fd2dd338b444cbebe931e8a25c284a80b8c8f8b06a27b9ba4b47f44852",
+      "original_sha256_lf": "c8230cce357f465a6924e7be35d2dcf61bda711312118173df1a596d437dff65",
+      "isolated": true
+    },
+    {
+      "id": "FrontierCacheProbe-c2e793c4f913",
+      "original_path": "probes/java/solver-hardcases-20261003/FrontierCacheProbe-c2e793c4f913/FrontierCacheProbe.java",
+      "replacement": "probes/maintained/FrontierCacheProbe.java",
+      "class": "org.cgse.core.FrontierCacheProbe",
+      "migration": "Exercise a real in-flight wave under the owning slice. Retain before-drain, after-drain, cancellation, memory, cache and assignment checks.",
+      "source_artifact_sha256": "c2e793c4f913e52d44a0f7a8975b7f89617739de12a088e6722d70586247c353",
+      "original_sha256_lf": "eb734878b3a45732e00b2810768e6e4e7729527b01aea478aa902fd8418797a2",
+      "isolated": true
+    },
+    {
+      "id": "ForceProofReviewProbe-df3b87f283fa",
+      "original_path": "probes/java/solver-expansion-20261003/ForceProofReviewProbe-df3b87f283fa/ForceProofReviewProbe.java",
+      "replacement": "probes/maintained/ForceProofReviewProbe.java",
+      "class": "org.cgse.core.ForceProofReviewProbe",
+      "migration": "Retain the original construct-time proof and also interrupt a multi-push in-flight proof with its original two recipes. Preserve the work and memory ladders.",
+      "source_artifact_sha256": "df3b87f283fa1a8963f98f4e6282228087ab5005e949f943e6a94fe2c4602882",
+      "original_sha256_lf": "b836b60ec648f55de3149f2f8b1bfa5294f7061880704bd56604d336ba8a29e3",
+      "isolated": true
+    },
+    {
+      "id": "BoundaryOracle-f664940c91ad",
+      "original_path": "probes/java/algorithm-review-20260928/BoundaryOracle-f664940c91ad/BoundaryOracle.java",
+      "replacement": "probes/maintained/BoundaryOracle.java",
+      "class": "org.cgse.core.BoundaryOracle",
+      "migration": "Use worker ticks for strategy reporting and retain exact 1000 units per worker, cancellation, memory and feedback-pool checks.",
+      "source_artifact_sha256": "f664940c91ade1a7cdd942e453cc238ae7b120a0cf50d496c1a7bb9bb8159348",
+      "original_sha256_lf": "896d3f86f8d199356ec5978f3213da0a99832b9be34ef2e921f87f33c0e74f1a",
+      "isolated": true
     }
   ]
 }
