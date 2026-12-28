@@ -72,6 +72,20 @@ final class CountPackingDiagram implements AutoCloseable {
     private double merit;
     private boolean conditioned;
     private double dispersion;
+    private enum Adjustment { NONE, PREFIX, RECENTER, LEVERAGE }
+    private Adjustment adjustment = Adjustment.NONE;
+    private int observed = -1;
+    private double center, predicted, uncertainty;
+
+    // The leading packing is an independent, soft observation. Item count
+    // is invariant under population order. No reference to the pool escapes.
+    void observe(long[] best) {
+        if (budget.remainingWork() < 2L * best.length) return;
+        budget.wordOperations(2 * best.length, best.length);
+        observed = 0;
+        for (long word : best) observed += Long.bitCount(word);
+    }
+
     // The caller establishes CountPackingStructure's long-safe literal
     // binary domain. All retained input arrays are immutable.
     static CountPackingDiagram create(long[][] a, long[] rhs, long[] c, long wanted, double[] x, double[] price,
@@ -174,7 +188,12 @@ final class CountPackingDiagram implements AutoCloseable {
         basis = new double[n][d];
         blocks = new double[groups * PATTERNS];
         for (int i = 0; i < n; i++) ids[i] = rank[i];
-        for (int i = n; i < all; i++) fixed[rank[i]] = x[rank[i]] > .5;
+        for (int i = n; i < all; i++) {
+            int id = rank[i];
+            fixed[id] = x[id] > .5;
+            if (fixed[id]) observed--;
+        }
+        integers += all - n;
         scans += 2 * all;
         stage = Stage.BOUNDS;
     }
@@ -290,7 +309,11 @@ final class CountPackingDiagram implements AutoCloseable {
                 return;
             }
             for (int i = 0; i < n; i++) dispersion += prob[i] * (1 - prob[i]);
-            integers += 3 * n;
+            // H is the sum of v_i*a_i*a_i' and a positive diagonal. Thus
+            // |sum v_i*a_i'*step| <= sqrt(sum v_i * step'*H*step).
+            // Keep a pending Newton move from deciding a half-item tie.
+            uncertainty = Math.sqrt(dispersion * descent);
+            integers += 3 * n + 8;
             scans += n;
             stage = Stage.CAVITY;
             return;
@@ -330,8 +353,8 @@ final class CountPackingDiagram implements AutoCloseable {
     // Estimate the binary posterior after omitting one Bernoulli covariance.
     // L is the last Cholesky factor, H = L L', step = H^-1 times residual.
     // With v=p(1-p), h=a'H^-1a, sum(v*h)/sum(v) is the average squared
-    // size of a whole-column move in the whitened coordinates. Keep the
-    // existing ranking when this exceeds one. Neither ranking is a cut.
+    // size of a whole-column move in the whitened coordinates. Above
+    // one, require independent evidence for a change. No estimate is a cut.
     private void cavity() {
         var w = columns[j];
         double radius = 0., drift = 0.;
@@ -348,18 +371,54 @@ final class CountPackingDiagram implements AutoCloseable {
         double logit = (drift + (p - .5) * radius) / left - odds[j];
         integers += d * (d + 6) + 24;
         scans += d * (d + 5) + 10;
-        if (left > 0. && Double.isFinite(logit) && dispersion >= 0.) {
+        if (left > 0. && Double.isFinite(logit) && (dispersion >= 0. || observed >= 0)) {
             // Index by original column through sorting and the fixed prefix.
             // The later inverse pass can then reuse this storage.
             curvature[ids[j]] = logit;
+            if (observed >= 0) {
+                // Raw basis storage is free until inverse(), after pruning.
+                norm[j] = radius;
+                basis[j][0] = logistic(-logit);
+                center += p;
+                predicted += basis[j][0];
+                integers += 12;
+                scans += 4;
+            }
             if (++j < n) return;
-            conditioned = true;
+            conditioned = dispersion >= 0.;
+            if (!conditioned && observed >= 0) {
+                boolean original = Math.rint(center) == observed;
+                boolean revised = Math.rint(predicted) == observed;
+                if (Math.abs(center - predicted) >= 1.) {
+                    // A whole-item displacement: use the corroborated center,
+                    // with the leave-one-out estimate for uncertain choices.
+                    if (revised) adjustment = Adjustment.RECENTER;
+                    else if (original) adjustment = Adjustment.PREFIX;
+                } else if (revised && Math.abs(center - observed) > .5 + uncertainty) {
+                    // Rounding alone can change the count. Keep continuous
+                    // odds and use the posterior for ordering and support.
+                    adjustment = Adjustment.LEVERAGE;
+                }
+                integers += 17;
+            }
         }
         j = 0;
         stage = Stage.PRIOR;
     }
 
     private void prior() {
+        double prior = prob[j];
+        if (adjustment != Adjustment.NONE) {
+            int id = ids[j];
+            double p = basis[j][0];
+            if (adjustment == Adjustment.RECENTER) {
+                odds[j] = -curvature[id];
+                prob[j] = p;
+            }
+            curvature[id] = p;
+            scans += 7;
+            integers += 2;
+        }
         double norm2 = 1.;
         var w = columns[j];
         for (int r = 0; r <= m; r++) {
@@ -372,7 +431,12 @@ final class CountPackingDiagram implements AutoCloseable {
         if (j == 0) err[d - 1] = 0;
         err[d - 1] += prob[j];
         w[d - 1] = 10;
-        norm[j] = conditioned ? logistic(Math.abs(curvature[ids[j]])) : (norm2 - 1) * prob[j] * (1 - prob[j]);
+        if (adjustment == Adjustment.LEVERAGE) {
+            double p = basis[j][0];
+            norm[j] *= p * (1 - p);
+            scans += 4;
+            integers += 3;
+        } else norm[j] = conditioned ? logistic(Math.abs(curvature[ids[j]])) : (norm2 - 1) * prior * (1 - prior);
         integers += d * 7 + (conditioned ? 8 : 0);
         if (conditioned) scans += 2;
         scans += 4 * d;
@@ -419,12 +483,16 @@ final class CountPackingDiagram implements AutoCloseable {
             // reversal. No domain fact follows from this estimate.
             double uncertainty = 0;
             while (skip + 1 < n) {
-                uncertainty += conditioned ? norm[skip] : Math.min(prob[skip], 1 - prob[skip]);
+                if (conditioned) uncertainty += norm[skip];
+                else {
+                    double p = adjustment == Adjustment.NONE ? prob[skip] : curvature[ids[skip]];
+                    uncertainty += Math.min(p, 1 - p);
+                }
                 if (uncertainty > 1) break;
                 skip++;
             }
             integers += 4 * n;
-            scans += n;
+            scans += adjustment == Adjustment.NONE ? n : 2 * n;
             j = 0;
             stage = Stage.SHRINK;
         }
@@ -433,7 +501,8 @@ final class CountPackingDiagram implements AutoCloseable {
     private void shrink() {
         if (j < skip) {
             int id = ids[j];
-            boolean choose = fixed[id] = conditioned ? curvature[id] > 0. : prob[j] > .5;
+            boolean choose = fixed[id] = conditioned ? curvature[id] > 0. :
+                    (adjustment == Adjustment.NONE ? prob[j] : curvature[id]) > .5;
             if (choose)
                 for (int r = 0; r <= m; r++) bound[r] -= coefficient(r, id);
             double delta = prob[j] - (choose ? 1 : 0);
@@ -448,6 +517,7 @@ final class CountPackingDiagram implements AutoCloseable {
         integers += 4 * d;
         scans += 4 * d;
         if (++j == n) {
+            if (adjustment != Adjustment.NONE) conditioned = true;
             n -= skip;
             groups = (n + BLOCK - 1) / BLOCK;
             j = n - 1;
@@ -886,14 +956,19 @@ final class CountPackingDiagram implements AutoCloseable {
 
         private Bridge(long bytes) {
             this.bytes = bytes;
+            // Revisit ambiguous interior decisions by decreasing influence.
+            // The exterior is reserved for the diffuse covariance case.
+            boolean interior = adjustment != Adjustment.NONE;
+            if (interior) offered = all;
             for (int i = 0; i < n; i++) {
                 int id = ids[i];
-                donors[i] = buyers[i] = id;
+                int seat = interior ? n - i - 1 : i;
+                donors[seat] = buyers[seat] = id;
                 source[id] = i + 1;
             }
             j = -1;
             scans += 4 * n + all;
-            integers += n + 12;
+            integers += (interior ? 3 : 1) * n + 12;
         }
 
         private void offer() {
@@ -1445,7 +1520,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 case BOUNDS -> 4L*all+16;
                 case TERMS,PIVOT,INITIAL -> (long)d*(d+12)+32;
                 case SOLVE -> (long)d*(d+12)+32+2*n;
-                case CAVITY -> (long)d*(d+8)+24;
+                case CAVITY -> (long)d*(d+8)+40;
                 case LINE,PRIOR,SHRINK -> 12L*d+32;
                 case SORT -> 8L*n+d*d;
                 case INVERSE -> 3L*d*d+6*d+10;
@@ -1455,7 +1530,8 @@ final class CountPackingDiagram implements AutoCloseable {
                 case SCORE,COPY -> groups+16L;
                 case ROW -> 2L*PATTERNS + (balance == null ? 0L : 3L * (limit - n));
                 case TEST -> groups+2L*n+4;
-                case NEIGHBORHOOD -> 2L * groups + (conditioned ? 2L * all + 32 : all + 12);
+                case NEIGHBORHOOD -> 2L * groups + (conditioned ?
+                        (adjustment == Adjustment.NONE ? 2L : 3L) * all + 32 : all + 12);
                 case BRIDGE -> bridge.need();
                 case EXCHANGES -> exchanges.need();
                 case ESCAPE -> (j == n ? 6L : 3L) * d + 12;

@@ -113,6 +113,8 @@ final class CountPackingPopulation implements CountContinuation {
             verification = (structure.entries * limbs + 1) / 2 + 2L * dim;
             diagram = CountPackingDiagram.create(structure.matrix, structure.rhs, structure.profit, target,
                     prior.point, prior.price, prior.cost, prior.rank, budget, walkCredit - dim - verification);
+            if (diagram != null && (parked != null || size > 0))
+                diagram.observe((parked == null ? pool[0] : parked[0]).bits);
             return false;
         }
         if (!diagram.advance(walkCredit - verification)) return false;
@@ -604,7 +606,11 @@ final class CountPackingPopulation implements CountContinuation {
         // diagram. Its integer ledger stays part of the same bounded visit.
         boolean deciding = joined && walk != null && pairs == null && walkCredit > 0 &&
                 (!diagramVisited || diagram != null || relay != null && relay.preparing());
-        boolean shared = !deciding && joined && walk != null && pairs == null && volume != null && walkCredit > 0;
+        boolean competing = !deciding && joined && walk != null && pairs == null && walkCredit > 0;
+        // Interleave a live transfer even when sampling has drained. Its
+        // generation turn did not own any of the metric's remaining grant.
+        boolean shared = competing && volume != null;
+        boolean alternate = shared || competing && relay != null;
         boolean proposed = deciding;
         try {
             if (deciding) return relay != null ? transfer() : exploreDiagram();
@@ -621,7 +627,7 @@ final class CountPackingPopulation implements CountContinuation {
             }
             // Only read the live pool between completed offspring.
             boolean ready = walk != null || walkCredit > 0 && (parked != null || phase == Phase.START);
-            if (ready && (!shared || exchangeLead <= 0)) {
+            if (ready && (!alternate || exchangeLead <= 0)) {
                 proposed = true;
                 return exchange();
             }
@@ -668,7 +674,7 @@ final class CountPackingPopulation implements CountContinuation {
             work += paid;
             // The request and the outer portfolio see every operation once.
             // An interrupted subproblem spends none of the other's credit.
-            if (shared) exchangeLead += proposed ? paid : -paid;
+            if (alternate) exchangeLead += proposed ? paid : -paid;
             if (proposed || shared) walkCredit = Math.max(0, walkCredit - paid);
             if (walkCredit == 0 && diagram != null) { diagram.close(); diagram = null; }
             if (!proposed) generationWork += paid;
