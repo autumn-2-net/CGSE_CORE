@@ -49,15 +49,17 @@ public final class OutputObligations<K> {
     private int flights;
     private Map<Long, Ticket<K>> index;
     private final Map<K, Due<K>> byKey = new HashMap<>();
-    // Keep unknown (restore, external or variable) distinct from a
-    // known mixture of provider pools. Neither identifies a free slot.
+    // MIXED permits only speculative probes from live confirmed owners.
+    // Unknown external or variable sources cannot identify a free slot.
     private static final Object MIXED = new Object();
     private Map<K, Object> providers = new HashMap<>();
     private final Map<K, ChoiceLine<K>> alternatives = new HashMap<>();
     private long nextId = 1;
+    private final long firstLiveId;
 
     public OutputObligations(Map<K, Long> external) {
         this.external.putAll(GraphRecipe.amounts(external));
+        firstLiveId = nextId;
     }
 
     public OutputObligations(Snapshot<K> state) {
@@ -65,6 +67,7 @@ public final class OutputObligations<K> {
         for (Flight<K> flight : state.flights()) add(flight);
         if (state.nextId() < nextId) throw new IllegalArgumentException("Output owner sequence moved backwards");
         nextId = state.nextId();
+        firstLiveId = nextId;
     }
 
     public void dispatch(String recipe, long runs, Map<K, Long> outputs, boolean ambiguous) {
@@ -436,10 +439,17 @@ public final class OutputObligations<K> {
                 if (pool != null && due.newer == due && !external.containsKey(due.key))
                     providers.put(due.key, pool);
                 else if (pool == null) providers.remove(due.key);
-            else {
-                Object known = providers.get(due.key);
-                if (known != null && known != pool && known != MIXED) providers.put(due.key, MIXED);
-            }
+                else {
+                    Object known = providers.get(due.key);
+                    if (known == pool || known == MIXED) continue;
+                    // A restored FIFO can stay nonempty for the entire order.
+                    // Its owners carry no token. Only the new suffix can suggest
+                    // a fresh probe, and only after an owner settles in full.
+                    var previous = due.older.owner;
+                    if (known != null || previous.id < firstLiveId && id >= firstLiveId &&
+                            !previous.ambiguous && previous.choices.isEmpty() && ticket.choices.isEmpty() &&
+                            !external.containsKey(due.key)) providers.put(due.key, MIXED);
+                }
             }
         }
     }
