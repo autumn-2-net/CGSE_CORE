@@ -28,7 +28,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
     private final ArrayList<Group> groups = new ArrayList<>();
     private final ArrayList<Band> bands = new ArrayList<>();
     private long memory;
-    private enum Stage { PAIRS, PRICE, BANDS, ROUND, MOVE, EXCHANGE, LIFT, DONE }
+    private enum Stage { PAIRS, PRICE, BANDS, ROUND, MOVE, EXCHANGE, TRADE, LIFT, DONE }
     private Stage stage = Stage.PAIRS;
     private int cursor, paid, best = -1, inc, dec, source;
     private int[] order;
@@ -41,7 +41,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
         final int a, b;
         final boolean shortfall;
         boolean needed;
-        long total;
+        long total, required;
         long leftLimit = Long.MAX_VALUE, rightLimit = Long.MAX_VALUE;
 
         long high() { return Math.min(total, leftLimit); }
@@ -143,6 +143,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
             case ROUND -> round();
             case MOVE -> single();
             case EXCHANGE -> exchange();
+            case TRADE -> trade.step();
             case LIFT -> lift();
             case DONE -> {}
         }
@@ -151,9 +152,65 @@ final class CountSplitRepair<K> implements AutoCloseable {
 
     void afterTrim() { trimmed = true; }
 
+    private Map<K, Long> stock;
+    private int sale;
+
+    // Nominate an inventory split before a dense balance dictionary is
+    // built. Only exact balance, credit proofs and physical replay can
+    // promote it. An unused or declined proposal changes no row.
+    static <K> CountSplitRepair<K> stock(List<BalancedFlow.Material<K>> rows, Map<K, Long> stock,
+                                        int columns, BigInteger amount, PlanningBudget budget) {
+        var target = rows.get(0);
+        if (target.terms.size() != 1) return null;
+        var term = target.terms.entrySet().iterator().next();
+        if (term.getValue().signum() <= 0) return null;
+        long bytes = 1216L + 112L * columns + 104L * rows.size();
+        budget.wordOperations(2, columns);
+        budget.wordOperations(0, rows.size());
+        if (!budget.tryReserveSpare(bytes)) return null;
+        var y = new BigInteger[columns];
+        Arrays.fill(y, BigInteger.ZERO);
+        var p = new CountSplitRepair<K>(rows, y, new BigInteger[rows.size()], budget, bytes);
+        p.stock = stock;
+        p.sale = term.getKey();
+        p.count[p.sale] = CheckedAmounts.ceilDiv(amount, term.getValue());
+        p.slack[0] = amount.negate();
+        return p;
+    }
+
+    private void lot(int i) {
+        var row = rows.get(i);
+        if (row.perPush || row.key == null) { stage = Stage.DONE; return; }
+        var held = row.raw ? row.available(stock) : i == 0 ? slack[0] : BigInteger.ZERO;
+        var fixed = row.terms.get(sale);
+        if (fixed != null) held = held.add(fixed.multiply(count[sale]));
+        budget.wordOperations(4, 2);
+        slack[i] = held;
+        if (!row.raw) return;
+        if (row.terms.size() != 2 || held.signum() < 0) { stage = Stage.DONE; return; }
+        var items = row.terms.entrySet().iterator();
+        var first = items.next();
+        var other = items.next();
+        int a = first.getKey(), b = other.getKey();
+        if (first.getValue().signum() >= 0 || !first.getValue().equals(other.getValue()) ||
+                a == sale || b == sale || column[a] != 0 || column[b] != 0) { stage = Stage.DONE; return; }
+        var lots = held.divide(first.getValue().negate());
+        if (lots.bitLength() > 52) { stage = Stage.DONE; return; }
+        groups.add(new Group(a, b, lots.longValue(), false));
+        column[a] = groups.size();
+        column[b] = -groups.size();
+    }
+
+    boolean lifting() { return stage == Stage.LIFT; }
+    BigInteger[] point() { return solved ? count : null; }
+
     private void pair() {
         if (cursor == (root == null ? rows.size() : root.rowKeys.size())) {
             cursor = 0;
+            if (stock != null) {
+                stage = groups.size() * 2 + 1 == count.length ? Stage.PRICE : Stage.DONE;
+                return;
+            }
             if (root != null && paid != root.rowKeys.size() - terminal.rowKeys.size()) {
                 stage = Stage.DONE;
                 return;
@@ -162,6 +219,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
             return;
         }
         int i = cursor++;
+        if (stock != null) { lot(i); return; }
         if (root != null) {
             if (payable.contains(root.rowKeys.get(i))) {
                 int n = groups.size();
@@ -246,9 +304,34 @@ final class CountSplitRepair<K> implements AutoCloseable {
         }
     }
 
+    // A part supplied only by two siblings fixes a minimum combined
+    // count, even if their raw is short. Start at this floor. Trying
+    // extra lots for other products remains the ordinary flow's job.
+    private void part(int i) {
+        var terms = rows.get(i).terms;
+        if (terms.size() != 3 || slack[i].signum() >= 0 || !terms.containsKey(sale)) return;
+        budget.wordOperations(4, 4);
+        int id = 0;
+        BigInteger rate = null;
+        for (var e : terms.entrySet()) {
+            if (e.getKey() == sale) continue;
+            int u = column[e.getKey()];
+            if (u == 0 || e.getValue().signum() <= 0) return;
+            if (id == 0) {
+                id = u;
+                rate = e.getValue();
+            } else if (id != -u || !rate.equals(e.getValue())) return;
+        }
+        var g = groups.get(Math.abs(id) - 1);
+        var needed = CheckedAmounts.ceilDiv(slack[i].negate(), rate);
+        if (needed.bitLength() > 52) { stage = Stage.DONE; return; }
+        g.required = Math.max(g.required, needed.longValue());
+    }
+
     // One additional lot of a previously paid input can open several
     // intervals at once. Prefer a large product of output lot sizes.
     private void price() {
+        if (stock != null && cursor < rows.size()) { part(cursor++); return; }
         if (paid > 1 && !stockOnly && cursor < (root == null ? rows.size() : terminal.constraints.size())) {
             int i = cursor++;
             if (root != null) demand(terminal.constraints.get(i));
@@ -275,6 +358,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
         var random = new SplittableRandom(n);
         for (int j = 0; j < n; j++) {
             var g = groups.get(j);
+            if (g.required > 0) g.total = g.required;
             // Missing evidence of saturation is not a reason to skip a
             // stock trial. It does not justify buying stock either.
             if (root != null && !g.needed) stockOnly = true;
@@ -350,10 +434,14 @@ final class CountSplitRepair<K> implements AutoCloseable {
                     stockOnly = deferred = true;
                 }
             }
+            if (stock != null) rank();
             stage = Stage.ROUND;
             return;
         }
         int i = cursor++;
+        // Raw capacity is already represented in the split. Recheck
+        // the actual cost against unrounded stock after the lift.
+        if (stock != null && rows.get(i).raw) return;
         if (stockOnly) {
             useful(terminal.constraints.get(i));
             if (stage == Stage.DONE) return;
@@ -398,6 +486,13 @@ final class CountSplitRepair<K> implements AutoCloseable {
             if (!budget.tryReserveSpare(bytes)) { stage = Stage.DONE; return; }
             memory += bytes;
             budget.wordOperations(0, groups.size());
+            if (stock != null) {
+                budget.wordOperations(3 * used, 2 * used);
+                for (int j = 0; j < used; j++) {
+                    int c = touched[j];
+                    groups.get(c).weight += scratch[c] * scratch[c] * (1 / norm);
+                }
+            }
             bands.add(new Band(scratch.clone(), balance, norm, debitA, debitB));
         } else {
             // Bound the slack after the worst split of a skipped row.
@@ -405,6 +500,24 @@ final class CountSplitRepair<K> implements AutoCloseable {
             canDropB &= balance - radius >= debitB;
         }
         for (int j = 0; j < used; j++) scratch[touched[j]] = 0;
+    }
+
+    // Round the high-impact lots first. A smaller lot can then absorb
+    // their rounding error. Preserve the original order on ties.
+    private void rank() {
+        int n = order.length;
+        long bytes = 128L + 48L * n;
+        if (!budget.tryReserveSpare(bytes)) return;
+        memory += bytes;
+        int width = Integer.SIZE - Integer.numberOfLeadingZeros(n);
+        budget.wordOperations(4 * n, 4 * n);
+        var ranking = new Integer[n];
+        for (int i = 0; i < n; i++) ranking[i] = order[i];
+        for (int i = 0; i < width; i++) budget.wordOperations(2 * n, 2 * n);
+        Arrays.sort(ranking, (a, b) -> Double.compare(groups.get(b).weight, groups.get(a).weight));
+        for (int i = 0; i < n; i++) order[i] = ranking[i];
+        memory -= bytes;
+        budget.release(bytes);
     }
 
     // Nearest bounded integer in the current one-dimensional least squares
@@ -440,7 +553,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
             else stage = Stage.MOVE;
             return;
         }
-        if (paid == 1 || stockOnly) { stage = Stage.LIFT; return; }
+        if (stock != null || paid == 1 || stockOnly) { stage = Stage.LIFT; return; }
         // The opened lot may itself have become redundant. A free
         // proposal still goes through the same exact physical replay.
         var g = groups.get(best);
@@ -486,6 +599,7 @@ final class CountSplitRepair<K> implements AutoCloseable {
         if (cursor == order.length) {
             if (lowest < score) apply();
             else if (root != null && !deferred && cover()) stage = Stage.LIFT;
+            else if (stock != null && beginTrade()) stage = Stage.TRADE;
             else { cursor = source = 0; stage = Stage.EXCHANGE; }
         }
     }
@@ -548,6 +662,118 @@ final class CountSplitRepair<K> implements AutoCloseable {
             if (dec >= 0) r.balance -= r.change[dec];
         }
         begin();
+    }
+
+    private Trade trade;
+
+    // Two transfers can cancel a shortage created by another two, even
+    // when no individual transfer improves it. Index pairs of one-lot
+    // transfers by their combined product change. The index is lossy,
+    // so a miss says nothing about feasibility.
+    private boolean beginTrade() {
+        int n = groups.size();
+        // The exchange index targets exact deliveries. For net
+        // slack the usual two-column descent can trade it directly.
+        double surplus = 0;
+        budget.wordOperations(bands.size(), bands.size());
+        for (var b : bands) surplus += b.balance;
+        if (surplus != 0) return false;
+        long moves = 2L * n + 1;
+        if (moves > Integer.MAX_VALUE) return false;
+        long slots = Math.min(budget.remainingWork(), moves * moves);
+        if (slots < moves) return false;
+        int length = Integer.highestOneBit((int) Math.min(slots, Integer.MAX_VALUE));
+        long bytes = 768L + 32L * n + 8L * length;
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        trade = new Trade(length);
+        return true;
+    }
+
+    private final class Trade {
+        final int[] gain = new int[groups.size()];
+        final int[] moves = new int[2 * groups.size() + 1];
+        final long[] pairs;
+        final SplittableRandom weights = new SplittableRandom(0);
+        int product, eligible = 1, head, next, goal;
+
+        Trade(int length) {
+            budget.wordOperations(1, length);
+            pairs = new long[length];
+        }
+
+        int code(int id) {
+            if (id == 0) return 0;
+            return id > 0 ? gain[id - 1] : -gain[-id - 1];
+        }
+
+        // Use wrapping arithmetic for the cache key only. All the band
+        // inequalities are tested again before lifting a nomination.
+        void index(Band band) {
+            int weight = weights.nextInt() | 1;
+            budget.wordOperations(3 * gain.length + 5, gain.length);
+            goal -= weight * (int) (long) band.balance;
+            for (int i = 0; i < gain.length; i++) gain[i] += weight * (int) (long) band.change[i];
+            if (product < bands.size()) return;
+            budget.wordOperations(4 * gain.length, gain.length);
+            for (int i = 0; i < gain.length; i++) {
+                var g = groups.get(i);
+                if (g.x < g.high()) moves[eligible++] = i + 1;
+                if (g.x > g.low()) moves[eligible++] = -i - 1;
+            }
+        }
+
+        void step() {
+            if (product < bands.size()) { index(bands.get(product++)); return; }
+            if (head >= eligible) { stage = Stage.DONE; return; }
+            int a = moves[head], first = code(a);
+            int start = next, end = next + Math.min(64, eligible - next);
+            while (next < end) {
+                int b = moves[next++];
+                if (a == -b && a != 0) continue;
+                int key = first + code(b), want = goal - key;
+                long entry = ((long) a << 32) | (b & 0xffffffffL);
+                long pair = want == key ? entry : pairs[(want ^ want >>> 16) & (pairs.length - 1)];
+                pairs[(key ^ key >>> 16) & (pairs.length - 1)] = entry;
+                if (pair == 0 && want != 0) continue;
+                int c = (int) (pair >> 32), d = (int) pair;
+                if (code(c) + code(d) != want) continue;
+                if (valid(a, b, c, d)) {
+                    stage = Stage.LIFT;
+                    cursor = 0;
+                }
+                break;
+            }
+            int visited = next - start;
+            budget.wordOperations(10 * visited, 6 * visited);
+            if (next >= eligible) next = ++head;
+        }
+
+        boolean valid(int a, int b, int c, int d) {
+            budget.wordOperations(7 * bands.size() + 40, 4 * bands.size() + 8);
+            for (var row : bands) {
+                if (row.balance + change(row, a) + change(row, b) + change(row, c) + change(row, d) < 0) return false;
+            }
+            move(a, 1); move(b, 1); move(c, 1); move(d, 1);
+            if (within(a) && within(b) && within(c) && within(d)) return true;
+            move(a, -1); move(b, -1); move(c, -1); move(d, -1);
+            return false;
+        }
+
+        double change(Band r, int i) {
+            if (i == 0) return 0;
+            return i > 0 ? r.change[i - 1] : -r.change[-i - 1];
+        }
+
+        boolean within(int i) {
+            if (i == 0) return true;
+            var g = groups.get(Math.abs(i) - 1);
+            return g.x >= g.low() && g.x <= g.high();
+        }
+
+        void move(int i, int direction) {
+            if (i != 0) groups.get(Math.abs(i) - 1).x += direction * Integer.signum(i);
+        }
     }
 
     private void lift() {

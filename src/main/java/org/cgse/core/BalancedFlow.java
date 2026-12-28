@@ -22,8 +22,8 @@ import static org.cgse.core.CountStockReachability.Deferral;
  */
 final class BalancedFlow<K> implements AutoCloseable {
     private enum Phase {
-        DISCOVER, LINKS, ROW, SOLVE, CHECK, PRICE, RECOVER, REACHABLE, PROJECT, FOLD, RETURNS, STOCK, SIMPLEX, PAYMENT, SURPLUS,
-        ROUND, POINT, EXPAND, SLOTS, TRAP, MINIMUM, RESCALE, CREDITS, EXCHANGE, CERTIFY, DESCENT, TERMINAL, DONE
+        DISCOVER, INVENTORY, LINKS, ROW, SOLVE, CHECK, PRICE, RECOVER, REACHABLE, PROJECT, FOLD, RETURNS, STOCK, SIMPLEX,
+        PAYMENT, SURPLUS, ROUND, POINT, EXPAND, SLOTS, TRAP, MINIMUM, RESCALE, CREDITS, EXCHANGE, CERTIFY, DESCENT, TERMINAL, DONE
     }
 
     static final class Material<K> {
@@ -452,7 +452,10 @@ final class BalancedFlow<K> implements AutoCloseable {
             if (!debts.hasNext()) { startRecovery(); return false; }
             var debt = debts.next();
             var m = materials.get(debt.getKey());
-            if (links != null || tableau.fixedCredit(m.purchase) == null) {
+            if (inventoryPoint) {
+                certificate = CountCreditProof.withInventory(order, m.index, stock, amount,
+                        debt.getValue(), point, budget);
+            } else if (links != null || tableau.fixedCredit(m.purchase) == null) {
                 verifying = m;
                 certificate = new CountCreditProof<>(order, m.index, stock, amount, debt.getValue(), point, budget);
             }
@@ -469,9 +472,13 @@ final class BalancedFlow<K> implements AutoCloseable {
                 verifying = null;
                 return solving;
             }
-            if (!certificate.proved()) phase = Phase.DONE;
+            boolean proved = certificate.proved();
             certificate.close();
             certificate = null;
+            if (!proved) {
+                if (inventoryPoint) discardInventoryPoint();
+                else phase = Phase.DONE;
+            }
         }
         return solving;
     }
@@ -642,12 +649,14 @@ final class BalancedFlow<K> implements AutoCloseable {
                         sharedSearch == null && budget.remainingWork() > allowance)
                     maySearch = terminal.advancing(activeWork());
                 if (!maySearch && switch (phase) {
+                    case INVENTORY -> !inventory.lifting();
                     case PAYMENT, SURPLUS, POINT, EXPAND, SLOTS, CHECK, TRAP, MINIMUM, RECOVER -> false;
                     default -> true;
                 }) { phase = Phase.DONE; break; }
                 budget.check();
                 switch (phase) {
                     case DISCOVER -> discover();
+                    case INVENTORY -> tryInventory();
                     case ROW -> row();
                     case SOLVE -> {
                         if (!balance.step()) return false;
@@ -962,6 +971,37 @@ final class BalancedFlow<K> implements AutoCloseable {
         return row;
     }
 
+    // The balance workspace already includes the eventual point. The
+    // split heuristic owns its temporary bands and exchange table only.
+    private CountSplitRepair<K> inventory;
+    private boolean inventoryPoint;
+
+    private void tryInventory() {
+        if (!inventory.step()) return;
+        point = inventory.point();
+        inventory.close();
+        inventory = null;
+        if (point == null) {
+            beginBalance();
+            return;
+        }
+        resetPoint();
+        inventoryPoint = true;
+        phase = Phase.CHECK;
+    }
+
+    // The estimate might not replay exactly, or its suggested purchases
+    // may not be provably necessary. Leave the original rows available.
+    private void discardInventoryPoint() {
+        inventoryPoint = false;
+        point = null;
+        debts = null;
+        verifying = null;
+        gaps.clear();
+        resetPoint();
+        beginBalance();
+    }
+
     private void discover() {
         if (resolveGrants) { resolveGrant(); return; }
         if (action != null) {
@@ -989,37 +1029,18 @@ final class BalancedFlow<K> implements AutoCloseable {
                 return;
             }
             if (order.get(0).raw || !reserve(192L * (columns + order.size()))) { phase = Phase.DONE; return; }
-            // Shared ingredients may be discovered before their last
-            // consumer. Only a completed topological pass can justify
-            // treating them as ordinary DAG balances.
-            if (compiler != null && compiler.mode() == GraphMode.FULL &&
-                    compiler.catalog() == compiler.verificationCatalog() && !coupled &&
-                    order.size() - terminals > 1 && jointInputs && alternatives && purchaseDomain == null && returned == null && terminals > 1 &&
-                    CountDiophantine.supportsSize((long) columns + terminals, 2L * order.size() + 2)) {
-                if (!backEdge) beginTerminal(order);
-                else if (reserve(160L + 8L * order.size())) {
-                    sorted = new ArrayList<>(order.size());
-                    sorted.add(order.get(0));
-                    phase = Phase.TERMINAL;
+            // One final assembly fed by two mutually exclusive uses of
+            // each raw. No projection or pairing of captured slots here.
+            if (compiler != null && coupled && alternatives && terminals > 1 &&
+                    purchaseDomain == null && returned == null && incumbent == null && prepaid == 0 &&
+                    columns == 2L * terminals + 1) {
+                inventory = CountSplitRepair.stock(order, stock, columns, amount, budget);
+                if (inventory != null) {
+                    phase = Phase.INVENTORY;
+                    return;
                 }
-                return;
             }
-            // Overdetermined systems often have unavoidable surplus.
-            // With many competing inventories the stock simplex may
-            // instead spend most pivots trying to consume working stock.
-            // Probe the sparse zero-change face first in that case.
-            if (purchaseDomain != null || !coupled || order.size() - terminals > columns && !probeClosed()) {
-                allowSurplus();
-                return;
-            }
-            // The system may contain dependent equations with excess
-            // co-products. Keep the original sparse pivot order, but let
-            // nonbinding material rows drop before starting a dictionary.
-            surplusRows = periodic() && order.size() - terminals > columns;
-            balance = new CountBalance(columns, budget);
-            owner = new int[columns];
-            at = 0;
-            phase = Phase.ROW;
+            beginBalance();
             return;
         }
         var m = order.get(at);
@@ -1068,6 +1089,40 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (m.raw && preview && !m.perPush) purchases++;
         producer = 0;
         at++;
+    }
+
+    private void beginBalance() {
+        // Shared ingredients may be discovered before their last
+        // consumer. Only a completed topological pass can justify
+        // treating them as ordinary DAG balances.
+        if (compiler != null && compiler.mode() == GraphMode.FULL &&
+                compiler.catalog() == compiler.verificationCatalog() && !coupled &&
+                order.size() - terminals > 1 && jointInputs && alternatives && purchaseDomain == null &&
+                returned == null && terminals > 1 && CountDiophantine.supportsSize((long) columns + terminals, 2L * order.size() + 2)) {
+            if (!backEdge) beginTerminal(order);
+            else if (reserve(160L + 8L * order.size())) {
+                sorted = new ArrayList<>(order.size());
+                sorted.add(order.get(0));
+                phase = Phase.TERMINAL;
+            }
+            return;
+        }
+        // Overdetermined systems often have unavoidable surplus.
+        // With many competing inventories the stock simplex may
+        // instead spend most pivots trying to consume working stock.
+        // Probe the sparse zero-change face first in that case.
+        if (purchaseDomain != null || !coupled || order.size() - terminals > columns && !probeClosed()) {
+            allowSurplus();
+            return;
+        }
+        // The system may contain dependent equations with excess
+        // co-products. Keep the original sparse pivot order, but let
+        // nonbinding material rows drop before starting a dictionary.
+        surplusRows = periodic() && order.size() - terminals > columns;
+        balance = new CountBalance(columns, budget);
+        owner = new int[columns];
+        at = 0;
+        phase = Phase.ROW;
     }
 
     private void beginTerminal(List<Material<K>> ordered) {
@@ -1720,6 +1775,8 @@ final class BalancedFlow<K> implements AutoCloseable {
                     gaps.put(m.key, gap);
                     if (unpaid != null) unpaid = unpaid.subtract(gap);
                 }
+            } else if (inventoryPoint) {
+                if (value.signum() < 0) { discardInventoryPoint(); return; }
             } else if (balance != null && acceptsSurplus(m)) {
                 // Check the original equation with actual available
                 // stock, even if the projected row looked redundant.
@@ -1786,7 +1843,9 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (repair != null) {
             if (gaps.isEmpty()) startRecovery();
             else phase = Phase.DONE;
-        } else if (needsCertificate) {
+        } else if (inventoryPoint && !gaps.isEmpty() && !preview) {
+            discardInventoryPoint();
+        } else if (needsCertificate || inventoryPoint && !gaps.isEmpty()) {
             if (links != null && !preview && !gaps.isEmpty()) { phase = Phase.DONE; return; }
             debts = gaps.entrySet().iterator();
             phase = Phase.CERTIFY;
@@ -2039,6 +2098,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         closeStock();
         if (links != null) links.close();
         if (projection != null) { projection.close(); projection = null; }
+        if (inventory != null) inventory.close();
         if (terminal != null) terminal.close();
         if (descent != null) descent.close();
         if (price != null) price.close();
