@@ -63,6 +63,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private Iterator<K> debits;
     private Set<K> lotGains = new HashSet<>();
     private boolean targetChecked;
+    private StartupDebit<K, GraphRecipe<K>> indirect;
     private CapturedStateReturnClosure<K> wear;
 
     SeedStartupGuard(Collection<GraphRecipe<K>> available, SequenceSummary<K> summary,
@@ -152,7 +153,9 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             }
             if (debits != null) {
                 K input = debits.next();
-                if (balance(indexing, input) < 0 && transfers.add(input)) {
+                long delta = balance(indexing, input);
+                if ((delta < 0 || delta == 0 && indexing.inputs().get(input) > indexing.outputs().getOrDefault(input, 0L))
+                        && transfers.add(input)) {
                     reserve(64);
                     indexMemory += 64;
                 }
@@ -351,6 +354,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         private GraphRecipe<K> firing, cheapest;
         private long minDebit, maxYield, collateral;
         private boolean shared, unpriced;
+        private boolean indirectStarted, nested;
+        private BigInteger beforeReceipt;
         private Set<K> useful;
         private ExactRational other = ExactRational.ZERO;
         private long bytes;
@@ -380,7 +385,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             if (fallback != null) {
                 var port = fallback.next();
                 K key = port.getKey();
-                if ((key.equals(root) || prices.get(key) != null) &&
+                if ((key.equals(root) || prices.get(key) != null ||
+                        beforeReceipt != null && !external.contains(key) && producers.containsKey(key)) &&
                         finalStock(key).compareTo(BigInteger.valueOf(port.getValue())) < 0) {
                     reserve(96);
                     lost.merge(key, port.getValue(), Math::max);
@@ -421,6 +427,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 if (conversions.hasNext()) {
                     var source = conversions.next();
                     long debit = -balance(source, root);
+                    nested |= source.inputs().size() > 1;
                     if (debit <= 0) return priced(null);
                     long units = balance(source, input.getKey());
                     minDebit = Math.min(minDebit, debit);
@@ -463,8 +470,8 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                 }
                 launch = launch.max(single);
                 first = first == null ? launch : first.min(launch);
-                if (cost.compareTo(output) < 0 && (threshold == null || cost.compareTo(threshold) < 0)) {
-                    if (cost.signum() == 0) return true;
+                if (cost.signum() == 0 && (!unpriced || producers.get(root).size() != 1)) return true;
+                if (cost.signum() > 0 && cost.compareTo(output) < 0 && (threshold == null || cost.compareTo(threshold) < 0)) {
                     threshold = cost;
                     cheapest = firing;
                 }
@@ -473,18 +480,37 @@ final class SeedStartupGuard<K> implements AutoCloseable {
             }
             if (gains.hasNext()) {
                 firing = gains.next();
-                if (firing.batchSensitiveInputs()) return true;
+                if (firing.batchSensitiveInputs()) {
+                    // The direct price is per run. Only the first push
+                    // has to pay a configuration charge in the relaxation.
+                    if (producers.get(root).size() != 1) return true;
+                    unpriced = true;
+                    return false;
+                }
                 output = ExactRational.of(BigInteger.valueOf(firing.outputs().get(root)));
                 inputs = firing.inputs().entrySet().iterator();
                 cost = ExactRational.ZERO;
                 single = launch = BigInteger.ZERO;
                 return false;
             }
-            if (threshold != null && !prices.isEmpty()) {
+            // A missing direct quote can still be paid through other
+            // intermediates. Account for their joint lot sizes as well.
+            if (beforeReceipt == null && (unpriced || nested) && producers.get(root).size() == 1) {
+                if (!indirectStarted) {
+                    ledger().begin(root, firing);
+                    indirectStarted = true;
+                }
+                if (!indirect.step()) return false;
+                beforeReceipt = indirect.dissipative() ? BigInteger.ZERO : indirect.required();
+                if (beforeReceipt.compareTo(finalStock(root)) > 0) unpriced = true;
+            }
+            if (beforeReceipt != null || threshold != null && !prices.isEmpty()) {
                 // Both are necessary: the first increase of total value,
                 // and the first net receipt of the root itself. Before that
                 // receipt only direct conversions can supply deficient forms.
-                BigInteger needed = threshold.subtract(other).ceil().max(first);
+                BigInteger needed = beforeReceipt == null ? BigInteger.ZERO : beforeReceipt;
+                if (threshold != null && !prices.isEmpty())
+                    needed = needed.max(threshold.subtract(other).ceil().max(first));
                 if (needed.compareTo(finalStock(root)) > 0) {
                     // An unpriced form may still belong to a dissipative
                     // transformation chain. Consult the ordinary conversion
@@ -501,7 +527,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
                         // Converting the joint requirement to root units
                         // overflowed. Keep the actual one-firing basket. Each
                         // port fits even when their root equivalent does not.
-                        fallback = cheapest.inputs().entrySet().iterator();
+                        fallback = (cheapest == null ? firing : cheapest).inputs().entrySet().iterator();
                         return !fallback.hasNext();
                     }
                 }
@@ -600,6 +626,32 @@ final class SeedStartupGuard<K> implements AutoCloseable {
         return summary.delta(key).compareTo(key.equals(target) ? BigInteger.valueOf(amount) : BigInteger.ZERO) < 0;
     }
 
+    private StartupDebit<K, GraphRecipe<K>> ledger() {
+        if (indirect == null) indirect = new StartupDebit<>(budget) {
+            GraphRecipe<K> option(K key, int n) {
+                if (external.contains(key) || batchGain(key)) return null;
+                var rows = producers.get(key);
+                return rows == null || n >= rows.size() ? null : rows.get(n);
+            }
+            boolean single(GraphRecipe<K> row) { return row.executionOutputs().size() == 1; }
+            int width(GraphRecipe<K> row) { return row.inputs().size(); }
+            Iterator<K> inputs(GraphRecipe<K> source) { return source.inputs().keySet().iterator(); }
+            BigInteger balance(GraphRecipe<K> source, K key) {
+                return BigInteger.valueOf(SeedStartupGuard.this.balance(source, key));
+            }
+            BigInteger launch(GraphRecipe<K> source, K key) {
+                return BigInteger.valueOf(source.inputs().getOrDefault(key, 0L));
+            }
+            BigInteger once(GraphRecipe<K> source, K key) {
+                return BigInteger.valueOf(source.configurationInputs().getOrDefault(key, 0L)
+                        - source.reusableInputs().getOrDefault(key, 0L));
+            }
+            boolean returned(K key) { return returned.containsKey(key); }
+            BigInteger stock(K key) { return finalStock(key); }
+        };
+        return indirect;
+    }
+
     private void finishScanning() {
         blocked.add(scanBlocked);
         if (scanBlocked == 0) enable(scanning);
@@ -637,6 +689,7 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     Map<K, Long> lost() { return lost; }
     @Override public void close() {
+        if (indirect != null) { indirect.close(); indirect = null; }
         if (joined != null) { joined.close(); joined = null; }
         if (finite != null) { finite.close(); finite = null; }
         if (conversion != null) { conversion.close(); conversion = null; }

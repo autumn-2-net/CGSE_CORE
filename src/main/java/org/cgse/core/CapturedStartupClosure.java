@@ -30,9 +30,18 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
     private final Set<Integer> scanned = new HashSet<>();
     private Iterator<Integer> sources;
     private int cursor, root, priced;
-    private record Rate<K>(Map<K, BigInteger> net, BigInteger units, K sole) {}
+    private record Rate<K>(Map<K, BigInteger> net, BigInteger units, K sole,
+                           Map<K, ? extends Number> gross, Map<K, BigInteger> once) {
+        BigInteger launch(K key) {
+            var n = gross.get(key);
+            return n == null ? BigInteger.ZERO : n instanceof BigInteger v ? v : BigInteger.valueOf(n.longValue());
+        }
+    }
+    private final Set<K> returned = new HashSet<>();
     private final List<Rate<K>> rates = new ArrayList<>();
     private Opening opening;
+    private StartupDebit<K, Rate<K>> ledger;
+    private K checkKey;
     private boolean accepted;
     private long memory;
 
@@ -80,12 +89,39 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                     enable(new GraphRecipe<>("startup", "startup", firing.slots(), firing.outputs()));
                 }
             }
+        } else if (checkKey != null) {
+            if (!ledger.step()) return false;
+            if (!ledger.dissipative() && ledger.required().compareTo(finalStock(checkKey)) > 0) return true;
+            checkKey = null;
         } else if (opening != null) {
             if (opening.step()) {
                 boolean blocked = opening.blocked();
+                K key = opening.key;
+                boolean indirect = opening.indirect;
                 opening.close();
                 opening = null;
                 if (blocked) return true;
+                if (indirect && producers.get(key).size() == 1) {
+                    if (ledger == null) ledger = new StartupDebit<>(budget) {
+                        Rate<K> option(K product, int n) {
+                            if (external.contains(product)) return null;
+                            var rows = producers.get(product);
+                            return rows == null || n >= rows.size() ? null : rates.get(rows.get(n));
+                        }
+                        boolean single(Rate<K> rate) { return rate.sole != null; }
+                        int width(Rate<K> rate) { return rate.net.size(); }
+                        Iterator<K> inputs(Rate<K> rate) { return rate.net.keySet().iterator(); }
+                        BigInteger balance(Rate<K> rate, K product) { return rate.net.getOrDefault(product, BigInteger.ZERO); }
+                        BigInteger launch(Rate<K> rate, K product) { return rate.launch(product); }
+                        BigInteger once(Rate<K> rate, K product) {
+                            return rate.once.getOrDefault(product, BigInteger.ZERO);
+                        }
+                        boolean returned(K product) { return returned.contains(product); }
+                        BigInteger stock(K product) { return finalStock(product); }
+                    };
+                    checkKey = key;
+                    ledger.begin(key, ledger.option(key, 0));
+                }
             }
         } else if (priced < roots.size()) {
             K key = roots.get(priced++);
@@ -98,10 +134,17 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
 
     // Build the slot-domain index against the compilation ledger.
     // Closure propagation and startup pricing remain search work.
+    private void noteReturn(K key) {
+        if (returned.add(key)) reserve(96);
+    }
+
     private void indexSource() {
+        Map<K, ? extends Number> gross;
+        Map<K, BigInteger> once = null;
         var net = new LinkedHashMap<K, BigInteger>();
         if (cursor < fixed.size()) {
             var recipe = fixed.get(cursor);
+            gross = recipe.inputs();
             for (var out : recipe.executionOutputs().entrySet()) {
                 budget.compilationCheck();
                 net.put(out.getKey(), BigInteger.valueOf(out.getValue()));
@@ -110,13 +153,22 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                 budget.compilationCheck();
                 K key = input.getKey();
                 index(consumers, key);
+                var out = recipe.outputs().get(key);
+                if (out != null && out <= input.getValue()) noteReturn(key);
                 // A fixed per-push debit cannot pay for each additional
                 // firing. Ignore it in the upper bound on net production.
                 long debit = input.getValue() - recipe.configurationInputs().getOrDefault(key, 0L);
                 net.merge(key, BigInteger.valueOf(-debit), BigInteger::add);
+                long fee = input.getValue() - debit - recipe.reusableInputs().getOrDefault(key, 0L);
+                if (fee > 0) {
+                    if (once == null) once = new HashMap<>();
+                    once.put(key, BigInteger.valueOf(fee));
+                }
             }
         } else {
             var recipe = choices.get(cursor - fixed.size());
+            var first = new LinkedHashMap<K, BigInteger>();
+            gross = first;
             // Bound each key independently over the entire slot. The
             // coordinate maxima need not be jointly attainable, so this
             // projection can reject an opening but never certify a firing.
@@ -130,6 +182,9 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                 var returns = new HashSet<K>();
                 for (var slot : recipe.inputs()) {
                     K common = slot.candidates().get(0).stack().what();
+                    K mandatory = common;
+                    long least = Long.MAX_VALUE;
+                    boolean reusable = false;
                     long minimum = Long.MAX_VALUE;
                     returns.clear();
                     for (var option : slot.candidates()) {
@@ -137,14 +192,35 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                         var stack = option.stack();
                         K key = stack.what();
                         index(consumers, key);
+                        if (!key.equals(mandatory)) mandatory = null;
+                        least = Math.min(least, stack.amount());
+                        reusable |= option.reusable();
+                        if (option.reusable()) noteReturn(key);
+                        if (option.remaining() != null) noteReturn(option.remaining());
                         if (!key.equals(common) || option.configuration()) common = null;
                         minimum = Math.min(minimum, stack.amount() - (key.equals(option.remaining()) ? 1 : 0));
                         if (option.remaining() != null && (option.configuration() || !key.equals(option.remaining())))
                             returns.add(option.remaining());
                     }
                     var copies = BigInteger.valueOf(slot.multiplier());
+                    if (mandatory != null) {
+                        net.putIfAbsent(mandatory, BigInteger.ZERO);
+                        first.merge(mandatory, copies.multiply(BigInteger.valueOf(least)), BigInteger::add);
+                        // A configuration option suppressed the entire
+                        // slot from per-run debits. Its first push still
+                        // pays the minimum over every possible binding.
+                        if (common == null && !reusable && minimum > 0) {
+                            if (once == null) once = new HashMap<>();
+                            once.merge(mandatory, copies.multiply(BigInteger.valueOf(minimum)), BigInteger::add);
+                        }
+                    }
                     if (common != null) net.merge(common, copies.multiply(BigInteger.valueOf(-minimum)), BigInteger::add);
                     for (K returned : returns) { budget.compilationCheck(); net.merge(returned, copies, BigInteger::add); }
+                }
+                reserve(160L + 192L * first.size());
+                for (var out : recipe.outputs()) {
+                    budget.compilationCheck();
+                    if (net.get(out.what()).signum() <= 0) noteReturn(out.what());
                 }
             } finally {
                 budget.release(scratch);
@@ -161,7 +237,8 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
                 units = units.add(out.getValue());
             }
         }
-        rates.add(new Rate<>(net, units, product));
+        if (once != null) reserve(160L + 192L * once.size());
+        rates.add(new Rate<>(net, units, product, gross, once == null ? Map.of() : once));
     }
 
     /**
@@ -179,6 +256,7 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
         private final ExactRational initial;
         private ExactRational credit = ExactRational.ZERO, threshold, minimumForms;
         private BigInteger collateral;
+        private boolean indirect;
         private Set<K> useful;
         private long bytes;
 
@@ -294,8 +372,12 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
             // root debit (this one), so its price is zero by definition.
             for (var net : ratesHere.entrySet()) {
                 budget.check();
-                if (net.getValue().signum() < 0)
+                K product = net.getKey();
+                indirect |= !product.equals(key) && producers.containsKey(product) && !external.contains(product)
+                        && rates.get(source).launch(product).signum() > 0;
+                if (net.getValue().signum() < 0) {
                     gain = gain.add(price(net.getKey()).multiply(ExactRational.of(net.getValue())));
+                }
             }
             var debit = cost(source);
             if (gain.signum() > 0) {
@@ -403,8 +485,9 @@ final class CapturedStartupClosure<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (ledger != null) { ledger.close(); ledger = null; }
         if (opening != null) { opening.close(); opening = null; }
-        rates.clear();
+        returned.clear(); rates.clear();
         producers.clear(); consumers.clear(); unlimited.clear(); pending.clear(); visited.clear(); scanned.clear();
         supplied.clear(); queued.clear(); ready.clear(); sources = null; waking = null;
         budget.release(memory); memory = 0;
