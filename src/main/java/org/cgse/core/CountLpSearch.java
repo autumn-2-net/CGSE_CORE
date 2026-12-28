@@ -117,6 +117,7 @@ final class CountLpSearch implements AutoCloseable {
             // structure and isolated rows retain the cheaper existing solvers.
             if (!weighted || overlap < 2 || budget.remainingWork() < Math.max(16384L, 8 * estimate)) return null;
             canonical = CountCanonicalModel.create(source, lower, upper, budget);
+            if (canonical == null) canonical = CountCanonicalModel.unchanged(source, lower, upper, budget);
             if (canonical == null) return null;
             var coordinates = reduction.coordinates();
             if (coordinates.roots().size() != originalVariables) throw new IllegalArgumentException("Coordinate length mismatch");
