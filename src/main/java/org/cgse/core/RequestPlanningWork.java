@@ -355,7 +355,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (!partialSearch) {
             selected = candidate;
             selectedIncomplete = incomplete;
-            if (selected.feasible() || unavailableTarget || !craftLess || selected.missingExact().isEmpty()) return true;
+            if (selected.feasible() || unavailableTarget || !craftLess || selected.missingExact().isEmpty() || account.workRejected()) return true;
             partialSearch = true;
             low = 1;
             high = amount - 1;
@@ -384,7 +384,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
             }
             tryEstimate = false;
         }
-        if (low <= high) return false;
+        if (low <= high && !account.workRejected()) return false;
         // A probe proves that its quantity can be made. Exhausting the
         // binary search interval does not certify a globally maximal order
         // across alternatives, integer batches and startup requirements.

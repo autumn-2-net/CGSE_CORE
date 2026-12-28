@@ -915,6 +915,14 @@ public final class PlanningBudget {
         return units(compilationNodes.get());
     }
 
+    // The last available unit may hold unspent fractional ticks. Only a
+    // failed cumulative debit (including saturation) closes this request.
+    boolean workRejected() {
+        long search = nodes.get(), compile = compilationNodes.get();
+        return search == Long.MAX_VALUE || compile == Long.MAX_VALUE ||
+                units(search) > maxNodes || units(compile) > maxCompilationNodes;
+    }
+
     long remainingCompilationWork() {
         long ticks = compilationNodes.get();
         return ticks == Long.MAX_VALUE ? 0 : Math.max(0, maxCompilationNodes - units(ticks));

@@ -102,6 +102,11 @@ public final class CatalystPlanningWork<K> implements PlanningScheduler.Work<Gra
         if (pending == null) {
             pending = current.result();
             retainProof(pending);
+            if (budget.workRejected()) {
+                budget.checkCancellation();
+                publishInterrupted(pending);
+                return true;
+            }
             budget.note("catalysts", "attempt=" + attempts + "; extra=" + extra + "; minimum=" + minimum + "; result=" + pending.result());
             if (PlanRetention.preview(pending)) {
                 if (preview == null) {

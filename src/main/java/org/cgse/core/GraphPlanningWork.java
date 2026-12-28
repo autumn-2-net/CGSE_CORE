@@ -360,7 +360,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             var origin = nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null;
             try (var costs = budget.trace(origin, PlanningCostTrace.Stage.OTHER)) {
                 while (true) {
-                    if (step(slice, costs)) return true;
+                    boolean done = step(slice, costs);
+                    // Children can record a denial in a paused integer branch
+                    // or turn it into a local preview. Neither completes the
+                    // parent order. Let the parent recover its own evidence.
+                    if (nesting != 0 && budget.workRejected() && !PlanRetention.inFlight(waitingFor())) {
+                        budget.checkCancellation();
+                        throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                    }
+                    if (done) return true;
                     if (admitted || waitingFor() != null || !slice.nextUncharged()) return false;
                     if (costs != null) costs.select(origin, PlanningCostTrace.Stage.OTHER);
                 }
