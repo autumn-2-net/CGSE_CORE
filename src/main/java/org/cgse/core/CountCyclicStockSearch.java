@@ -16,6 +16,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final Map<K, Long> stock, seeds;
     private final Set<K> external;
     private Set<K> physicalSupply;
+    private K pricedInput;
     private final Set<String> excluded;
     private final boolean preserve, force;
     private final PlanningBudget budget;
@@ -86,10 +87,12 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     }
 
     /** Use the proposed set of terminals, then verify the exact physical bill. */
-    CountCyclicStockSearch<K> terminalBoundary(Set<K> physicalSupply) {
+    void terminalBoundary(Set<K> physicalSupply, K pricedInput) {
         this.physicalSupply = Objects.requireNonNull(physicalSupply);
-        return this;
+        this.pricedInput = pricedInput;
     }
+
+    boolean exactDebitRow() { return pricedInput != null; }
 
     private AllocationSearch.Candidate<K> assemble(PlanStep word) {
         return new AllocationSearch.Candidate<>(word, recipes, target, amount, stock, activeSeeds(),
@@ -98,6 +101,10 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     }
 
     boolean mixedSurplus() { return mixedSurplus; }
+
+    // The parent has checked the recipe order. The completed adjustment
+    // is read only while its physical schedule is suspended.
+    BigInteger proposedRuns(int variable) { return counts[variable]; }
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
@@ -129,7 +136,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 long bytes = 4096L + 768L * (model.recipes.size() + (floorProbe ? 0L : model.rowKeys.size()));
                 if (!budget.tryReserve(bytes)) return finish();
                 memory = bytes;
-                for (var recipe : model.recipes) { budget.check(); recipes.put(recipe.id(), recipe); }
+                for (var recipe : model.recipes) {
+                    budget.check();
+                    recipes.put(recipe.id(), recipe);
+                    // The relaxed count row can omit a per-push debit entirely.
+                    if (pricedInput != null && recipe.configurationInputs().containsKey(pricedInput))
+                        pricedInput = null;
+                }
                 // Try to complete the parent's firing vector before building
                 // a second reachability index. The terminal view preserves
                 // recipe positions, which beginProjection checks again.
