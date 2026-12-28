@@ -217,9 +217,11 @@ final class CountLpSearch implements AutoCloseable {
             progressFinished = true;
             return false;
         }
-        // Finish at most one bounded root neighborhood. This is retained work,
-        // not a fresh grant on each resume or a claimed cut/proof improvement.
-        if (search.pendingRelaxation() || proximity != null && !proximity.complete() || core != null && !core.complete()) {
+        // Finish the root and its bounded neighborhoods. A pending child
+        // keeps its basis on ordinary rotation, but only useful cuts can
+        // earn it preferential service.
+        if (search.pendingRootRelaxation() || proximity != null && !proximity.complete() ||
+                core != null && !core.complete()) {
             resumePriority(remaining);
             return true;
         }

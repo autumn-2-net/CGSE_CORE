@@ -1139,6 +1139,12 @@ final class CountLcg implements AutoCloseable {
         return lpSession != null && newRelaxation() ? CountLpLearning.MIN_VISIT : 0;
     }
 
+    // The root owns the initial sample. Branching or a conflict
+    // starts a new relaxation, even if its last pivot has to wait.
+    boolean pendingRootRelaxation() {
+        return relaxationDecisions == 0 && relaxationConflicts == 0 && pendingRelaxation();
+    }
+
     boolean pendingRelaxation() {
         return learnedRelaxation && (integerRelaxation ? integerLpSession.pending() : lpSession.pending());
     }
