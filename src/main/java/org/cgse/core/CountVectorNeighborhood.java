@@ -23,6 +23,10 @@ final class CountVectorNeighborhood implements CountContinuation {
     private int[] free;
     private long memory, work, until, lpWork, trialStarted, completedProgress;
     private int attempt, centerSweep, centerRow;
+    // Use the projected-repair workspace only before that repair exists.
+    // Twenty rows at most, two primitive arrays and 12 bytes per term.
+    private record Plane(int[] column, double[] weight, double rhs, double norm) {}
+    private Plane[] planes;
     private boolean centerReady;
     private boolean complete, paused;
 
@@ -124,31 +128,57 @@ final class CountVectorNeighborhood implements CountContinuation {
         // sweeps and floating-point error make this only a hint; acceptance
         // still requires exact original-row and bound checks below.
         if (point == null) {
+            planes = new Plane[rows.size()];
             point = new double[lower.length];
             for (int i = 0; i < point.length; i++) {
                 budget.check(); point[i] = (lower[i].doubleValue() + upper[i].doubleValue()) / 2;
             }
         }
-        if (centerSweep == 64 || rows.isEmpty()) { centerReady = true; completedProgress++; return false; }
-        var row = rows.get(centerRow);
-        double activity = 0, norm = 0;
-        for (var term : row.terms().entrySet()) {
-            budget.check();
-            if (term.getKey() < 0 || term.getKey() >= point.length) return finish("invalid_center");
-            double a = term.getValue().doubleValue();
-            activity += a * point[term.getKey()]; norm += a * a;
+        if (centerSweep == 64 || rows.isEmpty()) {
+            planes = null;
+            centerReady = true; completedProgress++;
+            return false;
         }
-        double rhs = row.upper().doubleValue();
-        if (!Double.isFinite(activity) || !Double.isFinite(norm) || !Double.isFinite(rhs)) return finish("invalid_center");
-        if (activity > rhs && norm > 0) {
-            double delta = (rhs - activity) / norm;
+        var plane = planes[centerRow];
+        double activity = 0;
+        if (plane == null) {
+            var row = rows.get(centerRow);
+            int size = row.terms().size();
+            int[] column = new int[size];
+            double[] weight = new double[size];
+            int at = 0;
+            double norm = 0;
             for (var term : row.terms().entrySet()) {
-                budget.check(); int i = term.getKey();
-                point[i] = Math.max(lower[i].doubleValue(), Math.min(upper[i].doubleValue(), point[i] + delta * term.getValue().doubleValue()));
+                budget.check();
+                int i = term.getKey();
+                if (i < 0 || i >= point.length) return finish("invalid_center");
+                double a = term.getValue().doubleValue();
+                column[at] = i; weight[at++] = a;
+                activity += a * point[i]; norm += a * a;
+            }
+            plane = planes[centerRow] = new Plane(column, weight, row.upper().doubleValue(), norm);
+        } else {
+            chargeRow(plane.column.length);
+            for (int j = 0; j < plane.column.length; j++) activity += plane.weight[j] * point[plane.column[j]];
+        }
+        if (!Double.isFinite(activity) || !Double.isFinite(plane.norm) || !Double.isFinite(plane.rhs)) return finish("invalid_center");
+        if (activity > plane.rhs && plane.norm > 0) {
+            double delta = (plane.rhs - activity) / plane.norm;
+            chargeRow(plane.column.length);
+            for (int j = 0; j < plane.column.length; j++) {
+                int i = plane.column[j];
+                point[i] = Math.max(lower[i].intValue(), Math.min(upper[i].intValue(), point[i] + delta * plane.weight[j]));
             }
         }
         if (++centerRow == rows.size()) { centerRow = 0; centerSweep++; }
         return false;
+    }
+
+    // Prepay a bounded primitive loop. With a short remaining account
+    // preserve the first denied term, not a debit for the whole row.
+    private void chargeRow(int size) {
+        long room = budget.remainingWork();
+        budget.charge(room >= size ? size : room + 1);
     }
 
     private boolean beginRepair() {
@@ -221,6 +251,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         return true;
     }
     private boolean finish(String reason) {
+        planes = null;
         complete = true; paused = false;
         budget.note("count_vector_neighborhood", reason + "; work=" + work + "; attempts=" +
                 Math.min(attempt + 1, centered ? 2 : 3) + "; centered=" + centered);
@@ -236,6 +267,7 @@ final class CountVectorNeighborhood implements CountContinuation {
         return rows.equals(other) && Arrays.equals(lower, low) && Arrays.equals(upper, high);
     }
     @Override public void close() {
+        planes = null;
         relaxation.close();
         if (repair != null) { completedProgress += repair.progress(); repair.close(); repair = null; }
         budget.release(memory); memory = 0;
