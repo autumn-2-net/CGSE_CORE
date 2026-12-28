@@ -24,7 +24,7 @@ public final class ApiPostReceiptTest {
         @Override public long getAsLong() {
             if (budget!=null && !fired &&
                     (mode.startsWith("before") || budget.diagnostics().contains("outcome=ACCEPTED; origin=SOURCE_GRAPH")
-                    && (!budget.nextEnabled() || budget.candidates().firstVerifiedElapsedNanos()>=0))) {
+                    && budget.candidates().firstVerifiedElapsedNanos()>=0)) {
                 fired=true;
                 if (mode.startsWith("control")) return 1;
                 if (mode.startsWith("deadline")) return 2_000_000;
@@ -50,7 +50,8 @@ public final class ApiPostReceiptTest {
 
     static void test(String mode) {
         var clock=new Clock(mode);
-        var b=new PlanningBudget(1,1_000_000,1_000_000,8192,64L<<20,()->false,clock,mode.endsWith("Next"));
+        var b=new PlanningBudget(1,1_000_000,1_000_000,8192,64L<<20,()->false,clock);
+        b.enableMetrics();
         clock.budget=b;
         var stock=Map.of("ore",1L);
         var compiler=new GraphCompiler<>(List.of(row("a","ore","mid"),row("b","mid","goal")));
@@ -92,6 +93,6 @@ public final class ApiPostReceiptTest {
     }
 
     public static void main(String[] args) {
-        for (var mode:args.length==0?"control deadline before cancel fatal fault wrapped limit faultNext controlCaptured faultCaptured limitCaptured controlDag faultDag".split(" "):args) test(mode);
+        for (var mode:args.length==0?"control deadline before cancel fatal fault wrapped limit controlCaptured faultCaptured limitCaptured controlDag faultDag".split(" "):args) test(mode);
     }
 }

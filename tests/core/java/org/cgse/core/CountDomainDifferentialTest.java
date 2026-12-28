@@ -36,15 +36,13 @@ public final class CountDomainDifferentialTest {
         if (candidate != null) returned[solver]++;
     }
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"next", "old"} : args) {
-            Arrays.fill(closed, 0);
-            Arrays.fill(returned, 0);
-            for (int i = 0; i < 40; i++) run(i, !mode.equals("old"));
-            if (Arrays.stream(closed).anyMatch(x -> x == 0) || returned[1] == 0 || returned[2] == 0)
-                throw new AssertionError("unexercised proof or candidate path");
-        }
+        Arrays.fill(closed, 0);
+        Arrays.fill(returned, 0);
+        for (int i = 0; i < 40; i++) run(i);
+        if (Arrays.stream(closed).anyMatch(x -> x == 0) || returned[1] == 0 || returned[2] == 0)
+            throw new AssertionError("unexercised proof or candidate path");
     }
-    private static void run(int k, boolean next) {
+    private static void run(int k) {
         var r = new Random(0x5af420L + k * 1453L);
         var perm = new ArrayList<>(List.of(0, 1, 2, 3, 4, 5));
         Collections.shuffle(perm, r);
@@ -88,7 +86,8 @@ public final class CountDomainDifferentialTest {
             if (valid(rows, assignment, fixed)) solutions++;
         }
         if ((solutions == 0) != (mode == 1 || mode == 4)) throw new AssertionError("oracle " + k);
-        var budget = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        budget.enableMetrics();
         var lower = new BigInteger[N];
         var upper = new BigInteger[N];
         var partial = new BigInteger[N];

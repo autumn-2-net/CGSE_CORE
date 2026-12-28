@@ -32,26 +32,142 @@ public class CompletionReview {
         System.out.println("SUPPORT_CUTS models=500 cuts="+cuts+" independent_completions="+checks);
     }
     static void globalSeeds() {
-        for(int groups:new int[]{4,8,12}) {
-            var recipes=new ArrayList<GraphRecipe<String>>();var inputs=new LinkedHashMap<String,Long>();
-            var stock=new LinkedHashMap<String,Long>();var loans=new LinkedHashMap<String,Long>();var steps=new ArrayList<String>();
-            stock.put("f",(long)groups);
-            for(int i=0;i<groups;i++) {
-                recipes.add(r("out"+i,Map.of("a"+i,1L,"f",1L),Map.of("b"+i,1L,"x"+i,1L)));
-                recipes.add(r("back"+i,Map.of("b"+i,1L),Map.of("a"+i,1L)));
-                stock.put("a"+i,1L);stock.put("b"+i,1L);loans.put("a"+i,1L);loans.put("b"+i,1L);
-                inputs.put("x"+i,1L);steps.add("out"+i);steps.add("back"+i);
-            }
-            recipes.add(r("finish",inputs,Map.of("p",1L)));steps.add("finish");
-            var inc=plan(recipes,steps,loans,stock,1);var b=budget();
-            try(var search=new SeedOptimization<>(new GraphCompiler<>(recipes),inc,stock,Map.of(),Set.of(),Set.of(),true,b)) {
-                while(!search.step()){}var p=search.result();PlanVerifier.verify(p);
-                check(p.seeds().size()==groups,"seed pairs: "+p.seeds()+" "+b.diagnostics());
-                check(search.cardinalityProven(),"pair minimum not certified "+b.diagnostics());
-                System.out.println("GLOBAL_SEEDS "+(2*groups)+"->"+p.seeds().size()+" proven="+search.cardinalityProven()+" work="+b.nodes());
-            }
-            check(b.reservedBytes()==0,"seed resources retained");
+        int zeroProofs = 0;
+        for (int groups : new int[]{4, 8, 12}) {
+            if (seedPairs(groups, false)) zeroProofs++;
+            seedPairs(groups, true);
         }
+        check(zeroProofs >= 2, "lost zero-loan proofs in the open pairs");
+    }
+
+    // The original out/back catalog permits a real debit of a, with b available
+    // for the next launch. The control has two competing, mandatory return loans.
+    static boolean seedPairs(int groups, boolean selfReturn) {
+        var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
+        var inputs = new LinkedHashMap<String,Long>();
+        var stock = new LinkedHashMap<String,Long>();
+        var loans = new LinkedHashMap<String,Long>();
+        var steps = new ArrayList<String>();
+        stock.put("f", (long) groups);
+        for (int i = 0; i < groups; i++) {
+            String a = "a"+i, b = "b"+i, x = "x"+i;
+            var out = r("out"+i, Map.of(a,1L,"f",1L), Map.of(selfReturn ? a : b,1L,x,1L));
+            var back = selfReturn ? r("back"+i, Map.of(b,1L,"f",1L), Map.of(b,1L,x,1L))
+                                  : r("back"+i, Map.of(b,1L), Map.of(a,1L));
+            recipes.put(out.id(), out);
+            recipes.put(back.id(), back);
+            stock.put(a,1L); stock.put(b,1L); loans.put(a,1L); loans.put(b,1L);
+            inputs.put(x,1L);
+            steps.add(out.id());
+            if (!selfReturn) steps.add(back.id());
+        }
+        recipes.put("finish", r("finish",inputs,Map.of("p",1L)));
+        steps.add("finish");
+        var original = List.copyOf(recipes.values());
+        var inc = plan(original, steps, loans, stock, 1);
+        boolean proven;
+        var budget = budget();
+        try (var search = new SeedOptimization<>(new GraphCompiler<>(original), inc, stock,
+                Map.of(), Set.of(), Set.of(), true, budget)) {
+            while (!search.step()) {}
+            var result = search.result();
+            checkPairs(result, groups, selfReturn, recipes, stock);
+            var proof = result.seedOptimality();
+            check(proof != null && proof.types() == result.seeds().size()
+                    && proof.cardinalityProven() == search.cardinalityProven()
+                    && proof.quantitiesParetoProven() == search.amountsProven(), "pair proof handoff");
+            if (selfReturn) {
+                check(proof.lowerTypeBound() == groups && search.cardinalityProven() && search.amountsProven(),
+                        "pair minimum not certified "+budget.diagnostics());
+            } else {
+                // One out per group and then finish is a zero-loan execution.
+                // A positive incumbent can be sound but cannot be proved minimal.
+                check(proof.lowerTypeBound() == 0, "invalid pair support bound");
+                if (!result.seeds().isEmpty())
+                    check(!search.cardinalityProven() && !search.amountsProven(), "false pair minimum");
+            }
+            System.out.println("GLOBAL_SEEDS selfReturn="+selfReturn+" "+(2*groups)+"->"+result.seeds().size()
+                    +" optimum="+(selfReturn ? groups : 0)+" proven="+search.cardinalityProven()+" work="+budget.nodes());
+            proven = search.cardinalityProven();
+        }
+        check(budget.reservedBytes()==0, "seed resources retained");
+        if (!selfReturn) {
+            // The planner starts from the order, without a prescribed closed word.
+            var b = budget();
+            var plan = new GraphPlanner<>(new GraphCompiler<>(original)).plan("p", 1, stock, true, true, b);
+            checkPairs(plan, groups, false, recipes, stock);
+            check(plan.seeds().isEmpty(), "the order can spend ordinary a and recover it from b");
+            check(b.reservedBytes() == 0, "pair planner memory");
+        }
+        return proven;
+    }
+
+    static void checkPairs(GraphPlan<String> result, int groups, boolean selfReturn,
+                           Map<String,GraphRecipe<String>> recipes, Map<String,Long> stock) {
+        check(result.feasible() && result.preserveSeeds() && result.missingExact().isEmpty()
+                && result.target().equals("p") && result.amount()==1, "unfunded order");
+        PlanVerifier.verify(result);
+        PlanVerifier.verifyRuntimeInventory(result);
+        check(covers(exact(stock), result.initialExact()), "unavailable inventory");
+        var end = execute(result.steps(), recipes, result, exact(stock));
+        check(z(1).equals(end.remove("p")) && !end.containsKey("f"), "delivery or fuel");
+        check(covers(end, exact(result.seeds())), "unpaid return loan");
+        var expected = new LinkedHashMap<String,Long>();
+        for (int i = 0; i < groups; i++) {
+            String a = "a"+i, b = "b"+i;
+            if (selfReturn) {
+                // Each unique x producer pays one unit of scarce fuel. Exactly one
+                // of the two loans must be used and returned for every group.
+                boolean usedA = result.patternTimesExact().containsKey("out"+i);
+                check(usedA != result.patternTimesExact().containsKey("back"+i), "pair choice");
+                expected.put(usedA ? a : b, 1L);
+            } else {
+                // Recover after delivery using only the original catalog. This
+                // separate word cannot finance any step of the order itself.
+                if (!end.containsKey(a)) {
+                    end = fire(end, recipes.get("back"+i));
+                } else if (!end.containsKey(b)) {
+                    // The inverse endpoint can restart with one new unit of
+                    // terminal fuel, producing one independent coproduct.
+                    end.merge("f", z(1), BigInteger::add);
+                    end = fire(end, recipes.get("out"+i));
+                    check(end != null && z(1).equals(end.remove("x"+i)), "restart coproduct "+i);
+                }
+                check(end != null && z(1).equals(end.get(a)) && z(1).equals(end.get(b)), "cannot restart pair "+i);
+            }
+        }
+        var restored = exact(stock);
+        restored.remove("f");
+        check(restored.equals(end), "unexplained final inventory");
+        if (selfReturn) check(result.seeds().equals(expected), "wrong seed pairs "+result.seeds());
+        else {
+            var word = PrimitivePlanOracle.summary(result.steps(), recipes, new IdentityHashMap<>());
+            check(covers(result.initialExact(), word.need()), "pair prefix overdraw");
+            for (int i = 0; i < groups; i++) {
+                for (String k : List.of("a"+i, "b"+i)) {
+                    if (word.delta().getOrDefault(k, z(0)).signum() >= 0)
+                        check(z(result.seeds().getOrDefault(k, 0L)).compareTo(word.need().getOrDefault(k,z(0))) >= 0,
+                                "undeclared pair return "+k);
+                }
+            }
+        }
+    }
+
+    static Map<String,BigInteger> execute(PlanStep step, Map<String,GraphRecipe<String>> catalog,
+                                          GraphPlan<String> plan, Map<String,BigInteger> bag) {
+        if (step instanceof PlanStep.Batch batch) {
+            var recipe = catalog.get(batch.recipe());
+            check(recipe != null && recipe.equals(plan.recipes().get(batch.recipe())), "binding drift");
+            for (long i = 0; i < batch.runs(); i++) {
+                bag = fire(bag, recipe);
+                check(bag != null, "input borrowed from future");
+            }
+        } else if (step instanceof PlanStep.Sequence sequence) {
+            for (var child : sequence.children()) bag = execute(child, catalog, plan, bag);
+        } else if (step instanceof PlanStep.Repeat repeat) {
+            for (long i = 0; i < repeat.times(); i++) bag = execute(repeat.body(), catalog, plan, bag);
+        } else throw new AssertionError(step);
+        return bag;
     }
     static void recurrence() {
         for(long n:new long[]{1,1000000,Long.MAX_VALUE/14}) {

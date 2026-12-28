@@ -8,9 +8,11 @@ import java.util.*;
 import static org.cgse.core.CapturedRecipe.*;
 
 public final class NextSupportTest {
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
-                () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
+                () -> false, System::nanoTime);
+        budget.enableMetrics();
+        return budget;
     }
 
     public static void main(String[] args) {
@@ -19,11 +21,9 @@ public final class NextSupportTest {
             closure(reverse, true);
         }
         blockedCycle();
-        for (boolean next : new boolean[]{false, true}) {
-            for (int n : new int[]{255, 256, 257}) boundary(next, 1, n, 1);
-            boundary(next, 9, 16, 1_000_000_000_000L);
-            incomplete(next);
-        }
+        for (int n : new int[]{255, 256, 257}) boundary(1, n, 1);
+        boundary(9, 16, 1_000_000_000_000L);
+        incomplete();
     }
 
     private static Candidate<String> key(String key) {
@@ -56,7 +56,7 @@ public final class NextSupportTest {
             for (var input : recipe.inputs()) for (var v : input.candidates())
                 if (v.remaining() != null) providers.put(v.remaining(), List.of(i));
         }
-        var b = budget(true);
+        var b = budget();
         Set<String> external = refill ? Set.of("red", "blue") : Set.of("red");
         try (var support = new CapturedFlowSupport<>(sources, providers, Map.of(), external, b)) {
             support.root("P");
@@ -75,7 +75,7 @@ public final class NextSupportTest {
         sources.add(pattern("goal", List.of(inputs), "P"));
         // A large unsupported supplier set must not crowd out a terminal option.
         for (int i = 0; i < 520; i++) sources.add(pattern("cold" + i, List.of(one("cold")), "cold"));
-        var budget = budget(true);
+        var budget = budget();
         var answer = new CapturedCatalog<>(sources).plan("P", 1, Map.of("ready", 1L), false, true, budget);
         if (!answer.plan().feasible() || !answer.plan().initial().equals(Map.of("ready", 1L)) ||
                 !budget.diagnostics().contains("flow_support") || !budget.diagnostics().contains("verified_execution"))
@@ -84,7 +84,7 @@ public final class NextSupportTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Cold graph leak");
     }
 
-    private static void boundary(boolean next, int slots, int choices, long count) {
+    private static void boundary(int slots, int choices, long count) {
         var inputs = new ArrayList<Input<String>>();
         var stock = new LinkedHashMap<String, Long>();
         for (int i = 0; i < slots; i++) {
@@ -93,22 +93,22 @@ public final class NextSupportTest {
             inputs.add(new Input<>(1, options));
             stock.put(options.get(choices - 1).stack().what(), count);
         }
-        var b = budget(next);
+        var b = budget();
         var answer = new CapturedCatalog<>(List.of(pattern("goal", inputs, "P"))).plan("P", count, stock, false, true, b);
         var scope = answer.coverage().domains().get(0);
         var last = BigInteger.valueOf(choices).pow(slots).subtract(BigInteger.ONE);
-        System.out.println("NEXT=" + next + " shape=" + slots + "x" + choices + " work=" + b.nodes() +
+        System.out.println("shape=" + slots + "x" + choices + " work=" + b.nodes() +
                 " expanded=" + scope.expanded() + " additional=" + scope.additional() + " result=" + answer.plan().result());
         if (!answer.plan().feasible() || !stock.equals(answer.plan().initial()) || b.reservedBytes() != 0)
             throw new AssertionError("Missing final candidate");
-        if (next && (scope.expanded().signum() != 0 || !scope.additional().equals(List.of(last))))
+        if (scope.expanded().signum() != 0 || !scope.additional().equals(List.of(last)))
             throw new AssertionError("Lost sparse ordinal");
         PlanVerifier.verify(answer.plan());
     }
 
-    private static void incomplete(boolean next) {
+    private static void incomplete() {
         var catalog = new CapturedCatalog<>(List.of(pattern("goal", List.of(one("missing")), "P")), false);
-        var b = budget(next);
+        var b = budget();
         var result = catalog.plan("P", 1, Map.of(), false, true, b);
         if (result.coverage().complete() || result.plan().result() == GraphPlan.Result.INFEASIBLE ||
                 result.plan().feasible() || !result.plan().missingExact().isEmpty())

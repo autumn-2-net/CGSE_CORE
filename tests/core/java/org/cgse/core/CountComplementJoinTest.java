@@ -15,7 +15,8 @@ public final class CountComplementJoinTest {
         truncatedTable();
         arithmeticBoundary();
         compactWorkspace();
-        retainedCoordinates();
+        retainedCoordinates(false);
+        retainedCoordinates(true);
         System.out.println("Complement join: independent subsets, partial tables, signed long boundary, " +
                 "large offsets and retained reconstruction passed");
     }
@@ -108,10 +109,10 @@ public final class CountComplementJoinTest {
         check(budget.reservedBytes() == 0, "Large compact table leaked");
     }
 
-    private static void retainedCoordinates() {
-        // Two equal weights above the requested sum are forced to zero.
-        // They preserve the unique oracle while keeping this specifically a
-        // complement-table test after adding the distinct-weight lattice scout.
+    private static void retainedCoordinates(boolean tableFirst) {
+        // The two equal weights above the requested sum are forced to zero.
+        // Exercise both the full portfolio and a table already in flight when
+        // the owner starts slicing. An earlier witness can bypass the table.
         int n = 42;
         BigInteger[] low = new BigInteger[n], high = new BigInteger[n];
         var terms = new LinkedHashMap<Integer, BigInteger>();
@@ -132,10 +133,19 @@ public final class CountComplementJoinTest {
         long previousWork = -1;
         for (long quantum : new long[] {20_000_000, 137}) {
             var budget = new PlanningBudget(0, 20_000_000, 128L << 20, () -> false, System::nanoTime);
-            try (var search = new CountMeetInMiddle(rows, low, high, budget, Math.max(1024, quantum)).retained()) {
+            try (var search = new CountMeetInMiddle(rows, low, high, budget, Math.max(1024, quantum))) {
+                if (tableFirst) {
+                    // Ingest both original rows and start the one-shot matcher
+                    // before opting in to retention. Setup is fully charged.
+                    for (int row = 0; row <= rows.size(); row++)
+                        check(!search.step(), "Matcher ended during setup");
+                }
+                search.retained();
+                boolean paused = false;
                 for (;;) {
                     while (!search.step()) {}
                     if (!search.paused()) break;
+                    paused = true;
                     long before = budget.searchWork(), bytes = budget.reservedBytes();
                     check(search.step() && before == budget.searchWork() && bytes == budget.reservedBytes(),
                             "Paused complement moved before its next grant");
@@ -143,7 +153,10 @@ public final class CountComplementJoinTest {
                 }
                 BigInteger[] answer = search.counts();
                 check(answer != null && !search.infeasible(), "Retained complement failed");
-                check(budget.diagnostics().contains("reused=1"), "Retained test missed reflection");
+                if (tableFirst) {
+                    check(budget.diagnostics().contains("reused=1"), "Retained test missed reflection");
+                    if (quantum == 137) check(paused, "Table never crossed a quantum");
+                }
                 BigInteger sum = BigInteger.ZERO;
                 for (int i = 0; i < n; i++) {
                     check(answer[i].equals(i < 40 && (i == 0 || i % 5 == 0) ? high[i] : low[i]), "Wrong restored coordinate");

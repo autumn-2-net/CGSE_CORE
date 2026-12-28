@@ -201,16 +201,34 @@ public final class CountScalarMatchingTest {
         long allowance = CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget);
         check(allowance > 0 && allowance < budget.remainingWork() / 2, "Affordable scalar table was excluded");
         check(budget.reservedBytes() == 0, "Admission workspace leaked");
-        check(CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget(20000, 256L << 20)) == 0,
-                "Scalar scout ignored remaining work");
-        check(CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget(20_000_000, 8L << 20)) == 0,
-                "Scalar scout ignored remaining memory");
+        limitedScout(model, 20_000, 256L << 20);
+        limitedScout(model, 20_000_000, 8L << 20);
+        var empty = budget(20_000_000, 128);
+        check(CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, empty) == 0 &&
+                empty.reservedBytes() == 0, "Scout admitted without setup memory");
         Model unsafe = model(40, 19, false);
         check(CountMeetInMiddle.scoutWork(unsafe.rows, unsafe.low, unsafe.high, budget) == 0,
                 "Unsafe primitive arithmetic received scalar admission");
         Model narrow = model(40, 20, false);
         check(CountMeetInMiddle.scoutWork(narrow.rows, narrow.low, narrow.high, budget) == 0,
                 "Small sum ranges should retain their cheaper existing strategies");
+    }
+
+    // A positive offer can now buy a smaller scout. Neither limit can
+    // afford the full scalar table on this input. Check what actually runs.
+    private static void limitedScout(Model model, long work, long memory) {
+        var budget = budget(work, memory);
+        long grant = CountMeetInMiddle.scoutWork(model.rows, model.low, model.high, budget);
+        check(grant > 0 && grant <= budget.remainingWork() / 3 * 2, "Unbounded scout grant");
+        check(budget.reservedBytes() == 0, "Scout estimate retained memory");
+        try (var matching = new CountMeetInMiddle(model.rows, model.low, model.high, budget, grant).retained()) {
+            while (!matching.step()) {}
+            check(!matching.infeasible(), "Scout rejected a planted witness");
+            if (matching.counts() != null) check(valid(model, matching.counts()), "Invalid scout witness");
+            check(!budget.diagnostics().contains("count_match_scalar"), "Unaffordable table admitted");
+        }
+        check(budget.searchWork() <= work && budget.peakBytes() <= memory, "Scout exceeded the request");
+        check(budget.reservedBytes() == 0, "Scout leaked its workspace");
     }
 
     private static PlanningBudget budget(long work, long memory) {

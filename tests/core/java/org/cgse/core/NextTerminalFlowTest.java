@@ -12,10 +12,7 @@ public final class NextTerminalFlowTest {
     private final Map<String, List<Integer>> producers = new LinkedHashMap<>();
     private final Map<String, Long> stock = new LinkedHashMap<>();
 
-    private static boolean compare;
-
     public static void main(String[] args) {
-        compare = Arrays.asList(args).contains("compare");
         new NextTerminalFlowTest().tree(391, true, false);
         new NextTerminalFlowTest().tree(391, false, false);
         new NextTerminalFlowTest().tree(360, true, true);
@@ -66,27 +63,30 @@ public final class NextTerminalFlowTest {
             layer = next;
         }
         replay(layer.get(0), 1, shared ? entries.size() + 4 : 2001);
-        if (compare) catalog(layer.get(0), false);
-        catalog(layer.get(0), true);
+        catalog(layer.get(0));
     }
 
-    private void catalog(String target, boolean next) {
+    private static PlanningBudget budget() {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
+        budget.enableMetrics();
+        return budget;
+    }
+
+    private void catalog(String target) {
+        var budget = budget();
         var result = new CapturedCatalog<>(entries).plan(target, 1, stock, false, true, budget);
         var plan = result.plan();
-        System.out.println("NEXT=" + next + " catalog=" + entries.size() + " result=" + plan.result() +
+        System.out.println("catalog=" + entries.size() + " result=" + plan.result() +
                 " nodes=" + budget.nodes() +
                 " work=" + budget.searchWork() + " " + budget.diagnostics());
         if (budget.reservedBytes() != 0) throw new AssertionError("Catalog leaked memory");
         // replay() has already checked a funded word for this tree in the original catalog.
         if (plan.result() == GraphPlan.Result.INFEASIBLE)
             throw new AssertionError("Catalog contradicted the funded tree");
-        if (!next && !plan.feasible()) return;
         if (!plan.feasible() || !plan.missingExact().isEmpty() || !plan.initial().equals(stock))
             throw new AssertionError("Catalog lost the funded witness");
         PlanVerifier.verify(plan);
-        if (!next) return;
         if (result.coverage().complete() ||
                 result.coverage().domains().stream().anyMatch(d ->
                         d.expanded().compareTo(BigInteger.ONE) > 0 || d.additional().size() > 1))
@@ -97,8 +97,7 @@ public final class NextTerminalFlowTest {
         // Both occurrences need Long.MAX_VALUE copies. No expanded replay.
         add("target", List.of(options("a", "b"), options("a", "b")));
         for (long b : new long[]{Long.MAX_VALUE, Long.MAX_VALUE - 1}) {
-            var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
-                    () -> false, System::nanoTime, true);
+            var budget = budget();
             var available = Map.of("a", Long.MAX_VALUE, "b", b);
             try (var flow = new CapturedFlowAllocation<>(entries, producers, "target", Long.MAX_VALUE,
                     available, Set.of(), Map.of(), true, budget)) {
@@ -134,8 +133,7 @@ public final class NextTerminalFlowTest {
     }
 
     private void replay(String target, long amount, int variables) {
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 60_000_000, 128L << 20,
-                () -> false, System::nanoTime, true);
+        var budget = budget();
         var byPattern = new TreeMap<Integer, CapturedFlowAllocation.Variant>();
         try (var flow = new CapturedFlowAllocation<>(entries, producers, target, amount, stock, Set.of(), Map.of(), true, budget)) {
             while (!flow.step()) {}

@@ -50,15 +50,13 @@ public final class CountGuardDifferentialTest {
     }
     private static int closures, carried, learned, tested, open, decoded;
     public static void main(String[] args) {
-        for (var name : args.length == 0 ? new String[]{"next", "old"} : args) {
-            closures = carried = learned = tested = open = decoded = 0;
-            for (int k = 0; k < 128; k++) run(k, !name.equals("old"));
-            if (carried == 0 || closures == 0 || learned == 0 || decoded == 0 || open == 0)
-                throw new AssertionError("probe did not exercise intended paths");
-        }
+        closures = carried = learned = tested = open = decoded = 0;
+        for (int k = 0; k < 128; k++) run(k);
+        if (carried == 0 || closures == 0 || learned == 0 || decoded == 0 || open == 0)
+            throw new AssertionError("probe did not exercise intended paths");
     }
 
-    private static void run(int k, boolean next) {
+    private static void run(int k) {
         var random = new Random(SEED + 104729L * k);
         int[] p = corner(random.nextInt(81));
         List<Row> rows = new ArrayList<>();
@@ -80,7 +78,8 @@ public final class CountGuardDifferentialTest {
         if (k % 4 == 1) split.add(bound(1, -1, -3));
         else split.add(row(random, p, k % 4 == 3 ? -1 : 0));
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
+        b.enableMetrics();
         var rules = guards.stream().map(Guard::export).toList();
         var parentRows = new ArrayList<>(rows.stream().map(Row::export).toList());
         parentRows.add(split.get(0).export());

@@ -143,11 +143,12 @@ while allowing unnecessary surplus to shrink, and compare complete producers
 against funded partial batches without discarding an accepted mixture.
 `RefillCandidateRetentionTest` checks earlier-candidate retention with the explicit
 MINIMAL policy, including actual-stock deficits, physical execution, target
-manufacture and the entire material vector. The two unresolved default-STOCK
-quality cases remain runnable with `--pending-quality-262` and
-`--pending-quality-446`: they keep their original inputs and strict material
-bounds and report failure until repaired. The default run explicitly reports
-those original-policy cases as not run; they are not passing coverage.
+manufacture and the entire material vector. The default run also exercises
+both STOCK material bounds with metrics enabled. Use `--pending-quality-262`
+or `--pending-quality-446` to run either original case without instrumentation.
+The unified planner has no second backend to select with the old NEXT flag.
+Seed tests distinguish an open production chain from mandatory return of
+an actual catalyst. Unknown optima remain visible in their output.
 `HistoricalFallbackDirectTest` and `HistoricalFallbackEdgeTest` preserve all 26
 original direct-fallback inputs in both modes at their original budgets. Returned physical tools remain FULL
 success obligations and explicit ACYCLIC exclusions; ordinary successes stay

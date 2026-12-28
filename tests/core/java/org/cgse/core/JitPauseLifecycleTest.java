@@ -105,9 +105,11 @@ public final class JitPauseLifecycleTest implements GraphJobRuntime.Adapter<Stri
     }
     public static void main(String[] args) {
         var failed = new ArrayList<String>();
+        int selected = 0;
         for (var mode : Mode.values()) for (var phase : Phase.values()) for (boolean reload : List.of(false, true)) {
             String id = mode + "/" + phase + "/reload=" + reload;
             if (args.length > 0 && !id.contains(args[0])) continue;
+            selected++;
             try {
                 new JitPauseLifecycleTest(mode, phase, reload).run();
                 System.out.println("PASS " + id);
@@ -116,6 +118,7 @@ public final class JitPauseLifecycleTest implements GraphJobRuntime.Adapter<Stri
                 failed.add(id + " " + failure);
             }
         }
+        check(selected != 0, "No matching pause lifecycle case");
         if (!failed.isEmpty()) throw new AssertionError(failed);
     }
 }

@@ -51,7 +51,7 @@ public final class RecoveredRelayTest {
     }
 
     @SuppressWarnings("unchecked")
-    static void run(At at, boolean next, boolean split, boolean request) throws Exception {
+    static void run(At at, boolean split, boolean request) throws Exception {
         boolean preserve = at == At.STARTUP;
         var tool = new Input<>(1, List.of(new Candidate<>(new Amount<>("tool:3", 1), "tool:2",
                 false, false, new Wear())), InputMode.INDIVISIBLE);
@@ -72,13 +72,14 @@ public final class RecoveredRelayTest {
             ports.add(new Input<>(1, List.of(new Candidate<>(new Amount<>("spare", 1), null, false),
                     new Candidate<>(new Amount<>("unused", 1), null, false)), InputMode.INDIVISIBLE));
         }
-        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+        b.enableMetrics();
         var catalog = new CapturedCatalog<>(List.of(ring, entry("bundle", ports, "book")));
         RequestPlanningWork<String> q = request ? new RequestPlanningWork<>(null, catalog, "book", 1, stock,
                 Set.of(), null, preserve, false, "DEFAULT", CatalystPolicy.STOCK, false, false, b, () -> false,
                 ignored -> { throw new AssertionError("unexpected fallback"); }) : null;
         CapturedCatalog<String>.Work w = request ? null : catalog.begin("book", 1, stock, preserve, true, b).conditionalPreviews(true);
-        String label = at + " next=" + next + " split=" + split + " request=" + request;
+        String label = at + " split=" + split + " request=" + request;
         try {
             for (int i = 0; i < 200_000; i++) {
                 boolean done = request ? q.advance(null) : w.step();
@@ -105,7 +106,7 @@ public final class RecoveredRelayTest {
                 if (at == At.RETRY && paid != null) continue;
                 if (at != At.RETRY && paid == null) continue;
                 if (at == At.LABELS && ((Map<?,?>) field(field(retry, "sources"), "labels")).isEmpty()) continue;
-                if (split && next) require(field(w, "symbolic") != null, "not symbolic");
+                if (split) require(field(w, "symbolic") != null, "not symbolic");
                 replay(old, stock);
                 if (paid != null) {
                     replay(paid, stock);
@@ -142,20 +143,12 @@ public final class RecoveredRelayTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String config : List.of(
-                "PAID true false false",
-                "LABELS true false true",
-                "STARTUP true false false",
-                "COMPLETE true false false",
-                "PAID false false false",
-                "RETRY true true false",
-                "PAID true true false",
-                "COMPLETE true true false")) {
-            attempt(config.split(" "));
-        }
-    }
-
-    private static void attempt(String[] args) throws Exception {
-        run(At.valueOf(args[0]), Boolean.parseBoolean(args[1]), Boolean.parseBoolean(args[2]), Boolean.parseBoolean(args[3]));
+        run(At.PAID, false, false);
+        run(At.LABELS, false, true);
+        run(At.STARTUP, false, false);
+        run(At.COMPLETE, false, false);
+        run(At.RETRY, true, false);
+        run(At.PAID, true, false);
+        run(At.COMPLETE, true, false);
     }
 }

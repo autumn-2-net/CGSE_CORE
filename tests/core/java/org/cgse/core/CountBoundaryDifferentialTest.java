@@ -66,19 +66,18 @@ public final class CountBoundaryDifferentialTest {
                 new Order(2, false, true, 0, false), new Order(2, true, false, 1, false),
                 new Order(2, true, true, 1, false), new Order(2, true, true, 0, true),
                 new Order(2, true, false, 0, false));
-        for (var mode : args.length == 0 ? new String[]{"next", "old"} : args) {
-            hits = local = closed = replayed = 0;
-            var list = new ArrayList<>(catalog());
-            for (int pass = 0; pass < 2; pass++) {
-                var compiler = new GraphCompiler<>(list);
-                for (var o : cases) run(compiler, o, !mode.equals("old"));
-                Collections.reverse(list);
-            }
-            if (hits == 0 || closed == 0 || local == 0 || replayed == 0) throw new AssertionError("missing path");
+        hits = local = closed = replayed = 0;
+        var list = new ArrayList<>(catalog());
+        for (int pass = 0; pass < 2; pass++) {
+            var compiler = new GraphCompiler<>(list);
+            for (var o : cases) run(compiler, o);
+            Collections.reverse(list);
         }
+        if (hits == 0 || closed == 0 || local == 0 || replayed == 0) throw new AssertionError("missing path");
     }
-    private static void run(GraphCompiler<String> compiler, Order order, boolean next) {
-        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, next);
+    private static void run(GraphCompiler<String> compiler, Order order) {
+        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        b.enableMetrics();
         var stock = order.key ? Map.of("A", (long) order.ore, "K", 1L) : Map.of("A", (long) order.ore);
         Map<String, Long> seeds = order.reserve == 0 ? Map.of() : Map.of("A", (long) order.reserve);
         Set<String> ext = order.external ? Set.of("Y") : Set.of();

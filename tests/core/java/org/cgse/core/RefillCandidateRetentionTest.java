@@ -6,9 +6,9 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Complete supply witnesses remain available across primary refinement stages.
- * The maintained case uses MINIMAL, supported by the goal-based constructor.
- * Original default-STOCK quality cases are explicitly runnable with
- * --pending-quality-262 or --pending-quality-446; their strict oracles remain.
+ * The default run checks MINIMAL without metrics and both STOCK bounds with metrics.
+ * --pending-quality-262 and --pending-quality-446 isolate each STOCK case
+ * with metrics off, preserving the original command-line checks.
  */
 public final class RefillCandidateRetentionTest {
     private static void check(boolean okay, String reason) { if (!okay) throw new AssertionError(reason); }
@@ -37,10 +37,10 @@ public final class RefillCandidateRetentionTest {
         for (var alternative : plan.alternatives()) physical(alternative, stock, explicitSeeds);
     }
     private static void run(String name, List<GraphRecipe<String>> recipes, Map<String, Long> stock, long maximumPurchase,
-                            CatalystPolicy policy, boolean next) {
+                            CatalystPolicy policy, boolean metrics) {
         var seeds = Map.<String, Long>of();
-        var budget = next ? new PlanningBudget(0, 131072, 131072, 8192, 16L << 20, () -> false, System::nanoTime, true)
-                : new PlanningBudget(0, 131072, 16L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, 131072, 131072, 8192, 16L << 20, () -> false, System::nanoTime);
+        if (metrics) budget.enableMetrics();
         var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "k0", 6, stock,
                 Set.of(), seeds, true, true, budget, GraphMode.FULL).catalysts(policy);
         try {
@@ -55,22 +55,23 @@ public final class RefillCandidateRetentionTest {
         check(budget.reservedBytes() == 0, name + " retained candidate workspace leaked");
     }
     public static void main(String[] args) {
-        boolean pending262 = args.length == 1 && args[0].equals("--pending-quality-262");
-        boolean pending446 = args.length == 1 && args[0].equals("--pending-quality-446");
-        if (args.length > 0 && !pending262 && !pending446)
+        if (args.length == 0) {
+            case446(CatalystPolicy.MINIMAL, false);
+            case262(true);
+            case446(CatalystPolicy.STOCK, true);
+        } else if (args.length == 1 && args[0].equals("--pending-quality-262")) {
+            case262(false);
+        } else if (args.length == 1 && args[0].equals("--pending-quality-446")) {
+            case446(CatalystPolicy.STOCK, false);
+        } else {
             throw new IllegalArgumentException("Expected --pending-quality-262, --pending-quality-446 or no arguments");
-        exercise(pending262, pending446, false);
-        if (!pending262 && !pending446) {
-            exercise(true, false, true);
-            exercise(false, true, true);
         }
-        System.out.println("RefillCandidateRetentionTest PASS: " + (pending262 || pending446 ? "explicit pending STOCK case" :
-                "MINIMAL earlier manufacturing candidate and NEXT STOCK 262/446. Legacy STOCK cases remain opt-in."));
+        System.out.println("RefillCandidateRetentionTest PASS " +
+                (args.length == 0 ? "MINIMAL and STOCK 262/446" : args[0]));
     }
 
-    private static void exercise(boolean pending262, boolean pending446, boolean next) {
-        String label = next ? "NEXT STOCK quality " : "UNRESOLVED default STOCK quality ";
-        if (pending262) run(label + "262: cyclic prefix refinement", List.of(
+    private static void case262(boolean metrics) {
+        run("STOCK quality 262: cyclic prefix refinement", List.of(
                 r("r0", m("k1", 3, "k2", 2), m("k0", 1)),
                 r("r1", m("k3", 2, "k0", 1), m("k0", 1, "k2", 1)),
                 r("r2", m("k4", 3, "k1", 3), m("k3", 3, "k2", 1)),
@@ -79,8 +80,11 @@ public final class RefillCandidateRetentionTest {
                 r("r5", m("k2", 1), m("k3", 5)),
                 r("r6", m("k4", 3), m("k4", 1)),
                 r("r7", m("k5", 3, "k3", 3), m("k1", 2))),
-                m("k0", 7, "k1", 0, "k2", 1, "k3", 5, "k4", 5, "k5", 5), 25, CatalystPolicy.STOCK, next);
-        if (!pending262) run(pending446 ? label + "446" : "MINIMAL earlier manufacturing candidate", List.of(
+                m("k0", 7, "k1", 0, "k2", 1, "k3", 5, "k4", 5, "k5", 5), 25, CatalystPolicy.STOCK, metrics);
+    }
+
+    private static void case446(CatalystPolicy policy, boolean metrics) {
+        run(policy == CatalystPolicy.STOCK ? "STOCK quality 446" : "MINIMAL earlier manufacturing candidate", List.of(
                 r("r0", m("k2", 1), m("k1", 2, "k3", 2)),
                 r("r1", m("k0", 3, "k1", 3), m("k4", 3, "k0", 3)),
                 r("r2", m("k5", 2, "k3", 1), m("k0", 1)),
@@ -90,6 +94,6 @@ public final class RefillCandidateRetentionTest {
                 r("r6", m("k1", 1), m("k3", 1)),
                 r("r7", m("k4", 2), m("k4", 2, "k3", 1))),
                 m("k0", 7, "k1", 5, "k2", 0, "k3", 1, "k4", 4, "k5", 1), 11,
-                pending446 ? CatalystPolicy.STOCK : CatalystPolicy.MINIMAL, next);
+                policy, metrics);
     }
 }
