@@ -73,8 +73,10 @@ final class CountSeparator implements CountContinuation.WithProof {
         budget.checkpoint();
         if (retaining && work >= allowance) return paused = true;
         try {
-            charge();
             if (interfaceSearch != null) {
+                // The child pays its operations, including all cutset scans.
+                if (work >= allowance) throw new Stop();
+                budget.dispatch();
                 long before = budget.threadSearchTicks();
                 boolean done;
                 try { done = interfaceSearch.step(); }
@@ -91,6 +93,7 @@ final class CountSeparator implements CountContinuation.WithProof {
                 return finish(closed, closed ? "interface_infeasible" :
                         counts == null ? "interface_declined" : "interface_witness");
             }
+            charge();
             if (!prepared) {
                 prepare();
                 return complete;
@@ -461,7 +464,7 @@ final class CountSeparator implements CountContinuation.WithProof {
     public void resume(long quantum) {
         if (!paused || complete) throw new IllegalStateException("CountSeparator is not paused");
         allowance = CountContinuation.deadline(work, quantum, budget);
-        if (interfaceSearch != null && interfaceSearch.paused()) interfaceSearch.resume(quantum);
+        if (interfaceSearch != null) interfaceSearch.inheritTurn(allowance - work);
         paused = false;
     }
 

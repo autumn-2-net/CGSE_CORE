@@ -74,7 +74,11 @@ final class CountInterfaceSearch implements AutoCloseable {
         if (retaining && work >= allowance) return paused = true;
         stepStarted = budget.threadSearchTicks();
         try {
-            charge();
+            // A conditional step pays for its scans. The forwarding call
+            // still consumes time on the scheduler's service clock.
+            if (solving == null) charge();
+            else if (work >= allowance) throw new Stop();
+            else budget.dispatch();
             if (!prepared) {
                 prepared = true;
                 prepare();
@@ -452,9 +456,12 @@ final class CountInterfaceSearch implements AutoCloseable {
     }
     CountInterfaceSearch retained() { retaining = true; return this; }
     boolean paused() { return paused; }
-    void resume(long quantum) {
-        if (!paused || complete) throw new IllegalStateException("Interface search is not paused");
-        allowance = CountContinuation.deadline(work, quantum, budget);
+    // The parent can pause before our next step sees the old deadline.
+    // Its remaining grant replaces that deadline, even on an active child.
+    void inheritTurn(long room) {
+        if (!retaining || room <= 0) throw new IllegalStateException("Invalid parent turn");
+        if (complete) return;
+        allowance = work + Math.min(room, Long.MAX_VALUE - work);
         paused = false;
     }
     BigInteger[] counts() { return counts == null ? null : counts.clone(); }

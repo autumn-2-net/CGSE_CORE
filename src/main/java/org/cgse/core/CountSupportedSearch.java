@@ -64,13 +64,15 @@ final class CountSupportedSearch implements CountContinuation {
                 return null;
             }
             result.expandPending = domains;
-            result.allowance = Math.min(LIMIT, quantum);
             result.paused = true;
             return result;
         } catch (RuntimeException | Error failure) {
             result.close();
             throw failure;
-        } finally { result.work += result.charges.add(budget, before); }
+        } finally {
+            // Setup is charged before the portfolio selects its first turn.
+            result.allowance = result.work = result.charges.add(budget, before);
+        }
     }
 
     @Override public boolean step() {
@@ -80,9 +82,9 @@ final class CountSupportedSearch implements CountContinuation {
         if (work >= allowance) return paused = true;
         long before = budget.threadTicks();
         try {
-            if (search.paused()) search.resume(Math.max(1, allowance - work));
-            if (!search.step()) return false;
-            if (search.paused()) return false;
+            // The child shares this turn. Its remaining room is not a new grant.
+            if (!search.stepWithin(allowance - work)) return false;
+            if (search.paused()) return paused = true;
             counts = search.counts();
             complete = true;
             close();
@@ -96,14 +98,17 @@ final class CountSupportedSearch implements CountContinuation {
         // Strengthen only at a handoff, after this frontier's initial owned
         // work. Keep phase checks out of the common atomic step. Capping the
         // first grant also makes one large grant observe the same transition.
-        if (expandPending && work >= EXPAND_AFTER) {
+        if (quantum <= 0) throw new IllegalArgumentException("Nonpositive continuation quantum");
+        budget.checkpoint();
+        long cap = expandPending && work < EXPAND_AFTER ? EXPAND_AFTER : LIMIT;
+        allowance = Math.min(cap, CountPortfolioPolicy.extendTurn(allowance, work, quantum, budget.requireSearchRoom()));
+        if (expandPending && work >= EXPAND_AFTER && allowance > work) {
             long before = budget.threadTicks();
             try {
                 expandPending = false;
                 search.expandEqualityDomains();
             } finally { work += charges.add(budget, before); }
         }
-        allowance = Math.min(expandPending ? EXPAND_AFTER : LIMIT, CountContinuation.deadline(work, quantum, budget));
         paused = false;
     }
     @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }

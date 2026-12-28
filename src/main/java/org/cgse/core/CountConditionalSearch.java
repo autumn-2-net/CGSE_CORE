@@ -83,10 +83,11 @@ final class CountConditionalSearch implements AutoCloseable {
                     phase = 1;
                     return false;
                 }
-                phase = 2;
-                lcg.resume(remaining);
             }
-            if (!lcg.step()) return false;
+            // A sole proving child inherits this turn. It can cross its own
+            // deadline in the very step that suspends the conditional owner.
+            boolean sole = phase == 2 && lattice == null;
+            if (!(sole ? lcg.stepWithin(allowance - work) : lcg.step())) return false;
             counts = lcg.counts();
             infeasible = lcg.infeasible();
             if (counts != null || infeasible || !lcg.paused()) return complete = true;
@@ -102,7 +103,8 @@ final class CountConditionalSearch implements AutoCloseable {
 
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Conditional search is not paused");
-        allowance = work + Math.min(quantum, budget.requireSearchRoom());
+        long from = phase == 2 && lattice == null ? allowance : work;
+        allowance = CountPortfolioPolicy.extendTurn(from, work, quantum, budget.requireSearchRoom());
         complete = paused = false;
     }
 
