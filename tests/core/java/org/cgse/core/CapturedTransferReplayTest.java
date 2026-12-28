@@ -29,15 +29,19 @@ public final class CapturedTransferReplayTest {
     }
 
     private static Certificate model(List<Pattern> upstream) {
+        return model(upstream, 5, Map.of(A, 1L));
+    }
+
+    private static Certificate model(List<Pattern> upstream, int size, Map<Integer, Long> stock) {
         var rows = new ArrayList<>(upstream);
         rows.add(make("deliver", T, 1, List.of(pay(A, 1))));
-        var request = new Request(T, 1, Map.of(A, 1L), Set.of(), Map.of(), true, true);
+        var request = new Request(T, 1, stock, Set.of(), Map.of(), true, true);
         var code = "deliver#0";
         var recipe = new GraphRecipe<>(code, "deliver", List.of(new GraphRecipe.Slot<>(A, 1L, 0)), Map.of(T, 1L));
         var witness = new Witness(Map.of(code, recipe), List.of(new Instruction(Kind.BATCH, code, List.of(), 1)),
                 Map.of(A, BigInteger.ONE), Map.of());
         var binding = new CapturedCatalog.DomainCoverage("deliver", BigInteger.ONE, BigInteger.ONE, List.of(), true);
-        return new Certificate(new Snapshot(5, rows, true), request,
+        return new Certificate(new Snapshot(size, rows, true), request,
                 new CapturedCatalog.Coverage(1, List.of(binding), false), witness);
     }
 
@@ -90,8 +94,43 @@ public final class CapturedTransferReplayTest {
         }
     }
 
+    private static void pendingSources() {
+        // Raw material enters at the end. Every intermediate becomes
+        // renewable exactly once, even with consumers registered first.
+        int length = 256;
+        var rows = new ArrayList<Pattern>();
+        var alternative = new Input<>(1, List.of(cost(A, 1), cost(B, 1)));
+        rows.add(make("restart", A, 2, List.of(alternative)));
+        for (int k = B; k <= length; k++)
+            rows.add(make("source" + k, k, 1, List.of(pay(k + 1, 1))));
+        expect(model(rows, length + 2, Map.of(A, 1L)), true);
+        Collections.reverse(rows);
+        expect(model(rows, length + 2, Map.of(A, 1L)), true);
+        rows.add(make("sink", length + 1, 1, List.of(pay(A, 1))));
+        expect(model(rows, length + 2, Map.of(A, 1L)), false);
+        expect(model(rows, length + 2, Map.of(A, 2L)), true);
+    }
+
+    private static void fundedRing() {
+        // A -> 3B, 3x(B -> 2X), 2x(3X -> A). The middle operation
+        // reads the same two units of coolant on every firing.
+        var rows = new ArrayList<Pattern>();
+        rows.add(make("heat", B, 3, List.of(pay(A, 1))));
+        rows.add(make("source", 4, 1, List.of(pay(4, 1))));
+        rows.add(make("form", A, 1, List.of(pay(X, 3))));
+        rows.add(new Pattern("cool", "cool", List.of(pay(B, 1), pay(4, 2)),
+                List.of(new Amount<>(X, 2), new Amount<>(4, 2)), true, true));
+        expect(model(rows, 5, Map.of(A, 2L, 4, 2L)), true);
+        expect(model(rows, 5, Map.of(A, 1L, 4, 2L)), false);
+        expect(model(rows, 5, Map.of(A, 2L, 4, 1L)), false);
+        rows.set(3, make("cool", X, 2, List.of(pay(B, 1), pay(4, 2))));
+        expect(model(rows, 5, Map.of(A, 2L, 4, 6L)), false);
+    }
+
     public static void main(String[] args) {
         sharedClosure();
+        pendingSources();
+        fundedRing();
         var neutral = make("read", A, 1, List.of(pay(X, 1), pay(A, 1)));
         var safe = model(List.of(neutral));
         expect(safe, true);

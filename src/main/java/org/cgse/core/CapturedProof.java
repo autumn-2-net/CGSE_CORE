@@ -1226,6 +1226,14 @@ public final class CapturedProof {
             }
         }
 
+        private final class StartupRule {
+            final Pattern pattern;
+            Summary action;
+            boolean queued, alternatives;
+
+            StartupRule(Pattern pattern) { this.pattern = pattern; }
+        }
+
         // Independent sufficient startup proofs for the finite snapshot. A
         // delivered item can spend the last seed even when the word itself
         // consumes none. Keep coverage valid if stronger cycle reasoning would
@@ -1249,31 +1257,77 @@ public final class CapturedProof {
             // every previously finite resource at least as well funded. A
             // later word can run those suppliers before its first input.
             var renewable = new HashSet<Integer>();
-            while (true) {
-                var actions = new ArrayList<Summary>();
-                var sources = new HashMap<Integer, Summary>();
-                int before = renewable.size();
-                for (Pattern pattern : patterns.values()) {
+            // A newly renewable item changes only bindings that can read it.
+            // Subscribe to every alternative, including ones not selected yet.
+            // Fixed bindings retain the same word across wakeups.
+            guard.keep(640L + 64L * patterns.size());
+            var waiting = new HashMap<Integer, List<StartupRule>>();
+            var ready = new ArrayDeque<StartupRule>();
+            var rules = new ArrayList<StartupRule>(patterns.size());
+            var gains = new ArrayDeque<Integer>();
+            for (var pattern : patterns.values()) {
+                guard.work();
+                var rule = new StartupRule(pattern);
+                rules.add(rule);
+                for (var slot : pattern.inputs()) {
                     guard.work();
-                    var action = startupAction(pattern, renewable, total);
-                    if (action == null) continue;
-                    if (replayStartup(action, total, renewable, spent)) return;
-                    actions.add(action);
-                    for (var e : action.delta.entrySet()) {
+                    if (slot.candidates().size() != 1) rule.alternatives = true;
+                    for (var c : slot.candidates()) {
                         guard.work();
-                        if (e.getValue().signum() <= 0) continue;
-                        var previous = sources.putIfAbsent(e.getKey(), action);
-                        if (previous != null && dominates(action, previous))
-                            sources.put(e.getKey(), action);
+                        int key = c.stack().what();
+                        if (!finite(key, renewable)) continue;
+                        guard.keep(192);
+                        waiting.computeIfAbsent(key, ignored -> new ArrayList<>(1)).add(rule);
                     }
                 }
-                if (before != renewable.size()) continue;
+                rule.action = startupAction(pattern, renewable, total);
+                if (rule.action != null && replayStartup(rule.action, total, renewable, spent, gains)) return;
+            }
+            while (true) {
+                while (!gains.isEmpty() || !ready.isEmpty()) {
+                    if (!gains.isEmpty()) {
+                        guard.work();
+                        var pending = waiting.remove(gains.removeFirst());
+                        if (pending == null) continue;
+                        for (var rule : pending) {
+                            guard.work();
+                            if (!rule.queued) {
+                                rule.queued = true;
+                                ready.addLast(rule);
+                            }
+                        }
+                        continue;
+                    }
+                    guard.work();
+                    var rule = ready.removeFirst();
+                    rule.queued = false;
+                    if (rule.alternatives) rule.action = startupAction(rule.pattern, renewable, total);
+                    if (rule.action != null && replayStartup(rule.action, total, renewable, spent, gains)) return;
+                }
+
+                int before = renewable.size();
+                guard.keep(128);
+                var sources = new HashMap<Integer, Summary>();
+                for (var rule : rules) {
+                    guard.work();
+                    var action = rule.action;
+                    if (action == null) continue;
+                    for (var e : action.delta.entrySet()) {
+                        guard.work();
+                        if (e.getValue().signum() <= 0 || !finite(e.getKey(), renewable)) continue;
+                        var previous = sources.putIfAbsent(e.getKey(), action);
+                        if (previous == null) guard.keep(128);
+                        else if (dominates(action, previous)) sources.put(e.getKey(), action);
+                    }
+                }
 
                 // A joined input may consume the same seed needed by its
                 // producer. Compose actual words, then check ALL prefixes
                 // together, never just the largest debit of one recipe.
-                for (var action : actions) {
+                for (var rule : rules) {
                     guard.work();
+                    var action = rule.action;
+                    if (action == null) continue;
                     Summary prefix = null;
                     for (var e : action.need.entrySet()) {
                         guard.work();
@@ -1290,9 +1344,10 @@ public final class CapturedProof {
                     }
                     if (prefix != null) {
                         prefix.then(action);
-                        if (replayStartup(prefix, total, renewable, spent)) return;
+                        if (replayStartup(prefix, total, renewable, spent, gains)) return;
                     }
                 }
+                if (before == renewable.size() && replenish(sources, total, renewable, spent, gains)) return;
                 if (before == renewable.size()) {
                     PassiveTransfers transfers = null;
                     for (int root : spent) {
@@ -1304,6 +1359,84 @@ public final class CapturedProof {
                     return;
                 }
             }
+        }
+
+        // Follow one concrete producer per output. With one finite net debit
+        // per leg the predecessor graph is functional. Each cycle gives a
+        // candidate word, not a proof until all its prefixes have been paid.
+        boolean replenish(Map<Integer, Summary> sources, Summary total, Set<Integer> renewable,
+                Set<Integer> spent, ArrayDeque<Integer> gains) {
+            guard.keep(384);
+            var visited = new HashSet<Integer>();
+            var path = new ArrayList<Integer>();
+            for (int item : sources.keySet()) {
+                guard.work();
+                // Entries are cleared once per walk, covered by its visits.
+                path.clear();
+                int key = item;
+                while (visited.add(key)) {
+                    guard.work(); guard.keep(112);
+                    var action = sources.get(key);
+                    if (action == null) break;
+                    int input = -1;
+                    for (var e : action.delta.entrySet()) {
+                        guard.work();
+                        if (e.getValue().signum() >= 0 || !finite(e.getKey(), renewable)) continue;
+                        if (input >= 0) { input = -1; break; }
+                        input = e.getKey();
+                    }
+                    if (input < 0) break;
+                    path.add(key);
+                    key = input;
+                }
+                int begin = 0;
+                while (begin < path.size() && path.get(begin) != key) {
+                    guard.work();
+                    begin++;
+                }
+                if (begin == path.size()) continue;
+
+                // Start at a funded leg and route only fresh output on
+                // subsequent legs. Other debits and catalysts are checked
+                // against the post-delivery stock by replayStartup.
+                int end = path.size() - 1;
+                int start = end;
+                while (start >= begin) {
+                    guard.work();
+                    int from = path.get(start == end ? begin : start + 1);
+                    var first = sources.get(path.get(start));
+                    if (remaining(total, from).compareTo(first.need.get(from)) < 0) {
+                        start--;
+                        continue;
+                    }
+                    var word = emptySummary();
+                    BigInteger runs = BigInteger.ONE;
+                    int i = start;
+                    do {
+                        guard.work();
+                        int to = path.get(i);
+                        var action = sources.get(to);
+                        word.then(action.repeat(runs.longValueExact()));
+                        i = i == begin ? end : i - 1;
+                        if (i == start) break;
+                        var output = action.delta.get(to).multiply(runs);
+                        guard.integer(output);
+                        runs = output.divide(sources.get(path.get(i)).delta.get(to).negate());
+                        guard.integer(runs);
+                    } while (runs.signum() > 0 && runs.bitLength() <= 63);
+                    if (i == start) {
+                        if (replayStartup(word, total, renewable, spent, gains)) return true;
+                        if (!gains.isEmpty()) return false;
+                        break;
+                    }
+                    // If fresh output falls below one batch, every interior
+                    // one-batch start reaches the same bottleneck or stops
+                    // earlier. Try the blocked leg itself. At most one wrap.
+                    if (i > start) break;
+                    start = i;
+                }
+            }
+            return false;
         }
 
         // A spent intermediate may itself have a blocked supplier. This
@@ -1530,7 +1663,8 @@ public final class CapturedProof {
             return n;
         }
 
-        boolean replayStartup(Summary word, Summary total, Set<Integer> renewable, Set<Integer> spent) {
+        boolean replayStartup(Summary word, Summary total, Set<Integer> renewable, Set<Integer> spent,
+                ArrayDeque<Integer> gains) {
             for (var e : word.need.entrySet()) {
                 guard.work();
                 int key = e.getKey();
@@ -1540,7 +1674,8 @@ public final class CapturedProof {
             for (var e : word.delta.entrySet()) {
                 guard.work();
                 if (e.getValue().signum() > 0 && renewable.add(e.getKey())) {
-                    guard.keep(64);
+                    guard.keep(96);
+                    gains.addLast(e.getKey());
                     spent.remove(e.getKey());
                 } else if (e.getValue().signum() == 0 && word.need.get(e.getKey()).signum() > 0 &&
                         spent.contains(e.getKey()) && retainedRead(total, e.getKey())) {
