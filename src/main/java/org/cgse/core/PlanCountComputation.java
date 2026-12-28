@@ -24,7 +24,25 @@ public final class PlanCountComputation {
         weights.put(step, BigInteger.ZERO);
     }
 
+    /**
+     * Stop at the index barrier when only active bindings are needed. Every
+     * traversed edge has positive multiplicity, including a compact wide
+     * repeat. Do not form large run products just to test positivity.
+     */
+    Set<String> stepSupport(PlanningBudget budget) {
+        if (!indexed) advance(budget, true);
+        return indexed ? Collections.unmodifiableSet(counts.keySet()) : null;
+    }
+
+    long indexBytes() {
+        return 640L + 144L * (counts.size() + (long) weights.size());
+    }
+
     public boolean step(PlanningBudget budget) {
+        return advance(budget, false);
+    }
+
+    private boolean advance(PlanningBudget budget, boolean indexOnly) {
         for (int operation = 0; operation < 32 && !complete; operation++) {
             if (budget != null) budget.check();
             if (!indexed) {
@@ -32,6 +50,7 @@ public final class PlanCountComputation {
                     indexed = true;
                     weights.put(root, BigInteger.ONE);
                     cursor = order.size() - 1;
+                    if (indexOnly) return false;
                     continue;
                 }
                 Frame frame = stack.peek();

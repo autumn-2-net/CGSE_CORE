@@ -34,10 +34,12 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private PlanVerification<K> verification;
     private GraphPlan<K> candidate, result;
     private SeedStartupGuard<K> startupGuard;
-    private boolean startupChecked, checkOriginal;
+    private boolean startupChecked, checkOriginal, retainUnchanged;
     private final boolean terminalOriginal;
     private Iterator<K> startupKeys;
-    private boolean startupNeeded;
+    private boolean startupNeeded, startupScanned;
+    private SeedLoops.Word<K> circulation;
+    private Set<K> revisedLoans;
     private MissingMaterialExpansion<K> startupRepair;
     private boolean startupRepairAllowed = true, startupRepairPending;
     private final Set<K> startupRepairKeys = new LinkedHashSet<>();
@@ -188,6 +190,13 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         boundarySearchEnabled = false;
         return this;
     }
+    /** Only for a fully replayed archive supplied by its current owner,
+     * with the same inventory, recipe domain and requested obligations.
+     * A new prefix or price must still discard the old proof. */
+    void retainUnchanged() {
+        retainUnchanged = phase == Phase.START && !goalConstruction && !ignoreTargetStock && !allowMixed;
+    }
+
     /** Only the same completed witness may lend its immutable suffix.
      * Prefix construction copies its bindings and refuses conflicting IDs.
      * Retained vectors have an optional reservation, owned by this expansion. */
@@ -359,7 +368,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         if (phase == Phase.VERIFY) {
             if (!verification.step()) return false;
-            if (!verifyStartup()) return false;
+            if (!verifyStartup()) return phase == Phase.DONE;
             if (startupRepairPending || startupRepair != null) {
                 if (sourceTrial != null) sourceTrial.variablePolicy();
                 repairStartup();
@@ -396,45 +405,79 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         return false;
     }
 
+    // A verified suffix can start a wide batch yet need only a single
+    // round's reserve to restart. Supplying an unrelated input must not
+    // turn every unit of that batch into a new final obligation. Both
+    // direct ports and proposal support include zero-net returns.
+    private void prefixPort(K key) {
+        if (goalConstruction || !original.preserveSeeds() || !original.seeds().containsKey(key)) return;
+        if (revisedLoans == null) revisedLoans = new HashSet<>();
+        if (!revisedLoans.contains(key)) {
+            reserve(96);
+            revisedLoans.add(key);
+        }
+    }
+
+    private boolean needsReturnCheck(K key) {
+        return goalConstruction || !original.seeds().containsKey(key) || revisedLoans != null && revisedLoans.contains(key);
+    }
+
     private boolean verifyStartup() {
         if (compiler.mode() == GraphMode.ACYCLIC || startupChecked || !candidate.preserveSeeds()) return true;
-        if (!startupNeeded) {
-            // The immutable compiler already indexes every available producer,
-            // including unused bindings. A guard can only close a net-consumed
-            // produced input; ordinary terminal consumption needs no catalog
-            // rebuild. An excluded or unchanged-return producer may trigger
-            // the full guard conservatively, never suppress it.
+        if (!startupScanned) {
+            // An indexed producer is necessary but not sufficient. Net
+            // consumption needs the catalog guard. A returned working
+            // balance needs a physical loop in this particular word.
             var summary = verification.summary();
             if (startupKeys == null) {
-                // A stock-only delivery has no word inputs, but can still
-                // spend the network's last token of the requested material.
                 K target = candidate.target();
                 if (!summary.required().containsKey(target) &&
                         SeedStartupGuard.spendsAfterDelivery(summary, target, target, candidate.amount())) {
-                    // Full target production cannot spend an old target token.
-                    // Charge an independent key visit only when delivery can;
-                    // required inputs retain their normal charged scan below.
                     budget.check();
-                    if (!external.contains(target) && !compiler.producers(target).isEmpty()) {
-                        startupNeeded = true;
-                        return false;
-                    }
+                    startupNeeded = !external.contains(target) && !compiler.producers(target).isEmpty();
                 }
                 startupKeys = summary.required().keySet().iterator();
             }
             for (int i = 0; i < 24 && startupKeys.hasNext(); i++) {
-                budget.check(); K key = startupKeys.next();
-                if (SeedStartupGuard.spendsAfterDelivery(summary, key, candidate.target(), candidate.amount()) &&
-                        !external.contains(key) && !compiler.producers(key).isEmpty()) {
-                    startupNeeded = true; startupKeys = null;
-                    // Give the guard its own continuation slice.
-                    return false;
-                }
+                budget.check();
+                K key = startupKeys.next();
+                if (external.contains(key) || compiler.producers(key).isEmpty()) continue;
+                if (SeedStartupGuard.spendsAfterDelivery(summary, key, candidate.target(), candidate.amount()))
+                    startupNeeded = true;
+                if (circulation == null && needsReturnCheck(key) && SeedLoops.uncovered(summary, key, candidate.seeds()))
+                    circulation = new SeedLoops.Word<>(candidate, budget);
             }
             if (startupKeys.hasNext()) return false;
-            startupKeys = null; startupChecked = true;
-            return true;
+            startupKeys = null;
+            startupScanned = true;
+            if (startupNeeded || circulation != null) return false;
         }
+        if (circulation != null) {
+            if (!circulation.step(verification.summary(), external)) return false;
+            var returned = circulation.additional();
+            if (!returned.isEmpty()) {
+                var loans = new LinkedHashMap<K, Long>();
+                for (var entry : returned.entrySet()) {
+                    budget.check();
+                    if (!needsReturnCheck(entry.getKey())) continue;
+                    if (entry.getValue().bitLength() > 63 && goalConstruction) {
+                        // Discard only this optional word. An interleaving
+                        // may have a much smaller startup than grouped runs.
+                        budget.note("missing_expansion", "declined_seed_capacity");
+                        circulation.close();
+                        circulation = null;
+                        phase = Phase.DONE;
+                        return false;
+                    }
+                    loans.put(entry.getKey(), CheckedAmounts.amount(entry.getValue()));
+                }
+                if (!loans.isEmpty()) retainLoans(loans);
+            }
+            circulation.close();
+            circulation = null;
+            if (!returned.isEmpty()) return false;
+        }
+        if (!startupNeeded) { startupChecked = true; return true; }
         if (!startupRepairAllowed && originalSummary != null && preservesStartupBoundary()) {
             // The exact suffix and all its seed obligations were checked by
             // our owner. A source prefix that cannot spend any produced key
@@ -455,20 +498,30 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         if (!startupGuard.step()) return false;
         startupChecked = true;
-        if (startupGuard.lost().isEmpty()) { startupGuard.close(); startupGuard = null; return true; }
+        boolean done = startupGuard.lost().isEmpty();
+        if (!done) retainLoans(startupGuard.lost());
+        startupGuard.close(); startupGuard = null;
+        return done;
+    }
+
+    private void retainLoans(Map<K, Long> additional) {
         var summary = verification.summary();
-        reserve(256L + 192L * (candidate.initialExact().size() + (long) candidate.seeds().size() + startupGuard.lost().size()));
+        reserve(256L + 192L * (candidate.initialExact().size() + (long) candidate.seeds().size() + additional.size()));
         var seeds = new LinkedHashMap<>(candidate.seeds());
         var initial = new LinkedHashMap<>(candidate.initialExact());
         var missing = new LinkedHashMap<>(candidate.missingExact());
-        for (var entry : startupGuard.lost().entrySet()) {
+        boolean missingLoan = false;
+        for (var entry : additional.entrySet()) {
             budget.check(); K key = entry.getKey(); seeds.merge(key, entry.getValue(), Math::max);
             BigInteger goal = BigInteger.valueOf(seeds.get(key));
             if (key.equals(candidate.target())) goal = goal.add(BigInteger.valueOf(candidate.amount()));
             BigInteger need = summary.required(key).max(goal.subtract(summary.delta(key)));
             initial.merge(key, need, BigInteger::max);
             BigInteger gap = missing(key, need);
-            if (!external.contains(key) && gap.signum() > 0) missing.merge(key, gap, BigInteger::max);
+            if (gap.signum() > 0) {
+                missing.merge(key, gap, BigInteger::max);
+                missingLoan = true;
+            }
             if (startupRepairAllowed && gap.signum() > 0) {
                 // Only reopen an already selected, directly productive
                 // self-loop. General feedback remains the primary solver's
@@ -483,9 +536,9 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 }
             }
         }
-        startupGuard.close(); startupGuard = null;
         candidate = new GraphPlan<>(candidate.target(), candidate.amount(), true, candidate.steps(), candidate.recipes(),
-                initial, seeds, missing, missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_SEED,
+                initial, seeds, missing, missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
+                missingLoan ? GraphPlan.Result.MISSING_SEED : candidate.result(),
                 budget.nodes(), candidate.planningNanos()).withMissingSourcesFrom(candidate);
         var funded = candidate.fundedForVerification();
         verification.close();
@@ -493,7 +546,6 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         // geometry already have an exact fold. Gross output counts are not
         // consumed by refill publication and can dwarf a deep shared chain.
         verification = PlanVerification.refillFolded(funded, budget, candidate.steps(), summary);
-        return false;
     }
 
     private boolean preservesStartupBoundary() {
@@ -611,6 +663,11 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             }
             case SELECT -> {
                 if (pending.isEmpty()) {
+                    if (prefix.isEmpty() && retainUnchanged) {
+                        checkOriginal = true;
+                        phase = Phase.START;
+                        break;
+                    }
                     if (prefix.isEmpty() && !original.preserveSeeds()) { result = original; return complete(); }
                     if (forceCraft && targetDelta.signum() < 0) {
                         // A private rank-crossing trial may reach a closed
@@ -736,6 +793,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                 if (entries.hasNext()) {
                     var entry = entries.next();
                     if (exceedsBill(entry.getKey(), entry.getValue())) return true;
+                    prefixPort(entry.getKey());
                     if (entry.getValue().signum() == 0) required.remove(entry.getKey());
                     else required.put(entry.getKey(), entry.getValue());
                     enqueue(entry.getKey());
@@ -965,6 +1023,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         }
         var port = directPorts.next();
         K key = port.getKey();
+        prefixPort(key);
         var value = BigInteger.valueOf(port.getValue()).multiply(directRuns);
         var old = required.getOrDefault(key, BigInteger.ZERO);
         var need = outputSupport ? old.subtract(value) : old.add(value);
@@ -1253,6 +1312,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     @Override public void close() {
         if (startupRepair != null) startupRepair.close();
         startupRepair = null;
+        if (circulation != null) { circulation.close(); circulation = null; }
         if (startupGuard != null) startupGuard.close();
         startupGuard = null;
         releaseOriginalSummary();
@@ -1270,6 +1330,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (proposal != null) { proposal.close(); proposal = null; }
         if (selected != null) { selected.close(); selected = null; }
         keys = null; entries = null; bindings = null; sources = null; source = null; startupKeys = null;
+        revisedLoans = null;
         directPorts = null;
         sourceTrial = null;
         if (order != null && !borrowedOrder) order.close();

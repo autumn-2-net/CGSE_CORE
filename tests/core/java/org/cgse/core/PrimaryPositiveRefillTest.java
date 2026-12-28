@@ -310,6 +310,11 @@ public final class PrimaryPositiveRefillTest {
     }
 
     private static void comparisonTimeout(GraphMode mode) throws Exception {
+        comparisonTimeout(mode, false);
+        comparisonTimeout(mode, true);
+    }
+
+    private static void comparisonTimeout(GraphMode mode, boolean competing) throws Exception {
         var timedOut = new java.util.concurrent.atomic.AtomicBoolean();
         var b = new PlanningBudget(1, 131072, 16L << 20, () -> false, () -> {
             boolean comparing = Arrays.stream(Thread.currentThread().getStackTrace())
@@ -318,11 +323,28 @@ public final class PrimaryPositiveRefillTest {
             if (comparing) timedOut.set(true);
             return timedOut.get() ? 2_000_000L : 0L;
         });
-        var work = reserveOrder(b, mode);
+        GraphPlanningWork<String> work;
+        if (competing) {
+            // Distinct terminal bills force the comparison even when a
+            // stronger seed receipt already replaced an identical bill.
+            var make = recipe("make", Map.of("I", 1L), Map.of("T", 1L, "reserve", 1L));
+            var other = recipe("other", Map.of("Y", 1L), Map.of("T", 1L, "reserve", 1L));
+            var supply = recipe("split", Map.of("raw", 1L), Map.of("I", 1L));
+            work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(make, other, supply)), "T", 1,
+                    Map.of(), Set.of(), Map.of("reserve", 1L), true, true, b, mode).catalysts(CatalystPolicy.MINIMAL);
+        } else work = reserveOrder(b, mode);
         try {
             while (!work.step()) {}
-            check(timedOut.get(), "completed-refill comparison timeout was not exercised");
             var retained = work.result();
+            if (competing || mode == GraphMode.ACYCLIC) {
+                check(timedOut.get(), "completed-refill comparison timeout was not exercised");
+            } else {
+                var certificate = retained.seedOptimality();
+                check(!timedOut.get() && certificate != null && certificate.cardinalityProven() &&
+                        certificate.quantitiesParetoProven() && certificate.fundedPreview(),
+                        "same-payment proof was dropped or unnecessarily compared");
+            }
+            check(retained.seeds().equals(Map.of("reserve", 1L)), "lost reserve on final handoff");
             check(work.originalProofComplete() == (mode == GraphMode.FULL), "Timeout changed the proof domain");
             check(retained.conditionalPreview() == (mode == GraphMode.ACYCLIC) &&
                             retained.result() == (mode == GraphMode.FULL ? GraphPlan.Result.MISSING_INPUT :

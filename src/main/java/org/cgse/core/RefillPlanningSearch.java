@@ -483,6 +483,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         if (canonicalSelection == null && importPrior == null) {
             if (canonicalDeficits == null) {
                 if (!canonical.step()) return false;
+                if (canonical.result() == null) return finish();
                 canonicalDeficits = new RefillDeficitNormalization<>(canonical.result(), stock, external,
                         ignoreTargetStock, budget).recheckOptions(new RefillWitnessCheck<>(
                                 compiler, trialStock, external, requestedSeeds, excluded, force, budget));

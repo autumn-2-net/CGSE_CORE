@@ -1919,7 +1919,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     // Keep the new program, not a certificate on the old program.
     private GraphPlan<K> seedReceipt;
 
-    private boolean samePayment(Map<K, BigInteger> left, Map<K, BigInteger> right) {
+    private <V> boolean samePayment(Map<K, V> left, Map<K, V> right) {
         if (left == right) return true;
         if (left.size() != right.size()) return false;
         for (var entry : left.entrySet()) {
@@ -2060,12 +2060,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 missingExpansion.deferDiagnostics();
             if (!missingExpansion.step()) return false;
             var completed = missingExpansion.result();
+            if (completed == null) {
+                // This grouped word exceeds the representable loan. Keep
+                // any verified earlier invoice or existing stock proof.
+                result = interrupted(GraphPlan.Result.AMOUNT_LIMIT);
+                return true;
+            }
             if (missingExpansionRequiresDeficits && targetStockRebaseRequired(completed))
                 missingDeficits = new RefillDeficitNormalization<>(completed, stock, external, false, budget)
                         .recheckOptions(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget));
             else {
                 result = completed;
-                if (completed != null && missingExpansion.checkedOptions(completed)) alternativesVerified = completed;
+                if (missingExpansion.checkedOptions(completed)) alternativesVerified = completed;
             }
         }
         if (missingDeficits != null) {
@@ -2682,9 +2688,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // a publication callback may start another inventory walk.
         if (seedEntryApproved && missingPreview && PlanRetention.preview(plan) &&
                 positiveRefillVerified != null && refillChoice == positiveRefillVerified &&
-                refillChoice.seeds().isEmpty() && refillChoice.alternatives().isEmpty() &&
+                refillChoice.alternatives().isEmpty() &&
                 samePayment(plan.missingExact(), refillChoice.missingExact()) &&
-                samePayment(plan.initialExact(), refillChoice.initialExact()))
+                samePayment(plan.initialExact(), refillChoice.initialExact()) &&
+                (refillChoice.seeds().isEmpty() || samePayment(plan.seeds(), refillChoice.seeds())))
             seedReceipt = plan;
         seedOptimization = new SeedPortfolio<>(compiler, plan, stock, requiredSeeds, external, excluded, forceCraft,
                 budget, verifying);
@@ -3229,6 +3236,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         missingExpansionRequiresDeficits = false;
         missingExpansion = new MissingMaterialExpansion<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
                 .refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0).requestedSeeds(requiredSeeds).publishTo(this::publishExpansion);
+        if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
+            missingExpansion.retainUnchanged();
         if (known != null) missingExpansion.reuseSuffix(plan, known);
         budget.note("missing_expansion", "start; verified_program_retained; initial_keys=" + plan.missingExact().size());
         phase = 21;
