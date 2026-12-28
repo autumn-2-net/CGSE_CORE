@@ -15,7 +15,7 @@ public final class CountPropagationStopTest {
 
     public static void main(String[] args) {
         for (String name : args.length == 0 ?
-                new String[]{"scout", "global", "cache", "funded", "memory", "guard", "control"} : args)
+                new String[]{"scout", "global", "cache", "funded", "memory", "guard", "refused", "control"} : args)
             run(name);
     }
 
@@ -29,7 +29,7 @@ public final class CountPropagationStopTest {
 
     private static void execute(GraphCompiler<String> compiler, String name) {
         boolean funded = name.equals("funded"), memory = name.equals("memory");
-        Map<String, Long> stock = funded || memory || name.equals("guard") ? Map.of("raw", 1L) : Map.of();
+        Map<String, Long> stock = funded || memory || name.equals("guard") || name.equals("refused") ? Map.of("raw", 1L) : Map.of();
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, memory ? 1L << 20 : 64L << 20,
                 () -> false, System::nanoTime, true);
         if (name.equals("guard")) {
@@ -47,21 +47,36 @@ public final class CountPropagationStopTest {
                 Set.of(), Set.of(), false, true, b, System.nanoTime())) {
             if (!search.admitted()) throw new AssertionError("Fixture was not admitted");
             if (name.equals("scout") || name.equals("cache")) search.scout(1);
-            if (name.equals("global")) {
-                // The first wave closes x >= 1 and x <= 0 by opposite singleton rows.
-                search.step();
-                b.charge(b.remainingWork());
-                if (!search.infeasible()) throw new AssertionError("Root proof lost before the next slice");
+            if (name.equals("refused")) {
+                // The first branch can start but cannot finish even its
+                // domain scan. It must report the shared stop at the wave
+                // boundary before its owner tries a different strategy.
+                b.charge(b.remainingWork() - 1);
+                try {
+                    search.step();
+                    throw new AssertionError("Refused worker returned a live cursor");
+                } catch (PlanningBudget.Exhausted stop) {
+                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !b.workRejected() ||
+                            search.infeasible() || search.result() != null)
+                        throw new AssertionError("Budget exhaustion classified as an answer");
+                }
+            } else {
+                if (name.equals("global")) {
+                    // The first wave closes x >= 1 and x <= 0 by opposite singleton rows.
+                    search.step();
+                    b.charge(b.remainingWork());
+                    if (!search.infeasible()) throw new AssertionError("Root proof lost before the next slice");
+                }
+                while (!search.step()) {}
+                if (funded) {
+                    if (search.infeasible() || search.result() == null) throw new AssertionError("Lost paid witness");
+                    PlanVerifier.verify(search.result());
+                } else if (memory) {
+                    if (search.infeasible() || search.result() != null)
+                        throw new AssertionError("Refusal to reserve branch workspace changed the feasible domain");
+                } else if (search.paused() || !search.infeasible() || search.result() != null)
+                    throw new AssertionError(name + " lost the complete count proof " + b.diagnostics());
             }
-            while (!search.step()) {}
-            if (funded) {
-                if (search.infeasible() || search.result() == null) throw new AssertionError("Lost paid witness");
-                PlanVerifier.verify(search.result());
-            } else if (memory) {
-                if (search.infeasible() || search.result() != null)
-                    throw new AssertionError("Refusal to reserve branch workspace changed the feasible domain");
-            } else if (search.paused() || !search.infeasible() || search.result() != null)
-                throw new AssertionError(name + " lost the complete count proof " + b.diagnostics());
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked reservation " + b.reservedBytes());
     }

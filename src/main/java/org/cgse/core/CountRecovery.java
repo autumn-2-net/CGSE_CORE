@@ -296,6 +296,10 @@ final class CountRecovery<K> implements AutoCloseable {
         boolean done = false;
         if (viewWork < viewAllowance) done = search.step();
         viewWork += charges.add(budget, before);
+        // A paid child word still needs a physical lift in the parent
+        // domain; it cannot settle the enclosing order on its own.
+        if (done && search.terminalLimit() != null && budget.workRejected())
+            throw search.terminalLimit();
         if (search.hasCandidateProgress()) {
             if (viewWork >= viewAllowance && viewAllowance < viewMaximum) {
                 viewAllowance = Math.min(viewMaximum, viewAllowance + 1_000_000);

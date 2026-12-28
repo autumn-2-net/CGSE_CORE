@@ -725,6 +725,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         long before = budget.threadTicks();
         try {
             collectSettled(wave);
+            // Workers leave local stops to their owner. A refused
+            // cumulative debit, however, closes every search on this account.
+            // Commit the whole wave first, but do not start feedback, another
+            // view, or a parent recovery on the already refused account.
+            if (continueSearch && budget.workRejected()) {
+                budget.checkCancellation();
+                throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+            }
             consumeBranches(wave, continueSearch);
         } finally {
             work += charges.add(budget, before);
