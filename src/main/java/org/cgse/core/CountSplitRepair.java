@@ -541,7 +541,15 @@ final class CountSplitRepair<K> implements AutoCloseable {
                 Math.max(g.low(), Math.min(g.high(), Math.round(g.x - (norm > 0 ? d / norm : 0))));
         for (var r : bands) r.balance += (x - g.x) * r.change[i];
         g.x = x;
-        if (cursor == order.length) begin();
+        if (cursor == order.length) {
+            begin();
+            // Compare the weighted deficit with a unit in root-mean-square
+            // supplier rates. Prefer the ordinary single-move scan near completion.
+            if (stage == Stage.MOVE && stock != null && score * groups.size() > 1 && beginTrade()) {
+                trade.remaining = groups.size();
+                stage = Stage.TRADE;
+            }
+        }
     }
 
     private void begin() {
@@ -696,6 +704,8 @@ final class CountSplitRepair<K> implements AutoCloseable {
         final long[] pairs;
         final SplittableRandom weights = new SplittableRandom(0);
         int product, eligible = 1, head, next, goal;
+        final SplittableRandom offers = new SplittableRandom(0);
+        int remaining;
 
         Trade(int length) {
             budget.wordOperations(1, length);
@@ -723,7 +733,62 @@ final class CountSplitRepair<K> implements AutoCloseable {
             }
         }
 
+        // Before indexing, reassign one or two available batches towards the
+        // largest weighted deficit. Keep a change only if all rows together
+        // improve. Neither a miss nor a local score establishes feasibility.
+        void reroute() {
+            remaining--;
+            // A full scan for every source would be quadratic before
+            // the exchange index even opens. Sample about sqrt(n) instead.
+            int sample = 1 + (int) Math.sqrt(groups.size());
+            budget.wordOperations(8 + 14 * sample, 4 + 7 * sample);
+            budget.wordOperations(3 * bands.size(), 2 * bands.size());
+            var port = bands.get(0);
+            for (var r : bands)
+                if (r.balance * r.scale < port.balance * port.scale) port = r;
+            if (port.balance >= 0) return;
+            int a = 0, b = 0;
+            double most = 0, least = Double.POSITIVE_INFINITY;
+            for (int t = 0; t < sample; t++) {
+                int i = offers.nextInt(groups.size());
+                var g = groups.get(i);
+                double q = port.change[i];
+                if (q == 0) continue;
+                int plus = q > 0 ? i + 1 : -i - 1;
+                if (Math.abs(q) > most && (q > 0 ? g.x < g.high() : g.x > g.low())) {
+                    a = plus;
+                    most = Math.abs(q);
+                }
+                if (Math.abs(q) < least && (q > 0 ? g.x > g.low() : g.x < g.high())) {
+                    b = -plus;
+                    least = Math.abs(q);
+                }
+            }
+            if (a == 0) return;
+            if (least >= most) b = 0; // Also excludes two moves of the same group.
+            double loss = 0;
+            int visits = 0;
+            for (var r : bands) {
+                double v = r.balance + change(r, a) + change(r, b);
+                if (v < 0) loss += v * v * r.scale;
+                visits++;
+                if (loss >= score) break;
+            }
+            budget.wordOperations(8 * visits, 4 * visits);
+            if (!(loss < score)) return;
+            budget.wordOperations(6 * bands.size() + 8, 4 * bands.size() + 5);
+            move(a, 1);
+            move(b, 1);
+            for (var r : bands) r.balance += change(r, a) + change(r, b);
+            score = loss;
+            if (loss == 0) { cursor = 0; stage = Stage.LIFT; }
+        }
+
         void step() {
+            if (remaining > 0) {
+                reroute();
+                return;
+            }
             if (product < bands.size()) { index(bands.get(product++)); return; }
             if (head >= eligible) { stage = Stage.DONE; return; }
             int a = moves[head], first = code(a);
