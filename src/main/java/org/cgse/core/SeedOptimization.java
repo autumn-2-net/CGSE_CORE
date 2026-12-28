@@ -40,6 +40,8 @@ final class SeedOptimization<K> implements AutoCloseable {
     private SeedOutput<K> output;
     private PlanVerification<K> verifying;
     private PlanStep program;
+    private boolean proposing;
+    private PlanStep nextProposal;
     private SeedSupport<K> support;
     private final List<ExactLinearProgram.Constraint> supportRows = new ArrayList<>(); // search-only exclusions
     private final Map<BitSet, ExactLinearProgram.Constraint> supportCuts = new LinkedHashMap<>();
@@ -193,6 +195,23 @@ final class SeedOptimization<K> implements AutoCloseable {
                         original.target(), original.amount(), force, budget);
                 combination = new int[0];
                 phase = 2;
+                if (covered && funding.pricesLaunch() && original.seeds().size() > mandatory.size() + 1 &&
+                        !original.seeds().containsKey(original.target()) && loans.containsKey(original.target()) &&
+                        summary.delta(original.target()).signum() > 0) {
+                    var trials = new SeedRotation<>(original, stock, external, budget)
+                            .propose(summary, funding, mandatory, (long) discovered.size() + produced.size());
+                    if (trials != null) {
+                        memory += trials.retainedBytes();
+                        supplied = funding.typeTrial();
+                        for (K key : choices) {
+                            budget.check();
+                            funding.allow(supplied, key, ExactAmounts.LONG_MAX);
+                        }
+                        proposing = true;
+                        nextProposal = trials.reduced() == null ? null : trials.shifted();
+                        inspect(nextProposal == null ? trials.shifted() : trials.reduced());
+                    }
+                }
             }
             case 2 -> {
                 if (!cardinalityProven && priceSupports()) return false;
@@ -295,10 +314,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 if (!searching.step()) return false;
                 var result = searching.result();
                 if (result == BackwardCoverability.Result.WITNESS) {
-                    program = searching.witness();
-                    counting = new PlanCountComputation(program);
-                    summarizing = SummaryComputation.borrowed(program, recipes, budget);
-                    phase = 4;
+                    inspect(searching.witness());
                 } else if (quantityKeys == null) {
                     if (result != BackwardCoverability.Result.CLOSED) {
                         unresolvedCardinality = Math.min(unresolvedCardinality, cardinality);
@@ -361,6 +377,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                     improved();
                     verifying.close();
                     verifying = null;
+                    if (proposing && anotherProposal()) return false;
                     phase = quantityKeys == null ? 2 : 5;
                     if (phase == 5 && quantityKeys.isEmpty()) return finish("searched");
                     if (phase == 5 && low != null && low.compareTo(high) >= 0) return nextQuantity();
@@ -394,7 +411,8 @@ final class SeedOptimization<K> implements AutoCloseable {
                 candidate = assemble(fold);
                 releaseLoops();
                 summarizing = null;
-                if (candidate == null) {
+                if (candidate == null || proposing && best == original &&
+                        candidate.seeds().size() >= best.seeds().size()) {
                     rejected();
                 } else {
                     // A well-funded net-production candidate no
@@ -462,7 +480,31 @@ final class SeedOptimization<K> implements AutoCloseable {
         searching = null;
     }
 
+    private void inspect(PlanStep word) {
+        program = word;
+        counting = new PlanCountComputation(word);
+        summarizing = SummaryComputation.borrowed(word, recipes, budget);
+        phase = 4;
+    }
+
+    // A failed rewrite cannot close a support trial. A checked tail
+    // remains in the frontier when the second word changes the bill.
+    private boolean anotherProposal() {
+        if (nextProposal != null && !best.feasible() && !best.seeds().isEmpty()) {
+            inspect(nextProposal);
+            nextProposal = null;
+            return true;
+        }
+        nextProposal = null;
+        proposing = false;
+        return false;
+    }
+
     private void rejected() {
+        if (proposing) {
+            if (!anotherProposal()) phase = 2;
+            return;
+        }
         if (searching != null && searching.resumeAfterRejection()) {
             phase = 3;
             return;

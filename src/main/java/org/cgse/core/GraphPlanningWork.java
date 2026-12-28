@@ -3218,9 +3218,22 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         phase = 10;
     }
 
+    // The primary price and the alternative target loan have separate
+    // witnesses. Refining the loan as if it were a missing consumable
+    // would reopen both objectives. Never transfer either proof.
+    private boolean settledSeedTrade(GraphPlan<K> plan) {
+        var loan = plan.seedOptimality();
+        return seedEntryApproved && !plan.feasible() && productionApproved(plan)
+                && refillChoice != null && PlanRetention.sameWitness(returnMinimum, refillChoice)
+                && refillChoice.netProductionVerified() && plan.missingExact().size() == 1
+                && plan.missingExact().containsKey(target) && plan.seeds().containsKey(target)
+                && BigInteger.valueOf(plan.seeds().get(target)).compareTo(plan.missingExact().get(target)) >= 0
+                && loan != null && loan.cardinalityProven() && loan.quantitiesParetoProven();
+    }
+
     private boolean expandMissing(GraphPlan<K> plan) {
         if (verifiedMinimum(terminalMinimum, plan)) return false;
-        if (verifiedMinimum(returnMinimum, plan)) {
+        if (verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan)) {
             // A returned unit has a real producer. Annotate that boundary
             // without trading a proven minimum for another supply path.
             if (verifying != null) { verifying.close(); verifying = null; }
