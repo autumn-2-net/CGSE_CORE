@@ -2037,7 +2037,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
         if (!plan.conditionalPreview())
             plan = plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos());
-        outcomes.selectArchive(combineBills(previous, plan), completeDomain());
+        // Publish a strict reduction as soon as the relation is known. The
+        // owner's resumable merge still owns longer bills and alternatives.
+        var selected = previous.alternatives().isEmpty() && previous.conditionalPreview() &&
+                RefillFrontier.strictReduction(plan, previous, budget) ? plan : combineBills(previous, plan);
+        outcomes.selectArchive(selected, completeDomain());
     }
 
     private GraphPlan<K> combineBills(GraphPlan<K> saved, GraphPlan<K> next) {

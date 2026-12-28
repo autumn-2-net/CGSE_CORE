@@ -109,6 +109,17 @@ public final class ResultHandoffOrderTest {
             verifyRaw(Objects.requireNonNull(first), cost, extras);
             verifyRaw(Objects.requireNonNull(better), 1, extras);
             verifyRaw(w.latest().plan(), 1, extras);
+            // Both operands were produced and replayed on this request. Comparing
+            // them for display must not spend the last search unit or start a
+            // second search after the cut.
+            var accounting = new PlanningBudget(0, 1, () -> false);
+            if (RefillFrontier.strictReduction(better, first, accounting) != (cost > 1)
+                    || RefillFrontier.strictReduction(first, better, accounting)
+                    || accounting.searchWork() != 0 || accounting.remainingWork() != 1)
+                throw new AssertionError("Publication charged or reversed a verified comparison");
+            accounting.charge(1);
+            if (RefillFrontier.strictReduction(better, first, accounting))
+                throw new AssertionError("Compared a trial after the work limit");
             var result = f.finish(exit, done);
             if (result != null) verifyRaw(result, 1, extras);
         } finally {
