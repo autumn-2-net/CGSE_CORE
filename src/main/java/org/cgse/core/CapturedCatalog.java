@@ -1247,8 +1247,10 @@ public final class CapturedCatalog<K> {
                 if (allocating != null) {
                     if (allocated.isEmpty()) {
                         var recipe = entries.get(allocating.index).recipe();
+                        // A stronger stock hint can delay the first conditional result.
+                        // Spend on it only after retention or for a stock-only request.
                         var ordinal = CapturedBindingChoice.select(recipe, allocating.domain.encoder(), stock, external, graphMode,
-                                budget, producers::containsKey);
+                                budget, producers::containsKey, !previews || savedPreview != null);
                         if (ordinal != null) supportBinding(allocating, ordinal);
                     }
                     allocating = null;
