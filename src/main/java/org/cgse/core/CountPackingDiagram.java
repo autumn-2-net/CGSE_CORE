@@ -24,6 +24,7 @@ final class CountPackingDiagram implements AutoCloseable {
         PIVOT,
         SOLVE,
         LINE,
+        CAVITY,
         PRIOR,
         SORT,
         INITIALIZE,
@@ -36,6 +37,7 @@ final class CountPackingDiagram implements AutoCloseable {
         ROW,
         TEST,
         NEIGHBORHOOD,
+        BRIDGE,
         EXCHANGES,
         ESCAPE,
         CHOOSE,
@@ -68,6 +70,8 @@ final class CountPackingDiagram implements AutoCloseable {
     private int active;
     private int limit, lead, peer, kept, free, pivot;
     private double merit;
+    private boolean conditioned;
+    private double dispersion;
     // The caller establishes CountPackingStructure's long-safe literal
     // binary domain. All retained input arrays are immutable.
     static CountPackingDiagram create(long[][] a, long[] rhs, long[] c, long wanted, double[] x, double[] price,
@@ -275,7 +279,20 @@ final class CountPackingDiagram implements AutoCloseable {
         // divided among all coordinates, or at the paid iteration ceiling.
         if (descent * d <= 1. || ++pass >= Integer.SIZE) {
             j = 0;
-            stage = Stage.PRIOR;
+            // A positive marginal LP loss below the full delivery margin
+            // signals a priced exterior which the endpoint may need. A
+            // wholly tied face has no such ranking. This never fixes a bit.
+            double boundary = n == all ? 0. : loss[rank[n]];
+            scans += 2;
+            integers += 2;
+            if (!(boundary > 0. && boundary <= gap)) {
+                stage = Stage.PRIOR;
+                return;
+            }
+            for (int i = 0; i < n; i++) dispersion += prob[i] * (1 - prob[i]);
+            integers += 3 * n;
+            scans += n;
+            stage = Stage.CAVITY;
             return;
         }
         j = -1;
@@ -310,6 +327,38 @@ final class CountPackingDiagram implements AutoCloseable {
         }
     }
 
+    // Estimate the binary posterior after omitting one Bernoulli covariance.
+    // L is the last Cholesky factor, H = L L', step = H^-1 times residual.
+    // With v=p(1-p), h=a'H^-1a, sum(v*h)/sum(v) is the average squared
+    // size of a whole-column move in the whitened coordinates. Keep the
+    // existing ranking when this exceeds one. Neither ranking is a cut.
+    private void cavity() {
+        var w = columns[j];
+        double radius = 0., drift = 0.;
+        for (int r = 0; r <= m; r++) {
+            double y = w[r];
+            drift += y * step[r];
+            for (int l = 0; l < r; l++) y -= h[r][l] * v[l];
+            y = v[r] = y * temp[r];
+            radius += y * y;
+        }
+        double p = prob[j], leverage = p * (1 - p) * radius;
+        dispersion -= leverage;
+        double left = 1 - leverage;
+        double logit = (drift + (p - .5) * radius) / left - odds[j];
+        integers += d * (d + 6) + 24;
+        scans += d * (d + 5) + 10;
+        if (left > 0. && Double.isFinite(logit) && dispersion >= 0.) {
+            // Index by original column through sorting and the fixed prefix.
+            // The later inverse pass can then reuse this storage.
+            curvature[ids[j]] = logit;
+            if (++j < n) return;
+            conditioned = true;
+        }
+        j = 0;
+        stage = Stage.PRIOR;
+    }
+
     private void prior() {
         double norm2 = 1.;
         var w = columns[j];
@@ -323,8 +372,9 @@ final class CountPackingDiagram implements AutoCloseable {
         if (j == 0) err[d - 1] = 0;
         err[d - 1] += prob[j];
         w[d - 1] = 10;
-        norm[j] = (norm2 - 1) * prob[j] * (1 - prob[j]);
-        integers += d * 7;
+        norm[j] = conditioned ? logistic(Math.abs(curvature[ids[j]])) : (norm2 - 1) * prob[j] * (1 - prob[j]);
+        integers += d * 7 + (conditioned ? 8 : 0);
+        if (conditioned) scans += 2;
         scans += 4 * d;
         if (++j == n) {
             err[d - 1] = 10 * (Math.rint(err[d - 1]) - err[d - 1]);
@@ -368,7 +418,11 @@ final class CountPackingDiagram implements AutoCloseable {
             // selected bits. Freeze only a prefix with at most one expected
             // reversal. No domain fact follows from this estimate.
             double uncertainty = 0;
-            while (skip + 1 < n && (uncertainty += Math.min(prob[skip], 1 - prob[skip])) <= 1) skip++;
+            while (skip + 1 < n) {
+                uncertainty += conditioned ? norm[skip] : Math.min(prob[skip], 1 - prob[skip]);
+                if (uncertainty > 1) break;
+                skip++;
+            }
             integers += 4 * n;
             scans += n;
             j = 0;
@@ -379,7 +433,7 @@ final class CountPackingDiagram implements AutoCloseable {
     private void shrink() {
         if (j < skip) {
             int id = ids[j];
-            boolean choose = fixed[id] = prob[j] > .5;
+            boolean choose = fixed[id] = conditioned ? curvature[id] > 0. : prob[j] > .5;
             if (choose)
                 for (int r = 0; r <= m; r++) bound[r] -= coefficient(r, id);
             double delta = prob[j] - (choose ? 1 : 0);
@@ -621,8 +675,8 @@ final class CountPackingDiagram implements AutoCloseable {
     boolean preparing() { return rejected() || stage == Stage.ROW || stage == Stage.TEST; }
 
     // The ordinary row filter only permutes terminal masks. On failure,
-    // reopen one fixed choice contradicted by the live population. Neither
-    // a unanimous choice nor a truncated layer implies a domain restriction.
+    // try the priced endpoints or a fixed choice contradicted by the live
+    // population. Unanimity and truncation imply no domain restrictions.
     boolean reopen(long[] differences, int[] order, long room) {
         if (!rejected()) return false;
         budget.checkpoint();
@@ -630,8 +684,8 @@ final class CountPackingDiagram implements AutoCloseable {
         rejected = false;
         int arithmetic = 4 * all;
         int reads = 6 * all + width;
-        // Every proposal requires all rows, every mask and at least one
-        // axis per external choice before the first complete pair.
+        // Both routes need the full integer ledger. The original external
+        // route also scans at least one axis per dissenting column.
         room -= (2 * arithmetic + reads + 3) / 4 + (m + 1L) * (groups * PATTERNS + (groups + 1L) * width);
         if (room < width + 2L * n) return false;
         budget.wordOperations(arithmetic, reads);
@@ -646,7 +700,7 @@ final class CountPackingDiagram implements AutoCloseable {
         for (int i = 0; i < n; i++) norm[ids[i]] = 0;
         limit = n;
         for (int i = 0; i < all; i++) if (norm[i] != 0) ids[limit++] = i;
-        if (limit == n || room < (long) (limit - n) * width + 2L * n) return false;
+        if (!conditioned && (limit == n || room < (long) (limit - n) * width + 2L * n)) return false;
         long bytes = 128L + 4L * (n + d) + width * (32L + 8L * (m + 1));
         if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
@@ -813,17 +867,204 @@ final class CountPackingDiagram implements AutoCloseable {
         stage = Stage.DONE;
     }
 
-    /*
-     * Search the active diagram before changing its fixed decisions. If
-     * both sides of a representative terminal have more columns than the
-     * resource, delivery and cardinality rows, both real submatrices have
-     * free directions. This only orders two heuristics. It says nothing
-     * about integral feasibility. A miss can still try the exterior.
-     */
+
+    // In a diffuse face a whole frozen column may still have significant
+    // posterior mass. Index the terminal balances once. For each transfer
+    // a terminal must afford the difference in every physical row.
+    private Bridge bridge;
+    private final class Bridge {
+        private static final int STRIDE = Long.SIZE;
+        private final int words = (width + 63) >>> 6;
+        private final long[] index = new long[STRIDE * words * d], hits = new long[words];
+        private final long[] low = new long[d], high = new long[d];
+        private final int[] shift = new int[d];
+        private final int[] donors = new int[all], buyers = new int[all], source = new int[all];
+        private final double cutoff = Math.log(width - 1.);
+        private final long bytes;
+        private int giveCount = n, takeCount = n, from, to, axis, lane, offered;
+        private boolean checking;
+
+        private Bridge(long bytes) {
+            this.bytes = bytes;
+            for (int i = 0; i < n; i++) {
+                int id = ids[i];
+                donors[i] = buyers[i] = id;
+                source[id] = i + 1;
+            }
+            j = -1;
+            scans += 4 * n + all;
+            integers += n + 12;
+        }
+
+        private void offer() {
+            int i = rank[offered++];
+            if (source[i] == 0) {
+                double score = 0;
+                for (int r = 0; r <= m; r++) score += z[r] * coefficient(r, i);
+                // The soft tail spends less than one expected seat per
+                // omitted column, including choices unanimous in the pool.
+                if ((fixed[i] ? -score : score) <= cutoff) {
+                    if (fixed[i]) donors[giveCount++] = i;
+                    else buyers[takeCount++] = i;
+                }
+                scans += 3 * d + 5;
+                integers += 2 * d + 4;
+            }
+            scans += 2;
+        }
+
+        private void index() {
+            if (j < 0) {
+                long a = Long.MAX_VALUE, b = Long.MIN_VALUE;
+                for (int i = 0; i < width; i++) {
+                    long value = balance[i][axis];
+                    a = Math.min(a, value);
+                    b = Math.max(b, value);
+                }
+                low[axis] = a;
+                high[axis] = b;
+                // Integer bins retain the boundary. They can add tests,
+                // never validate a transfer or lose a tie by rounding.
+                shift[axis] = Math.max(0, Long.SIZE - Long.numberOfTrailingZeros(STRIDE) - Long.numberOfLeadingZeros(b - a));
+                integers += 2 * width + 8;
+                scans += 2 * width + 3;
+                j = 0;
+            }
+            int word = j >>> 6, offset = axis * STRIDE * words + word;
+            int end = Math.min(width, j + STRIDE);
+            for (int i = j; i < end; i++) {
+                int bin = (int) ((balance[i][axis] - low[axis]) >>> shift[axis]);
+                index[offset + bin * words] |= 1L << i;
+            }
+            long suffix = 0;
+            for (int bin = STRIDE - 1; bin >= 0; bin--) {
+                int at = offset + bin * words;
+                suffix |= index[at];
+                index[at] = suffix;
+            }
+            integers += 6 * (end - j) + 3 * STRIDE;
+            scans += 6 * (end - j) + 2 * STRIDE;
+            j = end;
+            if (j == width) {
+                j = -1;
+                axis++;
+            }
+        }
+
+        private void match() {
+            integers += 4;
+            // Both orientations are considered. At least one changed
+            // column must belong to the decision graph. Pair (0,0)
+            // would undo itself, so start at (0,1).
+            if (++to == (from >= n ? n : takeCount)) {
+                to = 0;
+                if (++from == giveCount) {
+                    budget.release(bytes);
+                    memory -= bytes;
+                    bridge = null;
+                    cursor = 0;
+                    j = n;
+                    stage = Stage.NEIGHBORHOOD;
+                    return;
+                }
+            }
+            int g = donors[from], b = buyers[to];
+            scans += 2;
+            if (g == b) return;
+            Arrays.fill(hits, -1L);
+            hits[words - 1] = -1L >>> (words * 64 - width);
+            scans += words + 1;
+            for (int r = m; r >= 0; r--) {
+                long need = coefficient(r, b) - coefficient(r, g);
+                integers += 3;
+                scans += 6;
+                if (need > high[r]) return;
+                if (need <= low[r]) continue;
+                int bin = (int) ((need - low[r]) >>> shift[r]);
+                int offset = (r * STRIDE + bin) * words;
+                long any = 0;
+                for (int k = 0; k < words; k++) {
+                    hits[k] &= index[offset + k];
+                    any |= hits[k];
+                }
+                integers += 2 * words + 5;
+                scans += 3 * words + 1;
+                if (any == 0) return;
+            }
+            lane = 0;
+            checking = true;
+        }
+
+        private boolean selected(int id) {
+            int pos = source[id] - 1;
+            return pos < 0 ? fixed[id] : (current[cursor][pos / BLOCK] & (1 << (pos % BLOCK))) != 0;
+        }
+
+        private void verify() {
+            scans += words;
+            while (lane < words && hits[lane] == 0) lane++;
+            if (lane == words) {
+                checking = false;
+                return;
+            }
+            cursor = 64 * lane + Long.numberOfTrailingZeros(hits[lane]);
+            hits[lane] &= hits[lane] - 1;
+            int g = donors[from], b = buyers[to];
+            integers += 15;
+            scans += 14;
+            if (!selected(g) || selected(b)) return;
+            for (int r = m; r >= 0; r--) {
+                integers += 2;
+                scans += 6;
+                if (balance[cursor][r] + coefficient(r, g) < coefficient(r, b)) return;
+            }
+            lead = g;
+            peer = b;
+            complete(-1, -1);
+        }
+
+        private long need() {
+            if (offered < all) return 3L * d + 8;
+            if (axis <= m) return 2L * width + 8L * STRIDE + 8;
+            return checking ? 2L * n + 3L * d + 32 : (6L + 2L * words) * d + 16;
+        }
+
+        private void advance() {
+            if (offered < all) offer();
+            else if (axis <= m) index();
+            else if (checking) verify();
+            else match();
+        }
+    }
+
+    // Two further changes may reuse an unchecked interior degree of freedom.
+    // This is only a preference among heuristics. Neither an empty projection
+    // nor an exhausted neighborhood certifies infeasibility.
     private Exchanges exchanges;
 
     private void neighborhood(long room) {
         stage = Stage.ESCAPE;
+        if (conditioned && width > 1) {
+            conditioned = false;
+            long span = (width + 63L) >>> 6;
+            // Each endpoint is read both for its extrema and for its bin.
+            // Refuse an index that cannot finish even those two passes.
+            long setup = (m + 1L) * (6L * width + 2 * Bridge.STRIDE * span);
+            long charge = 512 + 12L * all + 24L * d + 8L * span * (1 + d * Bridge.STRIDE);
+            integers += 20;
+            if (room >= setup && budget.tryReserveSpare(charge)) {
+                memory += charge;
+                bridge = new Bridge(charge);
+                stage = Stage.BRIDGE;
+                return;
+            }
+        }
+        // A unanimous pool may still enter the priced transfer. If no
+        // dissent remains, the original escape has no exterior to visit.
+        if (limit == n) {
+            stage = Stage.DONE;
+            return;
+        }
         int picked = 0;
         for (int i = 0; i < groups; i++) picked += Integer.bitCount(current[0][i]);
         integers += 2 * groups;
@@ -1202,7 +1443,9 @@ final class CountPackingDiagram implements AutoCloseable {
             long need = switch (stage) {
                 case PRICE,FACE -> 6L*all+d;
                 case BOUNDS -> 4L*all+16;
-                case TERMS,PIVOT,SOLVE,INITIAL -> (long)d*(d+12)+32;
+                case TERMS,PIVOT,INITIAL -> (long)d*(d+12)+32;
+                case SOLVE -> (long)d*(d+12)+32+2*n;
+                case CAVITY -> (long)d*(d+8)+24;
                 case LINE,PRIOR,SHRINK -> 12L*d+32;
                 case SORT -> 8L*n+d*d;
                 case INVERSE -> 3L*d*d+6*d+10;
@@ -1212,7 +1455,8 @@ final class CountPackingDiagram implements AutoCloseable {
                 case SCORE,COPY -> groups+16L;
                 case ROW -> 2L*PATTERNS + (balance == null ? 0L : 3L * (limit - n));
                 case TEST -> groups+2L*n+4;
-                case NEIGHBORHOOD -> 2L * groups + all + 12;
+                case NEIGHBORHOOD -> 2L * groups + (conditioned ? 2L * all + 32 : all + 12);
+                case BRIDGE -> bridge.need();
                 case EXCHANGES -> exchanges.need();
                 case ESCAPE -> (j == n ? 6L : 3L) * d + 12;
                 case CHOOSE -> width+2L*d+12;
@@ -1231,6 +1475,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 case PIVOT -> pivot();
                 case SOLVE -> solve();
                 case LINE -> line();
+                case CAVITY -> cavity();
                 case PRIOR -> prior();
                 case SORT -> sort();
                 case INVERSE -> inverse();
@@ -1243,6 +1488,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 case ROW -> row();
                 case TEST -> test();
                 case NEIGHBORHOOD -> neighborhood(available);
+                case BRIDGE -> bridge.advance();
                 case EXCHANGES -> exchanges.act();
                 case ESCAPE -> escape();
                 case CHOOSE -> choose();
@@ -1257,6 +1503,7 @@ final class CountPackingDiagram implements AutoCloseable {
 
     @Override public void close() {
         stage = Stage.DONE;
+        bridge = null;
         budget.release(memory);
         memory = 0;
     }
