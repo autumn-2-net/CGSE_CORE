@@ -103,7 +103,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private boolean deferDiagnostics;
     private RefillProducerOrder<K> deferredOrder;
     private RefillPlanningSearch<K> boundarySearch;
-    private boolean balanceTried;
+    private boolean balanceTried, originalUnitMinimum;
     private boolean annotateOnly;
     private BalanceTrial<K> balance;
     private RefillPublication<K> balanced;
@@ -192,9 +192,14 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
     /** Only for a fully replayed archive supplied by its current owner,
      * with the same inventory, recipe domain and requested obligations.
-     * A new prefix or price must still discard the old proof. */
-    void retainUnchanged() {
+     * The optional unit bound also requires
+     * a complete proof against the unmodified inventory. It does not
+     * authorize a different bill, binding or ordering. */
+    void retainUnchanged(boolean originalInfeasible) {
         retainUnchanged = phase == Phase.START && !goalConstruction && !ignoreTargetStock && !allowMixed;
+        // A terminal invoice may have entered PRUNE in the constructor.
+        originalUnitMinimum = originalInfeasible && terminalOriginal && !goalConstruction && !ignoreTargetStock &&
+                original.netProductionVerified() && PlanRetention.unitBill(original);
     }
 
     /** Only the same completed witness may lend its immutable suffix.
@@ -916,7 +921,11 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (!balanceTried && (jointSearch != null || sourceSearch != null && sourceSearch.mayMix()) &&
                 compiler.mode() == GraphMode.FULL &&
                 forceCraft && cycleSearchEnabled && sourceSearchEnabled && boundarySearchEnabled &&
-                excluded.isEmpty() && budget.remainingWork() >= 4096) {
+                excluded.isEmpty() && budget.remainingWork() >= 4096 &&
+                // BalanceTrial accepts only a strict componentwise decrease.
+                // For a checked one-unit bill this means zero, already ruled
+                // out. Source, seed and alternative searches remain separate.
+                !(originalUnitMinimum && retainsTerminal(result))) {
             balanceTried = true;
             var available = purchaseStock();
             balance = new BalanceTrial<>(compiler, result.target(), result.amount(), available, external,

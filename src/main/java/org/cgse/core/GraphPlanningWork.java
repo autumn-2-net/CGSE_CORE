@@ -745,10 +745,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return result != null && finishResult();
     }
 
-    private boolean unitBill() {
-        return candidate.missingExact().size() == 1 && candidate.missingExact().containsValue(BigInteger.ONE);
-    }
-
     // Admit a cheap terminal receipt before the larger frontier starts.
     // Reuse a paid fold when the local binding and inventory checks are
     // smaller than a catalog scan. A first-use cut can also close a unit bill.
@@ -757,7 +753,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 !completeDomain() || !PlanRetention.preview(candidate) ||
                 !candidate.alternatives().isEmpty() || targetStockRebaseRequired(candidate)) return false;
         if (firstSupply != null) {
-            if (firstSupply.blocked() || !unitBill()) return false;
+            if (firstSupply.blocked() || !PlanRetention.unitBill(candidate)) return false;
         } else {
             long checks = (long) graph.recipes().size() + graph.selected().size() +
                     candidate.initialExact().size() + candidate.missingExact().size();
@@ -822,7 +818,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 dropSupply();
                 // Original stock was ruled out. One purchased terminal unit
                 // attains both integer lower bounds after physical verification.
-                if (missingPreview && unitBill() && compiler.producers(candidate.missingExact().keySet().iterator().next()).isEmpty())
+                if (missingPreview && PlanRetention.unitBill(candidate) &&
+                        compiler.producers(candidate.missingExact().keySet().iterator().next()).isEmpty())
                     terminalMinimum = candidate;
                 beginMissingPreview();
                 return false;
@@ -3275,7 +3272,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         missingExpansion = new MissingMaterialExpansion<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
                 .refineCycles(nesting == 0 && graphMode == GraphMode.FULL).refineSources(nesting == 0).requestedSeeds(requiredSeeds).publishTo(this::publishExpansion);
         if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
-            missingExpansion.retainUnchanged();
+            missingExpansion.retainUnchanged(completeDomain() && outcomes.latest().originalInfeasible());
         if (known != null) missingExpansion.reuseSuffix(plan, known);
         budget.note("missing_expansion", "start; verified_program_retained; initial_keys=" + plan.missingExact().size());
         phase = 21;

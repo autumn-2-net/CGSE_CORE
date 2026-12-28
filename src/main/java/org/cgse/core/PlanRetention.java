@@ -13,6 +13,10 @@ import java.util.concurrent.CancellationException;
 final class PlanRetention {
     private PlanRetention() {}
 
+    static boolean unitBill(GraphPlan<?> plan) {
+        return plan.missingExact().size() == 1 && plan.missingExact().containsValue(java.math.BigInteger.ONE);
+    }
+
     static boolean preview(GraphPlan<?> plan) {
         return plan != null && !plan.missingExact().isEmpty() && switch (plan.result()) {
             case MISSING_INPUT, MISSING_SEED, INCOMPLETE_MODEL -> true;
