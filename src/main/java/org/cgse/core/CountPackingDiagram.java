@@ -35,6 +35,8 @@ final class CountPackingDiagram implements AutoCloseable {
         COPY,
         ROW,
         TEST,
+        NEIGHBORHOOD,
+        EXCHANGES,
         ESCAPE,
         CHOOSE,
         PARTNER,
@@ -586,7 +588,7 @@ final class CountPackingDiagram implements AutoCloseable {
                 if (--row >= 0) stage = Stage.ROW;
                 else {
                     j = n;
-                    stage = Stage.ESCAPE;
+                    stage = Stage.NEIGHBORHOOD;
                 }
             }
             return;
@@ -811,6 +813,381 @@ final class CountPackingDiagram implements AutoCloseable {
         stage = Stage.DONE;
     }
 
+    /*
+     * Search the active diagram before changing its fixed decisions. If
+     * both sides of a representative terminal have more columns than the
+     * resource, delivery and cardinality rows, both real submatrices have
+     * free directions. This only orders two heuristics. It says nothing
+     * about integral feasibility. A miss can still try the exterior.
+     */
+    private Exchanges exchanges;
+
+    private void neighborhood(long room) {
+        stage = Stage.ESCAPE;
+        int picked = 0;
+        for (int i = 0; i < groups; i++) picked += Integer.bitCount(current[0][i]);
+        integers += 2 * groups;
+        scans += groups;
+        if (Math.min(picked, n - picked) <= d || room < (long) d * (n + width) + n) return;
+        long words = (n + 63) >>> 6;
+        long bytes = 1152L + 32 * words + d * (72 + 8 * Exchanges.STRIDE * words);
+        if (!budget.tryReserveSpare(bytes)) return;
+        memory += bytes;
+        exchanges = new Exchanges(bytes);
+        row = 0;
+        Arrays.fill(norm, 0);
+        scans += all;
+        j = 0;
+        stage = Stage.EXCHANGES;
+    }
+
+    private enum Move { INDEX, SCREEN, ANCHOR, ORDER, PICK, MATES, REFIT, MATCH, VERIFY }
+
+    // The diagram's floating-point arrays are now scratch. Keep current,
+    // balance, step and temp intact to allow an exterior search afterwards.
+    private final class Exchanges {
+        private static final int BINS = Long.SIZE, STRIDE = BINS + 1;
+        private final long bytes;
+        private final int words = (n + 63) >>> 6;
+        private final long[] cuts = new long[d * STRIDE * words];
+        private final long[] drops = new long[words], takes = new long[words], hits = new long[words];
+        private final long[] chosen = new long[words];
+        private final long[] min = new long[d], max = new long[d], slack = new long[d];
+        private final double[] scale = new double[d], upper = new double[d], inverse = new double[d];
+        private final double[] precision = new double[d], radius = new double[d], band = new double[d];
+        private int word, side, flip, sign, other, mate, examined;
+        private boolean drop;
+        private Move move = Move.INDEX;
+
+        private Exchanges(long bytes) { this.bytes = bytes; }
+
+        private int bin(int r, long amount) {
+            if (amount < min[r]) return -1;
+            if (amount > max[r]) return BINS;
+            return Math.min(BINS - 1, (int) ((amount - min[r]) * scale[r]));
+        }
+
+        // A shared prefix index over whole columns. Query bins include
+        // the boundary, so ties and coarsening can only add exact checks.
+        private void index() {
+            int r = row;
+            if (j == 0) {
+                double sum = 0;
+                long low = Long.MAX_VALUE, high = Long.MIN_VALUE;
+                for (int i = 0; i < n; i++) {
+                    long e = coefficient(r, ids[i]);
+                    low = Math.min(low, e);
+                    high = Math.max(high, e);
+                    double q = columns[i][r] = e - step[r];
+                    sum += q * q;
+                }
+                min[r] = low;
+                max[r] = high;
+                double variance = Math.max(1., sum / n);
+                scale[r] = BINS / (high - low + 1.);
+                band[r] = Math.sqrt(variance / 2);
+                v[r] = (step[r] - low - band[r]) * scale[r];
+                upper[r] = (step[r] - low + band[r]) * scale[r];
+                inverse[r] = 1. / Math.sqrt(variance);
+                radius[r] = Math.max(step[r] - low, high - step[r]);
+                double s = 1. / z[r];
+                precision[r] = 1. / (2 * variance + s * s);
+                integers += 5 * n + 24;
+                scans += 3 * n + 8;
+            }
+            int stop = Math.min(n, j + Long.SIZE);
+            int offset = r * STRIDE * words + (j >>> 6);
+            for (int i = j; i < stop; i++) {
+                int b = bin(r, coefficient(r, ids[i]));
+                cuts[offset + (b + 1) * words] |= 1L << i;
+                double x = columns[i][r];
+                norm[i] += x * x * precision[r];
+                basis[i][r] = x * inverse[r];
+            }
+            long union = 0;
+            for (int b = 1; b <= BINS; b++) {
+                int at = offset + b * words;
+                union |= cuts[at];
+                cuts[at] = union;
+            }
+            integers += (stop - j) * 9 + BINS;
+            scans += (stop - j) * 10 + 2 * BINS;
+            if ((j = stop) == n) {
+                j = 0;
+                if (++row > m) move = Move.SCREEN;
+            }
+        }
+
+        private void atLeast(int r, int b, long[] mask) {
+            int head = (r * STRIDE + b) * words;
+            for (int k = 0; k < words; k++) mask[k] &= ~cuts[head + k];
+            integers += 2 * words;
+            scans += 3 * words;
+        }
+
+        private void atMost(int r, int b, long[] mask) {
+            int head = (r * STRIDE + b + 1) * words;
+            for (int k = 0; k < words; k++) mask[k] &= cuts[head + k];
+            integers += words;
+            scans += 3 * words;
+        }
+
+        private int pop(long[] mask) {
+            while (word < words) {
+                long bits = mask[word];
+                scans++;
+                if (bits != 0) {
+                    mask[word] = bits & (bits - 1);
+                    integers += 3;
+                    scans++;
+                    return 64 * word + Long.numberOfTrailingZeros(bits);
+                }
+                word++;
+            }
+            return -1;
+        }
+
+        private boolean selected(int i) {
+            return (current[cursor][i / BLOCK] & (1 << (i % BLOCK))) != 0;
+        }
+
+        // Estimate the first flip with the unknown mate replaced by the
+        // active mean. The width is one standard error of a two-item mean.
+        private void screen() {
+            var left = balance[cursor];
+            Arrays.fill(drops, -1L);
+            Arrays.fill(takes, -1L);
+            drops[words - 1] = takes[words - 1] = -1L >>> (words * 64 - n);
+            active = 0;
+            for (int r = 0; r <= m; r++) {
+                if (left[r] >= radius[r]) continue;
+                axes[active++] = r;
+                err[r] = -left[r] * inverse[r];
+                if (left[r] + band[r] >= radius[r]) continue;
+                double offset = left[r] * scale[r];
+                int low = (int) (v[r] - offset), high = (int) (upper[r] + offset);
+                if (low > 0) atLeast(r, Math.min(BINS, low), drops);
+                if (high < BINS - 1) atMost(r, Math.max(-1, high), takes);
+                integers += 7;
+                scans += 6;
+            }
+            integers += 2 * d + active + 2;
+            scans += 3 * d + 3 * active + 2 * words + 2;
+            word = side = 0;
+            move = Move.ANCHOR;
+        }
+
+        private void anchor() {
+            int id = pop(side == 0 ? drops : takes);
+            if (id < 0) {
+                word = 0;
+                if (++side == 2) move = ++cursor == width ? Move.ORDER : Move.SCREEN;
+                return;
+            }
+            scans += 2;
+            integers += 2;
+            if (selected(id) != (side == 0)) return;
+            double cost = 0.;
+            for (int k = 0; k < active; k++) {
+                int r = axes[k];
+                double e = basis[id][r];
+                double missing = side == 0 ? err[r] - e : err[r] + e;
+                scans += 3;
+                integers += 2;
+                if (missing > 0.) {
+                    cost += missing * missing;
+                    integers += 2;
+                }
+                if (cost >= grade[cursor]) return;
+            }
+            position[WIDTH + cursor] = id;
+            grade[cursor] = cost;
+            scans += 2;
+        }
+
+        // One best anchor per terminal. After removing a terminal only
+        // update its ancestors in the tournament, using existing storage.
+        private void winner(int k) {
+            int l = 2 * k, r = l + 1;
+            int a = l >= width ? l - width : position[l], b = r >= width ? r - width : position[r];
+            position[k] = grade[a] < grade[b] || grade[a] == grade[b] && a < b ? a : b;
+            integers += 5;
+            scans += 5;
+        }
+
+        private void pick() {
+            cursor = width == 1 ? 0 : position[1];
+            if (!Double.isFinite(grade[cursor])) {
+                budget.release(bytes);
+                memory -= bytes;
+                exchanges = null;
+                cursor = 0;
+                j = n;
+                stage = Stage.ESCAPE;
+                return;
+            }
+            grade[cursor] = Double.POSITIVE_INFINITY;
+            for (int k = (cursor + width) >>> 1; k > 0; k >>>= 1) winner(k);
+            flip = position[WIDTH + cursor];
+            sign = selected(flip) ? 1 : -1;
+            for (int r = 0; r <= m; r++) {
+                double q = balance[cursor][r] + sign * columns[flip][r];
+                rhs[r] = (q - 1. / z[r]) * precision[r] - z[r];
+            }
+            integers += 6 * d + 3;
+            scans += 6 * d + 4;
+            Arrays.fill(chosen, 0);
+            for (int k = 0; k < groups; k++) {
+                long part = current[cursor][k];
+                int bit = k * BLOCK, lane = bit >>> 6;
+                chosen[lane] |= part << bit;
+                if ((bit & 63) > 64 - BLOCK && lane + 1 < words)
+                    chosen[lane + 1] |= part >>> (64 - bit);
+            }
+            integers += 5 * groups;
+            scans += 4 * groups + words;
+            examined = j = 0;
+            move = Move.MATES;
+        }
+
+        // The remaining two changes have diagonal variance 2*variance.
+        // Include the exponential slack (mean 1/z) from the entropy model.
+        // Drop terms common to every possible mate of this anchor.
+        private void rate() {
+            score[j] = Double.POSITIVE_INFINITY;
+            integers += 2;
+            scans += 3;
+            if (selected(j) != (sign > 0)) {
+                double dot = 0.;
+                for (int r = 0; r <= m; r++) dot += columns[j][r] * rhs[r];
+                score[j] = norm[j] - 2 * sign * dot;
+                integers += 2 * d + 2;
+                scans += 2 * d + 2;
+            }
+            if (++j == n) move = Move.REFIT;
+        }
+
+        // Spend one mate alternative for each of the three changes still
+        // open after the anchor. Never reuse either column in the last pair.
+        private void refit() {
+            if (examined++ == 3) { move = Move.PICK; return; }
+            mate = 0;
+            for (int i = 1; i < n; i++) if (score[i] < score[mate]) mate = i;
+            scans += 2 * n;
+            if (!Double.isFinite(score[mate])) { move = Move.PICK; return; }
+            score[mate] = Double.POSITIVE_INFINITY;
+            for (int k = 0; k < words; k++) {
+                drops[k] = chosen[k];
+                takes[k] = ~chosen[k];
+            }
+            takes[words - 1] &= -1L >>> (words * 64 - n);
+            int give = sign > 0 ? flip : mate, take = sign > 0 ? mate : flip;
+            drops[give >>> 6] &= ~(1L << give);
+            takes[take >>> 6] &= ~(1L << take);
+            integers += words + 10;
+            scans += 3 * words + 6;
+            active = 0;
+            for (int r = 0; r <= m; r++) {
+                long delta = coefficient(r, ids[give]) - coefficient(r, ids[take]);
+                slack[r] = balance[cursor][r] + delta;
+                if (slack[r] >= 0) continue;
+                axes[active++] = r;
+                int low = bin(r, min[r] - slack[r]), high = bin(r, max[r] + slack[r]);
+                if (low > 0) atLeast(r, low, drops);
+                if (high < BINS - 1) atMost(r, high, takes);
+                integers += 11;
+                scans += 7;
+            }
+            integers += 3 * d;
+            scans += 5 * d;
+            if (active == 0) { publish(-1, -1); return; }
+            int x = 0, y = 0;
+            for (int k = 0; k < words; k++) {
+                x += Long.bitCount(drops[k]);
+                y += Long.bitCount(takes[k]);
+            }
+            scans += 2 * words;
+            integers += 4 * words;
+            if (x == 0 || y == 0) return;
+            drop = x < y;
+            other = 0;
+            move = Move.MATCH;
+        }
+
+        // Iterate only the smaller side. All still-negative axes must be
+        // met by the same last column, then check the full integer ledger.
+        private void match() {
+            word = other;
+            j = pop(drop ? drops : takes);
+            other = word;
+            if (j < 0) { move = Move.REFIT; return; }
+            System.arraycopy(drop ? takes : drops, 0, hits, 0, words);
+            scans += 2 * words;
+            for (int k = 0; k < active; k++) {
+                int r = axes[k];
+                long term = coefficient(r, ids[j]);
+                if (drop) atMost(r, bin(r, term + slack[r]), hits);
+                else atLeast(r, bin(r, term - slack[r]), hits);
+                long any = 0;
+                for (long x : hits) any |= x;
+                integers += words + 6;
+                scans += words + 5;
+                if (any == 0) return;
+            }
+            word = 0;
+            move = Move.VERIFY;
+        }
+
+        private void verify() {
+            int id = pop(hits);
+            if (id < 0) { move = Move.MATCH; return; }
+            int give = ids[drop ? j : id], take = ids[drop ? id : j];
+            for (int r = m; r >= 0; r--) {
+                integers += 2;
+                scans += 3;
+                if (slack[r] + coefficient(r, give) < coefficient(r, take)) return;
+            }
+            publish(give, take);
+        }
+
+        private void publish(int give, int take) {
+            lead = ids[flip];
+            peer = ids[mate];
+            complete(give, take);
+        }
+
+        private long need() {
+            return switch (move) {
+                case INDEX -> 5L * n + 640;
+                case SCREEN -> (21L + 4L * words) * d;
+                case ANCHOR -> 4L * d + words + 8;
+                case ORDER -> 4L * width;
+                case PICK -> 80 + 6L * d + 4L * groups;
+                case MATES -> 2L * d + 8;
+                case REFIT -> 3L * n + (10L + 3L * words) * d + 40;
+                case MATCH -> (8L + 3L * words) * d + 6L * words + 12;
+                case VERIFY -> 2L * n + 3L * d + words + 20;
+            };
+        }
+
+        private void act() {
+            switch (move) {
+                case INDEX -> index();
+                case SCREEN -> screen();
+                case ANCHOR -> anchor();
+                case ORDER -> {
+                    for (int k = width - 1; k > 0; k--) winner(k);
+                    move = Move.PICK;
+                }
+                case PICK -> pick();
+                case MATES -> rate();
+                case REFIT -> refit();
+                case MATCH -> match();
+                case VERIFY -> verify();
+            }
+        }
+    }
+
     boolean[] result() { return accepted ? fixed : null; }
     // allowance is the monotonically decreasing total grant. A temporary
     // scheduler slice never closes the frontier. The caller keeps the
@@ -835,6 +1212,8 @@ final class CountPackingDiagram implements AutoCloseable {
                 case SCORE,COPY -> groups+16L;
                 case ROW -> 2L*PATTERNS + (balance == null ? 0L : 3L * (limit - n));
                 case TEST -> groups+2L*n+4;
+                case NEIGHBORHOOD -> 2L * groups + all + 12;
+                case EXCHANGES -> exchanges.need();
                 case ESCAPE -> (j == n ? 6L : 3L) * d + 12;
                 case CHOOSE -> width+2L*d+12;
                 case PARTNER -> 6L*d+2L*n+18;
@@ -863,6 +1242,8 @@ final class CountPackingDiagram implements AutoCloseable {
                 case COPY -> copy();
                 case ROW -> row();
                 case TEST -> test();
+                case NEIGHBORHOOD -> neighborhood(available);
+                case EXCHANGES -> exchanges.act();
                 case ESCAPE -> escape();
                 case CHOOSE -> choose();
                 case PARTNER -> partner();
