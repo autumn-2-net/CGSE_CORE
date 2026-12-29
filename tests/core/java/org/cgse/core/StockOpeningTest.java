@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
@@ -38,7 +39,7 @@ public final class StockOpeningTest {
             keys.addAll(r.inputs().keySet());
             keys.addAll(r.outputs().keySet());
         }
-        var budget = new PlanningBudget(0, 64_000, 64_000, 8192, memory, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 64_000, 64_000, 8192, memory, () -> false, System::nanoTime);
         int steps = 0;
         boolean cancelled = false;
         try (var walk = CapturedStockFrontier.fixed(recipes, keys, k -> 1, "T", 5, stock,
@@ -51,19 +52,17 @@ public final class StockOpeningTest {
                 if (steps++ == cancelAt) budget.cancel();
                 if (walk.step()) break;
             }
-            if (walk.steps() == null && memory < 1L << 20) return;
-            if (!(walk.steps() instanceof PlanStep.Sequence sequence)) throw new AssertionError(budget.diagnostics());
-            var left = new HashMap<>(stock);
-            for (var child : sequence.children()) {
-                var batch = (PlanStep.Batch) child;
-                var r = recipes.stream().filter(next -> next.id().equals(batch.recipe())).findFirst().orElseThrow();
-                if (batch.runs() != 1) throw new AssertionError(batch);
-                r.inputs().forEach((key, amount) -> {
-                    if (left.merge(key, -amount, Long::sum) < 0) throw new AssertionError(key);
-                });
-                r.outputs().forEach((key, amount) -> left.merge(key, amount, Long::sum));
-            }
-            if (left.getOrDefault("T", 0L) != 5L) throw new AssertionError(left);
+            var stepsTaken = walk.steps();
+            if (stepsTaken == null && memory < 1L << 20) return;
+            if (stepsTaken == null) throw new AssertionError(budget.diagnostics());
+            var bindings = new HashMap<String, GraphRecipe<String>>();
+            for (var recipe : recipes) bindings.put(recipe.id(), recipe);
+            var paid = PrimitivePlanOracle.summary(stepsTaken, bindings, new IdentityHashMap<>());
+            paid.need().forEach((key, amount) -> {
+                if (amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) > 0)
+                    throw new AssertionError("borrowed " + key);
+            });
+            if (!BigInteger.valueOf(5).equals(paid.delta().get("T"))) throw new AssertionError(paid);
         } catch (CancellationException expected) {
             cancelled = true;
         } finally {
@@ -89,7 +88,7 @@ public final class StockOpeningTest {
                 if (reverse) Collections.reverse(rules);
                 var stock = Map.of("tool", 1L, "R", 6L, "S", 9L);
                 var b = new PlanningBudget(0, 160_000, 160_000, 8192, 1L << 20,
-                        () -> false, System::nanoTime, true);
+                        () -> false, System::nanoTime);
                 try (var walk = CapturedStockFrontier.priced(new GraphCompiler<>(rules), "T", 4, stock, b)) {
                     if (walk == null) throw new AssertionError("paired terminals");
                     while (!walk.step()) {}
@@ -114,7 +113,7 @@ public final class StockOpeningTest {
         var off = rule("off", Map.of("R", 10 * lot, "S", 15 * lot - 1), target);
         var partial = rule("partial", Map.of("R", 6 * lot), target);
         var budget = new PlanningBudget(0, 64_000, 64_000, 8192, 1L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         for (var other : List.of(b, off, partial)) {
             for (var pair : List.of(List.of(a, other), List.of(other, a))) {
                 try (var walk = CapturedStockFrontier.priced(new GraphCompiler<>(pair), "T", 1,

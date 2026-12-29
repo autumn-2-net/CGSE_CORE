@@ -29,16 +29,19 @@ public final class StockMeteredTest {
             throw new AssertionError(summary);
     }
 
-    private static void opening(GraphCompiler<String> graph, Map<String, Long> stock, long amount, boolean required) {
+    private static long opening(GraphCompiler<String> graph, Map<String, Long> stock, long amount, boolean required) {
         var b = budget(120_000, 1L << 20);
+        long admission;
         try (var walk = CapturedStockFrontier.metered(graph, "T", amount, stock, b)) {
             if (walk == null) throw new AssertionError("stock frontier declined");
+            admission = b.compilationWork();
             while (!walk.step()) {}
             if (walk.stockExhausted() || !walk.refill().isEmpty()) throw new AssertionError("stock-only scope");
             if (required && walk.steps() == null) throw new AssertionError(b.diagnostics());
             if (walk.steps() != null) replay(walk.steps(), graph, stock, amount);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("stock frontier leak");
+        return admission;
     }
 
     private static void plan(GraphCompiler<String> graph, Map<String, Long> stock, boolean preview) {
@@ -94,18 +97,24 @@ public final class StockMeteredTest {
         }
         recipes.add(rule("finish", finish, Map.of("T", 1L)));
         var graph = new GraphCompiler<>(recipes);
-        opening(graph, stock, 1, true);
+        long compilation = opening(graph, stock, 1, true);
         plan(graph, stock, false);
         plan(graph, stock, true);
-        for (var b : List.of(budget(2, 1L << 20), budget(12_000, 256))) {
-            try (var walk = CapturedStockFrontier.metered(graph, "T", 1, stock, b)) {
-                if (walk != null) throw new AssertionError("admitted without budget");
-            } catch (PlanningBudget.Exhausted limit) {
-                if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || b.compilationWork() != 3) throw limit;
-            }
-            if (b.reservedBytes() != 0) throw new AssertionError("admission leak");
+        if (compilation <= 1) throw new AssertionError("missing admission boundary");
+        var poor = budget(compilation, 256);
+        try (var walk = CapturedStockFrontier.metered(graph, "T", 1, stock, poor)) {
+            if (walk != null) throw new AssertionError("admitted without workspace");
         }
-        var b = budget(12_000, 1L << 20);
+        if (poor.reservedBytes() != 0) throw new AssertionError("refused admission leak");
+        var shortScan = budget(compilation - 1, 1L << 20);
+        try (var ignored = CapturedStockFrontier.metered(graph, "T", 1, stock, shortScan)) {
+            throw new AssertionError("admitted incomplete stock index");
+        } catch (PlanningBudget.Exhausted limit) {
+            if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !shortScan.workRejected()
+                    || shortScan.compilationWork() != compilation) throw limit;
+        }
+        if (shortScan.reservedBytes() != 0) throw new AssertionError("interrupted admission leak");
+        var b = budget(compilation, 1L << 20);
         try (var walk = CapturedStockFrontier.metered(graph, "T", 1, stock, b)) {
             if (walk == null || walk.step()) throw new AssertionError("expected continuation");
             b.cancel();

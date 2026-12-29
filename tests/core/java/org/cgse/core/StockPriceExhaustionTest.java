@@ -17,7 +17,7 @@ public final class StockPriceExhaustionTest {
     private static final long SEED = 0x681a57dL;
     private static int calls, free, charged, proofs, refused, stopped, exhausted, lost;
     private static long work;
-    private enum Expect { WITNESS, BLOCKED, CUT, DECLINED }
+    private enum Expect { WITNESS, BLOCKED, CUT, DECLINED, INTERRUPTED, PRESSURE }
     private record Model(String name, List<String> rules, int a, int b, int c, int r, int s,
                          int goal, int keys) {
         int available() { return s < 0 ? r : Math.min(r / 2, s / 3); }
@@ -138,9 +138,9 @@ public final class StockPriceExhaustionTest {
         return due;
     }
     private static PlanningBudget budget(long limit, long bytes) {
-        return new PlanningBudget(0, limit, 2_000_000, 0, bytes, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, limit, 2_000_000, 0, bytes, () -> false, System::nanoTime);
     }
-    private static void run(Model m,Expect expect,boolean strict,long limit,long bytes) {
+    private static long run(Model m,Expect expect,boolean strict,long limit,long bytes) {
         int best=minimum(m);
         boolean feasible=best<=m.available();
         var rows=compile(m);
@@ -151,21 +151,36 @@ public final class StockPriceExhaustionTest {
             if (f==null) {
                 if (expect!=Expect.DECLINED) throw new AssertionError("unexpected refusal");
                 refused++;
-                return;
+                return 0;
             }
             if (expect==Expect.DECLINED) throw new AssertionError("accepted out-of-domain model");
             int slices=0;
             boolean proved=false;
-            for (;;) {
-                boolean done=f.step();
-                if (proved && !f.stockExhausted()) throw new AssertionError("non-monotone proof");
-                proved=f.stockExhausted();
-                if (proved && feasible) throw new AssertionError("false negative at slice "+slices);
-                if (done) break;
-                if (++slices>2_000_000) throw new AssertionError("unbounded");
+            // Consume only the free workspace *after* admission. The entry
+            // must not turn failure to store a successor into an empty proof.
+            long sibling = expect==Expect.PRESSURE ? b.availableBytes() : 0;
+            if (sibling>0) b.reserve(sibling);
+            try {
+                for (;;) {
+                    boolean done=f.step();
+                    if (proved && !f.stockExhausted()) throw new AssertionError("non-monotone proof");
+                    proved=f.stockExhausted();
+                    if (proved && feasible) throw new AssertionError("false negative at slice "+slices);
+                    if (done) break;
+                    if (++slices>2_000_000) throw new AssertionError("unbounded");
+                }
+                if (expect==Expect.INTERRUPTED) throw new AssertionError("no interruption at measured boundary");
+            } catch (PlanningBudget.Exhausted stop) {
+                if (expect!=Expect.INTERRUPTED || stop.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                if (!feasible || !b.workRejected() || f.stockExhausted() || !f.path().isEmpty() || f.steps()!=null)
+                    throw new AssertionError("invalid conclusion after request exhaustion");
+                stopped++;
+                return b.searchWork();
+            } finally {
+                if (sibling>0) b.release(sibling);
             }
             if (proved) proofs++;
-            if (expect==Expect.CUT) {
+            if (expect==Expect.CUT || expect==Expect.PRESSURE) {
                 if (!feasible || proved || !f.path().isEmpty())
                     throw new AssertionError("expected incomplete feasible case");
                 stopped++;
@@ -182,6 +197,7 @@ public final class StockPriceExhaustionTest {
                 replay(f,rows,m.initial(),m.goal,bill(m,best));
                 if (feasible) free++; else charged++;
             }
+            return b.searchWork();
         } catch (AssertionError | RuntimeException e) {
             throw new AssertionError(m+" bestLots="+best+" limit="+limit+" bytes="+bytes+
                     " work="+b.searchWork()+" reason="+e.getMessage(),e);
@@ -240,9 +256,12 @@ public final class StockPriceExhaustionTest {
         rows.addAll(List.of("C>A","B>C","A>B","C>T","R>T"));
         var cut=new Model("cuts",rows,1,0,0,0,-1,1,0);
         run(cut,Expect.DECLINED,false,WORK,512);
-        run(cut,Expect.CUT,false,WORK,6656);
-        run(cut,Expect.CUT,false,8L*(rows.size()+1),MEMORY);
-        run(cut,Expect.WITNESS,false,WORK,MEMORY);
+        run(cut,Expect.PRESSURE,false,WORK,MEMORY);
+        long complete=run(cut,Expect.WITNESS,false,WORK,MEMORY);
+        // Same fresh catalog on both sides of the measured request boundary.
+        if (complete<=1) throw new AssertionError("fixture has no interruption window");
+        run(cut,Expect.INTERRUPTED,false,complete-1,MEMORY);
+        run(cut,Expect.WITNESS,false,complete,MEMORY);
     }
     private static void empty(boolean strict) {
         // B is required as a catalyst, is never initially present and no
