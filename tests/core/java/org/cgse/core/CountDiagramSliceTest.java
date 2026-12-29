@@ -96,23 +96,25 @@ public final class CountDiagramSliceTest {
         var b = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(8 << 20);
         b.proofJournal(journal);
-        long grant = slice == 0 ? 100_000 : 2048;
-        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b, grant).retained()) {
+        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b)) {
             int calls = 0;
             for (;;) {
                 long before = d.work();
-                boolean done;
-                do {
-                    check(++calls < 500_000, "stalled");
-                    done = worker != null && calls % 71 == 0 ? worker.submit(d::step).get() : d.step();
-                    check(d.work() - before <= grant, "overdrawn local deadline");
-                } while (!done);
-                if (!d.paused()) break;
+                check(++calls < 500_000, "stalled");
+                long sliceWork = slice < 0 ? 1 + calls % 43 : slice;
+                Callable<Boolean> step = () -> {
+                    if (sliceWork == 0) return d.step();
+                    var queue = new AnytimeQueue(b);
+                    queue.add(d, sliceWork * PlanningBudget.WORK_SCALE, 0);
+                    try (var turn = queue.select().begin()) {
+                        return d.step();
+                    }
+                };
+                boolean done = worker != null && calls % 71 == 0 ? worker.submit(step).get() : step.call();
+                if (sliceWork > 0) check(d.work() - before <= sliceWork, "overdrawn owner turn");
+                if (done) break;
                 check(!d.infeasible() && d.counts() == null && journal.diagrams().isEmpty(),
                         "partial frontier became a result");
-                check(d.work() - before == grant, "no progress");
-                grant = slice > 0 ? slice : 1 + calls % 43;
-                d.resume(grant);
             }
             var counts = d.counts();
             check((counts != null) == feasible && d.infeasible() != feasible, "wrong verdict");
@@ -134,11 +136,13 @@ public final class CountDiagramSliceTest {
     private static void interrupt(Box p, boolean cancel) {
         var stopped = new AtomicBoolean();
         var b = new PlanningBudget(0, 2_000_000, 8L << 20, stopped::get, System::nanoTime);
-        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b, 2048).retained()) {
-            while (!d.step()) {}
-            check(d.paused(), "not suspended");
+        try (var d = new CountDecisionDiagram(p.rows, p.lo, p.hi, b)) {
+            var queue = new AnytimeQueue(b);
+            queue.add(d);
+            try (var turn = queue.select().begin()) {
+                check(!d.step() && turn.yielded(), "not suspended");
+            }
             if (cancel) {
-                d.resume(1);
                 stopped.set(true);
                 try { d.step(); throw new AssertionError("cancel ignored"); }
                 catch (CancellationException expected) {}

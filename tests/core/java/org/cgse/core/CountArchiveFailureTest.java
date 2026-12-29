@@ -50,7 +50,7 @@ public final class CountArchiveFailureTest {
         b.proofJournal(journal);
         var rows = new Inputs(mode,b,next);
         try (var s = new CountDecisionDiagram(rows, new BigInteger[]{BigInteger.ZERO},
-                new BigInteger[]{BigInteger.ONE}, b, 20_000)) {
+                new BigInteger[]{BigInteger.ONE}, b)) {
             try {
                 while (!s.step()) {}
                 if (mode.equals("cancel") || mode.equals("fatal")) throw new AssertionError("hidden signal");

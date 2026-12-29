@@ -25,7 +25,7 @@ public final class CountVectorBoundaryTest {
                 return new Arm(s,s::step,s::counts);
             }
             CountContinuation s=switch(method) {
-                case "mdd" -> new CountDecisionDiagram(rows,lo,hi,b,65536);
+                case "mdd" -> new CountDecisionDiagram(rows,lo,hi,b);
                 case "split" -> new CountMeetInMiddle(rows,lo,hi,b);
                 case "separator" -> new CountSeparator(rows,lo,hi,b);
                 case "grouped" -> CountGroupedPartition.create(rows,lo,hi,b,262144);

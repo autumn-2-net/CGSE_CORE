@@ -12,37 +12,36 @@ public final class CountClosedFrontierTest {
     static PlanningBudget budget() {
         return new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
     }
-    static void diagram(String mode) {
-        boolean guard = mode.equals("partial");
+    private static long diagram(long limit, boolean partial) {
         BigInteger[] lo = {ZERO}, hi = {ONE};
-        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0,ONE),ZERO),
-                           new ExactLinearProgram.Constraint(Map.of(0,ONE.negate()),ONE.negate()));
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE), ZERO),
+                new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), ONE.negate()));
         var b = budget();
         var journal = new CountProof.Journal(1 << 20);
         b.proofJournal(journal);
-        try (var arm = new CountDecisionDiagram(rows,lo,hi,b,65536).retained()){
-            if (arm.step() || arm.progress()!=0) throw new AssertionError("unexpected root state");
-            // One charge to enter, two rows disprove x=0, first row disproves x=1.
-            if (!mode.equals("control")) b.charge(b.remainingWork()-(guard?3:4));
-            boolean done = false;
+        try (var arm = new CountDecisionDiagram(rows, lo, hi, b)) {
+            if (limit != 0) b.charge(b.remainingWork() - limit);
+            long before = b.searchWork();
             try {
-                done = arm.step();
-                if (!done && !guard) done = arm.step();
+                while (!arm.step()) {
+                    if (arm.infeasible() || arm.counts() != null || !journal.diagrams().isEmpty())
+                        throw new AssertionError("Incomplete parent set must stay unresolved");
+                }
             } catch (PlanningBudget.Exhausted ex) {
-                if (!guard) throw new AssertionError("paid MDD layer lost, complete layers="+arm.progress(),ex);
+                if (!partial || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                        arm.infeasible() || arm.counts() != null || !journal.diagrams().isEmpty())
+                    throw new AssertionError("Paid MDD layer lost or unpaid proof published", ex);
+                return 0;
             }
-            if (guard) {
-                if (arm.infeasible() || arm.counts()!=null || !journal.diagrams().isEmpty())
-                    throw new AssertionError("incomplete parent set must stay unresolved");
-                return;
-            }
-            if (!done || arm.paused() || arm.counts()!=null || !arm.infeasible() || journal.diagrams().size()!=1 ||
-                    CountProof.verify(journal.diagrams().get(0),10000)!=CountProof.Verdict.VERIFIED)
-                throw new AssertionError("missing independently accepted diagram proof: "+b.diagnostics());
+            if (partial || arm.counts() != null || !arm.infeasible() || journal.diagrams().size() != 1 ||
+                    CountProof.verify(journal.diagrams().get(0), 10000) != CountProof.Verdict.VERIFIED)
+                throw new AssertionError("Missing independently accepted diagram proof " + b.diagnostics());
+            return b.searchWork() - before;
         } finally {
-            if (b.reservedBytes()!=0) throw new AssertionError("leak "+b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("Leak " + b.reservedBytes());
         }
     }
+
     static void hitting() {
         var b = budget();
         var costs = new BigInteger[]{valueOf(4),valueOf(3),valueOf(4)};
@@ -65,12 +64,9 @@ public final class CountClosedFrontierTest {
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) {
-            for (var mode : "mdd partial control hitting".split(" ")) main(new String[]{mode});
-            return;
-        }
-
-        if(args[0].equals("hitting")) hitting();
-        else diagram(args[0]);
+        long cost = diagram(0, false);
+        if (diagram(cost, false) != cost) throw new AssertionError("MDD work changed with exact budget");
+        diagram(cost - 1, true);
+        hitting();
     }
 }

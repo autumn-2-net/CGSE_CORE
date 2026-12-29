@@ -86,13 +86,10 @@ public final class CountIntervalDiagramTest {
         var b = budget();
         var journal = new CountProof.Journal(4 << 20);
         b.proofJournal(journal);
-        try (var arm = new CountDecisionDiagram(model.rows, model.low, model.high, b, 2048).retained()) {
-            for (;;) {
-                while (!arm.step()) {}
-                if (!arm.paused()) break;
+        try (var arm = new CountDecisionDiagram(model.rows, model.low, model.high, b)) {
+            while (!arm.step()) {
                 check(arm.matches(model.rows, model.low, model.high));
                 turns++;
-                arm.resume(127);
             }
             var result = arm.counts();
             if (result != null) {
@@ -149,11 +146,32 @@ public final class CountIntervalDiagramTest {
         var model = triangle(140, true, false);
         model.high[139] = ONE.negate();
         var b = budget();
-        try (var arm = new CountDecisionDiagram(model.rows, model.low, model.high, b, 32768)) {
+        try (var arm = new CountDecisionDiagram(model.rows, model.low, model.high, b)) {
             while (!arm.step()) {}
             check(arm.counts() == null && !arm.infeasible());
         }
         check(b.reservedBytes() == 0);
+    }
+
+    private static void wide(boolean impossible) {
+        var low = ONE.shiftLeft(80).negate();
+        var high = low.add(valueOf(Integer.MAX_VALUE));
+        var a = valueOf(7);
+        var rows = List.of(new Constraint(Map.of(0, a), high.multiply(a).subtract(impossible ? ONE : ZERO)),
+                new Constraint(Map.of(0, a.negate()), high.multiply(a).negate()));
+        var budget = new PlanningBudget(0, 128, 1L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        try (var arm = new CountDecisionDiagram(rows, new BigInteger[]{low}, new BigInteger[]{high}, budget)) {
+            while (!arm.step()) {}
+            check(arm.infeasible() == impossible);
+            if (impossible) {
+                // The old archive cannot encode this span. No malformed proof
+                // should escape just because the live search covers the box.
+                check(arm.counts() == null && journal.truncated() && journal.diagrams().isEmpty());
+            } else check(Arrays.equals(arm.counts(), new BigInteger[]{high}));
+        }
+        check(budget.reservedBytes() == 0);
     }
 
     static void hostileTail() {
@@ -181,6 +199,8 @@ public final class CountIntervalDiagramTest {
             diagram(triangle(n, open, n == 5), open, true);
         check(turns > 0);
         omittedEndpoint();
+        wide(true);
+        wide(false);
         hostileTail();
         var r = new Random(79903187);
         for (int i = 0; i < 168; i++) random(r, i);

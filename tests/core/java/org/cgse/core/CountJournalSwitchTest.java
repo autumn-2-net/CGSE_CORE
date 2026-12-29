@@ -42,7 +42,7 @@ public final class CountJournalSwitchTest {
             }
         } else {
             try (CountContinuation.WithProof s = mode.startsWith("mdd") ?
-                    new CountDecisionDiagram(rows,lo,hi,b,20_000) : mode.startsWith("sep") ?
+                    new CountDecisionDiagram(rows,lo,hi,b) : mode.startsWith("sep") ?
                     new CountSeparator(rows,lo,hi,b) : new CountBoolean(rows,lo,hi,b)) {
                 check(!s.step(),"missing boundary "+mode);
                 edit.run();
