@@ -32,7 +32,7 @@ final class CountTransferCycles<K> implements AutoCloseable {
     private BackwardCoverability.Action<K> current;
     private SummaryComputation<K> summarizing;
     private PlanStep word;
-    private long memory;
+    private long memory, activeSummary, folding;
     private boolean done;
 
     CountTransferCycles(Map<String, GraphRecipe<K>> recipes, List<BackwardCoverability.Action<K>> components,
@@ -57,11 +57,15 @@ final class CountTransferCycles<K> implements AutoCloseable {
             if (!summarizing.step()) return false;
             var link = new BackwardCoverability.Action<>(word, summarizing.result());
             summarizing.close(); summarizing = null; word = null;
+            long bytes = PlanVerification.Fold.bytesOf(link.summary());
+            if (bytes > folding) reserve(bytes - folding);
+            else release(folding - bytes);
+            folding = 0;
             if (link.summary().delta(root).signum() > 0) actions.add(link);
             else if (!routed.get(receiver)) {
                 routed.set(receiver);
                 pending.addLast(link);
-            }
+            } else release(bytes);
             return false;
         }
         do {
@@ -88,12 +92,24 @@ final class CountTransferCycles<K> implements AutoCloseable {
                     var first = components.get(seed++);
                     if (first.summary().delta(root).signum() >= 0) continue;
                     routed.clear(); routed.set(seed - 1);
-                    pending.addLast(first);
+                    current = first;
+                } else {
+                    current = pending.removeFirst();
+                    activeSummary = PlanVerification.Fold.bytesOf(current.summary());
                 }
-                current = pending.removeFirst();
                 ports = current.summary().delta().entrySet().iterator();
             } else if (sinks == null) {
-                if (!ports.hasNext()) { current = null; continue; }
+                if (!ports.hasNext()) {
+                    // The child word owns a reference to its parent word, never
+                    // to this scratch fold. Keep the paid program nodes and the
+                    // completed growth actions. Retire only the traversed label.
+                    current = null;
+                    surplus = null;
+                    ports = null;
+                    release(activeSummary);
+                    activeSummary = 0;
+                    continue;
+                }
                 surplus = ports.next();
                 if (surplus.getValue().signum() > 0) sinks = consumers.getOrDefault(surplus.getKey(), List.of()).iterator();
             } else {
@@ -103,7 +119,8 @@ final class CountTransferCycles<K> implements AutoCloseable {
                 var next = components.get(receiver);
                 var consume = next.summary().delta(surplus.getKey()).negate();
                 var transfer = new BatchTransfer(surplus.getValue(), consume);
-                reserve(1024L + 512L * (current.summary().delta().size() + (long) next.summary().delta().size()));
+                folding = PlanVerification.Fold.bytesOf(current.summary()) + PlanVerification.Fold.bytesOf(next.summary());
+                reserve(1024L + folding);
                 word = transfer.balanced(current.program(), next.program(), budget, this::grow);
                 summarizing = current.fold(word, next, recipes, budget);
                 return false;
@@ -115,6 +132,7 @@ final class CountTransferCycles<K> implements AutoCloseable {
     List<BackwardCoverability.Action<K>> primitives() { return components; }
     List<BackwardCoverability.Action<K>> actions() { return actions; }
 
+    private void release(long bytes) { budget.release(bytes); memory -= bytes; }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
     private boolean grow(long bytes) {
         if (!budget.tryReserveSpare(bytes)) return false;

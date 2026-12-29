@@ -81,9 +81,13 @@ public final class CountSupplyArchiveTest {
     }
 
     private static void run(int length, int common, int shuffle, boolean stop, boolean expand) {
+        run(length, common, shuffle, stop, expand, 1_800_000);
+    }
+
+    private static void run(int length, int common, int shuffle, boolean stop, boolean expand, long work) {
         var compiler = ring(length, common, shuffle);
         boolean[] expire = {false};
-        var b = new PlanningBudget(1000, 1_800_000, 1_800_000, 8192, 64L << 20,
+        var b = new PlanningBudget(1000, work, work, 8192, 64L << 20,
                 () -> false, () -> expire[0] ? 2_000_000_000L : 0L);
         boolean interrupted = false;
         var graph = new GraphPlanningWork<>(compiler, "goal", 7, STOCK, true, true, b)
@@ -134,6 +138,10 @@ public final class CountSupplyArchiveTest {
             }
             if (b.reservedBytes() != 0) throw new AssertionError("Leaked archive");
         }
+        // Continuing past the first complete set of splits used to charge
+        // every historical predecessor summary. A wider work budget then
+        // evicted already verified endpoints even on an otherwise idle heap.
+        run(194, 209, 0, false, true, 2_400_000);
         for (int seed = 1; seed < 6; seed++) run(4 + seed, seed, seed, false, true);
     }
 }
