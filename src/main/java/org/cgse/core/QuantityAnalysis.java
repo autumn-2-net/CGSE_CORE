@@ -86,7 +86,9 @@ final class QuantityAnalysis<K> {
             if (conservation.blocked()) return finish(true);
             conservation = null;
         }
-        budget.check();
+        // The retained phases charge their scans, pivots and closure updates.
+        // Resuming one after a ticket ends does not repeat the analysis.
+        budget.checkpoint();
         if (phase == 7) {
             if (!startup.step()) return false;
             if (startup.blocked()) return finish(true);
@@ -170,14 +172,14 @@ final class QuantityAnalysis<K> {
                 var weights = model.certificate(linear.certificate());
                 if (deficit(weights) && valid(weights)) return certified(weights);
             }
-            boolean optimal = linear.result() == ExactLinearProgram.Result.OPTIMAL;
+            var point = linear.result() == ExactLinearProgram.Result.OPTIMAL ? linear.point() : null;
             linear.close();
             linear = null;
-            if (!optimal) {
+            if (point == null) {
                 if (potential == null && QuantityPotential.applicable(model, target)) return beginPricing();
                 return finish(false);
             }
-            continuous = new ContinuousCoverability<>(model, budget);
+            continuous = new ContinuousCoverability<>(model, budget, point);
             phase = 3;
             return false;
         }
