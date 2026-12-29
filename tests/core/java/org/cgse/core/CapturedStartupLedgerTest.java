@@ -52,6 +52,9 @@ public final class CapturedStartupLedgerTest {
         if (bill.size() > n || !bill.getOrDefault(tool, BigInteger.ZERO)
                 .add(bill.getOrDefault(tool+1, BigInteger.ZERO)).equals(BigInteger.ONE))
             throw new AssertionError(bill);
+        var funded = event.plan().fundedForVerification();
+        PlanVerifier.verify(funded);
+        PlanVerifier.verifyRuntimeInventory(funded);
         var proof = event.receipt().certificate(REPLAY, MEMORY);
         var replay = CapturedProof.verifyAgainst(proof, input, REPLAY, MEMORY);
         if (!replay.anchored() || replay.evidence() != VERIFIED || replay.conditional() != VERIFIED ||
@@ -67,6 +70,14 @@ public final class CapturedStartupLedgerTest {
     }
 
     public static void main(String[] args) {
+        // An upstream lot covers the ordinary input. It cannot cover
+        // a returned tool on the same firing, irrespective of slot order.
+        for (boolean reverse : List.of(false, true)) {
+            var inputs = new ArrayList<>(List.of(port(1, 2), port(1, 2), tools(5, 6)));
+            if (reverse) Collections.reverse(inputs);
+            run(1, 64_000, 5, List.of(row("feed", 1, List.of(port(4, 2))),
+                    row("finish", 0, inputs)), Map.of(1, 3L, 4, 2L));
+        }
         // Every terminal requires an unavailable catalyst. Borrow one from
         // supply and pay the remaining ports from actual stock.
         run(1, 2060, 5, List.of(

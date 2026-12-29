@@ -352,23 +352,26 @@ final class CapturedCertification<K> implements AutoCloseable {
                         at++;
                         break;
                     }
+                    // Admit immutable inputs to the proof index under the
+                    // catalogue account. The mathematical closure, including
+                    // an opening-only check, still pays for its own arithmetic.
                     var recipe = source.apply(index);
                     if (recipe == null) return true;
                     if (opening == null && !reserve(640 + 48L * CapturedRecipe.structuralSize(
                             recipe.inputs(), recipe.outputs()))) return declineIndex();
-                    budget.check();
+                    budget.compilationCheck();
                     for (var input : recipe.inputs()) {
-                        budget.check();
+                        budget.compilationCheck();
                         if (input.multiplier() <= 0) return true;
                         for (var c : input.candidates()) {
-                            budget.check();
+                            budget.compilationCheck();
                             if (c.stack().amount() <= 0 || c.reusable() && !c.configuration()) return true;
                             if (opening == null && (!admit(c.stack().what()) ||
                                     c.remaining() != null && !admit(c.remaining()))) return declineIndex();
                         }
                     }
                     for (var output : recipe.outputs()) {
-                        budget.check();
+                        budget.compilationCheck();
                         if (output.amount() < 0) return true;
                         if (opening == null && !admit(output.what())) return declineIndex();
                     }

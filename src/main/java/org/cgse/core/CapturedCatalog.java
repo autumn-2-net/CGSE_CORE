@@ -953,7 +953,7 @@ public final class CapturedCatalog<K> {
             private boolean haveFingerprint;
             private final boolean previews = conditionalPreviews || !previewConfigured && captureComplete;
             private boolean stockRejected, stockUnresolved = true, forwardTried, supplying;
-            private boolean coldFlow, startupTried, advancing, relaxFirst, paidRejected;
+            private boolean coldFlow, advancing, relaxFirst, paidRejected;
             // A verified preview owns its exact bindings until a fully
             // checked, stock-funded plan can replace it.
             private GraphPlan<K> savedPreview;
@@ -1251,7 +1251,15 @@ public final class CapturedCatalog<K> {
                             previousFingerprint = fingerprint;
                             haveFingerprint = true;
                             if (graphMode == GraphMode.ACYCLIC) stage = Stage.CHECK_DOMAIN;
-                            else verify();
+                            else if (supplying && coldFlow && loans.isEmpty() && canProbeStartup()) {
+                                // The optimistic stock closure did not reach the
+                                // target. A net-balanced assignment can still owe
+                                // its first return. Ask once per binding trial,
+                                // before scheduling those counts without credit.
+                                startup = new CapturedStartupPath<>(trial.recipes().iterator(), trial.size(), stock,
+                                        external, target, budget);
+                                stage = Stage.STARTUP;
+                            } else verify();
                         }
                     }
                     case CHECK_DOMAIN -> {
@@ -1279,7 +1287,7 @@ public final class CapturedCatalog<K> {
                     }
                     case STARTUP -> {
                         if (!startup.step()) return null;
-                        var proposed = startup.loan();
+                        var proposed = startup.loan(trial != null);
                         startup.close();
                         startup = null;
                         if (trial == null) {
@@ -1289,10 +1297,9 @@ public final class CapturedCatalog<K> {
                                 counts = allocationModel().symbolicStartup(proposed);
                                 stage = Stage.FLOW;
                             }
-                        } else if (proposed.isEmpty()) reject("physical_order", true);
-                        else {
+                        } else {
                             loans = proposed;
-                            budget.note("candidate_refill", "checking one circulating input");
+                            if (!loans.isEmpty()) budget.note("candidate_refill", "checking one circulating input");
                             verify();
                         }
                     }
@@ -1340,13 +1347,6 @@ public final class CapturedCatalog<K> {
             void reject(String cause) { reject(cause, false); }
 
             private void reject(String cause, boolean orderRejected) {
-                if (orderRejected && supplying && coldFlow && !startupTried && loans.isEmpty() && canProbeStartup()) {
-                    startupTried = true;
-                    startup = new CapturedStartupPath<>(trial.recipes().iterator(), trial.size(), stock,
-                            external, target, budget);
-                    stage = Stage.STARTUP;
-                    return;
-                }
                 // A rejected startup returns the trial to its producing arm.
                 if (stage == Stage.RESUME_STOCK) stage = Stage.VERIFY;
                 if (orderRejected && from(Source.BALANCE) && !loans.isEmpty()) paidRejected = true;
