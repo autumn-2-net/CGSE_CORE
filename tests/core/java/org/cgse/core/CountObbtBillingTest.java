@@ -8,84 +8,80 @@ import java.util.*;
 import java.util.concurrent.*;
 import static java.math.BigInteger.*;
 
-/** Compare the same LP alone and inside OBBT. No dependence on the LP implementation's pivot count. */
+/** Compare an LP with tightening the same coordinate under the request's budget. */
 public final class CountObbtBillingTest {
-    static PlanningBudget budget() {
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,16L<<20,()->false,System::nanoTime,true);
-        b.proofJournal(new CountProof.Journal(1L<<20));
-        return b;
+    private static ExactLinearProgram.Constraint row(BigInteger coefficient, BigInteger upper) {
+        return new ExactLinearProgram.Constraint(Map.of(0, coefficient), upper);
     }
-    static ExactLinearProgram.Constraint row(BigInteger a, BigInteger rhs) {
-        return new ExactLinearProgram.Constraint(Map.of(0,a),rhs);
-    }
-    record LP(int steps,long work) {}
-    static LP control(ExactLinearProgram.Constraint input,boolean integral) {
-        var b=budget();
-        int steps=0;
-        var rows=List.of(input,row(ONE.negate(),ZERO),row(ONE,TWO));
-        try(var lp=new ExactLinearProgram(1,rows,new BigInteger[]{ONE.negate()},b)) {
+
+    private record Control(int steps, long work) {}
+
+    private static Control control(ExactLinearProgram.Constraint input, boolean integral) {
+        var budget = new PlanningBudget(0, 100_000, () -> false);
+        var rows = List.of(input, row(ONE.negate(), ZERO), row(ONE, TWO));
+        int steps = 0;
+        try (var lp = new ExactLinearProgram(1, rows, new BigInteger[]{ONE.negate()}, budget)) {
             do { steps++; } while (!lp.step());
-            if (lp.result()!=ExactLinearProgram.Result.OPTIMAL || lp.point()[0].integral()!=integral ||
-                lp.optimumDual()==null || !lp.point()[0].ceil().equals(ONE))
-                throw new AssertionError("LP fixture " + b.diagnostics());
+            if (lp.result() != ExactLinearProgram.Result.OPTIMAL || lp.point()[0].integral() != integral ||
+                    lp.optimumDual() == null || !lp.point()[0].ceil().equals(ONE))
+                throw new AssertionError("invalid LP fixture");
         }
-        if(steps<=1 || b.reservedBytes()!=0) throw new AssertionError("bad control");
-        return new LP(steps,b.searchWork());
+        if (budget.reservedBytes() != 0) throw new AssertionError("leaked LP workspace");
+        return new Control(steps, budget.searchWork());
     }
-    static boolean step(CountObbt s,PlanningBudget b,long outside) {
-        b.charge(outside);
-        return s.step();
-    }
-    static void run(String mode) throws Exception {
-        boolean integral=mode.equals("witness");
-        boolean moved=mode.equals("migrate");
-        boolean capped=!mode.equals("full");
-        boolean partial=mode.equals("short");
-        boolean skip=mode.equals("skip");
-        // x in [0,2], minimum 1/2 (or 1 in the integral case).
-        var input=row(TWO.negate(),(integral?TWO:ONE).negate());
-        LP lp=control(input,integral);
-        var b=budget();
-        var worker=moved?Executors.newSingleThreadExecutor():null;
-        try(var s=new CountObbt(List.of(input),new BigInteger[]{ZERO},new BigInteger[]{TWO},null,b)) {
-            // Build: 3 multipliers, 3 coefficients, 1 column.
-            // Replay: 4 axioms, 1 active term, 1 variable, 1 rounded column.
-            long mandatory=lp.work()+lp.steps();
-            long target=mandatory+(integral || skip ? 0 : 7+(partial?6:7));
-            long outside=0;
-            boolean done=false;
-            for(int j=1;j<=lp.steps();j++) {
-                long noise=moved?191L+j:0L;
-                if(capped && j==lp.steps()) {
-                    long keep=target-(b.searchWork()-outside)+(skip?7:0)+noise;
-                    long hold=b.remainingWork()-keep;
-                    b.charge(hold);
-                    outside+=hold;
+
+    private static void run(boolean integral, int delta, ExecutorService worker) throws Exception {
+        // x in [0,2], minimum 1/2 (or 1 in the integral control).
+        var input = row(TWO.negate(), (integral ? TWO : ONE).negate());
+        var lp = control(input, integral);
+        // One dispatch per LP step, 3 multipliers, 3 terms and 1 column.
+        // Checked replay visits 4 axioms, 1 active term, 1 variable and 1 rounded column.
+        long paid = lp.work() + lp.steps() + (integral ? 0 : 7 + 7);
+        long otherWork = worker == null ? 0 : 191L * lp.steps();
+        var budget = new PlanningBudget(0, paid + otherWork + delta, 16L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        try (var test = new CountObbt(List.of(input), new BigInteger[]{ZERO}, new BigInteger[]{TWO}, null, budget)) {
+            try {
+                for (int i = 0; i < lp.steps(); i++) {
+                    if (worker != null) budget.charge(191);
+                    boolean done = worker != null && i % 2 == 0 ? worker.submit(test::step).get() : test.step();
+                    if (done && i + 1 < lp.steps()) throw new AssertionError("premature end");
                 }
-                outside+=noise;
-                done=moved && j%2==0 ? worker.submit(()->step(s,b,noise)).get() : step(s,b,noise);
-                if(done && j!=lp.steps()) throw new AssertionError("unexpected early end "+j);
+            } catch (ExecutionException wrapper) {
+                if (!(wrapper.getCause() instanceof PlanningBudget.Exhausted stop) ||
+                        delta >= 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw wrapper;
+            } catch (PlanningBudget.Exhausted stop) {
+                if (delta >= 0 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
             }
-            long actual=b.searchWork()-outside;
-            if(actual!=target || s.infeasible()) throw new AssertionError("missing or duplicate charge");
-            if(capped && (!done || b.remainingWork()!=(skip?7:0) || !b.diagnostics().endsWith("; work="+target)))
-                throw new AssertionError("incorrect OBBT receipt");
-            boolean published=!partial&&!integral&&!skip;
-            if (s.cuts().size()!=(published?1:0) || b.proofJournal().rounding().size()!=s.cuts().size())
-                throw new AssertionError("cut or proof escaped before payment");
-            if(published) {
-                var proof=b.proofJournal().rounding().get(0);
-                if(!s.cuts().get(0).equals(row(ONE.negate(),ONE.negate())) ||
-                    CountProof.verify(proof,6)!=CountProof.Verdict.INCOMPLETE ||
-                    CountProof.verify(proof,7)!=CountProof.Verdict.VERIFIED)
-                    throw new AssertionError("unexpected certificate "+proof);
+            if (test.infeasible() || (delta >= 0 && budget.searchWork() != paid + otherWork))
+                throw new AssertionError("wrong charge or verdict");
+            boolean cut = !integral && delta >= 0;
+            if (test.cuts().size() != (cut ? 1 : 0) || journal.rounding().size() != test.cuts().size())
+                throw new AssertionError("unverified bound");
+            if (cut) {
+                var proof = journal.rounding().get(0);
+                if (!test.cuts().get(0).equals(row(ONE.negate(), ONE.negate())) ||
+                        CountProof.verify(proof, 6) != CountProof.Verdict.INCOMPLETE ||
+                        CountProof.verify(proof, 7) != CountProof.Verdict.VERIFIED)
+                    throw new AssertionError("invalid certificate");
             }
-            if(integral?!Arrays.equals(s.counts(),new BigInteger[]{ONE}):s.counts()!=null)
-                throw new AssertionError("incorrect witness");
-        } finally { if(worker!=null) worker.shutdownNow(); }
-        if(b.reservedBytes()!=0) throw new AssertionError("leak " + b.reservedBytes());
+            if (integral && delta >= 0 ? !Arrays.equals(test.counts(), new BigInteger[]{ONE}) : test.counts() != null)
+                throw new AssertionError("wrong witness");
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("bound search leaked");
     }
+
     public static void main(String[] args) throws Exception {
-        for(String mode:args.length==0?new String[]{"full","exact","short","skip","witness","migrate"}:args) run(mode);
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            for (int delta : new int[]{-8, -7, -1, 0, 100}) {
+                run(false, delta, null);
+                run(false, delta, worker);
+            }
+            for (int delta : new int[]{-1, 0, 100}) run(true, delta, worker);
+        } finally {
+            worker.shutdownNow();
+        }
     }
 }

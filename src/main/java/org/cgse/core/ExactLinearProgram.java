@@ -502,7 +502,7 @@ final class ExactLinearProgram implements AutoCloseable {
         if (result != null) { budget.checkCancellation(); return true; }
         if (probe != null) return probeStep();
         if (proposal != null) return proposeStep();
-        budget.check();
+        if (sparse == null) budget.check();
         if (priced != null) {
             if (!priced.step()) return false;
             result = priced.result();
@@ -515,6 +515,13 @@ final class ExactLinearProgram implements AutoCloseable {
         }
         if (sparse != null) {
             if (!sparse.step()) return false;
+            if (sparse.proposalRejected()) {
+                sparse.close();
+                sparse = null;
+                if (!coldProposal) return finish(Result.UNKNOWN);
+                startTable(null);
+                return result != null;
+            }
             result = sparse.result();
             point = sparse.point();
             certificate = sparse.certificate();

@@ -9,10 +9,9 @@ import java.util.*;
 /**
  * Continuous coverability via the state equation and forward/reverse firing
  * supports (Fraca-Haddad characterization). Drains reduce covering to reaching.
- * A local cutoff is UNKNOWN; a positive answer is not an integer execution plan.
+ * A positive answer concerns the relaxation alone. Resource refusal is UNKNOWN.
  */
 final class ContinuousCoverability<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     enum Result {
         POSSIBLE,
@@ -29,34 +28,37 @@ final class ContinuousCoverability<K> implements AutoCloseable {
     private final BitSet active = new BitSet(), support = new BitSet();
     private ExactLinearProgram solving;
     private Result result;
-    private final long allowance;
-    private long work, memory;
+    private long memory;
+    private int recipeIndex, drainIndex, equationIndex;
 
     ContinuousCoverability(RecipeCountModel<K> model, PlanningBudget budget) {
         this.model = model;
         this.budget = budget;
-        allowance = Math.min(750_000, budget.remainingWork() / 4);
-        if (model.recipes.size() > 64 || model.keys.size() > 64 || !budget.tryReserve(512L << 10)) {
+        if (model.recipes.size() > 64 || model.keys.size() > 64) {
             result = Result.UNKNOWN;
             return;
         }
-        memory = 512L << 10;
-        // A work limit or cancellation can interrupt construction before
-        // QuantityAnalysis owns this continuation.
-        try {
-            initialize();
-        } catch (RuntimeException | Error failure) {
-            close();
-            throw failure;
+        for (K key : model.keys) {
+            budget.check();
+            if (PlanningInventory.exactAmount(model.stock, key).compareTo(model.goal(key)) < 0) {
+                // Transition maps plus both signs of the state equation.
+                // The LP separately owns its tableau, prices and basis.
+                long bytes = 4096L + 1536L * (model.recipes.size() + 3L * model.keys.size());
+                for (var recipe : model.recipes) {
+                    budget.check();
+                    bytes += 448L * (recipe.inputs().size() + (long) recipe.outputs().size());
+                }
+                if (!budget.tryReserve(bytes)) result = Result.UNKNOWN;
+                else memory = bytes;
+                return;
+            }
         }
+        result = Result.POSSIBLE;
     }
 
-    private void initialize() {
-        if (model.keys.stream().allMatch(key -> PlanningInventory.exactAmount(model.stock, key).compareTo(model.goal(key)) >= 0)) {
-            finish(Result.POSSIBLE);
-            return;
-        }
-        for (GraphRecipe<K> recipe : model.recipes) {
+    private void build() {
+        if (recipeIndex < model.recipes.size()) {
+            var recipe = model.recipes.get(recipeIndex++);
             Map<Integer, BigInteger> inputs = new LinkedHashMap<>(), outputs = new LinkedHashMap<>();
             for (K key : model.keys) {
                 budget.check();
@@ -66,14 +68,15 @@ final class ContinuousCoverability<K> implements AutoCloseable {
                 if (out > 0) outputs.put(model.ids.get(key), BigInteger.valueOf(out));
             }
             transitions.add(new Transition(inputs, outputs));
-        }
-        for (int i = 0; i < model.keys.size(); i++) {
+        } else if (drainIndex < model.keys.size()) {
+            int i = drainIndex++;
             transitions.add(new Transition(Map.of(i, BigInteger.ONE), Map.of()));
             if (model.external.contains(model.keys.get(i))) transitions.add(new Transition(Map.of(), Map.of(i, BigInteger.ONE)));
-        }
-        for (int i = 0; i < model.keys.size(); i++) {
+        } else {
+            int i = equationIndex++;
             Map<Integer, BigInteger> terms = new LinkedHashMap<>(), reversed = new LinkedHashMap<>();
             for (int t = 0; t < transitions.size(); t++) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
                 var transition = transitions.get(t);
                 BigInteger change = transition.outputs().getOrDefault(i, BigInteger.ZERO).subtract(transition.inputs().getOrDefault(i, BigInteger.ZERO));
                 if (change.signum() != 0) {
@@ -85,23 +88,17 @@ final class ContinuousCoverability<K> implements AutoCloseable {
             BigInteger difference = model.goal(key).subtract(PlanningInventory.exactAmount(model.stock, key));
             equations.add(new ExactLinearProgram.Constraint(terms, difference));
             equations.add(new ExactLinearProgram.Constraint(reversed, difference.negate()));
+            if (equationIndex == model.keys.size()) active.set(0, transitions.size());
         }
-        active.set(0, transitions.size());
     }
 
     boolean step() {
-        long before = budget.threadTicks();
-        try {
-            return advance();
-        } finally {
-            work += charges.add(budget, before);
-        }
-    }
-
-    private boolean advance() {
-        budget.check();
         if (result != null) return true;
-        if (work >= allowance) return finish(Result.UNKNOWN);
+        budget.check();
+        if (equationIndex < model.keys.size()) {
+            build();
+            return false;
+        }
         if (solving == null) {
             if (support.equals(active)) return refine();
             int slack = transitions.size();
@@ -149,7 +146,7 @@ final class ContinuousCoverability<K> implements AutoCloseable {
         BitSet places = new BitSet(), fired = new BitSet();
         for (int i = 0; i < model.keys.size(); i++) {
             K key = model.keys.get(i);
-            if (reverse ? model.goal(key).signum() > 0 : model.stock.getOrDefault(key, 0L) > 0) places.set(i);
+            if (reverse ? model.goal(key).signum() > 0 : PlanningInventory.exactAmount(model.stock, key).signum() > 0) places.set(i);
         }
         boolean changed;
         do {

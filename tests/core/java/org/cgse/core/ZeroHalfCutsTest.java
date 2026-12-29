@@ -171,8 +171,13 @@ public final class ZeroHalfCutsTest {
         }
         var tiny = new PlanningBudget(0, 1024, 64L << 20, () -> false, System::nanoTime);
         try (var search = new CountZeroHalfCuts(model.rows, model.low, model.high, model.point, tiny)) {
-            check(search.step() && search.cuts().isEmpty(), "Admission cutoff fabricated a cut");
-            search.close();
+            try {
+                while (!search.step()) {}
+                throw new AssertionError("Missing request stop");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.cuts().isEmpty(),
+                        "An incomplete odd cycle escaped");
+            }
         }
         check(tiny.reservedBytes() == 0, "Tiny request leaked");
     }

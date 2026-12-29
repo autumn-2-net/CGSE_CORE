@@ -13,20 +13,18 @@ final class CountObbt implements AutoCloseable {
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final List<Integer> variables = new ArrayList<>();
-    private final long allowance;
     private ExactLinearProgram linear;
     private BigInteger[] counts;
     private int cursor, side;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private long memory, certificateWork;
+    private long memory;
     private boolean complete, infeasible;
 
     CountObbt(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, ExactRational[] point, PlanningBudget budget) {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
-        allowance = Math.min(65536, budget.remainingWork() / 32);
-        if (lower.length > 64 || rows.size() > 256 || allowance < 4096 || !CountBounds.supports(lower)) {
+        if (lower.length > 64 || rows.size() > 256 || !CountBounds.supports(lower)) {
             complete = true;
             return;
         }
@@ -42,17 +40,13 @@ final class CountObbt implements AutoCloseable {
             if (upper[i] != null) this.rows.add(bound(i, upper[i], false));
             if (!lower[i].equals(upper[i])) variables.add(i);
         }
-        // Building a dual certificate scans each multiplier, term and
-        // column once. Reserve room for the independent check as well.
-        certificateWork = this.rows.size() + lower.length +
-                this.rows.stream().mapToLong(row -> row.terms().size()).sum();
         if (point != null) variables.sort(Comparator.<Integer>comparingInt(i -> point[i].integral() ? 1 : 0).thenComparingInt(i -> i));
     }
 
     boolean step() {
         if (complete) return true;
-        try (var turn = service.enter(budget)) {
-            if (turn.search() >= allowance || cursor >= Math.min(6, variables.size())) {
+        try (var ignored = service.enter(budget)) {
+            if (cursor >= variables.size()) {
                 budget.checkpoint();
                 return finish();
             }
@@ -77,14 +71,12 @@ final class CountObbt implements AutoCloseable {
                 if (counts != null) return finish();
                 BigInteger endpoint = side == 0 ? point[id].ceil() : point[id].floor();
                 if (side == 0 ? endpoint.compareTo(lower[id]) > 0 : upper[id] == null || endpoint.compareTo(upper[id]) < 0) {
-                    if (remaining() <= certificateWork) return finish();
                     var dual = linear.optimumDual();
-                    if (dual == null || remaining() <= certificateWork) return finish();
+                    if (dual == null) return finish();
                     var cut = bound(id, endpoint, side == 0);
                     var proof = certificate(id, side == 0, dual, cut);
-                    long limit = remaining();
-                    if (proof != null && limit > 0 &&
-                            CountProof.verify(proof, limit, budget::charge) == CountProof.Verdict.VERIFIED) {
+                    if (proof != null &&
+                            CountProof.replay(proof, budget, CountProof::verify) == CountProof.Verdict.VERIFIED) {
                         cuts.add(cut);
                         budget.exportProof(sink -> sink.add(proof));
                     }
@@ -95,14 +87,12 @@ final class CountObbt implements AutoCloseable {
             if (++side == 2) {
                 side = 0;
                 cursor++;
+                // The next LP should see both bounds just proved. Return
+                // them before probing another axis on the stale domain.
+                if (!cuts.isEmpty() || cursor == variables.size()) return finish();
             }
-            if (remaining() == 0) return finish();
             return false;
         }
-    }
-
-    private long remaining() {
-        return Math.min(Math.max(0, allowance - service.search()), budget.remainingWork());
     }
 
     private CountProof.Rounding certificate(int variable, boolean minimum, ExactRational[] dual, ExactLinearProgram.Constraint cut) {

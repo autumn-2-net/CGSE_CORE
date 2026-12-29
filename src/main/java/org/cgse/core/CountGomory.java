@@ -15,26 +15,15 @@ final class CountGomory {
 
     private CountGomory() {}
 
-    private static final class Stop extends RuntimeException {
-
-        Stop() {
-            super(null, null, false, false);
-        }
-    }
-
     static List<ExactLinearProgram.Constraint> separate(ExactLinearProgram.Basis basis, ExactRational[] point, PlanningBudget budget) {
         if (basis == null || basis.table == null && basis.revised == null || point == null || basis.variables > 128 || basis.constraints.size() > 512) return List.of();
-        long allowance = Math.min(basis.revised == null ? 32768 : 131072, budget.remainingWork() / 32), started = budget.threadTicks();
-        if (allowance < 2048) return List.of();
+        long started = budget.threadTicks();
         long bytes = 1024L + 512L * (basis.variables + basis.constraints.size());
         if (basis.revised != null) bytes += 128L * basis.constraints.stream().mapToLong(row -> row.terms().size()).sum();
         if (!budget.tryReserve(bytes)) return List.of();
         List<ExactLinearProgram.Constraint> result = new ArrayList<>();
         ExactSparseFactor factor = null;
-        Runnable charge = () -> {
-            budget.check();
-            if (budget.workSince(started) >= allowance) throw new Stop();
-        };
+        Runnable charge = budget::check;
         try {
             if (basis.revised != null) {
                 List<Map<Integer, ExactRational>> columns = new ArrayList<>();
@@ -53,11 +42,13 @@ final class CountGomory {
                     int column = positions[term.getKey()];
                     if (column >= 0) columns.get(column).put(r, ExactRational.of(term.getValue()));
                 }
-                factor = ExactSparseFactor.build(columns, budget, allowance - (budget.workSince(started)));
-                if (factor == null) return List.of();
+                factor = new ExactSparseFactor(columns, budget);
+                factor.advance(() -> { budget.check(); return true; });
+                if (!factor.ready()) return List.of();
             }
             int[] basic = basis.revised == null ? basis.basic : basis.revised;
-            for (int r = 0; r < basic.length && result.size() < 4 && budget.workSince(started) < allowance; r++) {
+            for (int r = 0; r < basic.length && result.size() < 4; r++) {
+                if (!result.isEmpty() && budget.yieldRequested()) break;
                 charge.run();
                 if (basis.revised == null ? basic[r] < 0 || basis.table[r][basis.variables + 1].integral() : basic[r] >= basis.variables || point[basic[r]].integral()) continue;
                 ExactRational[] fractions = new ExactRational[basis.constraints.size()];
@@ -134,7 +125,7 @@ final class CountGomory {
                             tableau == null ? CountProof.RoundingKind.FLOOR : CountProof.RoundingKind.TABLEAU));
                 });
             }
-        } catch (Stop | ExactRational.PrecisionLimit limit) {
+        } catch (ExactRational.PrecisionLimit limit) {
             // Previously completed cuts remain valid; precision is not a proof.
         } finally {
             if (factor != null) factor.close();

@@ -11,15 +11,11 @@ final class CountZeroHalfCuts implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Row(int source, ExactRational slack) {}
     private record Basis(BitSet parity, BitSet sources) {}
-    private static final class Stop extends RuntimeException {
-        Stop() { super(null, null, false, false); }
-    }
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final ExactRational[] point;
     private final PlanningBudget budget;
-    private final long allowance;
     private final List<Row> selected = new ArrayList<>();
     private final List<ExactLinearProgram.Constraint> cuts = new ArrayList<>();
     private final Set<ExactLinearProgram.Constraint> known = new HashSet<>();
@@ -34,7 +30,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
     static CountZeroHalfCuts pairs(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                                    BigInteger[] upper, PlanningBudget budget) {
         int n = lower.length;
-        if (n == 0 || n > 256 || rows.size() > 1024 || budget.remainingWork() < 131072) return null;
+        if (n == 0 || n > 256 || rows.size() > 1024) return null;
         long bytes = 1024L + 128L * n + 16L * rows.size();
         if (!budget.tryReserve(bytes)) return null;
         try {
@@ -91,13 +87,12 @@ final class CountZeroHalfCuts implements AutoCloseable {
         this.upper = upper;
         this.point = point;
         this.budget = budget;
-        allowance = Math.min(65536, budget.remainingWork() / 32);
         int n = lower.length;
         // Include one exact aggregate/certificate plus the selected parity basis.
         // Row terms are capped before selection; no copy of the full matrix.
         long bytes = 4096L + 1024L * n + 256L * rows.size() +
                 192L * Math.min(256, rows.size()) * Math.min(128, n) + 16L * n * ((n + 63) / 64 + 2);
-        if (point == null || n == 0 || n > 256 || rows.size() > 1024 || allowance < 4096 || !budget.tryReserve(bytes)) {
+        if (point == null || n == 0 || n > 256 || rows.size() > 1024 || !budget.tryReserve(bytes)) {
             complete = true;
             return;
         }
@@ -145,7 +140,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
                 if (cuts.size() >= 8) break;
             }
             return false;
-        } catch (Stop | ExactRational.PrecisionLimit cutoff) { return finish(); }
+        } catch (ExactRational.PrecisionLimit cutoff) { return finish(); }
         finally { work += charges.add(budget, turnStarted); }
     }
 
@@ -202,13 +197,11 @@ final class CountZeroHalfCuts implements AutoCloseable {
         var axioms = new ArrayList<CountProof.Row>();
         var multipliers = new ArrayList<BigInteger>();
         BigInteger bound = BigInteger.ZERO;
-        long checks = 4L + 3L * lower.length;
         for (int i = sources.nextSetBit(0); i >= 0; i = sources.nextSetBit(i + 1)) {
             var row = rows.get(selected.get(i).source());
             bound = bound.add(row.upper());
             axioms.add(CountProof.row(row));
             multipliers.add(BigInteger.ONE);
-            checks += 2L + 2L * row.terms().size();
             for (var term : row.terms().entrySet()) {
                 charge();
                 terms.merge(term.getKey(), term.getValue(), BigInteger::add);
@@ -234,10 +227,9 @@ final class CountZeroHalfCuts implements AutoCloseable {
             axioms.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), lower[i].negate()));
             multipliers.add(BigInteger.ZERO);
         }
-        charge(checks);
         var proof = new CountProof.Rounding("zero_half_parity", lower.length, axioms, multipliers, BigInteger.TWO,
                 Arrays.asList(lower), CountProof.row(cut));
-        if (CountProof.verify(proof, checks) != CountProof.Verdict.VERIFIED) return;
+        if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return;
         cuts.add(cut);
         known.add(cut);
         budget.exportProof(sink -> sink.add(proof));
@@ -313,9 +305,7 @@ final class CountZeroHalfCuts implements AutoCloseable {
             BigInteger divisor = sum.isEmpty() ? BigInteger.ONE : sum.firstEntry().getValue().abs();
             var proof = new CountProof.Derivation("zero_half_sparse_demand", lower.length, axioms,
                     List.of(new CountProof.Combination(weights, divisor, CountProof.row(consequence))));
-            long checks = 16L + 3L * axioms.size() + 2L * axioms.stream().mapToLong(a -> a.terms().size()).sum();
-            charge(checks);
-            if (CountProof.verify(proof, checks) != CountProof.Verdict.VERIFIED) continue;
+            if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) continue;
             cuts.add(consequence);
             known.add(consequence);
             budget.exportProof(sink -> sink.add(proof));
@@ -328,7 +318,6 @@ final class CountZeroHalfCuts implements AutoCloseable {
     }
     private long spent() { return work + charges.pending(budget, turnStarted); }
     private void charge(long amount) {
-        if (amount > allowance - spent()) throw new Stop();
         budget.charge(amount);
     }
     private boolean finish() {

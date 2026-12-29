@@ -26,6 +26,12 @@ public final class ExactWarmScopeTest {
                  var differentRows = new ExactRevisedProgram(2, sibling, objective, budget, parent, match);
                  var differentParent = new ExactRevisedProgram(2, match.rows, objective, budget, other, match);
                  var accepted = new ExactRevisedProgram(2, match.rows, objective, budget, parent, match)) {
+                while (!differentRows.step()) {}
+                while (!differentParent.step()) {}
+                if (differentRows.result() != ExactLinearProgram.Result.OPTIMAL ||
+                        differentParent.result() != ExactLinearProgram.Result.OPTIMAL ||
+                        !differentRows.point()[1].multiply(ExactRational.of(TWO)).equals(ExactRational.ONE) ||
+                        !differentParent.point()[1].equals(ExactRational.ONE)) throw new AssertionError("stale sibling row");
                 if (differentRows.hot() || differentParent.hot()) throw new AssertionError("reused stale match");
                 while (!accepted.step()) {}
                 if (!accepted.hot() || accepted.result() != ExactLinearProgram.Result.OPTIMAL ||

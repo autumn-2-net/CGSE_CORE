@@ -66,10 +66,12 @@ public final class ExactRevisedRhsTest {
             changed.set(3, new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, TWO), valueOf(12)));
             for (var altered : List.of(reordered, changed))
                 try (var lp = new ExactRevisedProgram(2, altered, COST, budget, prior)) {
-                    check(!lp.hot(), "Reused positions on a different matrix");
+                    while (!lp.step()) {}
+                    check(!lp.hot() && lp.result() == ExactLinearProgram.Result.OPTIMAL, "Reused positions on a different matrix");
                 }
             try (var lp = new ExactRevisedProgram(2, original, new BigInteger[]{ ONE, TWO }, budget, prior)) {
-                check(!lp.hot(), "Inherited stale prices");
+                while (!lp.step()) {}
+                check(!lp.hot() && lp.result() == ExactLinearProgram.Result.OPTIMAL, "Inherited stale prices");
             }
         }
         check(budget.reservedBytes() == 0, "Leaked basis storage");
