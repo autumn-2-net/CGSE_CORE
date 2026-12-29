@@ -35,6 +35,7 @@ public final class CountVectorPartitionTest {
         } finally { pool.shutdownNow(); }
         compiledAdmission();
         repeatedSuppliers();
+        sparseAdmission();
         residualMatching();
         reusedCandidates();
         firstBinEnumeration();
@@ -46,8 +47,7 @@ public final class CountVectorPartitionTest {
         System.out.println("Vector partition: 12 whole/sliced pairs, 12 permutations, worker handoff and scope/limit controls; solved=" + solved);
     }
 
-    private static void repeatedSuppliers() throws Exception {
-        var source = model(2, true);
+    private static Model withAlias(Model source) {
         int alias = source.low.length;
         var low = Arrays.copyOf(source.low, alias + 1);
         var high = Arrays.copyOf(source.high, alias + 1);
@@ -60,7 +60,14 @@ public final class CountVectorPartitionTest {
             if (terms.containsKey(0)) terms.put(alias, terms.get(0));
             rows.add(new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
         }
-        var model = new Model(rows, low, high, witness);
+        return new Model(rows, low, high, witness);
+    }
+
+    private static void repeatedSuppliers() throws Exception {
+        var model = withAlias(model(2, true));
+        int alias = model.low.length - 1;
+        var rows = model.rows;
+        var witness = model.witness;
         check(valid(model, witness), "Shifted duplicate oracle");
         check(solve(model, 1, null).counts != null, "Duplicate supplier blocked an allocation");
         check(solve(permute(model, 8403), 113, null).counts != null, "Alias depended on column order");
@@ -71,10 +78,46 @@ public final class CountVectorPartitionTest {
         terms.put(alias, terms.get(alias).subtract(BigInteger.ONE));
         rows.set(rows.indexOf(port), new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
         var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
-        try (var search = CountVectorPartition.create(rows, low, high, budget, 4096)) {
+        try (var search = CountVectorPartition.create(rows, model.low, model.high, budget, 4096)) {
             check(search == null, "Different contributions were combined");
         }
         check(budget.reservedBytes() == 0, "Rejected alias retained memory");
+    }
+
+    private static void sparseAdmission() throws Exception {
+        // The owner can pay for every bin, even though a standalone affine
+        // trial would decline its own small fraction of this same request.
+        var compact = model(3, false, 6, 3, 2, 23);
+        var sliced = solve(compact, 17, null, 24576);
+        check(sliced.counts != null && sliced.pauses > 0, "Lost retained residual under parent budget");
+        check(Arrays.equals(sliced.counts, solve(compact, 4096, null, 24576).counts),
+                "Owner handoffs changed a low-budget allocation");
+
+        // A second supplier for the same bin has the same normalized
+        // coefficient. Only a scalar table is needed after translation.
+        var single = withAlias(model(5, false, 6, 3, 1, 13));
+        var budget = new PlanningBudget(0, 128000, 16L << 20, () -> false, System::nanoTime);
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass != 0) {
+                // Force a contradiction through singleton side conditions,
+                // which the tentative allocation deliberately ignores.
+                single.rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), single.low[0]));
+                single.rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()),
+                        single.low[0].add(BigInteger.ONE).negate()));
+            }
+            var input = CountAllocationLayout.inspect(single.rows, single.low, single.high, budget, 113, true);
+            try (var owner = CountAllocationLayout.offer(input, budget, 113, true, true).search()) {
+                check(owner instanceof CountGroupedPartition, "A scalar alias declined both decompositions");
+                while (true) {
+                    if (!owner.step()) continue;
+                    if (!owner.paused()) break;
+                    owner.resume(113);
+                }
+                if (pass == 0) check(owner.counts() != null && valid(single, owner.counts()), "Bad scalar alias");
+                else check(owner.counts() == null, "Alias projection bypassed the original row check");
+            }
+            check(budget.reservedBytes() == 0, "Retained shared layout");
+        }
     }
 
     private static void compiledAdmission() {

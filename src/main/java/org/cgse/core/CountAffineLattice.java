@@ -72,12 +72,26 @@ final class CountAffineLattice implements AutoCloseable {
 
     CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                        BigInteger[] upper, PlanningBudget budget, long maximumWork, boolean lowerFirst) {
+        this(rows, lower, upper, budget, maximumWork, lowerFirst, Math.min(131_072, budget.remainingWork() / 32));
+    }
+
+    /** A retained owner's remaining grant already accounts for competition
+     * with other algorithms. Charge its own steps, without taking a second
+     * fraction of the shared request at each residual projection. */
+    static CountAffineLattice child(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                                    BigInteger[] upper, PlanningBudget budget, long remaining) {
+        return new CountAffineLattice(rows, lower, upper, budget, CountPortfolioPolicy.MAX_QUANTUM, false,
+                Math.min(remaining, budget.remainingWork())).retained();
+    }
+
+    private CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                               PlanningBudget budget, long maximumWork, boolean lowerFirst, long share) {
         this.rows = rows;
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
         this.lowerFirst = lowerFirst;
-        allowance = CountContinuation.firstGrant(Math.min(131_072, budget.remainingWork() / 32), maximumWork, 1024);
+        allowance = CountContinuation.firstGrant(share, maximumWork, 1024);
         if (lower.length > 128 || rows.size() > 512 || allowance <= 0) complete = true;
         for (int i = 0; i < lower.length; i++)
             if (upper[i] == null || lower[i].compareTo(upper[i]) > 0) complete = true;

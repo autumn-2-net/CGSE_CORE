@@ -567,16 +567,17 @@ final class CountViewSearch implements AutoCloseable {
                     view.upper() == models.original().upper();
             if (last != null && direct && fixed <= last.fixed()) continue;
             // Only shared boxes can reuse this count without a projection.
-            if (direct && view.shape().unfixed() - fixed > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
+            if (direct && view.shape().unfixed() - fixed > CountAllocationLayout.MAX_ACTIVE_COLUMNS) continue;
             // A memory refusal is not a structural rejection. If neither
             // engine fits, defer even the scan. If only one fits, recheck
             // once when the other workspace becomes affordable.
             int n = view.lower().length, rows = view.rows().size();
             long entries = view.shape().terms();
-            long scalar = CountGroupedPartition.workspace(n, rows, entries);
-            long vector = CountVectorPartition.workspace(n, rows, entries);
-            if (Math.min(scalar, vector) > room) continue;
-            long pending = Math.max(scalar, vector);
+            long minimum = CountGroupedPartition.workspace(n, rows, entries);
+            if (minimum > room) {
+                partitionViews.put(view, new PartitionCheck(version, fixed, minimum));
+                continue;
+            }
             var domains = models.domains(view);
             if (domains.version() == 0) fixed = 0;
             else if (!direct) {
@@ -587,26 +588,25 @@ final class CountViewSearch implements AutoCloseable {
                             domains.lower(i).equals(domains.upper(i))) fixed++;
                 }
             }
-            partitionViews.put(view, new PartitionCheck(version, fixed, pending > room ? pending : 0));
-            // Tightenings coalesce until this handoff. Only a change in
-            // the free columns can re-open a declined structural probe.
-            if (last != null && fixed <= last.fixed()) continue;
-            if (view.shape().unfixed() - fixed > CountGroupedPartition.MAX_ACTIVE_COLUMNS) continue;
-            var input = CountGroupedPartition.inspect(view.rows(), domains.lower(), domains.upper(),
+            // A new bound can leave the free set unchanged, even after
+            // projection. Preserve a deferred workspace across that event.
+            if (last != null && fixed <= last.fixed()) {
+                partitionViews.put(view, new PartitionCheck(version, fixed, last.pendingBytes()));
+                continue;
+            }
+            partitionViews.put(view, new PartitionCheck(version, fixed, 0));
+            if (view.shape().unfixed() - fixed > CountAllocationLayout.MAX_ACTIVE_COLUMNS) continue;
+            var input = CountAllocationLayout.inspect(view.rows(), domains.lower(), domains.upper(),
                     budget, CountPortfolioPolicy.MIN_QUANTUM, true);
-            if (input == null) continue;
-            CountContinuation partition = CountGroupedPartition.create(input, budget, CountPortfolioPolicy.MIN_QUANTUM);
-            // Vector allocation requires single-sign rows and at least four
-            // capacity groups after fixed terms are removed. The compiler
-            // already visits those terms: do not copy/reduce an inapplicable model to
-            // rediscover that fact before the ordinary engines' first turn.
-            // New shared bounds may fix the offending coordinates, so a
-            // hint from the declared domains cannot reject that new scope.
-            if (partition == null && (view.shape().vectorAllocation() || domains.version() != 0))
-                partition = CountVectorPartition.create(input, budget, CountPortfolioPolicy.MIN_QUANTUM);
-            if (partition == null) continue;
+            var offer = CountAllocationLayout.offer(input, budget, CountPortfolioPolicy.MIN_QUANTUM,
+                    true, view.shape().vectorAllocation() || domains.version() != 0);
+            if (offer.search() == null) {
+                long retry = input == null && minimum > budget.availableBytes() / 8 ? minimum : offer.pendingBytes();
+                if (retry > 0) partitionViews.put(view, new PartitionCheck(version, fixed, retry));
+                continue;
+            }
             Search search = new Search(view, policy.add(view.shape().cost(), Engine.GROUPED_PARTITION), Engine.GROUPED_PARTITION);
-            search.specialist = partition;
+            search.specialist = offer.search();
             searches.add(search);
             groupedPartitionAttempted = true;
             return;
@@ -1287,6 +1287,13 @@ final class CountViewSearch implements AutoCloseable {
         // turns a witness task into a proof task or disables other engines.
         boolean sampled = searches.stream().noneMatch(search -> !search.done && search.scheduling.eligible &&
                 policy.selections(search.scheduling) == 0);
+        // Completing the remaining free bins is estimated to cost at most
+        // one more sample. Give that first checked prefix a single normal
+        // quantum before compiling more frontiers. No local cap is extended.
+        if (!sampled && groupedPartitionAttempted && policy.mode() == CountPortfolioPolicy.Mode.FIRST_WITNESS) for (Search search : searches) {
+            if (!search.done && search.scheduling.eligible && policy.selections(search.scheduling) == 1 &&
+                    search.specialist instanceof CountVectorPartition vector && vector.shortRemainder()) return search;
+        }
         if (sampled) for (Search search : searches) if (pendingMessageCompletion(search)) return search;
         if (sampled) for (Search search : searches) if (!search.done && search.scheduling.eligible &&
                 search.specialist instanceof CountPackingCore packing && packing.roundingContinuationWork() > 0) return search;
@@ -1503,10 +1510,20 @@ final class CountViewSearch implements AutoCloseable {
         return searches.stream().noneMatch(search -> search.view == view && search.engine == Engine.LCG);
     }
 
+    private boolean partitionCanRetry() {
+        if (groupedPartitionAttempted || policy.mode() == CountPortfolioPolicy.Mode.PROOF ||
+                partitionViews.isEmpty() || !CountAllocationLayout.affordable(budget)) return false;
+        long room = budget.availableBytes() / 8;
+        for (var check : partitionViews.values())
+            if (check.pendingBytes() != 0 && check.pendingBytes() <= room) return true;
+        return false;
+    }
+
     boolean retained() {
         // Exact arms may all have declined during the same memory shortage.
         // Only advertise the deferred scout once its next reservation fits.
-        return packingCanRetry() || retryEquality(false) || searches.stream().anyMatch(search -> !search.done && search.scheduling.eligible) ||
+        return packingCanRetry() || retryEquality(false) || partitionCanRetry() ||
+                searches.stream().anyMatch(search -> !search.done && search.scheduling.eligible) ||
                 models.available().stream().anyMatch(this::unprepared);
     }
 
@@ -1514,6 +1531,7 @@ final class CountViewSearch implements AutoCloseable {
     public void close() {
         for (var search : searches) search.close();
         searches.clear();
+        partitionViews.clear();
         waiting = null;
         dropJumpStart();
         active = null;

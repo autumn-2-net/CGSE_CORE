@@ -6,6 +6,10 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
+import org.cgse.core.CountAllocationLayout.Declined;
+import org.cgse.core.CountAllocationLayout.Group;
+import org.cgse.core.CountAllocationLayout.Input;
+
 /**
  * Candidate-only decomposition of bounded interchangeable allocations into
  * scalar subset sums. Every bin uses the same item weights and shares the
@@ -14,27 +18,23 @@ import java.util.*;
  */
 final class CountGroupedPartition implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    static final int MAX_ACTIVE_COLUMNS = 512;
-    private static final int MAX_BINS = 8;
     private static final int MAX_RANGE = 8_388_608;
     static final int MAX_CAPACITY = 64;
-    private record Group(int[] variables, BigInteger capacity) {}
     private static final class Bin {
-        final Map<Integer, BigInteger> vector;
-        BigInteger low = BigInteger.ZERO, high;
-        int[] variables;
-        Bin(Map<Integer, BigInteger> vector) { this.vector = vector; }
+        final BigInteger low, high;
+        final int[] variables;
+        Bin(int[] variables, CountAllocationLayout.Interval range) {
+            this.variables = variables;
+            low = range.low;
+            high = range.high;
+        }
     }
     private record Chunk(int group, int quantity, int weight) {}
-    private static final class Declined extends RuntimeException {
-        Declined() { super(null, null, false, false); }
-    }
-
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private boolean wide;
-    private final List<Group> groups = new ArrayList<>();
+    private final boolean wide;
+    private final List<Group> groups;
     private final List<Bin> bins = new ArrayList<>();
     private final List<Chunk> chunks = new ArrayList<>();
     private BigInteger[] weights, candidate, counts;
@@ -51,226 +51,47 @@ final class CountGroupedPartition implements CountContinuation {
 
     static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                         BigInteger[] high, PlanningBudget budget, long quantum) {
-        return create(inspect(rows, low, high, budget, quantum, false), budget, quantum);
+        var input = CountAllocationLayout.inspect(rows, low, high, budget, quantum, false);
+        return (CountGroupedPartition) CountAllocationLayout.offer(input, budget, quantum, true, false).search();
     }
 
     static CountGroupedPartition createMultiway(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
                                                 BigInteger[] high, PlanningBudget budget, long quantum) {
         // A single scalar partition already has cheap retained exact paths.
         // Reserve the extra portfolio arm for coupled allocation partitions.
-        return create(inspect(rows, low, high, budget, quantum, true), budget, quantum);
+        var input = CountAllocationLayout.inspect(rows, low, high, budget, quantum, true);
+        return (CountGroupedPartition) CountAllocationLayout.offer(input, budget, quantum, true, false).search();
     }
 
     boolean wide() { return wide; }
 
-    // A synchronous admission handoff only. A retained engine owns its domain
-    // copies and never uses this borrowed view across a suspension.
-    record Input(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                 int active, long entries, boolean multiway, boolean scalar) {}
+    static long allowance(long available) {
+        return Math.min(4_194_304, available / 8);
+    }
 
     static long workspace(int n, int rows, long entries) {
         return 4096L + 256L * n + 192L * rows + 256L * entries;
     }
 
-    static Input inspect(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                         PlanningBudget budget, long quantum, boolean multiway) {
-        if (low.length < 4 || low.length != high.length || rows.size() > 2048 ||
-                quantum <= 0 || budget.remainingWork() < 32768) return null;
-        // Both consumers must reserve their workspace under the same
-        // memory share. An empty matrix is a lower bound before any scan.
-        long room = budget.availableBytes() / 8;
-        if (workspace(low.length, rows.size(), 0) > room &&
-                CountVectorPartition.workspace(low.length, rows.size(), 0) > room) return null;
-        // prepare() substitutes fixed coordinates before building groups.
-        // Preserve the raw indexing guard and count live group coordinates separately.
-        if (low.length > MAX_ACTIVE_COLUMNS && !CountModelViews.admissible(low.length, rows.size(), 0, budget)) return null;
-        int active = 0;
-        for (int i = 0; i < low.length; i++) {
-            budget.check();
-            if (low[i].bitLength() > 1024 || (high[i] == null ? !multiway :
-                    high[i].bitLength() > 1024 || high[i].compareTo(low[i]) < 0)) return null;
-            if (low[i].equals(high[i])) continue;
-            if (++active > MAX_ACTIVE_COLUMNS ||
-                    !multiway && high[i].subtract(low[i]).compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0) return null;
-        }
-        long entries = 0;
-        int possibleGroups = 0;
-        for (var row : rows) {
-            budget.check();
-            entries += row.terms().size();
-            if (entries > 32768) return null;
-            if (possibleGroups < 2 && capacityRow(row, low, high, multiway ? 3 : 2, budget)) possibleGroups++;
-        }
-        return new Input(rows, low, high, active, entries, multiway, possibleGroups >= 2);
-    }
-
-    static CountGroupedPartition create(Input input, PlanningBudget budget, long quantum) {
-        if (input == null || !input.scalar) return null;
-        var low = input.low; var rows = input.rows;
-        long bytes = workspace(low.length, rows.size(), input.entries);
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return null;
-        var result = new CountGroupedPartition(rows, low, input.high, budget, bytes, quantum);
-        try {
-            result.prepare(input.active);
-            if (input.multiway && result.bins.size() < 3 ||
-                    result.wide && result.groups.size() > 256)
-                throw new Declined();
-            result.prepareUntil = Long.MAX_VALUE;
-            result.until = CountContinuation.deadline(result.work, quantum, budget);
-            return result;
-        } catch (Declined ignored) {
-            result.close();
-            return null;
-        } catch (RuntimeException | Error failure) {
-            result.close();
-            throw failure;
-        }
-    }
-
-    // prepare() removes constants and zero coefficients. Count the same
-    // live entries here so those terms cannot hide a uniform capacity row.
-    private static boolean capacityRow(ExactLinearProgram.Constraint row, BigInteger[] low,
-                                       BigInteger[] high, int minimum, PlanningBudget budget) {
-        if (row.terms().size() < minimum) return false;
-        BigInteger coefficient = null;
-        int count = 0, scanned = 0;
-        for (var term : row.terms().entrySet()) {
-            // The row check covers the old bounded scan. Charge any extra
-            // entries inspected to look through fixed terms.
-            if (++scanned > MAX_BINS) budget.operation(PlanningBudget.Operation.SCAN, 0);
-            int id = term.getKey();
-            if (id < 0 || id >= low.length) return false;
-            var a = term.getValue();
-            if (a.signum() == 0 || low[id].equals(high[id])) continue;
-            if (a.signum() < 0 || ++count > MAX_BINS || coefficient != null && !coefficient.equals(a)) return false;
-            coefficient = a;
-        }
-        return count >= minimum;
-    }
-
-    private CountGroupedPartition(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                  BigInteger[] high, PlanningBudget budget, long bytes, long quantum) {
-        this.rows = List.copyOf(rows);
-        lower = low.clone(); upper = high.clone();
+    CountGroupedPartition(Input input, CountAllocationLayout layout, PlanningBudget budget, long bytes, long quantum) {
+        this.rows = List.copyOf(input.rows());
+        lower = input.low().clone(); upper = input.high().clone();
         this.budget = budget;
         memory = bytes;
-        maximumWork = Math.min(4_194_304, budget.remainingWork() / 8);
-        prepareUntil = Math.min(32768, maximumWork / 8);
-        until = quantum;
+        maximumWork = allowance(layout.available);
+        prepareUntil = Math.min(CountPortfolioPolicy.MAX_QUANTUM, maximumWork / 8);
+        work = budget.workSince(layout.started);
+        groups = layout.groups;
+        wide = layout.wideCapacity;
+        var dimension = layout.dimensions.get(0);
+        weights = dimension.toArray(BigInteger[]::new);
+        for (var bin : layout.bins) bins.add(new Bin(bin.variables, bin.dimensions.get(dimension)));
+        prepare();
+        prepareUntil = Long.MAX_VALUE;
+        until = CountContinuation.deadline(work, quantum, budget);
     }
 
-    private void prepare(int unassigned) {
-        var reduced = new ArrayList<ExactLinearProgram.Constraint>();
-        int[] owner = new int[lower.length];
-        Arrays.fill(owner, -1);
-        for (var row : rows) {
-            charge();
-            if (row.upper().bitLength() > 1024) throw new Declined();
-            var bound = row.upper();
-            var terms = new TreeMap<Integer, BigInteger>();
-            for (var term : row.terms().entrySet()) {
-                charge();
-                int id = term.getKey();
-                var a = term.getValue();
-                if (id < 0 || id >= lower.length || a.bitLength() > 1024) throw new Declined();
-                integer(a, lower[id], bound);
-                bound = bound.subtract(a.multiply(lower[id]));
-                if (!lower[id].equals(upper[id]) && a.signum() != 0) terms.put(id, a);
-            }
-            if (terms.isEmpty()) {
-                if (bound.signum() < 0) throw new Declined();
-                continue;
-            }
-            reduced.add(new ExactLinearProgram.Constraint(terms, bound));
-        }
-        // Keep exact capacity rows first. In shifted nonnegative coordinates
-        // a uniform row sum(x) <= c also entails x_i <= c. Larger declared
-        // or absent widths do not obstruct a disjoint residual group.
-        boolean loose = false;
-        for (int pass = 0; pass < 2 && unassigned > 0; pass++) {
-            if (pass == 1 && !loose) break;
-            for (var row : reduced) {
-                charge();
-                if (row.terms().size() < 2 || row.terms().size() > MAX_BINS) continue;
-                var a = row.terms().values().iterator().next();
-                if (a.signum() <= 0 || row.upper().signum() < 0) continue;
-                var capacity = row.upper().divide(a);
-                if (capacity.signum() <= 0) continue;
-                boolean valid = true, exact = true;
-                for (var term : row.terms().entrySet()) {
-                    charge();
-                    int id = term.getKey();
-                    int cmp = upper[id] == null ? 1 : upper[id].subtract(lower[id]).compareTo(capacity);
-                    valid &= owner[id] < 0 && term.getValue().equals(a) && cmp >= 0;
-                    exact &= cmp == 0;
-                }
-                if (!valid) continue;
-                if (!exact && pass == 0) {
-                    loose = true;
-                    continue;
-                }
-                var group = new Group(row.terms().keySet().stream().mapToInt(Integer::intValue).toArray(), capacity);
-                for (int id : group.variables) owner[id] = groups.size();
-                groups.add(group);
-                // Select the backend from all accepted capacity rows. Each
-                // term accounts for one previously unowned live coordinate.
-                wide |= capacity.compareTo(BigInteger.valueOf(MAX_CAPACITY)) > 0;
-                unassigned -= group.variables.length;
-            }
-        }
-        if (groups.size() < 2 || unassigned != 0) throw new Declined();
-        for (var row : reduced) {
-            charge();
-            if (row.terms().size() == 1) continue;
-            int first = owner[row.terms().keySet().iterator().next()];
-            boolean uniformGroup = row.terms().size() == groups.get(first).variables.length;
-            var a = row.terms().values().iterator().next();
-            var gcd = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) {
-                charge();
-                uniformGroup &= owner[term.getKey()] == first && term.getValue().equals(a);
-                if (term.getValue().signum() != a.signum()) throw new Declined();
-                integer(gcd, term.getValue());
-                gcd = gcd.gcd(term.getValue().abs());
-            }
-            if (uniformGroup) continue;
-            if (row.terms().size() != groups.size()) throw new Declined();
-            var vector = new TreeMap<Integer, BigInteger>();
-            var occupied = new BitSet(groups.size());
-            for (var term : row.terms().entrySet()) {
-                charge();
-                int g = owner[term.getKey()];
-                if (occupied.get(g)) throw new Declined();
-                occupied.set(g);
-                integer(term.getValue(), gcd);
-                vector.put(term.getKey(), term.getValue().abs().divide(gcd));
-            }
-            Bin target = null;
-            for (Bin candidate : bins) if (candidate.vector.equals(vector)) { target = candidate; break; }
-            if (target == null) { target = new Bin(vector); bins.add(target); }
-            var quotient = IntegerBounds.floor(row.upper(), gcd);
-            if (a.signum() > 0) target.high = target.high == null ? quotient : target.high.min(quotient);
-            else target.low = target.low.max(quotient.negate());
-        }
-        if (bins.size() < 2 || bins.size() > MAX_BINS) throw new Declined();
-        weights = new BigInteger[groups.size()];
-        var seen = new BitSet(lower.length);
-        for (Bin target : bins) {
-            target.variables = new int[groups.size()];
-            for (var term : target.vector.entrySet()) {
-                charge();
-                int id = term.getKey(), g = owner[id];
-                if (seen.get(id)) throw new Declined();
-                seen.set(id);
-                target.variables[g] = id;
-                if (weights[g] == null) weights[g] = term.getValue();
-                else if (!weights[g].equals(term.getValue())) throw new Declined();
-            }
-        }
-        for (int g = 0; g < groups.size(); g++) {
-            charge();
-            if (groups.get(g).variables.length != bins.size()) throw new Declined();
-        }
+    private void prepare() {
         // Predecessor choice must depend on the allocation structure, rather
         // than the order in which recipes or material rows were discovered.
         var order = new Integer[groups.size()];

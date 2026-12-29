@@ -200,6 +200,12 @@ public final class CountSparseBoundsTest {
             long held = b.availableBytes() - available;
             b.reserve(held);
             try {
+                var input = CountAllocationLayout.inspect(rows, low, high, b, 16384, true);
+                if (input != null) {
+                    var offer = CountAllocationLayout.offer(input, b, 16384, true, true);
+                    check(offer.search() == null && offer.pendingBytes() > b.availableBytes() / 8,
+                            "A temporary workspace shortage was recorded as a structural failure");
+                }
                 search.resume(16384);
                 check(!search.hasGroupedPartition(), "Started while workspace unavailable");
                 long work = b.searchTicks();
@@ -225,12 +231,12 @@ public final class CountSparseBoundsTest {
         b.reserve(held);
         try {
             long start = b.searchTicks();
-            check(CountGroupedPartition.inspect(rows, low, high, b, 32768, true) == null &&
+            check(CountAllocationLayout.inspect(rows, low, high, b, 32768, true) == null &&
                     b.searchTicks() == start, "Inspected a matrix neither engine can afford");
         } finally {
             b.release(held);
         }
-        check(CountGroupedPartition.inspect(rows, low, high, b, 32768, true) != null, "Permanent memory rejection");
+        check(CountAllocationLayout.inspect(rows, low, high, b, 32768, true) != null, "Permanent memory rejection");
     }
 
     public static void main(String[] args) {
