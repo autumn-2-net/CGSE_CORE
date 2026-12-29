@@ -147,7 +147,33 @@ public final class NextTerminalBalanceTest {
         }
     }
 
+    private static void singleRaw(BigInteger target, long output, long price) {
+        var product = new BalancedFlow.Material<String>("product");
+        var raw = new BalancedFlow.Material<String>("raw");
+        product.index = 0;
+        raw.index = 1;
+        raw.raw = true;
+        for (int i = 0; i < 2; i++) {
+            product.term(i, BigInteger.valueOf(output));
+            raw.term(i, BigInteger.valueOf(-price));
+        }
+        var rates = new CountTerminalPrices(2, 2, null);
+        check(rates.price(raw, BigInteger.ZERO) && rates.price(product, target), "unpriced");
+        var budget = new PlanningBudget(0, 4096, 1L << 20, () -> false, System::nanoTime);
+        var lots = new CountTerminalLots<>(List.of(product, raw), target, 2, rates, rates, budget);
+        CountFrontierChecks.finish(budget, 1, lots::step);
+        var expected = target.subtract(BigInteger.ONE).divide(BigInteger.valueOf(output)).add(BigInteger.ONE);
+        check(!lots.skipped() && lots.counts() != null, "missing finite lot split");
+        check(expected.equals(lots.counts()[0].add(lots.counts()[1])), "wrong batch count");
+        check(expected.multiply(BigInteger.valueOf(price)).equals(lots.cost()), "wrong raw bill");
+    }
+
     public static void main(String[] args) {
+        // The first price window is empty. Squaring the single raw count
+        // used to restart the identical window forever.
+        singleRaw(BigInteger.valueOf(4), 3, 12);
+        // Huge nominal split domain, first allocation is optimal.
+        singleRaw(BigInteger.ONE.shiftLeft(80), 1, 1);
         packs(new long[]{144, 1000, 12, 5});
         packs(new long[]{12, 12, 12, 12});
         pairedUnits();

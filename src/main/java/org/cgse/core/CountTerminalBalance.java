@@ -34,6 +34,7 @@ final class CountTerminalBalance<K> implements AutoCloseable {
     private CountBounds bounds;
     private CountDiophantine restricted, unrestricted;
     private AnytimeQueue queue;
+    private AnytimeQueue.Ticket model;
     private CountJump jump;
     private BigInteger[] low, high, result;
     private int[] priority;
@@ -92,8 +93,12 @@ final class CountTerminalBalance<K> implements AutoCloseable {
         debt = rates.value();
         bill = rates.bill();
         lotBytes = 768L + 320L * columns + 192L * materials.size() + 448L * entries;
-        if (!reserve(lotBytes)) return true;
-        lots = new CountTerminalLots<>(materials, amount, columns, physical, rates, budget);
+        queue = new AnytimeQueue(budget);
+        if (reserve(lotBytes)) {
+            lots = new CountTerminalLots<>(materials, amount, columns, physical, rates, budget);
+            queue.add(lots);
+        }
+        if (rates.tightDomain()) model = queue.add(rows);
         prepared = true;
         return false;
     }
@@ -117,20 +122,59 @@ final class CountTerminalBalance<K> implements AutoCloseable {
 
     boolean step() {
         if (!prepared) return prepare();
-        if (lots != null) {
-            if (!lots.step()) return false;
-            if (!lots.skipped()) {
-                if (lots.counts() != null && (preview || lots.cost().signum() == 0)) {
+        var choice = queue.select();
+        if (choice == null) return true;
+        try (var turn = choice.begin()) {
+            if (choice.key() == lots) {
+                if (!lots.step()) return false;
+                if (!lots.skipped() && lots.counts() != null && (preview || lots.cost().signum() == 0)) {
                     result = lots.counts();
                     bill = lots.cost();
+                    return true;
                 }
-                return true;
+                lots = null;
+                budget.release(lotBytes);
+                memory -= lotBytes;
+                if (model != null) model.ready(true);
+                choice.finish();
+            } else if (choice.key() == rows) {
+                if (preparePayments()) choice.finish();
+            } else if (choice.key() == jump) {
+                if (!jump.step()) return false;
+                result = jump.counts();
+                jump.close();
+                jump = null;
+                choice.finish();
+            } else if (choice.key() == unrestricted) {
+                if (!unrestricted.step()) return false;
+                result = unrestricted.counts();
+                unrestricted.close();
+                unrestricted = null;
+                choice.finish();
+            } else if (restricted == null) {
+                if (advance()) restricted = candidate(false);
+                else choice.finish();
+            } else if (restricted.step()) {
+                result = restricted.counts();
+                restricted.close();
+                restricted = null;
             }
-            lots = null;
-            budget.release(lotBytes);
-            memory -= lotBytes;
-            if (!rates.tightDomain()) return true;
-            if (!reserve(1280L * materials.size() + 416L * entries + 256L * columns)) return true;
+        }
+        return result != null;
+    }
+
+    // The lot cursor and the exact payment model use the same owner.
+    // Only a completed candidate can escape either search.
+    private boolean preparePayments() {
+        if (row == 0) {
+            long bytes = 1280L * materials.size() + 416L * entries + 256L * columns;
+            if (lots != null) {
+                if (!budget.tryReserveSpare(bytes)) {
+                    model.ready(false);
+                    return false;
+                }
+                memory += bytes;
+            } else if (!reserve(bytes)) return true;
             budget.charge(columns);
             for (int i = 0; i < columns; ++i) {
                 if (rates.loss[i].signum() > 0) rows.add(new Constraint(Map.of(i, ONE), ZERO));
@@ -154,7 +198,6 @@ final class CountTerminalBalance<K> implements AutoCloseable {
             if (Arrays.equals(low, high)) { result = low; return true; }
             for (var hi : high) if (hi == null) return true;
             priority = rank();
-            queue = new AnytimeQueue(budget);
             if (!payments.isEmpty()) {
                 jump = new CountJump(rows, low, high, budget, null);
                 queue.add(jump);
@@ -165,33 +208,8 @@ final class CountTerminalBalance<K> implements AutoCloseable {
                 unrestricted = candidate(true);
                 queue.add(unrestricted);
             }
-            return false;
         }
-        var choice = queue.select();
-        if (choice == null) return true;
-        try (var turn = choice.begin()) {
-            if (choice.key() == jump) {
-                if (!jump.step()) return false;
-                result = jump.counts();
-                jump.close();
-                jump = null;
-                choice.finish();
-            } else if (choice.key() == unrestricted) {
-                if (!unrestricted.step()) return false;
-                result = unrestricted.counts();
-                unrestricted.close();
-                unrestricted = null;
-                choice.finish();
-            } else if (restricted == null) {
-                if (advance()) restricted = candidate(false);
-                else choice.finish();
-            } else if (restricted.step()) {
-                result = restricted.counts();
-                restricted.close();
-                restricted = null;
-            }
-        }
-        return result != null;
+        return true;
     }
     // Estimated consumption pressure determines only the trial order.
     private int[] rank() {
