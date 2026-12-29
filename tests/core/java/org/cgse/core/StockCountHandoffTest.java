@@ -62,7 +62,7 @@ public final class StockCountHandoffTest {
             """;
 
     public static void main(String[] args) throws Exception {
-        boundedContinuation();
+        changingWorkers();
         for (String fixture : List.of(INITIAL, RETAINED)) {
             var recipes = parse(fixture);
             var stock = stock(fixture, fixture == INITIAL ? 3 : 8);
@@ -93,41 +93,32 @@ public final class StockCountHandoffTest {
         System.out.println("Stock/count handoff: first and retained count turns, cold/warm caps, 24 raw-BFS order/stock checks, workers and cancellation passed");
     }
 
-    private static void boundedContinuation() throws Exception {
+    private static void changingWorkers() throws Exception {
         var budget = new PlanningBudget(0, 40_000_000, 256L << 20, () -> false, System::nanoTime);
         try (var counts = new IntegerCountSearch<>(new GraphCompiler<>(parse(RETAINED)), "GOAL", 1,
                 stock(RETAINED, 8), Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            counts.scout(1024);
-            while (!counts.step()) {}
-            check(counts.paused(), "Expected a real suspended count frontier");
-            for (long grant : new long[]{1, 17, 32768, Long.MAX_VALUE}) {
-                long before = number(counts, "work");
-                counts.resumeBounded(grant);
-                long ceiling = number(counts, "allowance");
-                check(ceiling > before && ceiling - before <= Math.min(grant, 2_000_000),
-                        "Bounded resume exceeded its funded grant");
-                while (!counts.step()) {}
-                check(number(counts, "allowance") == ceiling, "Local progress enlarged a bounded parent grant");
-                if (!counts.paused()) break;
-                check(!counts.infeasible() && counts.result() == null, "Pause became a conclusion");
-                for (long invalid : new long[]{0, -1}) {
-                    try { counts.resumeBounded(invalid); throw new AssertionError("Invalid grant accepted"); }
-                    catch (IllegalArgumentException expected) {}
-                }
+            var turns = new AnytimeQueue(budget);
+            turns.add(counts);
+            boolean complete = false;
+            long observed = budget.searchWork();
+            for (int interruption = 0; interruption < 4 && !complete; interruption++) {
+                var task = new java.util.concurrent.FutureTask<Boolean>(() -> {
+                    try (var turn = turns.select().begin()) {
+                        do { if (counts.step()) return true; } while (!turn.yielded());
+                        return false;
+                    }
+                });
+                new Thread(task, "inventory-visitor").start();
+                complete = task.get();
+                check(budget.searchWork() >= observed, "Worker transfer refunded paid work");
+                observed = budget.searchWork();
+                if (interruption == 0) check(!complete, "No live count frontier for worker transfer");
+                if (counts.result() != null) throw new AssertionError("A suspended negative search produced a witness");
             }
-            while (counts.paused()) {
-                counts.resume();
-                while (!counts.step()) {}
-            }
-            check(counts.infeasible() && counts.result() == null, "Short grants lost the original root proof");
+            while (!complete) complete = counts.step();
+            check(counts.infeasible() && counts.result() == null, "Worker transfers lost the original root proof");
         }
-        check(budget.reservedBytes() == 0, "Bounded continuation leaked memory");
-    }
-
-    private static long number(Object owner, String name) throws Exception {
-        var field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.getLong(owner);
+        check(budget.reservedBytes() == 0, "Worker transfer leaked memory");
     }
 
     private static void solve(GraphCompiler<String> compiler, Map<String, Long> stock, boolean expected,
