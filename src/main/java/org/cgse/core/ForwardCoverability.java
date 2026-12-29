@@ -46,8 +46,6 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final boolean reduce;
     private PartialOrder<K> order;
-    private boolean orderAttempted;
-    private long orderMemory;
     private BitSet[] requiredCoordinates;
     private int indexedAction, indexedCoordinate;
     private final Map<K, Integer> positions = new HashMap<>();
@@ -214,7 +212,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
                 if (budget.yieldRequested()) return false;
             }
         }
-        positions.clear();
+        if (!reduce) positions.clear();
         // Equal control states with more of one consumable resource cover
         // states with less. Replay checks closure over all original actions.
         if (!reduce) {
@@ -255,21 +253,13 @@ final class ForwardCoverability<K> implements AutoCloseable {
     }
 
     private BitSet persistent(List<BigInteger> stock, BitSet enabled) {
-        // Only a marking with a choice can benefit from the optional
-        // pair cache. If it cannot fit, all enabled edges stay available.
-        if (!orderAttempted) {
-            orderAttempted = true;
-            long bytes = 256L + (192L + 4 * bitBytes(actions.size())) * actions.size();
-            if (budget.tryReserveSpare(bytes)) {
-                memory += bytes;
-                orderMemory = bytes;
-                order = new PartialOrder<>(actions.stream().map(BackwardCoverability.Action::summary).toList(), budget);
-            }
-        }
-        if (order == null) return enabled;
-        var held = new LinkedHashMap<K, BigInteger>();
-        for (int k = 0; k < keys.size(); k++) held.put(keys.get(k), stock.get(k));
-        BitSet reduced = order.persistent(changing, enabled, held, Set.of());
+        // The compiled actions and coordinate table already carry the
+        // information needed for a closure. Never materialize another graph.
+        if (order == null) order = new PartialOrder<>(actions.size(), i -> actions.get(i).summary(), budget);
+        BitSet reduced = order.persistent(changing, enabled, key -> {
+            Integer k = positions.get(key);
+            return k == null ? BigInteger.ZERO : stock.get(k);
+        }, Set.of());
         if (reduced.isEmpty() || reduced.equals(enabled)) return enabled;
         for (int a = reduced.nextSetBit(0); a >= 0; a = reduced.nextSetBit(a + 1)) {
             // Invisible transitions preserve the coverability predicate.
@@ -318,10 +308,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
             // Pairwise commutation is only a cache. It must never displace
             // a concrete successor. Previously selected edges stay valid.
             if (order == null) throw new Stop();
-            order = null;
-            budget.release(orderMemory);
-            memory -= orderMemory;
-            orderMemory = 0;
+            order.close();
             if (!budget.tryReserveSpare(bytes)) throw new Stop();
         }
         memory += bytes;
@@ -368,6 +355,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     @Override
     public void close() {
         if (checking != null) checking.close();
+        if (order != null) order.close();
         order = null;
         checking = null;
         actions = null;

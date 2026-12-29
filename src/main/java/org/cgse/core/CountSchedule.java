@@ -406,7 +406,8 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     boolean step() {
-        try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE)) {
+        try (var costs = budget.trace(PlanningCostTrace.Stage.SCHEDULE);
+             var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
             return stepMeasured();
         }
     }
@@ -426,12 +427,11 @@ final class CountSchedule<K> implements AutoCloseable {
         if (result != null) return true;
         budget.check();
         if (reverseRepair != null) {
-            long start = budget.threadTicks();
             do {
                 if (reverseRepair.step()) return true;
                 if (reverseRepair == null) return false;
                 budget.check();
-            } while (budget.workSince(start) < 128);
+            } while (budget.continueTurn());
             return false;
         }
         if (period != null && !pausedWindow) {
@@ -1146,7 +1146,8 @@ final class CountSchedule<K> implements AutoCloseable {
             activeComponents.set(components[i]);
         }
         independentComponents = activeComponents.cardinality();
-        long bytes = 4096 + 64L * original.length + (long) original.length * original.length / 4;
+        // Marking, bit sets and component/priority workspace. Pair rows are paid on demand.
+        long bytes = 4096 + 64L * original.length;
         if (!budget.tryReserve(bytes)) {
             if (!early) return finish(Result.UNKNOWN);
             independentComponents = 0;
@@ -1428,7 +1429,7 @@ final class CountSchedule<K> implements AutoCloseable {
             active.set(i);
             if (limit(exactActions.get(i), BigInteger.ONE).signum() > 0) available.set(i);
         }
-        BitSet persistent = partialOrder.persistent(active, available, held, model.external);
+        BitSet persistent = partialOrder.persistent(active, available, key -> held.getOrDefault(key, BigInteger.ZERO), model.external);
         persistent.andNot(sleeping);
         orderedAway += available.cardinality() - persistent.cardinality();
         var children = new ArrayList<State>();
@@ -1684,6 +1685,7 @@ final class CountSchedule<K> implements AutoCloseable {
         reverseTried = true;
         // Reverse activation needs the released labels to buy its new rows.
         clearLabels();
+        partialOrder.close();
         long incidences = summaries.stream().mapToLong(summary -> summary.required().size() + summary.delta().size()).sum();
         if (incidences > (Long.MAX_VALUE - 1024L) / 384L) return false;
         long bytes = 1024L + 384L * incidences;
@@ -1711,6 +1713,8 @@ final class CountSchedule<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (partialOrder != null) partialOrder.close();
+        partialOrder = null;
         exactMarking = null;
         completed = null;
         reverseRepair = null;

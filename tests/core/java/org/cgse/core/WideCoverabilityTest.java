@@ -14,6 +14,7 @@ import static java.math.BigInteger.ZERO;
 public final class WideCoverabilityTest {
     public static void main(String[] args) {
         competingChoices();
+        commutation();
         pressure();
         for (int n : new int[]{63, 64, 65}) for (boolean paid : List.of(false, true))
             for (boolean reverse : List.of(false, true)) run(n, paid, reverse);
@@ -30,8 +31,11 @@ public final class WideCoverabilityTest {
         enabled.set(0, alternatives.size());
         var before = (BitSet) enabled.clone();
         var b = new PlanningBudget(0, 4096, 2L << 20, () -> false, System::nanoTime);
-        var order = new PartialOrder<>(alternatives, b);
-        var choices = order.persistent(before, enabled, Map.of("ore", ONE), Set.of());
+        BitSet choices;
+        try (var order = new PartialOrder<>(alternatives, b)) {
+            choices = order.persistent(before, enabled, key -> key.equals("ore") ? ONE : BigInteger.ZERO, Set.of());
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("cache not released");
         if (!choices.equals(before)) throw new AssertionError("missing mutually exclusive order");
         choices.clear();
         if (!enabled.equals(before)) throw new AssertionError("selection aliases enabled actions");
@@ -42,8 +46,63 @@ public final class WideCoverabilityTest {
                 List.of(new GraphRecipe.Slot<>("tool", 1L)), Map.of("spare", 1L))));
         enabled.set(alternatives.size() - 1);
         b = new PlanningBudget(0, 100_000, 2L << 20, () -> false, System::nanoTime);
-        choices = new PartialOrder<>(alternatives, b).persistent(enabled, enabled, Map.of("ore", ONE, "tool", ONE), Set.of());
+        try (var order = new PartialOrder<>(alternatives, b)) {
+            choices = order.persistent(enabled, enabled, key -> ONE, Set.of());
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("cache not released");
         if (!choices.equals(before)) throw new AssertionError("independent action absorbed or conflict skipped");
+    }
+
+    /** Direct two-step debit/peak equations over exact stock, repeated
+     * with an empty, populated and forcibly evicted cache. */
+    private static void commutation() {
+        var summaries = new ArrayList<SequenceSummary<String>>();
+        var random = new Random(91344);
+        for (int i = 0; i < 321; i++) {
+            String a = "k" + random.nextInt(20), b = "k" + random.nextInt(20);
+            var word = SequenceSummary.recipe(new GraphRecipe<>("test", "test",
+                    List.of(new GraphRecipe.Slot<>(a, 1 + random.nextInt(5))),
+                    Map.of(b, (long) (1 + random.nextInt(5)))));
+            summaries.add(i % 3 == 2 ? summaries.get(i - 1).then(word) : word);
+        }
+        for (long bytes : new long[]{512, 64L << 10}) {
+            var budget = new PlanningBudget(0, 10_000_000, bytes, () -> false, System::nanoTime);
+            try (var order = new PartialOrder<>(summaries, budget); var cache = budget.retained(order)) {
+                for (int i = 0; i < summaries.size(); i++) {
+                    for (int j = 0; j < i; j++) {
+                        var a = summaries.get(i);
+                        var b = summaries.get(j);
+                        var keys = a.keys();
+                        keys.addAll(b.keys());
+                        boolean diamond = true;
+                        for (var key : keys) {
+                            var open = a.required(key).max(b.required(key));
+                            var space = a.peak(key).max(b.peak(key));
+                            diamond &= unchanged(a, b, key, open, space) && unchanged(b, a, key, open, space);
+                        }
+                        if (order.independent(i, j) != diamond || order.independent(j, i) != diamond)
+                            throw new AssertionError("incorrect commutation " + i + "/" + j);
+                    }
+                    if (i % 67 == 0) {
+                        budget.reserve(bytes);
+                        budget.release(bytes);
+                        if (budget.reservedBytes() != 0) throw new AssertionError("cache blocked paid successor");
+                    }
+                }
+            }
+            if (budget.reservedBytes() != 0) throw new AssertionError("retained pair rows");
+        }
+    }
+
+    private static boolean unchanged(SequenceSummary<String> first, SequenceSummary<String> second,
+                                     String key, BigInteger open, BigInteger space) {
+        var held = open.add(first.delta(key));
+        var free = space.subtract(first.delta(key));
+        if (held.compareTo(second.required(key)) < 0 || free.compareTo(second.peak(key)) < 0) return false;
+        // Both orders must also be impossible one unit BELOW either boundary.
+        // A producer enabling its consumer doesn't commute with that consumer.
+        return (first.required(key).equals(open) || held.equals(second.required(key)))
+                && (first.peak(key).equals(space) || free.equals(second.peak(key)));
     }
 
     private static void pressure() {

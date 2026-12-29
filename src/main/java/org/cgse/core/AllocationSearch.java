@@ -94,7 +94,8 @@ final class AllocationSearch<K> {
 
     boolean step() {
         String previousFailure = budget.failureDetail();
-        try (var visit = service.enter(budget)) {
+        try (var visit = service.enter(budget);
+             var cache = partialOrder == null ? null : budget.retained(partialOrder)) {
             return advance();
         } catch (PlanningBudget.Exhausted failure) {
             if (failure.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw failure;
@@ -149,8 +150,7 @@ final class AllocationSearch<K> {
                 }
                 // Sleep sets preserve an executable representative of adjacent
                 // independent permutations without assuming a fixed multiset.
-                // Bound the optional pair cache, not the admissible recipe graph.
-                if (recipes.size() <= 256 && recipes.stream().noneMatch(GraphRecipe::batchSensitiveInputs))
+                if (recipes.stream().noneMatch(GraphRecipe::batchSensitiveInputs))
                     partialOrder = new PartialOrder<>(summaries, budget);
                 stack.push(new Frame(0, 0, new BitSet()));
                 visit(new BitSet());
@@ -461,6 +461,8 @@ final class AllocationSearch<K> {
         walk = null;
         if (expansion != null) expansion.close();
         expansion = null;
+        if (partialOrder != null) partialOrder.close();
+        partialOrder = null;
         if (macros != null) macros.close();
         macros = null;
         budget.release(memory);
