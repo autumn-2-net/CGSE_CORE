@@ -2261,7 +2261,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean stepMissingExpansion() {
         // Every proposal was priced at the original inventory. Production
         // credit is a separate constraint, including when borrowing the target.
-        if (deferRefillView || refillChoice != null || displacedSource != null)
+        if (deferRefillView || graphMode == GraphMode.ACYCLIC || refillChoice != null || displacedSource != null)
             missingExpansion.deferDiagnostics();
         if (!missingExpansion.step()) return false;
         result = missingExpansion.result();
@@ -2440,8 +2440,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (display == null) {
             if (!selectFinalResult()) return false;
             admitBill(result);
-            if (deferRefillView || refillView == null || !PlanRetention.preview(result)) return true;
-            display = refillView.select(result);
+            if (deferRefillView || !PlanRetention.preview(result)) return true;
+            if (refillView != null) display = refillView.select(result);
+            else if (graphMode == GraphMode.ACYCLIC)
+                display = new RefillBoundaryDiagnostics<>(result, compiler, null, budget);
+            else return true;
         }
         if (!display.step()) return false;
         collectDisplay();
@@ -2453,7 +2456,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         result = approve(alternativesVerified = display.result());
         display.close();
         display = null;
-        refillView.close();
+        if (refillView != null) refillView.close();
         refillView = null;
     }
 
@@ -3260,8 +3263,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (graphMode != GraphMode.ACYCLIC) {
             if (!PlanRetention.preview(plan)) return plan;
             if (inventoryBlocked() || plan.conditionalPreview() && plan.alternatives().isEmpty()) return plan;
-            return plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos())
-                    .withAlternatives(plan.alternatives().stream().map(this::publishDomainResult).toList());
+            var priced = plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos());
+            var view = ReceiptOptions.conditional(plan.alternatives());
+            return plan.alternativesCompared() ? priced.comparedAlternatives(view) : priced.withAlternatives(view);
         }
         if (budget.failureDetail().startsWith("PROVEN_INFEASIBLE:"))
             budget.failureDetail("RESTRICTED_PROOF_NOT_TRANSFERRED: ACYCLIC recipe domain");
@@ -3274,38 +3278,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }) return plan;
         // Publication must erase every restricted proof, including those
         // attached to alternatives. Source labels are optional UI data.
-        var restricted = plan.restrictedChoice();
-        if (!plan.missingExact().isEmpty()) {
-            Map<K, GraphPlan.MissingSource> labels;
-            try {
-                labels = domainMissingSources(plan);
-            } catch (RuntimeException failure) {
-                PlanRetention.secondaryFailure(budget, "domain_missing_sources", failure);
-                labels = Map.of();
-            }
-            restricted = restricted.withMissingSources(GraphPlan.MissingSource.UNASSESSED, labels);
-        }
-        return plan.alternatives().isEmpty() ? restricted :
-                restricted.withAlternatives(plan.alternatives().stream().map(this::publishDomainResult).toList());
-    }
-
-    private Map<K, GraphPlan.MissingSource> domainMissingSources(GraphPlan<K> plan) {
-        var sources = new LinkedHashMap<K, GraphPlan.MissingSource>();
-        for (K key : plan.missingExact().keySet()) {
-            var source = plan.missingBoundary(key).source();
-            if (compiler.producers(key).isEmpty()) {
-                if (compiler.verificationProducerIndexAvailable()) {
-                    source = compiler.hasVerificationProducer(key) ? GraphPlan.MissingSource.EXCLUDED_SOURCES :
-                            GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE;
-                } else if (source == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE) {
-                    source = GraphPlan.MissingSource.UNASSESSED;
-                }
-            } else if (source == GraphPlan.MissingSource.UNASSESSED) {
-                source = GraphPlan.MissingSource.UNEXPANDED_SOURCE;
-            }
-            sources.put(key, source);
-        }
-        return sources;
+        return plan.restrictedArchive();
     }
 
     @Override

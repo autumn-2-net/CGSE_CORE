@@ -24,7 +24,14 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private final java.math.BigInteger uniformTotal;
     private final int uniformKeys;
     private final long amountBits, supportBits;
-    private final boolean restricted;
+    private enum Exposure {
+        ORIGINAL, CONDITIONAL, RESTRICTED;
+        Exposure compose(Exposure other) {
+            if (this == RESTRICTED || other == RESTRICTED) return RESTRICTED;
+            return this == CONDITIONAL ? this : other;
+        }
+    }
+    private final Exposure exposure;
 
     private ReceiptOptions() {
         left = right = null;
@@ -33,7 +40,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         uniformTotal = null;
         uniformKeys = -1;
         amountBits = supportBits = 0;
-        restricted = false;
+        exposure = Exposure.ORIGINAL;
     }
 
     private ReceiptOptions(GraphPlan<K> option) {
@@ -53,7 +60,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         amountBits = indexed == null ? 0 : indexed.amountBit();
         supportBits = indexed == null ? 0 : indexed.supportBit();
         tie = sample = ReceiptAmounts.sample(option.missingExact()) ^ Long.rotateLeft(ReceiptAmounts.sample(option.initialExact()), 31);
-        restricted = false;
+        exposure = Exposure.ORIGINAL;
     }
 
     private ReceiptOptions(ReceiptOptions<K> first, ReceiptOptions<K> second) {
@@ -73,10 +80,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         var cheapest = first.prefer(second, Long.MAX_VALUE, 0) ? first : second;
         minimum = cheapest.minimum;
         tie = cheapest.tie;
-        restricted = false;
+        exposure = Exposure.ORIGINAL;
     }
 
-    private ReceiptOptions(ReceiptOptions<K> original) {
+    private ReceiptOptions(ReceiptOptions<K> original, Exposure scope) {
         left = original.left;
         right = original.right;
         value = original.value;
@@ -92,7 +99,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         minimum = original.minimum;
         tie = original.tie;
         repeatedSupports = original.repeatedSupports;
-        restricted = true;
+        exposure = scope;
     }
 
     @SuppressWarnings("unchecked")
@@ -109,10 +116,17 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         return new ReceiptOptions<>(build(values, n / 2), build(values, n - n / 2));
     }
 
-    static <K> ReceiptOptions<K> restricted(List<GraphPlan<K>> source) { return copy(source).redact(); }
+    static <K> ReceiptOptions<K> restricted(List<GraphPlan<K>> source) {
+        return copy(source).expose(Exposure.RESTRICTED);
+    }
 
-    private ReceiptOptions<K> redact() {
-        return restricted || count == 0 ? this : new ReceiptOptions<>(this);
+    static <K> ReceiptOptions<K> conditional(List<GraphPlan<K>> source) {
+        return copy(source).expose(Exposure.CONDITIONAL);
+    }
+
+    private ReceiptOptions<K> expose(Exposure outer) {
+        var view = exposure.compose(outer);
+        return view == exposure || count == 0 ? this : new ReceiptOptions<>(this, view);
     }
 
     @Override public int size() { return count; }
@@ -168,22 +182,29 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     @Override public GraphPlan<K> get(int index) {
         Objects.checkIndex(index, count);
         var node = this;
-        boolean redact = false;
+        var view = Exposure.ORIGINAL;
         while (node.value == null) {
-            redact |= node.restricted;
+            view = view.compose(node.exposure);
             if (index < node.left.count) node = node.left;
             else {
                 index -= node.left.count;
                 node = node.right;
             }
         }
-        return redact || node.restricted ? node.value.restrictedChoice() : node.value;
+        var plan = node.value;
+        return switch (view.compose(node.exposure)) {
+            case RESTRICTED -> plan.projectedChoice();
+            case CONDITIONAL -> PlanRetention.preview(plan) && !plan.conditionalPreview()
+                    ? plan.reportedInDomain(GraphPlan.Result.INCOMPLETE_MODEL, plan.searchNodes(), plan.planningNanos())
+                    : plan;
+            case ORIGINAL -> plan;
+        };
     }
 
     ReceiptOptions<K> append(GraphPlan<K> option) { return concat(new ReceiptOptions<>(option)); }
 
-    private ReceiptOptions<K> first() { return restricted ? left.redact() : left; }
-    private ReceiptOptions<K> last() { return restricted ? right.redact() : right; }
+    private ReceiptOptions<K> first() { return left.expose(exposure); }
+    private ReceiptOptions<K> last() { return right.expose(exposure); }
 
     ReceiptOptions<K> concat(ReceiptOptions<K> other) {
         if (count == 0) return other;

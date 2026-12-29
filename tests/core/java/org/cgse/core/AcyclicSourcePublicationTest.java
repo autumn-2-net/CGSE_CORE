@@ -32,10 +32,9 @@ public final class AcyclicSourcePublicationTest {
 
     private final class Key {
         @Override public int hashCode() {
-            // Isolate publication from all the earlier uses of the same material in search and replay.
-            if (this == raw && StackWalker.getInstance().walk(stack -> stack.anyMatch(frame ->
-                    frame.getClassName().equals(GraphPlanningWork.class.getName())
-                            && frame.getMethodName().equals("domainMissingSources")))) {
+            // Fault the first raw source lookup after the immutable bill enters
+            // optional labeling. No dependency on the caller or its stack.
+            if (this == raw && lookups == 0 && budget.refillDiagnosticWork() > 0) {
                 lookups++;
                 switch (cut) {
                     case FAULT -> throw new IllegalStateException("source index");

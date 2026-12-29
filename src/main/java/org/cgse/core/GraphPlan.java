@@ -327,8 +327,17 @@ public final class GraphPlan<K> {
                 .initializeSources(this);
     }
 
+    // A blanket terminal label summarizes one producer index. When
+    // crossing catalogues carry only per-key explanations whose keys
+    // were visited, never the default inferred for the old domain.
+    GraphPlan<K> projectedChoice() {
+        var copy = restrictedChoice();
+        copy.defaultMissingSource = MissingSource.UNASSESSED;
+        return copy;
+    }
+
     GraphPlan<K> restrictedArchive() {
-        var primary = restrictedChoice();
+        var primary = projectedChoice();
         if (alternatives.isEmpty()) return primary;
         var view = ReceiptOptions.restricted(alternatives);
         return alternativesCompared ? primary.comparedAlternatives(view) : primary.withAlternatives(view);

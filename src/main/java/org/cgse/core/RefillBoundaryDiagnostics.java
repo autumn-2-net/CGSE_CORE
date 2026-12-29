@@ -71,7 +71,15 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
                 K key = keys.next();
                 GraphPlan.MissingSource source;
                 var node = order == null ? null : order.get(key);
-                if (compiler.producers(key).isEmpty()) source = GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE;
+                if (compiler.producers(key).isEmpty()) {
+                    // A cut dependency is not a terminal in the input catalogue.
+                    // Use the immutable membership index, never re-enter search.
+                    source = GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE;
+                    if (compiler.mode() == GraphMode.ACYCLIC) {
+                        if (!compiler.verificationProducerIndexAvailable()) source = GraphPlan.MissingSource.UNASSESSED;
+                        else if (compiler.hasVerificationProducer(key)) source = GraphPlan.MissingSource.EXCLUDED_SOURCES;
+                    }
+                }
                 else if (node != null && node.excludedSource && !node.allowedSource) source = GraphPlan.MissingSource.EXCLUDED_SOURCES;
                 else if (node != null && node.cycle) source = GraphPlan.MissingSource.CYCLE_BOUNDARY;
                 else source = GraphPlan.MissingSource.UNEXPANDED_SOURCE;
