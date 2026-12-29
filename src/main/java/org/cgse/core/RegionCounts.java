@@ -26,6 +26,8 @@ final class RegionCounts<K> implements AutoCloseable {
     private ReturnedStockBounds<K> returns;
     private Map<K, BigInteger> topUp = Map.of();
     private CountLcg alternatives;
+    private CountFarkasProof separator;
+    private AnytimeQueue proposals;
     private CountSchedule<K> schedule;
     private Turnover turnover;
     private AnytimeQueue orders;
@@ -135,16 +137,34 @@ final class RegionCounts<K> implements AutoCloseable {
                 }
                 if (sum.compareTo(row.upper()) > 0) {
                     alternatives = new CountLcg(model.constraints, counts, limits, budget);
+                    proposals = new AnytimeQueue(budget);
+                    proposals.add(alternatives);
+                    proposals.add(CountFarkasProof.class);
                     return false;
                 }
             }
             recurrence = new CountRecurrence<>(model, counts, budget);
         }
         if (alternatives != null) {
-            if (!alternatives.step()) return false;
-            counts = alternatives.counts();
-            alternatives.close();
-            alternatives = null;
+            // Bound propagation can leave an unbounded region in which
+            // every branch repeats the same joint material deficit.
+            // Race its original-row certificate against integer search.
+            // Only this selected projection (including any top-up) closes.
+            var ticket = proposals.select();
+            try (var turn = ticket.begin()) {
+                if (ticket.key() == CountFarkasProof.class) {
+                    if (separator == null) separator = new CountFarkasProof(recipes.size(), model.constraints, budget);
+                    if (!separator.step()) return false;
+                    if (separator.blocked()) return finish("selected_counts_blocked");
+                    separator.close();
+                    separator = null;
+                    ticket.finish();
+                    return false;
+                }
+                if (!alternatives.step()) return false;
+                counts = alternatives.counts();
+            }
+            closeProposals();
             if (counts == null) return finish("count_alternatives_incomplete");
             // This selected-region solution is only a proposal. Preserve all
             // upstream boundary ports in its program and check startup/seed
@@ -225,6 +245,14 @@ final class RegionCounts<K> implements AutoCloseable {
             return false;
         }
         return finish("witness");
+    }
+
+    private void closeProposals() {
+        if (separator != null) separator.close();
+        if (alternatives != null) alternatives.close();
+        separator = null;
+        alternatives = null;
+        proposals = null;
     }
 
     private boolean scheduleComplete() {
@@ -406,7 +434,7 @@ final class RegionCounts<K> implements AutoCloseable {
         if (recurrence != null) recurrence.close();
         if (bounds != null) bounds.close();
         if (returns != null) returns.close();
-        if (alternatives != null) alternatives.close();
+        closeProposals();
         if (turnover != null) { turnover.close(); turnover = null; }
         if (schedule != null) schedule.close();
         if (countedProgram != null) countedProgram.close();

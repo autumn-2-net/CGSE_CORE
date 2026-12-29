@@ -38,9 +38,14 @@ final class CountFarkasProof implements AutoCloseable {
         long bytes = 1024L + 112L * rows.size() + 160L * variables;
         if (!budget.tryReserve(bytes)) { phase = Phase.DONE; return; }
         memory = bytes;
-        scales = new BigInteger[rows.size()];
-        sums = new BigInteger[variables];
-        tableau = CountDualTableau.prices(variables, budget);
+        try {
+            scales = new BigInteger[rows.size()];
+            sums = new BigInteger[variables];
+            tableau = CountDualTableau.prices(variables, budget);
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
 
     boolean step() {

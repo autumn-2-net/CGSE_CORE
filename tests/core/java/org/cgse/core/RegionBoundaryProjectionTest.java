@@ -69,9 +69,57 @@ public final class RegionBoundaryProjectionTest {
             }
             check(solveBudget.reservedBytes() == 0, "Restored schedule leaked");
         }
+        selectedDeficit();
         rowAndColumnCoverage();
         cancellationAndMemory();
         System.out.println("Region boundary projection: eight original-recipe schedules, row admission, memory and cancellation passed");
+    }
+
+    private static GraphRecipe<String> ordered(String id, Map<String, Long> in, Map<String, Long> out) {
+        return recipe(id, new TreeMap<>(in), new TreeMap<>(out));
+    }
+
+    private static void selectedDeficit() {
+        // Each selected recipe conserves the sum of A, B, C, D, E and P.
+        // Six available tokens cannot meet a demand of seven. Individual
+        // count bounds alone leave all five firing counts unbounded.
+        var recipes = List.of(
+                ordered("make", Map.of("A", 2L, "B", 1L), Map.of("C", 1L, "D", 1L, "P", 1L)),
+                ordered("recover", Map.of("B", 1L, "C", 1L, "D", 1L, "E", 1L), Map.of("A", 1L, "B", 2L, "E", 1L)),
+                ordered("move", Map.of("A", 1L), Map.of("E", 1L)),
+                ordered("spend", Map.of("E", 1L, "P", 1L), Map.of("A", 1L, "D", 1L)),
+                ordered("return", Map.of("D", 1L), Map.of("A", 1L)));
+        var goals = Map.of("P", BigInteger.valueOf(7));
+        var stock = Map.of("A", 2L, "B", 1L, "C", 2L, "E", 1L, "raw", 1L);
+        int checkpoints = 0;
+        for (int stop = 0; stop <= checkpoints; stop++) {
+            int limit = stop;
+            var calls = new AtomicInteger();
+            var budget = new PlanningBudget(0, 4_000_000, 64L << 20,
+                    () -> calls.incrementAndGet() == limit, System::nanoTime);
+            try (var counts = new RegionCounts<>(recipes, goals, stock, Set.of(), "P", 7, false, false, budget)) {
+                while (!counts.step()) {}
+                check(stop == 0 && counts.result() == null, "Invalid local proposal at cancellation " + stop);
+                checkpoints = calls.get();
+            } catch (CancellationException expected) {
+                check(calls.get() >= limit, "Early cancellation");
+            } finally {
+                check(budget.reservedBytes() == 0, "Local proposal leaked at cancellation " + stop);
+            }
+        }
+
+        var catalog = new ArrayList<>(recipes);
+        catalog.add(ordered("outside", Map.of("raw", 1L), Map.of("P", 7L)));
+        var budget = budget();
+        System.out.println("Selected deficit cancellation checkpoints=" + checkpoints);
+        var work = new GraphPlanningWork<>(new GraphCompiler<>(catalog), "P", 7, stock, false, false, budget);
+        try {
+            while (!work.step()) {}
+            var plan = work.result();
+            check(plan.feasible() && !work.latest().originalInfeasible(), "Local deficit escaped to full catalog");
+            PlanVerifier.verifyRuntimeInventory(plan);
+        } finally { work.close(); }
+        check(budget.reservedBytes() == 0, "Full catalog leaked");
     }
 
     private static void rowAndColumnCoverage() {
