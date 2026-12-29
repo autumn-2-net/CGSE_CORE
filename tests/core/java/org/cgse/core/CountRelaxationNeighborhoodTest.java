@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class CountRelaxationNeighborhoodTest {
     public static void main(String[] args) throws Exception {
+        projectedBoxes();
         exhaustedRelaxationTail();
         var worker = Executors.newSingleThreadExecutor(); int solved = 0;
         try {
@@ -17,6 +18,11 @@ public final class CountRelaxationNeighborhoodTest {
                 var view = model(seed, false);
                 var whole = solve(view, null);
                 var sliced = solve(view, worker);
+                var compact = new CountModelViews.View("compact", view.rows(), Arrays.copyOf(view.lower(), 3),
+                        Arrays.copyOf(view.upper(), 3), new CountModelViews.Shape(3, 12, 6, 3), null,
+                        CountModelViews.Semantics.EQUIVALENT, null);
+                var compactCounts = solve(compact, null);
+                check(compactCounts != null && valid(compact, compactCounts), "Lost repair after removing fixed columns");
                 check(Arrays.equals(whole, sliced), "Changed neighborhood after handoff");
                 if (whole != null) { check(valid(view, whole), "Invalid exact witness"); solved++; }
                 var impossible = model(seed, true);
@@ -49,6 +55,33 @@ public final class CountRelaxationNeighborhoodTest {
                 "Ignored memory refusal");
         check(tiny.reservedBytes() == 0, "Admission leaked");
         System.out.println("Retained relaxation neighborhoods: 8 constructive oracles, parity controls, worker handoffs and exact row/bound checks passed");
+    }
+
+    private static void projectedBoxes() throws Exception {
+        // For each adjustable variable 3x >= 1 leaves x = 1 inside the
+        // floor/ceiling repair. Zero-only side columns do not change it.
+        for (int n : new int[] {2, 63, 64, 65, 513}) {
+            int free = Math.min(n, 65);
+            var low = new BigInteger[n]; var high = new BigInteger[n];
+            Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ZERO);
+            Arrays.fill(high, 0, free, BigInteger.TWO);
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < free; i++) rows.add(new ExactLinearProgram.Constraint(
+                    Map.of(i, BigInteger.valueOf(-3)), BigInteger.ONE.negate()));
+            if (free < n) {
+                for (int k = 0; k < 1025; k++) {
+                    var fixed = new TreeMap<Integer, BigInteger>();
+                    for (int i = 0; i < 32; i++)
+                        fixed.put(free + (i + k) % (n - free), BigInteger.valueOf(i + 1));
+                    rows.add(new ExactLinearProgram.Constraint(fixed, BigInteger.ZERO));
+                }
+            }
+            long terms = rows.stream().mapToLong(row -> row.terms().size()).sum();
+            var view = new CountModelViews.View("rounding", rows, low, high,
+                    new CountModelViews.Shape(n, terms, 6, free), null, CountModelViews.Semantics.EQUIVALENT, null);
+            var result = solve(view, null);
+            check(result != null && valid(view, result), "Lost floor/ceiling witness in " + n + " columns");
+        }
     }
 
     private static CountModelViews.View tailModel(int n, int dimensions) {
