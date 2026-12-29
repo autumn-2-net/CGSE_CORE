@@ -144,7 +144,11 @@ final class CountViewSearch implements AutoCloseable {
             var original = models.original();
             pass += original.lower().length + original.shape().terms();
             long estimate = Math.max(view.shape().cost(), pass * PlanningBudget.WORK_SCALE);
-            family = families.computeIfAbsent(engine, key -> new Family(key, estimate));
+            // The population inherits the packing frontier's relaxation.
+            // Keep both child cursors live, sharing the parent's vote
+            // and paid service against independent model frontiers.
+            var owner = engine == Engine.POPULATION ? Engine.PACKING_CORE : engine;
+            family = families.computeIfAbsent(owner, key -> new Family(key, estimate));
             ticket = family.variants.add(this, estimate, 0);
             if (family.live++ == 0) family.ticket.ready(eligible());
         }
