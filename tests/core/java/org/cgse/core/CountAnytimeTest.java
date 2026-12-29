@@ -2,316 +2,216 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.util.*;
 import java.math.BigInteger;
-import java.lang.reflect.*;
-import java.util.concurrent.*;
+import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.LongSupplier;
 
 import static java.math.BigInteger.*;
 
-/** Schedule controls only. No result, private proof, or branch terminal flag is assigned. */
+/** A guarded contradiction, rejected count vector or workspace refusal
+ * cannot discharge another part of an inventory proof. */
 public final class CountAnytimeTest {
-    static void check(boolean ok, String reason) { if (!ok) throw new AssertionError(reason); }
-    static Field field(String key) throws Exception {
-        var f = IntegerCountSearch.class.getDeclaredField(key);
-        f.setAccessible(true);
-        return f;
+    static void check(boolean ok, String reason) {
+        if (!ok) throw new AssertionError(reason);
     }
-    @SuppressWarnings("unchecked")
-    static <K> Deque<IntegerCountBranch<K>> queue(IntegerCountSearch<K> s, String key) throws Exception {
-        return (Deque<IntegerCountBranch<K>>)field(key).get(s);
-    }
+
     static GraphRecipe<String> make(String id, String in, String out) {
-        return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>(in,1)),Map.of(out,1L));
+        return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(in, 1)), Map.of(out, 1L));
     }
-    static void odd(String mode) throws Exception {
+
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+    }
+
+    private static void odd(boolean reverse) {
         var rules = new ArrayList<GraphRecipe<String>>();
-        var stock = new LinkedHashMap<String,Long>();
-        var required = new LinkedHashMap<String,Long>();
-        for (int i=0; i<3; i++) {
-            int j=(i+1)%3;
-            stock.put("r"+i,1L);
-            if (i>0) required.put("p"+i,1L);
-            rules.add(new GraphRecipe<>("make"+i,"make"+i,
-                    List.of(new GraphRecipe.Slot<>("r"+i,1),new GraphRecipe.Slot<>("r"+j,1)),
-                    Map.of(i==0 ? "part" : "p"+i,1L, j==0 ? "part" : "p"+j,1L)));
+        var stock = new LinkedHashMap<String, Long>();
+        var required = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 3; i++) {
+            int j = (i + 1) % 3;
+            stock.put("r" + i, 1L);
+            if (i > 0) required.put("p" + i, 1L);
+            rules.add(new GraphRecipe<>("make" + i, "make" + i,
+                    List.of(new GraphRecipe.Slot<>("r" + i, 1), new GraphRecipe.Slot<>("r" + j, 1)),
+                    Map.of(i == 0 ? "part" : "p" + i, 1L, j == 0 ? "part" : "p" + j, 1L)));
         }
-        var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime);
-        try (var s = new IntegerCountSearch<>(new GraphCompiler<>(rules),"part",1,stock,required,Set.of(),Set.of(),
-                false,true,b,0)) {
-            var pending = queue(s,"pending");
-            var root = pending.getFirst();
-            var split = IntegerCountBranch.class.getDeclaredMethod("splitPoint",ExactRational[].class,int.class);
-            split.setAccessible(true);
-            var point = new ExactRational[rules.size()];
-            Arrays.fill(point,new ExactRational(ONE,TWO));
-            split.invoke(root,point,0);
-            check(!s.step() && pending.size()==2,"missing complementary guards");
-            var first = pending.removeFirst();
-            var last = pending.getFirst();
-            if (mode.contains("deferred")) {
-                last.deferredVisit=true;
-                queue(s,"deferred").addLast(pending.removeFirst());
-            }
-            boolean live = mode.contains("live");
-            boolean suspended = mode.contains("open");
-            var wave = live ? List.of(first,pending.removeFirst()) : List.of(first);
-            var join = new CompletableFuture<List<IntegerCountBranch<String>>>();
-            field("dispatched").set(s,wave);
-            field("running").set(s,join);
-            do { first.run(List.of(),List.of(),List.of(),null,()->false); }
-            while (!suspended && first.state == IntegerCountBranch.State.OPEN);
-            check(!first.proofContradiction && (suspended ? first.state==IntegerCountBranch.State.OPEN :
-                    first.state==IntegerCountBranch.State.DEAD && first.assumptionsClosed),"wrong first half "+first.state);
-            if (!live) join.complete(wave);
-            long memory = b.reservedBytes(), payment = b.searchWork();
-            if (!mode.contains("control")) {
-                check(!s.infeasible() && s.result()==null,"premature outcome");
-                check(s.confirmedPlan()==null && !s.confirmedInfeasible(),"premature snapshot");
-            }
-            boolean untouched = field("running").get(s)==join && field("dispatched").get(s)==wave &&
-                    memory==b.reservedBytes() && payment==b.searchWork() && !field("unresolved").getBoolean(s);
-            boolean beforeJoin = true;
-            if (live) {
-                while (last.state == IntegerCountBranch.State.OPEN)
-                    last.run(List.of(),List.of(),List.of(),null,()->false);
-                check(last.assumptionsClosed && !last.proofContradiction,"bad opposite half");
-                beforeJoin=s.confirmedInfeasible();
-                join.complete(wave);
-            }
-            for (int i=0; i<1000 && !s.step(); i++) {}
-            System.out.println(mode+" untouched="+untouched+" closedBeforeJoin="+beforeJoin+" final="+s.infeasible()
-                    +" unknown="+field("unresolved").getBoolean(s)+" work="+b.searchWork());
-            check(untouched && beforeJoin && s.infeasible() && s.result()==null,"read discarded half, leaked work, or delayed closure");
-        } finally { check(b.reservedBytes()==0,"odd memory "+b.reservedBytes()); }
-    }
-
-    static final class Deadline implements LongSupplier {
-        boolean armed, fired;
-        IntegerCountBranch<String> owner;
-        boolean decline;
-        PlanningBudget budget;
-        long held;
-        public long getAsLong() {
-            if (decline && owner.partitioned && !owner.children.isEmpty()) {
-                decline=false;
-                held=budget.availableBytes();
-                budget.reserve(held);
-            }
-            if (armed && owner.scheduling != null && owner.scheduling.result()==CountSchedule.Result.DEAD)
-                fired=true;
-            return fired ? 2_000_000_000L : 1L;
-        }
-    }
-    static void cursor(String mode) throws Exception {
-        var clock = new Deadline();
-        var b = new PlanningBudget(50,1_000_000,1_000_000,0,64L<<20,()->false,clock);
-        var rules = List.of(make("press","blank","die"),make("roll","blank","strip"),
-                new GraphRecipe<>("stamp","stamp",List.of(new GraphRecipe.Slot<>("die",1),
-                        new GraphRecipe.Slot<>("strip",1),new GraphRecipe.Slot<>("flux",1)),
-                        Map.of("die",1L,"blank",1L,"plate",1L)),make("press2","blank","die"));
-        var stock=Map.of("blank",1L,"flux",1L);
-        var need=Map.of("die",1L);
-        // A complete original-state traversal can settle this example before
-        // the manually split branches. Isolate the partition proof unless
-        // explicitly exercising that independent route.
-        boolean global=mode.equals("cursorglobal");
-        var journal=global ? new CountProof.Journal(4L << 20) : null;
-        if (global) b.proofJournal(journal);
-        try (var s = new IntegerCountSearch<>(new GraphCompiler<>(rules),"plate",1,stock,need,Set.of(),Set.of(),
-                false,false,b,0,null,global)) {
-            var pending=queue(s,"pending");
-            var root=pending.getFirst();
-            clock.owner=root;
-            root.initialized=true;
-            root.counts=root.model.recipes.stream().map(r->r.id().equals("press2") ? ZERO : ONE).toArray(BigInteger[]::new);
-            root.lower=root.model.recipes.stream().map(r->r.id().startsWith("press") ? ZERO : ONE).toArray(BigInteger[]::new);
-            root.upper=root.model.recipes.stream().map(r->ONE).toArray(BigInteger[]::new);
-            check(root.counts.length==4,"missing columns");
-            root.scheduling=new CountSchedule<>(root.model,root.counts,b);
-            // Observe the actual partition created by the suspended schedule.
-            if (mode.contains("declined")) {
-                clock.budget=b;
-                clock.decline=true;
-                try { while (!root.partitioned) check(!s.step(),"unexpected completion"); }
-                finally { b.release(clock.held); }
-                check(clock.held>0 && root.partitioned && pending.size()==1 && pending.getFirst()==root &&
-                        field("unresolved").getBoolean(s),"no coverage refusal");
-                clock.armed=true;
-                while (root.scheduling != null && root.state == IntegerCountBranch.State.OPEN)
-                    root.run(List.of(),List.of(),List.of(),null,()->false);
-                check(clock.fired && !s.infeasible() && !s.confirmedInfeasible(),
-                        "declined complement was counted as closed");
-                return;
-            }
-            while (!root.partitioned) check(!s.step(), "No live schedule partition");
-            check(pending.size()>=2 && pending.getLast()==root,
-                    "missing lexicographic partition "+root.state+" "+pending.size()+" "+b.diagnostics());
-            if (global) {
-                while (!s.step()) {}
-                check(s.infeasible() && s.result()==null,"missed original execution proof");
-                check(journal.executions().stream().anyMatch(proof ->
-                        proof.marked().isEmpty() && ExecutionProof.verify(proof, 1_000_000)==CountProof.Verdict.VERIFIED),
-                        "original execution certificate did not replay");
-                return;
-            }
-            int size=pending.size()-1;
-            boolean partial=mode.contains("partial");
-            boolean first=mode.contains("first");
-            if (first) {
-                for (int i=0; root.scheduling!=null && root.state==IntegerCountBranch.State.OPEN && i<4096; i++)
-                    root.run(List.of(),List.of(),List.of(),null,()->false);
-                check(root.scheduling==null && b.diagnostics().contains("result=DEAD") && !s.infeasible(),
-                        "one vector cannot settle its own complement");
-            }
-            int closed=0;
-            for (int turn=0; pending.size()>(partial ? 2:1) && turn<40; turn++) {
-                if (pending.getFirst()==root) pending.addLast(pending.removeFirst());
-                if (partial && turn==0) pending.addLast(pending.removeFirst());
-                var child=pending.getFirst();
-                check(child!=root,"cursor entered its own complement");
-                // A child's propagator can now yield between accepted rows.
-                // Keep the same proof obligation at the head until settled.
-                do {
-                    check(!s.step(),"frontier retired before the complement");
-                    if (child.assumptionsClosed || child.state!=IntegerCountBranch.State.OPEN) break;
-                    check(!s.infeasible() && pending.remove(child),"lost a suspended complement");
-                    pending.addFirst(child);
-                } while (true);
-                check((child.assumptionsClosed ||
-                        child.state==IntegerCountBranch.State.SPLIT) && !child.proofContradiction &&
-                        (!s.infeasible() || first && pending.size()==1),
-                        "unexpected complement "+child.state+" "+child.assumptionsClosed+" "+b.diagnostics());
-                if (child.assumptionsClosed) closed++;
-            }
-            if (partial && pending.getFirst()!=root) pending.addLast(pending.removeFirst());
-            if (first) {
-                System.out.println(mode+" pending="+pending.size()+" proof="+s.infeasible()+" cursor="+root.state);
-                check(s.confirmedInfeasible()!=partial && s.result()==null &&
-                        !root.assumptionsClosed && !root.proofContradiction,"wrong earlier cursor proof");
-                return;
-            }
-            check(!s.infeasible() && pending.size()==(partial?2:1) && closed>0 && pending.getFirst()==root
-                    && queue(s,"deferred").isEmpty(),"cursor was already discharged "+b.diagnostics());
-            boolean unknown=mode.contains("unknown"), changed=mode.contains("changed");
-            if (unknown || changed) {
-                root.scheduling.close();
-                if (changed) root.counts=root.model.recipes.stream().map(r->r.id().equals("press") ? ZERO : ONE)
-                        .toArray(BigInteger[]::new);
-                long held=unknown ? b.availableBytes() : 0;
-                b.reserve(held);
-                try { root.scheduling=new CountSchedule<>(root.model,root.counts,b); }
-                finally { b.release(held); }
-                if (unknown) check(root.scheduling.result()==CountSchedule.Result.UNKNOWN,"expected workspace refusal");
-            }
-            // The retained vector uses its worker's earlier empty conflict snapshot.
-            // New startup clauses from the complement would otherwise bypass scheduling.
-            var wave=List.of(pending.removeFirst());
-            var join=new CompletableFuture<List<IntegerCountBranch<String>>>();
-            field("dispatched").set(s,wave);
-            field("running").set(s,join);
-            clock.armed=!mode.contains("control");
-            try {
-                for (int i=0; root.scheduling!=null && root.state==IntegerCountBranch.State.OPEN && i<4096; i++)
-                    root.run(List.of(),List.of(),List.of(),null,()->false);
-            } finally { join.complete(wave); }
-            check(unknown || b.diagnostics().contains("result=DEAD"),"no physical rejection "+b.diagnostics());
-            if (clock.armed && !clock.fired) b.charge(b.remainingWork());
-            boolean immediate=s.confirmedInfeasible();
-            System.out.println(mode+" children="+size+" deadline="+clock.fired+" cursor="+root.state+
-                    " directRoot="+root.proofContradiction+" closed="+immediate+" work="+b.searchWork()+" "+b.diagnostics());
-            check(!root.proofContradiction && !root.assumptionsClosed,"cursor claimed whole original guard");
-            check(immediate==!(partial || unknown || changed) && s.infeasible()==immediate && s.result()==null,
-                    "wrong cursor composition");
-        } finally { check(b.reservedBytes()==0,"cursor memory "+b.reservedBytes()); }
-    }
-
-    static void witness(String mode) throws Exception {
-        var cancel=new AtomicBoolean();
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,cancel::get,System::nanoTime);
-        var compiler=new GraphCompiler<>(List.of(make("press","blank","die")));
-        var s=new IntegerCountSearch<>(compiler,"die",1,Map.of("blank",1L),Map.of(),Set.of(),Set.of(),false,true,b,0);
-        var joined=new CompletableFuture<List<IntegerCountBranch<String>>>();
-        try (s) {
-            var root=queue(s,"pending").removeFirst();
-            var wave=List.of(root);
-            field("dispatched").set(s,wave);
-            field("running").set(s,joined);
-            try {
-                root.compiledCandidate(new BigInteger[]{ONE},new PlanStep.Batch("press",1));
-                int visits=0;
-                while (root.state==IntegerCountBranch.State.OPEN && visits++<1000) {
-                    check(s.confirmedPlan()==null && !s.confirmedInfeasible(),
-                            "unverified plan became visible");
-                    root.run(List.of(),List.of(),List.of(),null,()->false);
+        var b = budget();
+        var compiler = new GraphCompiler<>(rules);
+        try (var model = RecipeCountModel.create(compiler, "part", 1, stock, required, Set.of(), Set.of(), true, b);
+             var execution = CountExecution.deferred(model, b);
+             var owner = new IntegerCountSearch<>(compiler, "part", 1, stock, required, Set.of(), Set.of(), false, true, b, 0)) {
+            var decisions = new PlanChannel<String>(1);
+            owner.forward(decisions, PlanChannel.Scope.EXACT);
+            var original = decisions.latest();
+            // Both sides of x_0 = 1/2 are impossible. Derive both from
+            // actual guards, in both orders. Neither is an unguarded proof.
+            for (boolean positive : new boolean[]{reverse, !reverse}) {
+                var guard = new ExactLinearProgram.Constraint(Map.of(0, positive ? ONE.negate() : ONE),
+                        positive ? ONE.negate() : ZERO);
+                try (var child = new IntegerCountBranch<>(model, execution, "part", 1, stock, required,
+                        Set.of(), false, true, b, 0, List.of(guard))) {
+                    BranchTurns.drive(child);
+                    check(child.state == IntegerCountBranch.State.DEAD && child.assumptionsClosed &&
+                            !child.proofContradiction, "wrong guard scope");
+                    owner.publishContradiction(child);
+                    check(decisions.latest() == original && !owner.confirmedInfeasible() && owner.result() == null,
+                            "unregistered partition closed the owner");
                 }
-                check(root.state==IntegerCountBranch.State.FOUND && root.plan.feasible(),"no physical plan");
-                if (mode.contains("cancel")) cancel.set(true);
-                if (mode.contains("fatal")) joined.completeExceptionally(new AssertionError("fatal sibling"));
-                long bytes=b.reservedBytes(),work=b.searchWork();
-                Object view;
-                try { view=s.confirmedPlan(); }
-                catch (CancellationException signal) { if (mode.contains("cancel")) return; throw signal; }
-                catch (AssertionError signal) { if (mode.contains("fatal") && "fatal sibling".equals(signal.getMessage())) return; throw signal; }
-                check(!mode.contains("cancel")&&!mode.contains("fatal"),"hard stop masked");
-                System.out.println(mode+" visible="+(view==root.plan)+" live="+!joined.isDone()+" visits="+visits);
-                check(view==root.plan && !joined.isDone() && bytes==b.reservedBytes() && work==b.searchWork() &&
-                        field("running").get(s)==joined,"verified witness held behind join");
-                PlanVerifier.verify(root.plan);
-                PlanVerifier.verifyRuntimeInventory(root.plan);
-                joined.complete(wave);
-                while (!s.step()) {}
-                check(s.result()==view && !s.infeasible(),"witness lost after merge");
-            } finally { joined.complete(wave); }
-        } finally { check(b.reservedBytes()==0,"witness memory "+b.reservedBytes()); }
-    }
-    static void improve() throws Exception {
-        var rules=List.of(new GraphRecipe<>("costly","costly",List.of(new GraphRecipe.Slot<>("blank",2)),
-                Map.of("die",1L)),make("cheap","blank","die"));
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime);
-        try(var s=new IntegerCountSearch<>(new GraphCompiler<>(rules),"die",1,Map.of("blank",2L),Map.of(),
-                Set.of(),Set.of(),false,true,b,0)) {
-            var receipts = new PlanChannel<String>(1);
-            s.forward(receipts, PlanChannel.Scope.EXACT);
-            var q=queue(s,"pending");
-            var root=q.getFirst();
-            var other=new IntegerCountBranch<>(root.model,root.execution,root.target,root.amount,root.stock,root.seeds,
-                    root.external,root.preserve,root.force,b,0,List.of());
-            q.addLast(other);
-            for(var branch:q){
-                String id=branch==root ? "costly":"cheap";
-                branch.compiledCandidate(root.model.recipes.stream().map(r->r.id().equals(id)?ONE:ZERO)
-                        .toArray(BigInteger[]::new),new PlanStep.Batch(id,1));
             }
-            while (s.result()==null) check(!s.step(),"retired without an incumbent");
-            check(s.result().initial().equals(Map.of("blank",2L)),"lost first solution");
-            var first=s.result();
-            while (s.result()==first) check(!s.step(),"retired before improvement");
-            check(s.result()!=null && s.result().initial().equals(Map.of("blank",1L)),"improvement not published");
-            var best=s.result();
-            var committed = receipts.latest();
-            check(committed.plan() == best && !committed.originalInfeasible(), "better word not relayed");
-            while(!s.step()) {}
-            check(receipts.latest() == committed, "unchanged incumbent reissued");
-            check(s.result()==best && s.result()!=first && !s.infeasible(),"incumbent regressed");
-            PlanVerifier.verify(first);
-            PlanVerifier.verify(best);
-            PlanVerifier.verifyRuntimeInventory(best);
+            while (!owner.step()) {
+                long paid = b.searchWork(), reserved = b.reservedBytes();
+                var now = decisions.latest();
+                check(now.plan() == null && owner.confirmedPlan() == null &&
+                        owner.confirmedInfeasible() == now.originalInfeasible(), "inconsistent open receipt");
+                check(b.searchWork() == paid && b.reservedBytes() == reserved && decisions.latest() == now,
+                        "poll changed progress");
+            }
+            check(owner.infeasible() && owner.result() == null && decisions.latest().originalInfeasible(),
+                    "three odd requirements cannot be covered by disjoint pairs");
         }
-        check(b.reservedBytes()==0,"improvement leak");
+        check(b.reservedBytes() == 0, "odd partition leak");
     }
-    public static void main(String[] args) throws Exception {
-        if (args.length==0) {
-            args=("oddcontrol odd odddeferred oddopen oddlive cursor cursorpartial " +
-                    "cursorcontrol cursorglobal witness cancel fatal cursorfirst cursorfirstpartial cursorchanged cursorunknown cursordeclined improve").split(" ");
+
+    static IntegerCountSearch<String> press(PlanningBudget b, boolean recovery, int extras) {
+        var stock = new LinkedHashMap<>(Map.of("blank", 1L, "flux", 1L));
+        var rules = presses();
+        for (int i = 0; i < extras; i++) {
+            String raw = "v" + i;
+            stock.put(raw, 1L);
+            rules.add(make("make" + i, raw, "plate"));
         }
-        for (var mode:args) {
-            if (mode.startsWith("odd")) odd(mode);
-            else if (mode.startsWith("cursor")) cursor(mode);
-            else if (mode.equals("improve")) improve();
-            else witness(mode);
+        return new IntegerCountSearch<>(new GraphCompiler<>(rules), "plate", 1, stock, Map.of("die", 1L),
+                Set.of(), Set.of(), false, true, b, 0, null, recovery);
+    }
+
+    private static List<GraphRecipe<String>> presses() {
+        return new ArrayList<>(List.of(make("press", "blank", "die"), make("roll", "blank", "strip"),
+                new GraphRecipe<>("stamp", "stamp", List.of(new GraphRecipe.Slot<>("die", 1),
+                        new GraphRecipe.Slot<>("strip", 1), new GraphRecipe.Slot<>("flux", 1)),
+                        Map.of("die", 1L, "blank", 1L, "plate", 1L)), make("press2", "blank", "die")));
+    }
+
+    private static void cursor(boolean funded, boolean recovery) {
+        var b = budget();
+        var journal = new CountProof.Journal(4L << 20);
+        b.proofJournal(journal);
+        var compiler = new GraphCompiler<>(presses());
+        var stock = Map.of("blank", funded ? 2L : 1L, "flux", 1L);
+        var seeds = Map.of("die", 1L);
+        try (var model = RecipeCountModel.create(compiler, "plate", 1, stock, seeds, Set.of(), Set.of(), false, b);
+             var owner = new IntegerCountSearch<>(compiler, "plate", 1, stock, seeds, Set.of(), Set.of(),
+                     false, false, b, 0, null, recovery)) {
+            var receipts = new PlanChannel<String>(1);
+            owner.forward(receipts, PlanChannel.Scope.EXACT);
+            for (String omit : List.of("press", "press2")) {
+                var counts = model.recipes.stream().map(r -> r.id().equals(omit) ? ZERO : ONE).toArray(BigInteger[]::new);
+                long held = b.availableBytes();
+                b.reserve(held);
+                try (var refused = new CountSchedule<>(model, counts, b)) {
+                    check(refused.result() == CountSchedule.Result.UNKNOWN, "workspace refusal became a proof");
+                } finally { b.release(held); }
+                try (var schedule = new CountSchedule<>(model, counts, b)) {
+                    while (!schedule.step()) {}
+                    check(schedule.result() == (funded ? CountSchedule.Result.WITNESS : CountSchedule.Result.DEAD),
+                            "the two simultaneous press inputs need two blanks");
+                }
+                check(!owner.confirmedInfeasible() && owner.confirmedPlan() == null && receipts.latest().revision() == 0,
+                        "a private cursor decided the order");
+            }
+            while (!owner.step()) {
+                check(!funded || !owner.infeasible(), "a live alternative was excluded");
+                check(funded || owner.result() == null, "borrowed a future blank");
+            }
+            if (funded) {
+                check(!owner.infeasible() && owner.result() != null && receipts.latest().plan() == owner.result(),
+                        "missed the stocked press");
+                PlanVerifier.verify(owner.result());
+                PlanVerifier.verifyRuntimeInventory(owner.result());
+            } else {
+                check(owner.infeasible() && owner.result() == null && receipts.latest().originalInfeasible(),
+                        "failed to close the original domain");
+                if (recovery) check(journal.executions().stream().anyMatch(proof ->
+                        proof.marked().isEmpty() && ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED),
+                        "original execution certificate did not replay");
+            }
+        }
+        check(b.reservedBytes() == 0, "cursor leak");
+    }
+
+    private static void witness(boolean cancel) {
+        var stop = new AtomicBoolean();
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, stop::get, System::nanoTime);
+        var compiler = new GraphCompiler<>(List.of(make("press", "blank", "die")));
+        try (var owner = new IntegerCountSearch<>(compiler, "die", 1, Map.of("blank", 1L), Map.of(),
+                Set.of(), Set.of(), false, true, b, 0, null, false)) {
+            var receipts = new PlanChannel<String>(1);
+            owner.forward(receipts, PlanChannel.Scope.EXACT);
+            while (owner.result() == null) {
+                check(owner.confirmedPlan() == null && receipts.latest().plan() == null, "pending witness visible");
+                if (owner.step()) break;
+            }
+            var visible = receipts.latest();
+            check(visible.plan() != null && owner.confirmedPlan() == visible.plan(), "lost verified witness");
+            PlanVerifier.verify(visible.plan());
+            PlanVerifier.verifyRuntimeInventory(visible.plan());
+            if (cancel) {
+                stop.set(true);
+                try { owner.confirmedPlan(); throw new AssertionError("cancelled read delivered"); }
+                catch (CancellationException expected) {}
+            } else {
+                while (!owner.step()) {}
+                check(receipts.latest() == visible && owner.result() == visible.plan(), "first receipt lost");
+            }
+        }
+        check(b.reservedBytes() == 0, "witness leak");
+    }
+
+    /** Produce candidates in the compiler's original recipe coordinates. */
+    static <K> IntegerCountBranch<K> proposal(IntegerCountSearch<K> owner, GraphCompiler<K> compiler,
+                                               K target, PlanningBudget budget, String... ids) {
+        var catalog = compiler.countClosure(target, Set.of(), Set.of(), budget).recipes();
+        var sequence = Arrays.stream(ids).<PlanStep>map(id -> new PlanStep.Batch(id, 1)).toList();
+        var word = sequence.size() == 1 ? sequence.get(0) : new PlanStep.Sequence(sequence);
+        var names = List.of(ids);
+        var counts = catalog.stream().map(r -> valueOf(Collections.frequency(names, r.id()))).toArray(BigInteger[]::new);
+        check(Arrays.stream(counts).reduce(ZERO, BigInteger::add).equals(valueOf(ids.length)), "unknown binding");
+        return owner.proposal(counts, word);
+    }
+
+    private static void improve() {
+        var compiler = new GraphCompiler<>(List.of(new GraphRecipe<>("costly", "costly",
+                List.of(new GraphRecipe.Slot<>("blank", 2)), Map.of("die", 1L)), make("cheap", "blank", "die")));
+        var b = budget();
+        try (var owner = new IntegerCountSearch<>(compiler, "die", 1, Map.of("blank", 2L), Map.of(), Set.of(),
+                Set.of(), false, true, b, 0)) {
+            var receipts = new PlanChannel<String>(1);
+            owner.forward(receipts, PlanChannel.Scope.EXACT);
+            for (var id : List.of("costly", "cheap")) {
+                try (var branch = proposal(owner, compiler, "die", b, id)) {
+                    BranchTurns.drive(branch);
+                    owner.collectSettled(List.of(branch));
+                    var result = owner.confirmedPlan();
+                    check(result != null && result == receipts.latest().plan() && !owner.infeasible(), "missing improvement");
+                    check(result.initial().equals(Map.of("blank", id.equals("costly") ? 2L : 1L)), "wrong price");
+                    PlanVerifier.verify(result);
+                    PlanVerifier.verifyRuntimeInventory(result);
+                }
+            }
+            var best = receipts.latest();
+            while (!owner.step()) {}
+            check(receipts.latest() == best && owner.result() == best.plan(), "incumbent changed during cleanup");
+        }
+        check(b.reservedBytes() == 0, "improvement leak");
+    }
+
+    public static void main(String[] args) {
+        improve();
+        for (boolean flag : List.of(false, true)) {
+            odd(flag);
+            cursor(false, flag);
+            cursor(true, flag);
+            witness(flag);
         }
     }
 }

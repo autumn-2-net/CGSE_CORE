@@ -2,78 +2,53 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
-import static java.math.BigInteger.ONE;
-import static java.math.BigInteger.TWO;
-import static org.cgse.core.CountAnytimeTest.check;
-import static org.cgse.core.CountAnytimeTest.make;
-import static org.cgse.core.CountAnytimeTest.queue;
+import static org.cgse.core.CountAnytimeTest.*;
 
-/** Interrupt a real split while a worker is transferring its children to the frontier. */
+/** Cancel a real split without releasing graph and integer state under a worker. */
 public final class CountTreeDrainTest {
     private static void await(CountDownLatch latch) {
         try {
             check(latch.await(8, TimeUnit.SECONDS), "worker barrier did not drain");
         } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
             throw new AssertionError(interrupted);
         }
     }
 
-    private static final class Gate implements LongSupplier {
+    private static final class Gate {
         final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
-        final AtomicBoolean armed = new AtomicBoolean();
+        volatile Thread coordinator;
         volatile boolean expired;
 
-        public long getAsLong() {
-            if (armed.get()) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(IntegerCountSearch.class.getName()) &&
-                        frame.getMethodName().equals("enqueue") && armed.compareAndSet(true, false)) {
-                    entered.countDown();
-                    await(release);
-                    break;
-                }
+        boolean observe() {
+            var owner = coordinator;
+            if (owner != null && owner != Thread.currentThread()) {
+                entered.countDown();
+                await(release);
             }
-            return expired ? TimeUnit.SECONDS.toNanos(1) : 0;
+            return false;
         }
     }
 
-    // Install only complementary partitions, never a result or a proof flag.
-    static void prepare(IntegerCountSearch<String> search, int depth) throws Exception {
-        var split = IntegerCountBranch.class.getDeclaredMethod("splitPoint", ExactRational[].class, int.class);
-        split.setAccessible(true);
-        var point = new ExactRational[3];
-        Arrays.fill(point, new ExactRational(ONE, TWO));
-        var pending = queue(search, "pending");
-        for (int i = 0; i < depth; i++) {
-            int size = pending.size();
-            check(size == 1 << i, "incomplete partition");
-            for (var branch : pending) split.invoke(branch, point, i);
-            if (i + 1 < depth) for (int j = 0; j < size; j++) check(!search.step(), "unexpected completion");
-        }
-    }
-
-    private static void run(int depth, boolean cancel) throws Exception {
+    private static void run(boolean cancel) throws Exception {
         var gate = new Gate();
-        var budget = new PlanningBudget(50, 1_000_000, 64L << 20, () -> false, gate);
-        var rules = List.of(make("a", "A", "T"), make("b", "B", "T"), make("c", "C", "T"));
-        var stock = Map.of("A", 1L, "B", 1L, "C", 1L);
-        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(rules), "T", 1, stock, Map.of(),
-                Set.of(), Set.of(), false, true, budget, 0);
+        var budget = new PlanningBudget(50, 1_000_000, 64L << 20,
+                gate::observe, () -> gate.expired ? TimeUnit.SECONDS.toNanos(1) : 0);
+        try (var search = press(budget, false, 0);
              var scheduler = new PlanningScheduler(2, 1, 4096, 2_000_000)) {
-            prepare(search, depth);
             var closed = new CountDownLatch(1);
             var clean = new AtomicBoolean();
             var work = new PlanningScheduler.Work<PlanningBudget.Limit>() {
-                public boolean advance(PlanningScheduler.Slice slice) { return search.step(slice); }
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    gate.coordinator = Thread.currentThread();
+                    try { return search.step(slice); }
+                    finally { if (search.waitingFor() == null) gate.coordinator = null; }
+                }
                 public CompletableFuture<?> waitingFor() { return search.waitingFor(); }
                 public PlanningBudget.Limit result() { throw new AssertionError("lost interruption"); }
                 public PlanningBudget.Limit limited(PlanningBudget.Exhausted stop) { return stop.limit(); }
@@ -86,7 +61,6 @@ public final class CountTreeDrainTest {
                     }
                 }
             };
-            gate.armed.set(true);
             var future = scheduler.submit(work, budget);
             try {
                 await(gate.entered);
@@ -94,6 +68,7 @@ public final class CountTreeDrainTest {
                 else gate.expired = true;
                 check(closed.getCount() == 1 && budget.reservedBytes() > 0, "released a live worker");
             } finally {
+                gate.coordinator = null;
                 gate.release.countDown();
             }
             await(closed);
@@ -104,42 +79,42 @@ public final class CountTreeDrainTest {
         }
     }
 
-    // The parents already split before submission. Their visits do no new
-    // arithmetic, but handing a child to a worker costs the last service unit.
-    private static void exhaustedVisit(int depth) throws Exception {
+    private static void handoffs(int branches, int quantum) throws Exception {
         var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
-        var rules = List.of(make("a", "A", "T"), make("b", "B", "T"), make("c", "C", "T"));
-        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(rules), "T", 1,
-                Map.of("A", 1L, "B", 1L, "C", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, 0);
-             var scheduler = new PlanningScheduler(2, 1, 1, TimeUnit.SECONDS.toNanos(1))) {
-            prepare(search, depth);
-            var pending = queue(search, "pending");
-            var turn = new PlanningScheduler.Work<Integer>() {
-                boolean started;
+        try (var scheduler = new PlanningScheduler(2, 1, quantum, TimeUnit.SECONDS.toNanos(1))) {
+            var turn = new PlanningScheduler.Work<List<Long>>() {
+                CompletableFuture<List<Long>> wave;
 
                 public boolean advance(PlanningScheduler.Slice slice) {
-                    if (started) return true;
-                    started = true;
-                    check(!search.step(slice) && search.waitingFor() != null, "split wave was not dispatched");
+                    if (wave != null) return true;
+                    Supplier<Long> task = () -> {
+                        long start = System.nanoTime();
+                        long before = budget.serviceTicks();
+                        boolean ready = !budget.yieldRequested() && quantum > 1;
+                        check(slice.tryDispatchWorker(start, before) == ready, "wrong available handoff");
+                        long charge = budget.serviceSince(before);
+                        check(charge == (ready ? 1L : 0L), "wrong handoff charge");
+                        check(!slice.tryDispatchWorker(start, before), "worker spent the child's last service unit");
+                        return budget.serviceSince(before);
+                    };
+                    wave = slice.forkStealing(PlanningBudget.Phase.SOLVE, Collections.nCopies(branches, task));
                     return false;
                 }
 
-                public CompletableFuture<?> waitingFor() { return search.waitingFor(); }
-                public Integer result() { return pending.size(); }
-                public void close() { search.close(); }
+                public CompletableFuture<?> waitingFor() { return wave; }
+                public List<Long> result() { return wave.join(); }
             };
-            check(scheduler.submit(turn, budget).get(8, TimeUnit.SECONDS) == 1 << depth,
-                    "worker started a child without service after dispatch");
+            var costs = scheduler.submit(turn, budget).get(8, TimeUnit.SECONDS);
+            check(costs.size() == branches && costs.contains(quantum - 1L), "unexercised dispatch");
+            for (long charge : costs) check(charge < quantum, "worker exceeded its visit");
             check(budget.reservedBytes() == 0, "pending children leaked after a bounded visit");
         }
     }
 
     public static void main(String[] args) throws Exception {
+        run(true);
+        run(false);
         // Two or four initial partitions exercise both forkStealing paths.
-        for (int depth : new int[]{2, 3}) {
-            run(depth, true);
-            run(depth, false);
-            exhaustedVisit(depth);
-        }
+        for (int branches : new int[]{2, 4}) for (int quantum : new int[]{1, 2}) handoffs(branches, quantum);
     }
 }

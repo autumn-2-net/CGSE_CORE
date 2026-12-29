@@ -13,23 +13,14 @@ public final class CountSingleWinnerTest {
     private static final class PriceFailure extends RuntimeException {}
     private static final class Probe {
         final String stop;
-        int pareto;
+        IntegerCountBranch<Key> candidate;
         boolean fired;
         Probe(String mode) {
             stop=mode.startsWith("short")?"bonus":mode.startsWith("long")?"flux":null;
         }
         void hash(String name) {
-            boolean owner=false, dominance=false, charge=false;
-            for (var frame:Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(IntegerCountSearch.class.getName()))
-                    owner |= frame.getMethodName().equals("retain");
-                if (frame.getClassName().equals(PlanPreference.class.getName())) {
-                    dominance |= frame.getMethodName().equals("dominates");
-                    charge |= frame.getMethodName().equals("of");
-                }
-            }
-            if (owner && dominance) pareto++;
-            if (!fired && charge && name.equals(stop)) {
+            if (!fired && name.equals(stop) && candidate != null && candidate.witnessExecutions != null &&
+                    candidate.preference == null) {
                 fired=true;
                 throw new PriceFailure();
             }
@@ -41,17 +32,7 @@ public final class CountSingleWinnerTest {
     private static GraphRecipe<Key> recipe(String id,Key input,Map<Key,Long> outputs) {
         return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>(input,1)),outputs);
     }
-    private static void give(IntegerCountBranch<Key> branch,String... word) {
-        var ids=List.of(word);
-        var counts=branch.model.recipes.stream().map(r->ids.contains(r.id())?BigInteger.ONE:BigInteger.ZERO)
-                .toArray(BigInteger[]::new);
-        if (!Arrays.stream(counts).reduce(BigInteger.ZERO,BigInteger::add).equals(BigInteger.valueOf(word.length)))
-            throw new AssertionError("missing binding");
-        List<PlanStep> steps=new ArrayList<>();
-        for (var id:ids) steps.add(new PlanStep.Batch(id,1));
-        branch.compiledCandidate(counts,steps.size()==1?steps.get(0):new PlanStep.Sequence(steps));
-    }
-    private static void run(String mode) throws Exception {
+    private static void run(String mode) {
         boolean low=mode.contains("low");
         var probe=new Probe(mode);
         var ore=new Key("ore",probe); var t=new Key("T",probe); var flux=new Key("flux",probe);
@@ -61,41 +42,41 @@ public final class CountSingleWinnerTest {
                 recipe("otherA",nickel,Map.of(t,1L)),recipe("otherB",silver,Map.of(t,1L)),
                 recipe("direct",ore,Map.of(t,1L,bonus,1L))));
         var stock=Map.of(ore,1L,nickel,1L,silver,1L);
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,(low?7L:16L)<<20,()->false,System::nanoTime,
-                !mode.endsWith("old"));
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, (low ? 7L : 16L) << 20,
+                () -> false, System::nanoTime);
         GraphPlan<Key> result;
         try (var owner=new IntegerCountSearch<>(compiler,t,1,stock,Map.of(),Set.of(),Set.of(),
                 false,true,b,System.nanoTime(),null,false)) {
-            var field=IntegerCountSearch.class.getDeclaredField("pending");
-            field.setAccessible(true);
-            @SuppressWarnings("unchecked") var candidates=(Deque<IntegerCountBranch<Key>>)field.get(owner);
-            var root=candidates.getFirst();
-            boolean reverse=mode.contains("reverse");
-            if (reverse) give(root,"direct"); else give(root,"prepare","finish");
-            for (int i=0;i<3;i++) {
-                var branch=new IntegerCountBranch<>(root.model,root.execution,t,1,stock,Map.of(),Set.of(),
-                        false,true,b,System.nanoTime(),List.of());
-                if (i==0) give(branch,"otherA");
-                else if (i==1) give(branch,"otherB");
-                else if (reverse) give(branch,"prepare","finish");
-                else give(branch,"direct");
-                candidates.addLast(branch);
+            boolean reverse = mode.contains("reverse");
+            var chain = new String[]{"prepare", "finish"};
+            var direct = new String[]{"direct"};
+            for (var word : List.of(reverse ? direct : chain, new String[]{"otherA"}, new String[]{"otherB"},
+                    reverse ? chain : direct)) {
+                long before = b.reservedBytes();
+                try (var branch = CountAnytimeTest.proposal(owner, compiler, t, b, word)) {
+                    probe.candidate = branch;
+                    try { BranchTurns.drive(branch); }
+                    finally { probe.candidate = null; }
+                    if (branch.plan == null || !branch.plan.feasible()) throw new AssertionError("unverified alternative");
+                    PlanVerifier.verifyRuntimeInventory(branch.plan);
+                    owner.collectSettled(List.of(branch));
+                }
+                if (word[0].startsWith("other") && b.reservedBytes() != before)
+                    throw new AssertionError("nonwinning workspace retained");
             }
             while (!owner.step()) {}
             result=owner.result();
         }
-        boolean archive=Arrays.stream(IntegerCountSearch.class.getDeclaredFields()).anyMatch(f->f.getName().equals("frontier"));
         if (b.reservedBytes()!=0 || probe.fired!=(probe.stop!=null)) throw new AssertionError("ownership or missed fault");
         if (result==null || !result.feasible() || !result.initialExact().equals(Map.of(ore,BigInteger.ONE)) ||
                 !result.patternTimesExact().equals(Map.of("direct",BigInteger.ONE)))
             throw new AssertionError("one-step winner not selected");
         PlanVerifier.verify(result);
-        if (mode.equals("shape") && (archive || probe.pareto!=0))
-            throw new AssertionError("only the winner must be retained");
+        PlanVerifier.verifyRuntimeInventory(result);
     }
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (var mode:args.length==0?
-                "wide wideold low lowold short shortold longreverse longreverseold shape".split(" "):args)
+                "wide low reverse lowreverse short shortreverse long longreverse".split(" "):args)
             run(mode);
     }
 }

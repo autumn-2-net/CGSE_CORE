@@ -21,16 +21,15 @@ public final class CountWorkerReceiptTest {
         final String mode;
         final AtomicBoolean fired = new AtomicBoolean();
         volatile boolean expired;
+        PlanningBudget budget;
         Probe(String mode) { this.mode = mode; }
         void fire() {
             if (fired.get() || mode.startsWith("plain") || mode.startsWith("deadline")) return;
-            for (var at : Thread.currentThread().getStackTrace()) {
-                if (at.getClassName().equals(PlanVerification.class.getName()) &&
-                        at.getMethodName().equals("verifyKeys") && fired.compareAndSet(false, true)) {
-                    if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("sibling"));
-                    if (mode.startsWith("fatal")) throw new CompletionException(new Fatal());
-                    throw new Failure();
-                }
+            var context = budget.traceContext();
+            if (context != null && context.stage() == PlanningCostTrace.Stage.VERIFY && fired.compareAndSet(false, true)) {
+                if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("sibling"));
+                if (mode.startsWith("fatal")) throw new CompletionException(new Fatal());
+                throw new Failure();
             }
         }
     }
@@ -42,8 +41,11 @@ public final class CountWorkerReceiptTest {
         var probe = new Probe(mode);
         var budget = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20,
                 () -> false, () -> probe.expired ? 1_000_001L : 1L);
-        var owner = CountAnytimeParallelTest.competing(budget, i -> new Key(i, probe),
+        budget.enableMetrics();
+        probe.budget = budget;
+        var wave = CountAnytimeParallelTest.competing(budget, i -> new Key(i, probe),
                 !mode.startsWith("empty"), mode.startsWith("reverse"));
+        var owner = wave.owner;
         var order = new PlanChannel<Key>(1);
         owner.forward(order, PlanChannel.Scope.EXACT);
         var waiting = new AtomicBoolean();
@@ -52,7 +54,7 @@ public final class CountWorkerReceiptTest {
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (waiting.get() && late) probe.expired = true;
                 budget.checkpoint();
-                return owner.step(slice);
+                return wave.advance(slice);
             }
             public CompletableFuture<?> waitingFor() {
                 var next = owner.waitingFor();
@@ -64,7 +66,7 @@ public final class CountWorkerReceiptTest {
                 limited.set(true);
                 return owner.confirmedPlan();
             }
-            public void close() { owner.close(); }
+            public void close() { wave.close(); }
         };
         GraphPlan<Key> result = null;
         Throwable stopped = null;

@@ -44,12 +44,7 @@ public final class SchedulerWaitHandleTest {
         var compiler = new GraphCompiler<>(recipes);
         var gate = new Gate();
         var b = new PlanningBudget(0,2_000_000,2_000_000,0,128L << 20,gate,System::nanoTime);
-        var counts = !count ? null : new IntegerCountSearch<>(compiler,target,1,Map.of("m0",1L),
-                Map.of(),Set.of(),Set.of(),false,true,b,System.nanoTime(),null,false);
-        if (count) {
-            CountTreeDrainTest.prepare(counts, 1);
-            if (counts.step()) throw new AssertionError("Expected a retained split");
-        }
+        var counts = count ? CountAnytimeTest.press(b, false, 3) : null;
         var graph = count || request ? null : compiler.begin(target,Map.of(),Set.of(),b);
         var main = !request ? null : new GraphPlanningWork<>(compiler,target,1,Map.of("m0",1L),false,true,b);
         var closes = new AtomicInteger();
@@ -63,6 +58,7 @@ public final class SchedulerWaitHandleTest {
                 else if (!observed.isDone()) throw new AssertionError("Resumed before barrier completed");
                 boolean done = request ? main.advance(slice) : count ? counts.step(slice) : graph.step(slice);
                 var signal = waitingFor();
+                if (signal == null) gate.coordinator = null;
                 if (!done && observed == null && signal != null) {
                     try {
                         await(gate.entered);
@@ -82,7 +78,9 @@ public final class SchedulerWaitHandleTest {
                 var plan = request ? main.result() : counts.result();
                 if (plan==null || !plan.feasible() || count && counts.infeasible()) return false;
                 PlanVerifier.verify(plan);
-                return plan.patternTimesExact().size()==length;
+                PlanVerifier.verifyRuntimeInventory(plan);
+                if (count) return plan.amount() == 1 && plan.target().equals("plate") && plan.initial().getOrDefault("blank", 0L) == 1;
+                return plan.patternTimesExact().size() == length;
             }
             @Override public void close() {
                 if (request) main.close(); else if (count) counts.close(); else graph.close();

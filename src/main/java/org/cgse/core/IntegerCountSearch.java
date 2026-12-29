@@ -367,10 +367,14 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             return shellLane == null && reachability == null && finish(!unresolved && best == null);
         }
         int batchWidth = width == 1 ? 1 : width * 2;
-        List<IntegerCountBranch<K>> wave = take(batchWidth, Math.max(4, batchWidth));
-        // take() transfers ownership out of the frontier. Register it before
-        // any deadline/cancellation check in shared-conflict snapshots, so
-        // close() can release even a wave that never reaches its first worker.
+        return dispatchWave(take(batchWidth, Math.max(4, batchWidth)), slice);
+    }
+
+    /** Transfer exclusive ownership of a mutable wave before the first
+     * interruptible snapshot. Only its coordinator may start or harvest it. */
+    boolean dispatchWave(List<IntegerCountBranch<K>> wave, PlanningScheduler.Slice slice) {
+        if (running != null || !dispatched.isEmpty() || complete || stopped.get())
+            throw new IllegalStateException("Count search cannot accept another wave");
         dispatched = wave;
         if (wave.isEmpty()) return finish(false);
         peakWidth = Math.max(peakWidth, wave.size());

@@ -3,7 +3,6 @@
 package org.cgse.core;
 
 import java.util.*;
-import java.math.BigInteger;
 import java.util.concurrent.*;
 
 import static org.cgse.core.CountAnytimeTest.*;
@@ -14,21 +13,24 @@ public final class CountAnytimeParallelTest {
         final CountDownLatch verifying=new CountDownLatch(2), verified=new CountDownLatch(2);
         final CountDownLatch replay=new CountDownLatch(1), price=new CountDownLatch(1);
         volatile boolean active;
-        void observe() {
-            if (!active) return;
-            for (var at:Thread.currentThread().getStackTrace()) {
-                if (at.getClassName().equals(PlanVerification.class.getName()) &&
-                        at.getMethodName().equals("verifyKeys") && replay.getCount()>0) {
-                    verifying.countDown();
-                    waitFor(replay);
-                    return;
-                }
-                if (at.getClassName().equals(PlanPreference.class.getName()) &&
-                        at.getMethodName().equals("of") && price.getCount()>0) {
-                    verified.countDown();
-                    waitFor(price);
-                    return;
-                }
+        PlanningBudget budget;
+        List<IntegerCountBranch<Key>> branches;
+        final ThreadLocal<Integer> checking = new ThreadLocal<>();
+
+        void observe(int id) {
+            if (!active || id == 0) return;
+            var stage = budget.traceContext();
+            if (stage != null && stage.stage() == PlanningCostTrace.Stage.VERIFY && replay.getCount() > 0) {
+                checking.set(id);
+                verifying.countDown();
+                waitFor(replay);
+            }
+            // Read only this worker's branch after its exact execution
+            // count was computed, before scoring its initial debit.
+            if (Objects.equals(checking.get(), id) && price.getCount() > 0 &&
+                    branches.get(id - 1).witnessExecutions != null) {
+                verified.countDown();
+                waitFor(price);
             }
         }
         void waitFor(CountDownLatch gate) {
@@ -37,12 +39,31 @@ public final class CountAnytimeParallelTest {
         }
     }
     record Key(int id, Barrier barrier) {
-        @Override public int hashCode() { barrier.observe(); return id; }
+        @Override public int hashCode() { barrier.observe(id); return id; }
     }
-    /** Enqueue two unverified proposals. The workers alone can validate,
-     * price and commit them. No branch outcome or owner phase is injected. */
-    static <K> IntegerCountSearch<K> competing(PlanningBudget b, java.util.function.IntFunction<K> keys,
-                                               boolean fundSecond, boolean reverse) throws Exception {
+    static final class Wave<K> implements AutoCloseable {
+        final IntegerCountSearch<K> owner;
+        final List<IntegerCountBranch<K>> proposals = new ArrayList<>();
+        boolean submitted;
+
+        Wave(IntegerCountSearch<K> owner) { this.owner = owner; }
+
+        boolean advance(PlanningScheduler.Slice slice) {
+            if (submitted) return owner.step(slice);
+            submitted = true;
+            return owner.dispatchWave(proposals, slice);
+        }
+
+        public void close() {
+            if (!submitted) proposals.forEach(IntegerCountBranch::close);
+            owner.close();
+        }
+    }
+
+    /** Both proposals use the original compiler coordinates and inventory.
+     * Workers alone can validate and publish them. */
+    static <K> Wave<K> competing(PlanningBudget b, java.util.function.IntFunction<K> keys,
+                                  boolean fundSecond, boolean reverse) {
         K target = keys.apply(0);
         var rules = new ArrayList<GraphRecipe<K>>();
         var stock = new LinkedHashMap<K, Long>();
@@ -51,30 +72,28 @@ public final class CountAnytimeParallelTest {
             if (i == 1 || fundSecond) stock.put(raw, 1L);
             rules.add(new GraphRecipe<>("r" + i, "r" + i, List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(target, 1L)));
         }
-        var search = new IntegerCountSearch<>(new GraphCompiler<>(rules), target, 1, stock, Map.of(), Set.of(),
-                Set.of(), false, true, b, 0, null, false);
-        var pending = queue(search, "pending");
-        var first = pending.getFirst();
-        var second = new IntegerCountBranch<>(first.model, first.execution, target, 1, stock, Map.of(), Set.of(),
-                false, true, b, 0, List.of());
-        candidate(first, "r1");
-        candidate(second, "r2");
-        if (reverse) pending.addFirst(second);
-        else pending.addLast(second);
-        return search;
-    }
-
-    private static <K> void candidate(IntegerCountBranch<K> branch, String id) {
-        var counts = branch.model.recipes.stream().map(r -> r.id().equals(id) ? BigInteger.ONE :
-                BigInteger.ZERO).toArray(BigInteger[]::new);
-        check(Arrays.asList(counts).contains(BigInteger.ONE), "missing proposed source");
-        branch.compiledCandidate(counts, new PlanStep.Batch(id, 1));
+        var compiler = new GraphCompiler<>(rules);
+        var wave = new Wave<>(new IntegerCountSearch<>(compiler, target, 1, stock, Map.of(), Set.of(),
+                Set.of(), false, true, b, 0, null, false));
+        try {
+            wave.proposals.add(proposal(wave.owner, compiler, target, b, "r1"));
+            wave.proposals.add(proposal(wave.owner, compiler, target, b, "r2"));
+            if (reverse) Collections.reverse(wave.proposals);
+            return wave;
+        } catch (RuntimeException | Error failure) {
+            wave.close();
+            throw failure;
+        }
     }
 
     public static void main(String[] args) throws Exception {
         var gate = new Barrier();
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
-        var s = competing(b, i -> new Key(i, gate), true, false);
+        b.enableMetrics();
+        var wave = competing(b, i -> new Key(i, gate), true, false);
+        var s = wave.owner;
+        gate.budget = b;
+        gate.branches = List.copyOf(wave.proposals);
         var parent = new PlanChannel<Key>(1);
         var order = new PlanChannel<Key>(1);
         s.forward(parent, PlanChannel.Scope.EXACT);
@@ -83,7 +102,7 @@ public final class CountAnytimeParallelTest {
         var empty = order.latest();
         var running=new CountDownLatch(1);
         var job=new PlanningScheduler.Work<GraphPlan<Key>>() {
-            public boolean advance(PlanningScheduler.Slice slice) { return s.step(slice); }
+            public boolean advance(PlanningScheduler.Slice slice) { return wave.advance(slice); }
             public CompletableFuture<?> waitingFor() {
                 var value=s.waitingFor();
                 if (value!=null) running.countDown();
@@ -91,7 +110,7 @@ public final class CountAnytimeParallelTest {
             }
             public GraphPlan<Key> result(){ return s.result(); }
             public GraphPlan<Key> limited(PlanningBudget.Exhausted stop){ return s.result(); }
-            public void close(){ s.close(); }
+            public void close(){ wave.close(); }
         };
         try(var scheduler=new PlanningScheduler(2,1,4096,10_000_000)){
             gate.active=true;
@@ -136,7 +155,7 @@ public final class CountAnytimeParallelTest {
             check(early!=null && pure,"missing or mutating snapshot during pricing");
             PlanVerifier.verify(early);
             PlanVerifier.verifyRuntimeInventory(early);
-        } finally { s.close(); }
+        } finally { wave.close(); }
         check(b.reservedBytes()==0,"worker leak "+b.reservedBytes());
     }
 }
