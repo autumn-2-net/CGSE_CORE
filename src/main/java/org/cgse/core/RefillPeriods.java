@@ -2,20 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.*;
 
-/**
- * A backward batch expansion can debit a circulating material for an entire
- * order before the first refund. Within each affected component, divide its
- * firing vector by its gcd and put the export last in each period. External
- * suppliers and downstream consumers have independent lot sizes. For a prefix
- * which breaks the gcd, try just the whole runs per export.
- *
- * Neither the count transformation nor the rotation establishes a valid
- * opening. Assemble a new word with only the request's explicit reserves and
- * independently check the resulting invoice before changing the archive.
- */
+/** Price and verify an alternative order of the selected runs. Only
+ * explicit reserves carry across orders. The opening is recomputed. */
 final class RefillPeriods<K> implements AutoCloseable {
     private final GraphCompiler<K> compiler;
     private final RefillProducerOrder<K> order;
@@ -25,18 +15,7 @@ final class RefillPeriods<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean force;
     private final PlanningBudget budget;
-    private final Iterator<K> gaps;
-    private final Map<Integer, Block> blocks = new LinkedHashMap<>();
-    private final List<PlanStep> word = new ArrayList<>();
-    private long bytes;
-    private PlanCountComputation counting;
-    private Map<String, BigInteger> counts;
-    private Iterator<Map.Entry<String, BigInteger>> runs;
-    private Iterator<Map.Entry<K, Long>> outputs;
-    private GraphRecipe<K> current;
-    private Block member;
-    private boolean exports;
-    private Iterator<Block> packing;
+    private final CountPeriodOrder<K> ordering;
     private AllocationSearch.Candidate<K> assembly;
     private RefillWitnessCheck<K> check;
     private RefillFrontier<K> ranking;
@@ -54,11 +33,19 @@ final class RefillPeriods<K> implements AutoCloseable {
         this.excluded = excluded;
         this.force = force;
         this.budget = budget;
-        gaps = original.missingExact().keySet().iterator();
+        ordering = new CountPeriodOrder<>(order, original.steps(), original.recipes(), original.knownPatternTimes(),
+                original.target(), stock, original.missingExact().keySet(), budget);
     }
 
     boolean step() {
-        if (assembly == null) return build();
+        if (assembly == null) {
+            if (!ordering.step()) return false;
+            if (ordering.result() == null) return true;
+            assembly = new AllocationSearch.Candidate<>(ordering.result(), original.recipes(), original.target(),
+                    original.amount(), stock, mandatory, external, original.preserveSeeds(), force, true, budget,
+                    System.nanoTime()).startupCatalog(compiler.verificationCatalog(), excluded);
+            return false;
+        }
         if (check == null) {
             if (!assembly.step()) return false;
             if (assembly.plan == null) return true;
@@ -99,112 +86,21 @@ final class RefillPeriods<K> implements AutoCloseable {
         var a = order.get(old);
         var b = order.get(key);
         if (key.equals(old) || a == null || b == null || !a.cycle || a.componentId != b.componentId) return false;
-        var block = blocks.get(a.componentId);
-        return block != null && block.export != null &&
-                block.export.inputs().containsKey(old) && block.export.outputs().containsKey(key) &&
+        var exit = ordering.exit(a.componentId);
+        return exit != null &&
+                exit.inputs().containsKey(old) && exit.outputs().containsKey(key) &&
                 PlanningInventory.exactAmount(stock, old).signum() == 0 &&
-                assembly.summary.delta(key).signum() >= 0;
+                assembly.summary.delta(key).add(PlanningInventory.exactAmount(stock, key)).signum() >= 0;
     }
 
-    private final class Block {
-        private final List<String> ids = new ArrayList<>();
-        private final List<PlanStep> body = new ArrayList<>();
-        private BigInteger factor = BigInteger.ZERO;
-        private GraphRecipe<K> export;
-        private int position, cursor;
-
-        void add(GraphRecipe<K> recipe, boolean exports) {
-            if (ids.isEmpty()) {
-                position = word.size();
-                word.add(null);
-            }
-            ids.add(recipe.id());
-            factor = factor.gcd(counts.get(recipe.id()));
-            if (exports && (export == null || recipe.outputs().containsKey(original.target()))) export = recipe;
+    long takeCharge() {
+        if (assembly != null && assembly.plan != null) {
+            // Assembly may rebuild the root around unchanged period nodes.
+            var word = assembly.plan.steps();
+            if (result.steps() == word) return ordering.takeCharge();
+            for (var option : result.alternatives()) if (option.steps() == word) return ordering.takeCharge();
         }
-
-        boolean emit() {
-            if (export == null || ids.size() < 2) return false;
-            if (cursor == 0 && factor.equals(BigInteger.ONE)) factor = counts.get(export.id());
-            if (cursor < ids.size()) {
-                var id = ids.get(cursor++);
-                if (id.equals(export.id())) return true;
-                var n = counts.get(id).divide(factor);
-                if (n.signum() == 0) return false;
-                body.add(PlanStep.batch(id, n));
-            } else {
-                body.add(PlanStep.batch(export.id(), counts.get(export.id()).divide(factor)));
-                PlanStep unit = FrozenPlanSteps.owned(body);
-                word.set(position, factor.equals(BigInteger.ONE) ? unit : PlanStep.repeat(unit, factor));
-                member = null;
-            }
-            return true;
-        }
-    }
-
-    private boolean build() {
-        for (int i = 0; i < 32 && gaps.hasNext(); i++) {
-            budget.check();
-            var node = order.get(gaps.next());
-            if (node != null && node.cycle && !blocks.containsKey(node.componentId)) {
-                if (!reserve(bytes + 256)) return true;
-                blocks.put(node.componentId, new Block());
-            }
-        }
-        if (gaps.hasNext()) return false;
-        if (blocks.isEmpty()) return true;
-        if (counts == null) {
-            counts = original.knownPatternTimes();
-            if (counts == null) {
-                if (counting == null) counting = new PlanCountComputation(original.steps());
-                if (!reserve(counting.indexBytes() + 32L * 144)) return true;
-                if (!counting.step(budget)) return false;
-                counts = counting.result();
-            }
-            if (counts.size() < 2 || !reserve(bytes + 384L * counts.size())) return true;
-            runs = counts.entrySet().iterator();
-        }
-        for (int i = 0; i < 32; i++) {
-            budget.check();
-            if (packing != null) {
-                if (member != null) {
-                    if (!member.emit()) return true;
-                } else if (packing.hasNext()) member = packing.next();
-                else {
-                    assembly = new AllocationSearch.Candidate<>(FrozenPlanSteps.owned(word),
-                            original.recipes(), original.target(), original.amount(), stock, mandatory,
-                            external, original.preserveSeeds(), force, true, budget, System.nanoTime())
-                            .startupCatalog(compiler.verificationCatalog(), excluded);
-                    return false;
-                }
-            } else if (outputs == null) {
-                if (!runs.hasNext()) { packing = blocks.values().iterator(); continue; }
-                current = original.recipes().get(runs.next().getKey());
-                outputs = current.outputs().entrySet().iterator();
-                exports = false;
-            } else if (outputs.hasNext()) {
-                var port = outputs.next();
-                if (port.getValue() <= current.inputs().getOrDefault(port.getKey(), 0L)) continue;
-                var node = order.get(port.getKey());
-                var block = node == null ? null : blocks.get(node.componentId);
-                if (block == null) exports = true;
-                else if (member == null) member = block;
-                else if (member != block) return true; // coupled blocks cannot be split independently
-            } else {
-                if (member == null) word.add(PlanStep.batch(current.id(), counts.get(current.id())));
-                else member.add(current, exports);
-                member = null;
-                outputs = null;
-            }
-        }
-        return false;
-    }
-
-    private boolean reserve(long needed) {
-        if (bytes >= needed) return true;
-        if (!budget.tryReserveSpare(needed - bytes)) return false;
-        bytes = needed;
-        return true;
+        return 0;
     }
 
     GraphPlan<K> result() { return result; }
@@ -212,7 +108,6 @@ final class RefillPeriods<K> implements AutoCloseable {
     @Override public void close() {
         if (check != null) check.reset();
         if (assembly != null) assembly.close();
-        budget.release(bytes);
-        bytes = 0;
+        ordering.close();
     }
 }

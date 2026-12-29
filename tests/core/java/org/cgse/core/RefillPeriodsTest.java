@@ -94,6 +94,24 @@ public final class RefillPeriodsTest {
         if (have == 0 && links == 1 && !wrapped && !exchange) throw new AssertionError("Lost the other opening");
     }
 
+    private static void uneven(boolean reverse, boolean captured) throws Exception {
+        // Transfers of 2, withdrawals of 3. Six products do not require
+        // six empty shells. With three only, the first withdrawal is impossible.
+        var a = rule("prepare", START, 2, false, Map.of(END, 2L));
+        var b = rule("deliver", END, 3, false, Map.of(TARGET, 1L, START, 3L));
+        var rules = reverse ? List.of(b, a) : List.of(a, b);
+        var limit = budget();
+        var plan = captured ? request(rules, 6, Map.of(), false, limit) :
+                new GraphPlanner<>(new GraphCompiler<>(rules)).plan(TARGET, 6, Map.of(), false, true, limit);
+        verify(plan, Map.of());
+        boolean attained = plan.missingExact().equals(Map.of(START, BigInteger.valueOf(4)));
+        for (var option : plan.alternatives()) {
+            verify(option, Map.of());
+            attained |= option.missingExact().equals(Map.of(START, BigInteger.valueOf(4)));
+        }
+        if (!attained || limit.reservedBytes() != 0) throw new AssertionError(plan.missingExact());
+    }
+
     private static void nonRenewable() {
         var compiler = new GraphCompiler<>(model(1, 3, false, false, 1));
         var b = budget();
@@ -118,6 +136,7 @@ public final class RefillPeriodsTest {
                     check(3, 3, 0, true, false, preserve, reverse, captured, 157);
                     check(1, 2, 0, true, true, preserve, reverse, captured, 1);
                     check(1, 2, 0, false, false, preserve, reverse, captured, Long.MAX_VALUE);
+                    if (!preserve) uneven(reverse, captured);
                 }
         nonRenewable();
     }

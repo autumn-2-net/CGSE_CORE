@@ -57,14 +57,15 @@ final class RefillCycleActions<K> implements AutoCloseable {
                 var gain = gains.next();
                 BigInteger produced = gain.getValue(), consumed = second.summary().delta(gain.getKey()).negate();
                 if (produced.signum() <= 0 || consumed.signum() <= 0) continue;
-                BigInteger gcd = produced.gcd(consumed), a = consumed.divide(gcd), b = produced.divide(gcd);
-                if (first.summary().delta(root).multiply(a).add(second.summary().delta(root).multiply(b)).signum() <= 0) continue;
+                var transfer = new BatchTransfer(produced, consumed);
+                if (first.summary().delta(root).multiply(transfer.sources)
+                        .add(second.summary().delta(root).multiply(transfer.sinks)).signum() <= 0) continue;
                 // Match the intermediate exactly. Multiplicities are inverse
                 // throughput ratios, not rounded firing estimates. The actual
                 // words supply all side-input, tool and coproduct semantics.
                 reserve(1024L + 512L * (first.summary().delta().size() + second.summary().delta().size()));
-                word = new PlanStep.Sequence(List.of(PlanStep.repeat(first.program(), a), PlanStep.repeat(second.program(), b)));
-                summarizing = SummaryComputation.borrowed(word, recipes, budget);
+                word = transfer.balanced(first.program(), second.program(), budget, this::grow);
+                summarizing = first.fold(word, second, recipes, budget);
                 return false;
             }
             if (right == components.size()) { left++; right = 0; continue; }
@@ -79,6 +80,11 @@ final class RefillCycleActions<K> implements AutoCloseable {
     List<BackwardCoverability.Action<K>> components() { return components; }
     boolean hasRoundTrip() { return added != 0; }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
+    private boolean grow(long bytes) {
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        return true;
+    }
     @Override public void close() {
         if (summarizing != null) { summarizing.close(); summarizing = null; }
         budget.release(memory); memory = 0; done = true;

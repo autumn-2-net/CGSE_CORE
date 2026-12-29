@@ -17,7 +17,15 @@ final class BackwardCoverability<K> implements AutoCloseable {
         UNKNOWN
     }
 
-    record Action<K>(PlanStep program, SequenceSummary<K> summary) {}
+    record Action<K>(PlanStep program, SequenceSummary<K> summary) {
+        SummaryComputation<K> fold(PlanStep word, Action<K> other, Map<String, GraphRecipe<K>> recipes,
+                                   PlanningBudget budget) {
+            var known = new IdentityHashMap<PlanStep, SequenceSummary<K>>(2);
+            known.put(program, summary);
+            known.put(other.program, other.summary);
+            return new SummaryComputation<>(word, recipes, budget, known);
+        }
+    }
 
     private record Node(List<BigInteger> required, Node next, PlanStep edge, int depth, int risk) {}
 
@@ -255,7 +263,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 if (gain.signum() > 0) times = times.max(CheckedAmounts.ceilDiv(active.required().get(k).subtract(initial.get(k)), gain));
             }
             if (times.compareTo(BigInteger.ONE) > 0) {
-                var repeated = repeat(action.summary(), times);
+                var repeated = action.summary().repeat(times);
                 remember(new Node(predecessor(active.required(), repeated), active,
                         PlanStep.repeat(action.program(), times), active.depth() + 1, currentRisk));
                 if (result != null) {
@@ -375,16 +383,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
         // Accumulate only active calls; parked time and other workers belong
         // to the request's global budget, not this algorithm's local quota.
         if (usedWork() >= allowance) throw new LocalLimit();
-    }
-
-    static <K> SequenceSummary<K> repeat(SequenceSummary<K> unit, BigInteger times) {
-        Map<K, BigInteger> required = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
-        for (K key : unit.keys()) {
-            required.put(key, unit.required(key).add(unit.delta(key).negate().max(BigInteger.ZERO).multiply(times.subtract(BigInteger.ONE))));
-            delta.put(key, unit.delta(key).multiply(times));
-            peak.put(key, unit.peak(key).add(unit.delta(key).max(BigInteger.ZERO).multiply(times.subtract(BigInteger.ONE))));
-        }
-        return new SequenceSummary<>(required, delta, peak);
     }
 
     private boolean finish(Result value) {

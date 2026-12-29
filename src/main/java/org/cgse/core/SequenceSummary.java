@@ -80,10 +80,14 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
     }
 
     public SequenceSummary<K> repeat(long count) {
-        CheckedAmounts.nonNegative(count);
-        if (count == 0) return empty();
-        BigInteger n = BigInteger.valueOf(count);
-        BigInteger preceding = BigInteger.valueOf(count - 1);
+        return repeat(BigInteger.valueOf(CheckedAmounts.nonNegative(count)));
+    }
+
+    SequenceSummary<K> repeat(BigInteger n) {
+        if (n.signum() < 0) throw new IllegalArgumentException("Negative repeat");
+        if (n.signum() == 0) return empty();
+        if (n.equals(BigInteger.ONE)) return this;
+        BigInteger preceding = n.subtract(BigInteger.ONE);
         Map<K, BigInteger> need = new LinkedHashMap<>(), change = new LinkedHashMap<>(), maximum = new LinkedHashMap<>();
         for (K key : keys()) {
             BigInteger delta = delta(key);

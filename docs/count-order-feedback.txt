@@ -1,0 +1,41 @@
+Count vectors, physical words and turnover
+==========================================
+
+A count solution fixes exact numbers of recipe calls. It can admit different
+orders, batch boundaries and reserves. The object passed to assembly is a
+PlanStep over concrete bindings. Its SequenceSummary measures startup,
+net flow and peak holdings separately. Increasing initial stock may make
+another order or wider batches attractive. Nothing here limits dispatch
+to a minimum opening. Orders with different counts, including useful surplus,
+require their own summary and approval.
+
+CountPeriodOrder regroups only components implicated by the bill. A feeder
+lot, the repeating core and a packaging tail can have different divisors.
+A stocked form provides a phase hint. The order is a proposal, including
+when there are multiple coupled inputs or competing uses for the same stock.
+
+For p units supplied and d debited at a transfer, a horizon of A producers
+and B consumers needs at least max(0, B*d - A*p) at the transfer port.
+Include existing credit in the phase c by taking the larger value. Before
+consumer j the earliest consumable output requires
+
+    max(0, ceil((j*d - c)/p))
+
+producer calls. The unused producer tail remains in the multiset.
+BatchTransfer compresses the differences of this staircase by Euclidean
+division. After a prefix the differences are q or q+1 for d=q*p+r.
+Distances between increments of q+1 are a staircase with parameters p,r.
+The immutable program shares these repeated subwords. Production and
+delivery may have other inputs, self-returns or side effects. This single
+port identity gives neither a feasible program nor a minimum bill.
+
+The same transfer arithmetic is used for exact backward macros. Physical
+assembly and checking charge the actual word. Only the caller's explicit
+reserves are inherited across orders. An inferred seed or an opening stock
+belongs to one order and cannot become an unconditional lower bound on
+counts or an ordering constraint on a different plan.
+
+RefillPeriods keeps verification separate from ranking. A checked improvement
+is visible before comparing the rest of the archive. Equivalent receipts for
+different materials are retained as alternatives when incomparable. No raw
+quantity comparison between unrelated materials supplies a proof.

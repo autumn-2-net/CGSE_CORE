@@ -320,6 +320,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (periods != null) {
             if (!periods.step()) return false;
             result = periods.result();
+            memory += periods.takeCharge();
             periods.close();
             periods = null;
             return firstReceipt || explainBoundary();
@@ -959,7 +960,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         if (diagnosticOrder == null) { result = terminalResult(result); return true; }
         // Reprice the selected physical bindings, including the private return
         // pool fast path. Its bound is specific to the original purchase key.
-        if ((annotateOnly || cycleSearchEnabled && sourceSearchEnabled) && beginPeriods(diagnosticOrder)) return false;
+        if ((annotateOnly || cycleSearchEnabled) && beginPeriods(diagnosticOrder)) return false;
         // A search cut after handoff leaves the owner its checked archive.
         // Do not start a new display pass on that immutable result. An
         // already admitted diagnostic keeps its independent allowance.

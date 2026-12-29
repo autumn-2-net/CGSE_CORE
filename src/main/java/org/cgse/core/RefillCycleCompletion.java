@@ -74,15 +74,14 @@ final class RefillCycleCompletion<K> implements AutoCloseable {
             if (!transfers.contains(gain.getKey())) continue;
             BigInteger produced = gain.getValue(), consumed = next.summary().delta(gain.getKey()).negate();
             if (produced.signum() <= 0 || consumed.signum() <= 0) continue;
-            BigInteger gcd = produced.gcd(consumed), a = consumed.divide(gcd), b = produced.divide(gcd);
+            var transfer = new BatchTransfer(produced, consumed);
             reserve(1024L + 512L * (current.action().summary().delta().size() + next.summary().delta().size()));
             // Balance one transfer exactly, then summarize the actual ordered
             // word. Side inputs, prefix requirements, tools and coproducts stay
             // in that summary; endpoint arithmetic alone is not a witness.
-            word = new PlanStep.Sequence(List.of(PlanStep.repeat(current.action().program(), a), PlanStep.repeat(next.program(), b)));
-            var known = new IdentityHashMap<PlanStep, SequenceSummary<K>>(2);
-            known.put(current.action().program(), current.action().summary()); known.put(next.program(), next.summary());
-            composed++; summarizing = new SummaryComputation<>(word, recipes, budget, known);
+            word = transfer.balanced(current.action().program(), next.program(), budget, this::grow);
+            composed++;
+            summarizing = current.action().fold(word, next, recipes, budget);
             return false;
         }
         return false;
@@ -90,6 +89,11 @@ final class RefillCycleCompletion<K> implements AutoCloseable {
 
     List<BackwardCoverability.Action<K>> actions() { return actions; }
     private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
+    private boolean grow(long bytes) {
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory += bytes;
+        return true;
+    }
     @Override public void close() {
         if (summarizing != null) { summarizing.close(); summarizing = null; }
         budget.release(memory); memory = 0; done = true;
