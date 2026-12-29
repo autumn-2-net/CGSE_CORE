@@ -38,7 +38,7 @@ public final class FallbackSummaryReuseTest {
             var seeds = tool ? Map.of("tool", 1L) : Map.<String, Long>of();
             var p = plan(word, recipes, initial, seeds, 300, false); var summary = SequenceSummary.of(word, recipes);
             var b = budget(1_000_000);
-            try (var fast = summaryOnly ? PlanVerification.refillAfterWork(p, b, 0, word, summary) : PlanVerification.folded(p, b, word, summary);
+            try (var fast = summaryOnly ? PlanVerification.refillFolded(p, b, word, summary) : PlanVerification.folded(p, b, word, summary);
                  var full = new PlanVerification<>(p, b)) {
                 while (!fast.step()) {} while (!full.step()) {}
                 same(fast.summary(), full.summary());
@@ -70,7 +70,7 @@ public final class FallbackSummaryReuseTest {
                 if (kind.equals("goal") && count.compareTo(BigInteger.valueOf(300)) > 0) continue;
                 var bad = plan(changedWord, changedRecipes, changedInitial, changedSeeds, amount, false);
                 var checkBudget = budget(1_000_000);
-                try (var verification = summaryOnly ? PlanVerification.refillAfterWork(bad, checkBudget, 0, word, summary) :
+                try (var verification = summaryOnly ? PlanVerification.refillFolded(bad, checkBudget, word, summary) :
                         PlanVerification.folded(bad, checkBudget, word, summary)) {
                     try { while (!verification.step()) {} throw new AssertionError("Reused stale " + kind); }
                     catch (IllegalArgumentException expected) { checks++; }

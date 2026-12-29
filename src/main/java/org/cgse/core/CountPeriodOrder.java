@@ -11,6 +11,7 @@ import java.util.*;
  * retain their own lot sizes. This pass does not price, accept or prune.
  */
 final class CountPeriodOrder<K> implements AutoCloseable {
+    private static final long BLOCK_BYTES = 256L;
     private final RefillProducerOrder<K> order;
     private final PlanStep program;
     private final Map<String, GraphRecipe<K>> bindings;
@@ -134,28 +135,35 @@ final class CountPeriodOrder<K> implements AutoCloseable {
     }
 
     boolean step() {
-        for (int i = 0; i < 32 && gaps.hasNext(); i++) {
+        while (gaps.hasNext()) {
             budget.check();
             var node = order.get(gaps.next());
             if (node != null && node.cycle && !blocks.containsKey(node.componentId)) {
-                if (!reserve(bytes + 256)) return true;
+                if (!reserve(bytes + BLOCK_BYTES)) return true;
                 blocks.put(node.componentId, new Block(node.componentId));
             }
+            if (!budget.continueTurn()) return false;
         }
-        if (gaps.hasNext()) return false;
         if (blocks.isEmpty()) return true;
         if (runs == null) {
+            long blockBytes = BLOCK_BYTES * blocks.size();
             if (counts == null) {
                 if (counting == null) counting = new PlanCountComputation(program);
-                if (!reserve(counting.indexBytes() + 32L * 144)) return true;
+                if (!reserve(blockBytes + counting.nextIndexBytes())) return true;
                 if (!counting.step(budget)) return false;
                 counts = counting.result();
+                counting = null;
             }
-            if (counts.size() < 2 || !reserve(bytes + 384L * counts.size())) return true;
+            long retained = blockBytes + 384L * counts.size();
+            if (counts.size() < 2 || !reserve(retained)) return true;
+            // The run table replaces the counting index. Only blocks overlap.
+            budget.release(bytes - retained);
+            bytes = retained;
             programBytes = 128L * counts.size();
             runs = counts.entrySet().iterator();
+            if (budget.yieldRequested()) return false;
         }
-        for (int i = 0; i < 32; i++) {
+        do {
             budget.check();
             if (packing != null) {
                 if (member != null) {
@@ -187,7 +195,7 @@ final class CountPeriodOrder<K> implements AutoCloseable {
                 member = null;
                 outputs = null;
             }
-        }
+        } while (budget.continueTurn());
         return false;
     }
 

@@ -84,10 +84,9 @@ final class SeedStartupGuard<K> implements AutoCloseable {
     }
 
     boolean step() {
-        budget.check();
-        // A wide recipe or high-fanout material must not monopolize the
-        // caller's continuation. Retain cursors for every adjacency scan.
-        for (int work = 0; work < 24; work++) if (advance()) return true;
+        do {
+            if (advance()) return true;
+        } while (budget.continueTurn());
         return false;
     }
 

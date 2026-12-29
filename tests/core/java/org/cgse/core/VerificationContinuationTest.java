@@ -33,9 +33,6 @@ public final class VerificationContinuationTest {
                 Map.of("make", recipe), initial, seeds, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
     }
     static PlanningBudget budget() { return new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime); }
-    private static Object read(Object owner, String name) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner);
-    }
     private static boolean step(PlanVerification<Key> verification, PlanningBudget budget) {
         Key.visits = 0; long before = budget.nodes(); boolean done = verification.step();
         check(Key.visits <= 512, "A verifier step scanned a whole material collection: " + Key.visits);
@@ -43,7 +40,7 @@ public final class VerificationContinuationTest {
         return done;
     }
     public static void main(String[] args) throws Exception {
-        wideKeys(); classification(); invalidAndSeparateGoals(); counts(); lifecycle();
+        wideKeys(); classification(); invalidAndSeparateGoals(); counts(); lifecycle(); visits();
         for (boolean prepared : List.of(false, true)) for (boolean cancel : List.of(false, true)) scheduler(prepared, cancel);
         System.out.println("VerificationContinuationTest: assertions=" + checks);
     }
@@ -128,22 +125,100 @@ public final class VerificationContinuationTest {
             }
             var root = new PlanStep.Sequence(nodes); var expected = new LinkedHashMap<String, BigInteger>(); literalCounts(root, expected);
             var budget = budget(); var work = new PlanCountComputation(root);
-            while (true) { long before = budget.nodes(); boolean done = work.step(budget); check(budget.nodes() - before <= 32, "Unbounded counting continuation"); if (done) break; }
+            while (true) {
+                long limit = work.nextIndexBytes();
+                if (work.step(budget)) break;
+                check(work.indexBytes() <= limit, "Index grew beyond its preflight");
+            }
             check(work.result().equals(expected), "Shared/zero-count word changed physical occurrences");
             check(new ArrayList<>(work.result().keySet()).equals(new ArrayList<>(expected.keySet())), "Changed first-occurrence recipe ordering");
-            check(read(work, "order") == null && read(work, "weights") == null, "Completed counts retained whole temporary arrays");
+            check(work.indexBytes() == 0, "Completed counts retained whole temporary arrays");
             check(work.step(budget) && work.result().equals(expected), "Completed counting restarted");
         }
         var huge = new PlanStep.Repeat(new PlanStep.Repeat(new PlanStep.Batch("r", Long.MAX_VALUE), Long.MAX_VALUE), Long.MAX_VALUE);
         check(PlanCountComputation.of(huge).equals(Map.of("r", BigInteger.valueOf(Long.MAX_VALUE).pow(3))), "Count cleanup narrowed exact arithmetic");
+    }
+    private static PlanVerification<Key> withFold(GraphPlan<Key> plan, PlanningBudget budget) {
+        try (var summary = new SummaryComputation<>(plan.steps(), plan.recipes(), budget)) {
+            while (!summary.step()) {}
+            return PlanVerification.folded(plan, budget, plan.steps(), summary.result());
+        }
+    }
+    private static long drive(PlanningBudget b, int units, java.util.function.BooleanSupplier step) throws Exception {
+        var owner = new AnytimeQueue(b).add("verification");
+        try (var scheduler = new PlanningScheduler(1, 1, units, Long.MAX_VALUE)) {
+            return scheduler.submit(new PlanningScheduler.Work<Long>() {
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    long start = b.serviceTicks();
+                    try (var turn = owner.delegated(Long.MAX_VALUE)) {
+                        while (slice.nextUncharged()) if (step.getAsBoolean()) return true;
+                        return false;
+                    } finally {
+                        check(b.serviceSince(start) <= units, "verification hid work inside a worker visit");
+                    }
+                }
+                public Long result() { return b.nodes(); }
+            }, b).get(10, TimeUnit.SECONDS);
+        }
+    }
+    private static void visits() throws Exception {
+        long reference = -1;
+        for (int units : new int[]{1, 7, 64, 512}) {
+            var b = budget();
+            var plan = wide(257);
+            try (var work = new PlanVerification<>(plan, b)) {
+                var paid = drive(b, units, work::step);
+                check(reference < 0 || paid == reference, "restarted verification after a handoff");
+                reference = paid;
+                check(work.physicalProduced(plan.target()).equals(BigInteger.ONE), "lost physical production");
+            }
+            check(b.reservedBytes() == 0, "sliced verification workspace");
+        }
+        // A replacement source is not necessarily a return path. Only the
+        // final input, when present, connects the wide recipe to the first.
+        for (boolean cyclic : new boolean[]{true, false}) {
+            var raw = new LinkedHashMap<String, Long>();
+            var outputs = new LinkedHashMap<String, Long>();
+            var inputs = new ArrayList<GraphRecipe.Slot<String>>();
+            for (int i = 0; i < 257; i++) {
+                inputs.add(new GraphRecipe.Slot<>("r" + i, 1L));
+                raw.put("r" + i, 1L);
+                outputs.put("s" + i, 1L);
+            }
+            raw.put("seed", 1L);
+            outputs.put("seed", 1L);
+            if (cyclic) inputs.add(new GraphRecipe.Slot<>("via", 1L));
+            var make = new GraphRecipe<>("m", "m", List.of(new GraphRecipe.Slot<>("seed", 1L)),
+                    Map.of("via", 1L, "T", 1L));
+            var restore = new GraphRecipe<>("r", "r", inputs, outputs);
+            var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("m", 1), new PlanStep.Batch("r", 1)));
+            var recipes = Map.of("m", make, "r", restore);
+            var fold = SequenceSummary.of(word, recipes);
+            reference = -1;
+            for (int units : new int[]{1, 7, 64, 512}) {
+                var b = budget();
+                var plan = new GraphPlan<>("T", 1L, false, word, recipes, raw, Map.of(), Map.of(),
+                        GraphPlan.Result.FEASIBLE, 0, 0);
+                try (var loops = new SeedLoops.Word<>(plan, b)) {
+                    long paid = drive(b, units, () -> loops.step(fold, Set.of()));
+                    check(reference < 0 || paid == reference, "restarted a seed adjacency scan");
+                    reference = paid;
+                    check(loops.additional().equals(cyclic ? Map.of("seed", BigInteger.ONE) : Map.of()),
+                            "lost the return path or turned a replacement into a seed");
+                }
+                check(b.reservedBytes() == 0, "sliced return path workspace");
+                PlanVerifier.verify(plan);
+                PlanVerifier.verifyRuntimeInventory(plan);
+            }
+        }
     }
     private static void lifecycle() throws Exception {
         var plan = wide(257);
         for (int stop = 0; stop < 30; stop++) for (boolean timeout : List.of(false, true)) {
             var time = new AtomicLong(); var cancel = new AtomicBoolean();
             var b = new PlanningBudget(1, 1_000_000, 64L << 20, cancel::get, time::get);
-            try (var work = new PlanVerification<>(plan, b)) {
-                while ((int) read(work, "phase") == 0) check(!step(work, b), "Fixture skipped key phase");
+            try (var work = withFold(plan, b)) {
+                check(!step(work, b), "Accepted a fold without checking its inventory");
                 for (int i = 0; i < stop; i++) check(!step(work, b), "Fixture finished before interruption");
                 if (timeout) time.set(2_000_000); else cancel.set(true);
                 try { work.step(); throw new AssertionError("Ignored verifier interruption"); }
@@ -158,11 +233,7 @@ public final class VerificationContinuationTest {
     }
     private static void scheduler(boolean prepared, boolean cancel) throws Exception {
         var plan = wide(8192); var b = budget();
-        try (var work = new PlanVerification<>(plan, b)) {
-            if (prepared) {
-                // Advance the real child to completion; no summary/state is injected.
-                var summary = (SummaryComputation<?>) read(work, "computation"); while (!summary.step()) {}
-            }
+        try (var work = prepared ? withFold(plan, b) : new PlanVerification<>(plan, b)) {
             var entered = new CountDownLatch(1); var released = new CountDownLatch(1);
             long before = b.nodes(); Key.visits = 0;
             try (var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
@@ -187,7 +258,7 @@ public final class VerificationContinuationTest {
                     public long[] result() { return result; }
                 }, budget());
                 released.countDown(); var observed = marker.get(10, TimeUnit.SECONDS);
-                check(observed[0] <= 97 && observed[1] <= 1024, "Verifier hid a wide scan before scheduler handoff: " + Arrays.toString(observed));
+                check(observed[0] <= 64 && observed[1] <= 1024, "Verifier hid a wide scan before scheduler handoff: " + Arrays.toString(observed));
                 try { check(future.get(10, TimeUnit.SECONDS) && !cancel, "Cancelled verifier returned success"); }
                 catch (CancellationException expected) { check(cancel, "Unexpected cancellation"); }
                 catch (ExecutionException failure) { check(cancel && failure.getCause() instanceof CancellationException, "Unexpected scheduler failure: " + failure); }

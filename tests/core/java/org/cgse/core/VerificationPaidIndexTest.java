@@ -29,9 +29,9 @@ public final class VerificationPaidIndexTest {
         return new GraphPlan<>("out",N,false,word,recipes(1),Map.of("ore",count),Map.of(),Map.of(),
                 GraphPlan.Result.FEASIBLE,0,0);
     }
-    private static long check(GraphPlan<String> plan, BigInteger runs, int rate, long limit, boolean floor) {
+    private static long check(GraphPlan<String> plan, BigInteger runs, int rate, long limit) {
         var b = budget(limit);
-        try (var replay = floor ? PlanVerification.refillAfterWork(plan,b,Long.MAX_VALUE) : new PlanVerification<>(plan,b)) {
+        try (var replay = new PlanVerification<>(plan,b)) {
             while (!replay.step()) {}
             if (!replay.patternCounts().equals(Map.of("a",runs,"b",runs)) ||
                     !List.copyOf(replay.patternCounts().keySet()).equals(List.of("a","b")) ||
@@ -49,7 +49,7 @@ public final class VerificationPaidIndexTest {
         if (mode.equals("stock") || mode.equals("order")) {
             p.patternTimesExact();
             try {
-                check(p,B,1,2_000_000,false);
+                check(p,B,1,2_000_000);
                 throw new AssertionError("invalid prefix accepted");
             } catch (IllegalArgumentException ex) {
                 if (!ex.getMessage().startsWith("Unfunded prefix")) throw ex;
@@ -61,7 +61,7 @@ public final class VerificationPaidIndexTest {
             while (!wrong.step(null)) {}
             p.retainCounts(wrong);
             if (p.knownPatternTimes()!=null) throw new AssertionError("foreign word counts imported");
-            check(p,B,1,2_000_000,false);
+            check(p,B,1,2_000_000);
             return;
         }
         if (mode.equals("foreignFold") || mode.equals("foreignBinding") || mode.equals("fold")) {
@@ -75,32 +75,32 @@ public final class VerificationPaidIndexTest {
             if (b.reservedBytes()!=0) throw new AssertionError("fold leaked");
             if (mode.equals("fold") != (p.knownPatternTimes()!=null) ||
                     mode.equals("fold") != (p.executionShape()!=null)) throw new AssertionError("wrong fold scope");
-            check(p,B,1,2_000_000,false);
+            check(p,B,1,2_000_000);
             return;
         }
         if (mode.equals("rebinding")) {
             var paid=p.patternTimesExact();
             var changed=GraphPlan.ownedRefill(p,p.steps(),recipes(2),p.initialExact(),Map.of(),GraphPlan.Result.FEASIBLE,0);
             if (changed.knownPatternTimes()!=paid || changed.executionShape()!=null) throw new AssertionError("binding scope");
-            check(changed,B,2,2_000_000,false);
+            check(changed,B,2,2_000_000);
             return;
         }
         if (mode.equals("nested")) {
             var total=BigInteger.valueOf(Long.MAX_VALUE).shiftLeft(1);
             var q=plan(new PlanStep.Repeat(new PlanStep.Repeat(word(1,false),Long.MAX_VALUE),2),total);
             q.patternTimesExact();
-            check(q,total,1,2_000_000,false);
+            check(q,total,1,2_000_000);
             return;
         }
-        long cold=check(plan(p.steps(),B),B,1,2_000_000,false);
+        long cold=check(plan(p.steps(),B),B,1,2_000_000);
         p.patternTimesExact();
-        boolean floor=mode.equals("floor");
-        long warm=check(p,B,1,mode.equals("cut") ? cold-1 : 2_000_000,floor);
+        boolean fresh = mode.equals("fresh");
+        long warm=check(fresh ? plan(p.steps(), B) : p,B,1,mode.equals("cut") ? cold-1 : 2_000_000);
         System.out.println(mode+" cold="+cold+" warm="+warm);
-        if (floor ? warm!=cold : warm>=cold) throw new AssertionError("unnecessary recount or cost floor changed");
+        if (fresh ? warm!=cold : warm>=cold) throw new AssertionError("unnecessary recount or leaked a paid index to a new plan");
     }
     public static void main(String[] args) {
-        if (args.length==0) args=new String[]{"cost","cut","fold","foreignCount","foreignFold","foreignBinding","rebinding","stock","order","nested","floor"};
+        if (args.length==0) args=new String[]{"cost","cut","fold","foreignCount","foreignFold","foreignBinding","rebinding","stock","order","nested","fresh"};
         for (var id : args) probe(id);
     }
 }

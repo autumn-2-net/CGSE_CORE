@@ -98,23 +98,35 @@ public final class RefillVerificationTest {
             fullWork = fullBudget.nodes(); counts = work.patternCounts();
         }
         check(fullWork > mandatory, "Fixture has no optional metadata work");
-        for (long prior : new long[] {0, 2048}) for (long floor : new long[] {prior, prior + mandatory, prior + mandatory + 1, Long.MAX_VALUE}) {
-            var b = MissingMaterialExpansionTest.budget(100_000); b.charge(prior);
-            boolean skip = floor <= prior + mandatory;
-            try (var work = PlanVerification.refillAfterWork(plan, b, floor)) {
-                while (!work.step()) {}
-                check(work.summary().equals(expected), "Conditional metadata changed witness validation");
-                check(b.nodes() == prior + (skip ? mandatory : fullWork), "Work threshold changed the unsaturated quality allowance");
-                if (skip) {
-                    try { work.patternCounts(); throw new AssertionError("Invented conditional counts"); }
-                    catch (IllegalStateException e) { checks++; }
-                    try { work.physicalProduced(plan.target()); throw new AssertionError("Invented conditional output"); }
-                    catch (IllegalStateException e) { checks++; }
-                } else check(work.patternCounts().equals(counts), "Lost metadata before the threshold");
+        // The owner chooses which evidence it needs. Interruption at the real
+        // request limit must not silently change that contract or reuse any
+        // counts retained by the reference verification.
+        for (long prior : new long[] {0, 2048}) for (boolean summaryOnly : List.of(false, true))
+            for (int slack : new int[]{-1, 0, 1}) {
+                long paid = prior + (summaryOnly ? mandatory : fullWork);
+                var fresh = VerificationContinuationTest.wide(128);
+                var b = MissingMaterialExpansionTest.budget(paid + slack);
+                b.charge(prior);
+                try (var work = summaryOnly ? PlanVerification.refill(fresh, b) : new PlanVerification<>(fresh, b)) {
+                    try {
+                        while (!work.step()) {}
+                        check(slack >= 0 && b.nodes() == paid, "Unexpected replay cost");
+                        check(work.summary().equals(expected), "Evidence policy changed witness validation");
+                        if (summaryOnly) {
+                            try { work.patternCounts(); throw new AssertionError("Invented conditional counts"); }
+                            catch (IllegalStateException e) { checks++; }
+                            try { work.physicalProduced(plan.target()); throw new AssertionError("Invented conditional output"); }
+                            catch (IllegalStateException e) { checks++; }
+                        } else check(work.patternCounts().equals(counts), "Lost requested metadata");
+                    } catch (PlanningBudget.Exhausted stop) {
+                        check(slack < 0 && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong replay limit");
+                        try { work.summary(); throw new AssertionError("Incomplete replay was accepted"); }
+                        catch (IllegalStateException expectedStop) { checks++; }
+                    }
+                }
+                check(b.reservedBytes() == 0, "Conditional metadata workspace");
             }
-            check(b.reservedBytes() == 0, "Conditional metadata workspace");
-        }
-        check(shortBudget.reservedBytes() == 0 && fullBudget.reservedBytes() == 0, "Threshold oracle workspace");
+        check(shortBudget.reservedBytes() == 0 && fullBudget.reservedBytes() == 0, "Reference verifier workspace");
     }
     private static void publicProduction() {
         var tool = new GraphRecipe<>("use", "physical", List.of(new GraphRecipe.Slot<>("raw", 1L),
@@ -163,8 +175,8 @@ public final class RefillVerificationTest {
             try (var work = switch (mode) {
                 case 0 -> new PlanVerification<>(plan, b);
                 case 1 -> PlanVerification.refill(plan, b);
-                case 2 -> PlanVerification.refillAfterWork(plan, b, 0);
-                default -> PlanVerification.refillAfterWork(plan, b, Long.MAX_VALUE);
+                case 2 -> PlanVerification.delivery(plan, b, true);
+                default -> PlanVerification.refillFolded(plan, b, plan.steps(), SequenceSummary.of(plan.steps(), plan.recipes()));
             }) {
                 try { while (!work.step()) {} throw new AssertionError("Accepted an unmet execution obligation"); }
                 catch (IllegalArgumentException expected) { checks++; }
@@ -219,7 +231,7 @@ public final class RefillVerificationTest {
                     public boolean advance(PlanningScheduler.Slice slice) { observed = b.nodes(); if (cancel) cancelled.set(true); return true; }
                     public Long result() { return observed; }
                 }, MissingMaterialExpansionTest.budget(1000));
-                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) < 100, "Verification monopolized worker");
+                release.countDown(); check(marker.get(10, TimeUnit.SECONDS) <= 64, "Verification monopolized worker");
                 try { check(future.get(10, TimeUnit.SECONDS) && !cancel, "Scheduler result"); }
                 catch (CancellationException e) { check(cancel, "Unexpected cancellation"); }
                 catch (ExecutionException e) { check(cancel && e.getCause() instanceof CancellationException, "Unexpected failure " + e); }
