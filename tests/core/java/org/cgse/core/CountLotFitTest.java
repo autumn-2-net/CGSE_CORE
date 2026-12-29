@@ -11,6 +11,16 @@ import static java.math.BigInteger.*;
 public final class CountLotFitTest {
     public static void main(String[] args) {
         for (int k = 0; k < 24; k++) swap(k);
+        sparse(96, false);
+        sparse(96, true);
+        var budget = new PlanningBudget(0, 64, 64L << 10, () -> false, System::nanoTime);
+        try (var fit = CountLotFit.create(List.of(row(1, 1, 6, 1)), 2, 2, budget)) {
+            if (fit == null) throw new AssertionError("A single-row fit is representable");
+            while (!fit.step()) {}
+            if (!Arrays.equals(fit.proposal(), new BigInteger[]{valueOf(3), valueOf(3)}))
+                throw new AssertionError("Underdetermined minimum-norm proposal");
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Retained single-row fit");
         for (int k : new int[]{54, 70, 230}) imprecise(k);
         System.out.println("CountLotFitTest passed integral exchanges and exact retries outside double precision");
     }
@@ -36,6 +46,27 @@ public final class CountLotFitTest {
                 throw new AssertionError("Exchange missed " + k);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Retained fit");
+    }
+
+    // One Krylov product solves any number of disjoint scaled equalities.
+    // A hypothetical full-rank iteration bound would reject this budget.
+    private static void sparse(int n, boolean cancel) {
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < n; i++) {
+            BigInteger coefficient = valueOf(1 + i % 5);
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, coefficient), coefficient.multiply(valueOf(7))));
+        }
+        var budget = new PlanningBudget(0, 2048, 64L << 10, () -> false, System::nanoTime);
+        try (var fit = CountLotFit.create(rows, n, n, budget)) {
+            if (fit == null) throw new AssertionError("Dropped inexpensive diagonal proposal");
+            while (!fit.step()) if (cancel && budget.searchWork() >= n) budget.cancel();
+            if (cancel || fit.proposal() == null) throw new AssertionError("Missing proposal or cancellation");
+            for (var count : fit.proposal()) if (!count.equals(valueOf(7))) throw new AssertionError();
+        } catch (java.util.concurrent.CancellationException expected) {
+            if (!cancel) throw expected;
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Retained diagonal fit");
+        }
     }
 
     private static void imprecise(int bits) {
