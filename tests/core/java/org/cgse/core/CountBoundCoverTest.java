@@ -41,7 +41,12 @@ public final class CountBoundCoverTest {
             var budget=new PlanningBudget(0,1_000_000,32L<<20,()->false,System::nanoTime);
             try(var reduction=new CountReduction(rows,new BigInteger[]{z(0),z(0),z(0)},new BigInteger[]{z(1),z(1),z(cap)},budget)) {
                 while(!reduction.step()){}
-                check(budget.diagnostics().contains("bound_rows=1")== (cap==1),"Invented a unit bound or missed the singleton capacity");
+                Set<List<BigInteger>> restored = new HashSet<>();
+                enumerate(reduction.rows(), reduction.lower(), reduction.upper(), 0, new BigInteger[reduction.variables()],
+                        x -> restored.add(List.of(reduction.expand(x))));
+                check(restored.size() == (cap == 1 ? 2 : 5), "Incorrect singleton capacity");
+                check(restored.contains(List.of(z(0), z(0), z(2))) == (cap == 2), "Invented a unit bound");
+                if (cap == 1) check(reduction.variables() < 3, "Missed the saturated resource pair");
             }
             check(budget.reservedBytes()==0,"Singleton capacity reservation leaked");
         }

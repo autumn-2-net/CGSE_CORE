@@ -14,8 +14,21 @@ public final class CountKnownBoundsTest {
     }
 
     public static void main(String[] args) {
-        for (int rhs : new int[]{1,2}) for(long bytes:new long[]{14127,14128,14895,14896,19503,19504})
-            for (long cap : new long[]{1,1L<<20}) reduction(rhs,bytes,cap);
+        for (int rhs : new int[]{1,2}) {
+            // Locate a real workspace refusal and the adjacent full
+            // result. Both must be independent of proof storage.
+            long refused = 1024, accepted = 1L << 20;
+            check(!reduction(rhs, refused, accepted), "no refusal");
+            check(reduction(rhs, accepted, accepted), "missed equation");
+            while (accepted - refused > 1) {
+                long bytes = (refused + accepted) / 2;
+                boolean verified = reduction(rhs, bytes, 1L << 20);
+                check(verified == reduction(rhs, bytes, 1), "journal changed a mathematical result");
+                if (verified) accepted = bytes;
+                else refused = bytes;
+            }
+            check(!reduction(rhs, refused, 1) && reduction(rhs, accepted, 1), "workspace boundary");
+        }
         for (long bytes : new long[]{2432,3072,3967,3968,4608}) dive(bytes);
         System.out.println("Known count intervals survive optional workspace refusal");
     }
@@ -24,13 +37,14 @@ public final class CountKnownBoundsTest {
         return new PlanningBudget(0,60_000_000,memory,()->false,System::nanoTime);
     }
 
-    private static void reduction(int rhs,long memory,long cap) {
+    private static boolean reduction(int rhs,long memory,long cap) {
         var low=new BigInteger[]{ZERO,ONE,ZERO}; var high=new BigInteger[]{valueOf(9),valueOf(9),valueOf(9)};
         var b=budget(memory); var journal=new CountProof.Journal(cap); b.proofJournal(journal);
+        boolean verified;
         try (var r=new CountReduction(rows(rhs),low,high,b,true)) {
             while (!r.step()) {}
-            boolean verified=memory>=14128;
-            check(r.infeasible()==(verified&&rhs==1),"contradiction at "+memory);
+            verified = rhs == 1 ? r.infeasible() : !r.infeasible() && TWO.equals(r.lower()[1]) && TWO.equals(r.upper()[1]);
+            check(!r.infeasible() || rhs == 1, "feasible sibling rejected at " + memory);
             if (!r.infeasible()) {
                 check((verified?TWO:ONE).equals(r.lower()[1]),"lost floor");
                 check((verified?TWO:valueOf(9)).equals(r.upper()[1]),"lost ceiling");
@@ -50,6 +64,7 @@ public final class CountKnownBoundsTest {
             }
         }
         check(b.reservedBytes()==0,"unreleased memory");
+        return verified;
     }
 
     private static void dive(long memory) {

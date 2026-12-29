@@ -14,6 +14,7 @@ public final class CountPresolveOracleTest {
         long chain = chain();
         wideImplications();
         capacityChain();
+        disjointCovers();
         var random = new Random(1211017);
         int feasible = 0, impossible = 0;
         for (int sample = 0; sample < 384; sample++) {
@@ -141,6 +142,39 @@ public final class CountPresolveOracleTest {
                 }
                 if (budget.reservedBytes() != 0) throw new AssertionError("capacity memory");
             }
+        }
+    }
+
+    private static void disjointCovers() {
+        int groups = 192, n = 3 * groups;
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        var point = new BigInteger[n];
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        Arrays.fill(low, ZERO);
+        Arrays.fill(high, TWO);
+        for (int k = 0; k < n; k += 3) {
+            high[k + 2] = ONE;
+            point[k] = ZERO;
+            point[k + 1] = point[k + 2] = ONE;
+            rows.add(new ExactLinearProgram.Constraint(Map.of(k, ONE, k + 1, ONE), ONE));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(k, ONE.negate(), k + 1, ONE.negate(), k + 2, ONE.negate()),
+                    TWO.negate()));
+        }
+        for (int order = 0; order < 2; order++) {
+            Collections.reverse(rows);
+            var budget = budget(90_000);
+            try (var reduction = new CountReduction(rows, low, high, budget)) {
+                CountFrontierChecks.finish(budget, 41, reduction::step);
+                if (reduction.infeasible() || reduction.variables() > 2 * groups)
+                    throw new AssertionError("disjoint covers did not eliminate their saturated pair");
+                var reduced = Arrays.stream(reduction.representatives()).mapToObj(i -> point[i]).toArray(BigInteger[]::new);
+                for (var row : reduction.rows())
+                    if (!CountBounds.holds(row, reduced, budget)) throw new AssertionError("projected witness");
+                if (!Arrays.equals(point, reduction.expand(reduced))) throw new AssertionError("alias restoration");
+                System.out.println("disjoint covers=" + groups + " work=" + budget.searchWork());
+            }
+            if (budget.reservedBytes() != 0) throw new AssertionError("cover memory");
         }
     }
 
