@@ -120,7 +120,85 @@ public final class SourceBoundaryTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("source table leaked");
     }
 
+    // Enumerate all source combinations so an irrelevant choice can
+    // neither trigger a rejection nor erase the only funded branch.
+    private static void jump() {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        var need = new ArrayList<GraphRecipe.Slot<String>>();
+        for (int i = 0; i < 4; i++) {
+            need.add(new GraphRecipe.Slot<>("u" + i, 1));
+            for (String source : List.of("a", "b")) {
+                stock.put(source + i, 1L);
+                recipes.add(r("u" + i + source, source + i, "u" + i));
+            }
+        }
+        need.add(new GraphRecipe.Slot<>("x", 1));
+        stock.put("raw", 1L);
+        recipes.add(r("bad", "absent", "x"));
+        recipes.add(r("good", "raw", "x"));
+        recipes.add(0, new GraphRecipe<>("finish", "finish", need, Map.of("p", 1L)));
+        var compiler = new GraphCompiler<>(recipes);
+        var budget = new PlanningBudget(0, 10_000_000, 256L << 20, () -> false, System::nanoTime);
+        var graph = compiler.compile("p", Map.of(), Set.of(), budget);
+        var model = RecipeCountModel.forProofs(compiler, "p", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
+        try (var proofs = new OrderProofs<>(model, budget);
+             var why = new SourceExplanation<>(proofs, compiler, "p", Set.of(), Set.of(), graph, Map.of(), budget)) {
+            while (!why.step()) {}
+            if (why.result() == null || proofs.rootBlocked()) throw new AssertionError("unscoped source rejection");
+            for (int mask = 0; mask < 32; mask++) {
+                var choices = new LinkedHashMap<String, Integer>();
+                for (int i = 0; i < 4; i++) choices.put("u" + i, mask >> i & 1);
+                choices.put("x", mask >> 4);
+                if ((proofs.sourceConflict(choices) != null) != (mask < 16))
+                    throw new AssertionError("wrong support " + choices);
+            }
+        }
+        var answer = new GraphPlanner<>(compiler).plan("p", 1, stock, true, true, budget);
+        if (!answer.feasible() || !answer.patternTimes().containsKey("good") || answer.patternTimes().containsKey("bad"))
+            throw new AssertionError("valid source lost");
+        PlanVerifier.verifyRuntimeInventory(answer);
+        if (budget.reservedBytes() != 0) throw new AssertionError("source storage");
+    }
+
+    private static void prefixCaps() {
+        var random = new Random(2609261947L);
+        for (int trial = 0; trial < 300; trial++) {
+            int available = 4 + random.nextInt(25);
+            var recipes = new ArrayList<GraphRecipe<String>>();
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            var block = new LinkedHashMap<String, BigInteger>();
+            int[] weight = new int[3];
+            int cost = 0;
+            for (int i = 0; i < 3; i++) {
+                weight[i] = 1 + random.nextInt(5);
+                recipes.add(new GraphRecipe<>("r" + i, "r" + i,
+                        List.of(new GraphRecipe.Slot<>("raw", weight[i])), Map.of("p" + i, 1L)));
+                terms.put(i, BigInteger.valueOf(-weight[i]));
+                int count = random.nextInt(4);
+                block.put("r" + i, BigInteger.valueOf(count));
+                cost += weight[i] * count;
+            }
+            var budget = new PlanningBudget(0, 10_000_000, 256L << 20, () -> false, System::nanoTime);
+            var model = RecipeCountModel.forShell(recipes, Map.of(), Map.of("raw", (long) available), Set.of(), budget);
+            try (var proofs = new OrderProofs<>(model, budget)) {
+                var row = new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(-available - 1));
+                proofs.publish(model, List.of(new CountConflict(List.of(row))));
+                for (int a = 0; a < 5; a++) for (int b = 0; b < 5; b++) for (int c = 0; c < 5; c++) {
+                    var used = Map.of("r0", BigInteger.valueOf(a), "r1", BigInteger.valueOf(b), "r2", BigInteger.valueOf(c));
+                    int left = available - a * weight[0] - b * weight[1] - c * weight[2];
+                    int bound = left < 0 ? 0 : cost == 0 ? 50 : Math.min(50, left / cost);
+                    if (proofs.maximumAdditional(used, block, BigInteger.valueOf(50)).intValueExact() != bound)
+                        throw new AssertionError("wrong prefix cap " + used + " " + block);
+                }
+            }
+            if (budget.reservedBytes() != 0) throw new AssertionError("prefix storage");
+        }
+    }
+
     public static void main(String[] args) {
+        jump();
+        prefixCaps();
         long paid = run(WIDE, false);
         if (run(paid, false) != paid) throw new AssertionError("repeated work");
         try {

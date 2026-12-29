@@ -813,6 +813,33 @@
       "migration": "Keep seed 299253, 2000 networks and eight count vectors per model. Independently verify every siphon, trap and conservation set against all input and output ports, and every guard against direct multiset reachability.",
       "source_artifact_sha256": "21d0c20aac0d255515a39fb22b2f716559cc2ab279000ce928285ee2f6750903",
       "original_sha256_lf": "7ce39db2e3e914cb27dfdca416d52751694d341e1b7cb11e48c9aefd8c754857"
+    },
+    {
+      "id": "BootstrapReview-fc815d1d216c",
+      "original_path": "probes/java/cp-sat-recheck-20260926/BootstrapReview-fc815d1d216c/BootstrapReview.java",
+      "replacement": "core/java/org/cgse/core/RegionBootstrapTest.java",
+      "class": "org.cgse.core.RegionBootstrapTest",
+      "migration": "Keep reversed rings of sizes 3, 7, 24 and 64 up to Long.MAX_VALUE. Verify compressed physical prefix, promised gains and startup return with a held token, then price the empty-stock order independently. Include two jointly required loans and the 2^63 upstream debit.",
+      "source_artifact_sha256": "fc815d1d216cdc14df844c82e15ba19c39b4b45b850e4864c61ff278e730f705",
+      "original_sha256_lf": "c8e6487f9de0e769e6c687ad8085f10b3b655728a544e48e965dc834dbae26bc"
+    },
+    {
+      "id": "SourceJumpReview-4ae833370f1b",
+      "original_path": "probes/java/byproduct-followup-20260926/SourceJumpReview-4ae833370f1b/SourceJumpReview.java",
+      "replacement": "core/java/org/cgse/core/SourceBoundaryTest.java",
+      "class": "org.cgse.core.SourceBoundaryTest",
+      "migration": "Use the original four unrelated binary sources plus the only affordable x source. Verify the exact rejected set among all 32 supports, then solve the actual order and replay its funded alternative without inserting private state.",
+      "source_artifact_sha256": "4ae833370f1bb33ea5f65c36036d65a7fb4f58af7b68c28c5848370e28cc0097",
+      "original_sha256_lf": "812599bcc82515afb918fa74b33e45f1c8c2756fc605d20e99b1e368981c1179"
+    },
+    {
+      "id": "MacroConflictReview-c8c9fed7cc39",
+      "original_path": "probes/java/completion-20260926/MacroConflictReview-c8c9fed7cc39/MacroConflictReview.java",
+      "replacement": "core/java/org/cgse/core/SourceBoundaryTest.java",
+      "class": "org.cgse.core.SourceBoundaryTest",
+      "migration": "Retain seed 2609261947 and all 37500 prefix and block combinations. Check the active model conflict against independently computed residual capacity including zero-cost continuations.",
+      "source_artifact_sha256": "c8c9fed7cc3984384ddfcf1c832e8345d458b01ef99cd8c6480accb15fea2560",
+      "original_sha256_lf": "7d74ca87d0b104a344e9eb68e9157c0015e815a50df71772d4d075661f86172d"
     }
   ]
 }

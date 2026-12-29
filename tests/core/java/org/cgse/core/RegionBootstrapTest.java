@@ -15,12 +15,17 @@ public final class RegionBootstrapTest {
     private final Map<String, Long> seeds = new LinkedHashMap<>();
 
     private void add(String id, String input, Map<String, Long> products, boolean active) {
-        bindings.put(id, new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, 1)), products));
+        add(id, List.of(new GraphRecipe.Slot<>(input, 1)), products, active);
+    }
+
+    private void add(String id, List<GraphRecipe.Slot<String>> inputs, Map<String, Long> products, boolean active) {
+        bindings.put(id, new GraphRecipe<>(id, id, inputs, products));
         outputs.addAll(products.keySet());
         if (active) steps.add(new PlanStep.Batch(id, 1));
     }
 
     public static void main(String[] args) {
+        largeCycles();
         var prefix = new RegionBootstrapTest();
         prefix.add("make", "tool", Map.of("tool", 1L, "T", 1L), true);
         prefix.add("start", "raw", Map.of("tool", 1L), false);
@@ -38,6 +43,82 @@ public final class RegionBootstrapTest {
         // does not appear in any subset of the original 18 loans.
         ring.exercise(Map.of("A0", 1L), Map.of("A0", 1L), n);
         ring.run(Map.of(), null, n, 1L << 20, -1);
+    }
+
+    private void compressed(long count, Map<String, Long> stock, Map<String, Long> expected,
+                            Map<String, BigInteger> upstream) {
+        var body = new PlanStep.Sequence(steps);
+        var one = PrimitivePlanOracle.summary(body, bindings, new IdentityHashMap<>());
+        for (var key : outputs) {
+            var need = one.need().getOrDefault(key, BigInteger.ZERO);
+            if (need.signum() > 0 && one.delta().getOrDefault(key, BigInteger.ZERO).signum() >= 0)
+                seeds.put(key, need.longValueExact());
+        }
+        var runs = BigInteger.valueOf(count);
+        var original = new RegionSelection.Choice<>(body, SequenceSummary.of(body, bindings), runs, seeds);
+        var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> false, System::nanoTime);
+        try (var search = new RegionBootstrap<>(bindings, outputs, original, stock, Set.of(), b)) {
+            while (!search.step()) {}
+            var result = search.result();
+            if (!result.seeds().equals(expected)) throw new AssertionError("startup " + result.seeds());
+            var word = PlanStep.repeat(result.body(), result.runs());
+            var actual = PrimitivePlanOracle.summary(word, bindings, new IdentityHashMap<>());
+            var debits = new LinkedHashMap<String, BigInteger>();
+            actual.need().forEach((key, debit) -> {
+                if (!outputs.contains(key) && debit.signum() > 0) debits.put(key, debit);
+            });
+            if (!debits.equals(upstream)) throw new AssertionError("unpaid upstream input " + debits);
+            var claimed = result.summary().repeat(result.runs());
+            for (var key : claimed.keys())
+                if (!claimed.required(key).equals(actual.need().getOrDefault(key, BigInteger.ZERO)))
+                    throw new AssertionError("wrong physical prefix " + key);
+            for (var key : outputs) {
+                var gain = actual.delta().getOrDefault(key, BigInteger.ZERO);
+                var promised = one.delta().getOrDefault(key, BigInteger.ZERO).multiply(runs);
+                if (gain.compareTo(promised) < 0) throw new AssertionError("lost " + key);
+                if (actual.need().getOrDefault(key, BigInteger.ZERO).compareTo(
+                        BigInteger.valueOf(stock.getOrDefault(key, 0L))) > 0)
+                    throw new AssertionError("unfunded startup " + key);
+            }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("retained cycle");
+    }
+
+    private static void largeCycles() {
+        for (int n : new int[]{3, 7, 24, 64}) for (long count : new long[]{1, 1_000_000_000L, Long.MAX_VALUE}) {
+            var ring = new RegionBootstrapTest();
+            for (int i = 0; i < n; i++) {
+                var out = new LinkedHashMap<String, Long>();
+                out.put("S" + ((i + 1) % n), 1L);
+                if (i == n - 1) out.put("P", 1L);
+                ring.add("R" + i, "S" + i, out, true);
+            }
+            Collections.reverse(ring.steps);
+            ring.compressed(count, Map.of("S0", 1L), Map.of("S0", 1L), Map.of());
+            // Only the whole order may quote a hypothetical token. With
+            // none on hand one unit is necessary, and also sufficient.
+            var budget = new PlanningBudget(0, 4_000_000, 128L << 20, () -> false, System::nanoTime);
+            var compiler = new GraphCompiler<>(List.copyOf(ring.bindings.values()));
+            var plan = new GraphPlanner<>(compiler).plan("P", count, Map.of(), true, true, budget);
+            if (plan.feasible() || !plan.initialExact().equals(plan.missingExact()) ||
+                    plan.missing().size() != 1 || !plan.missing().containsValue(1L) ||
+                    plan.missing().keySet().stream().anyMatch(k -> !k.startsWith("S")))
+                throw new AssertionError("wrong ring bill " + plan.missing());
+            PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
+            if (budget.reservedBytes() != 0) throw new AssertionError("retained ring quote");
+        }
+        var pair = new RegionBootstrapTest();
+        pair.add("a", "A", Map.of("A", 1L, "X", 1L), true);
+        pair.add("b", "B", Map.of("B", 1L, "Y", 1L), true);
+        pair.add("p", List.of(new GraphRecipe.Slot<>("X", 1), new GraphRecipe.Slot<>("Y", 1)),
+                Map.of("P", 1L), true);
+        var loans = Map.of("A", 1L, "B", 1L);
+        pair.compressed(Long.MAX_VALUE, loans, loans, Map.of());
+        var grow = new RegionBootstrapTest();
+        grow.add("grow", List.of(new GraphRecipe.Slot<>("A", 1), new GraphRecipe.Slot<>("R", 1)),
+                Map.of("A", 1L, "P", 1L), true);
+        grow.add("make", "R", Map.of("A", 1L), false);
+        grow.compressed(Long.MAX_VALUE, Map.of(), Map.of(), Map.of("R", BigInteger.ONE.shiftLeft(63)));
     }
 
     private void exercise(Map<String, Long> held, Map<String, Long> expected, int count) {
