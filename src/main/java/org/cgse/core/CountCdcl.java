@@ -131,6 +131,21 @@ final class CountCdcl implements AutoCloseable {
     private boolean queueAttempted;
 
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+              PlanningBudget budget) {
+        this(rows, lower, upper, budget, Branching.ACTIVITY);
+    }
+
+    CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+              PlanningBudget budget, Branching branching) {
+        this(rows, lower, upper, budget, branching, null);
+    }
+
+    CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+              PlanningBudget budget, Branching branching, CountProof.Source source) {
+        this(rows, lower, upper, budget, Long.MAX_VALUE, branching, source);
+    }
+
+    CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, long maxWork) {
         this(rows, lower, upper, budget, maxWork, Branching.ACTIVITY);
     }
@@ -152,7 +167,7 @@ final class CountCdcl implements AutoCloseable {
         this.upper = upper.clone();
         this.budget = budget;
         this.branching = branching;
-        allowance = Math.min(maxWork, budget.remainingWork() / 8);
+        allowance = maxWork;
         values = new int[lower.length];
         levels = new int[lower.length];
         phase = new int[lower.length];
@@ -168,7 +183,7 @@ final class CountCdcl implements AutoCloseable {
         Arrays.fill(values, -1);
         Arrays.fill(phase, -1);
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        if (!supportsShape(lower.length, rows.size(), terms) || allowance < 1024) {
+        if (!supportsShape(lower.length, rows.size(), terms) || allowance <= 0) {
             complete = true;
             return;
         }
@@ -225,7 +240,7 @@ final class CountCdcl implements AutoCloseable {
 
     void resume(long quantum) {
         if (!retaining || !paused || quantum <= 0) throw new IllegalStateException("Boolean search is not paused");
-        allowance = work + Math.min(quantum, budget.requireSearchRoom());
+        allowance = work + Math.min(quantum, Long.MAX_VALUE - work);
         paused = false;
     }
 
@@ -601,7 +616,7 @@ final class CountCdcl implements AutoCloseable {
         learnedClause.add(0, pivot ^ 1);
         BitSet retained = new BitSet();
         learnedClause.forEach(literal -> retained.set(literal / 2));
-        long recursiveAllowance = Math.min(16384, allowance / 32) - minimizationWork;
+        Minimizer minimizer = null;
         // Remove a literal only when its antecedents are already represented.
         for (int i = learnedClause.size() - 1; i > 0; i--) {
             int id = learnedClause.get(i) / 2;
@@ -615,12 +630,11 @@ final class CountCdcl implements AutoCloseable {
                     break;
                 }
             }
-            if (!redundant && recursiveAllowance > 0) {
+            if (!redundant) {
+                if (minimizer == null) minimizer = new Minimizer();
                 long before = work;
-                redundant = recursiveRedundant(id, retained, work + Math.min(512, recursiveAllowance));
-                long used = work - before;
-                minimizationWork += used;
-                recursiveAllowance -= used;
+                redundant = minimizer.redundant(id, retained);
+                minimizationWork += work - before;
                 if (redundant) recursivelyMinimized++;
             }
             if (redundant) {
@@ -658,37 +672,40 @@ final class CountCdcl implements AutoCloseable {
     }
 
     /**
-     * Resolve through intermediate reasons, stopping at the retained frontier.
-     * The walk is iterative and local: an unresolved decision or a work cutoff
-     * keeps the literal. No current-branch assumption becomes a root fact.
+     * One iterative walk per reason in this conflict. Edges go strictly
+     * backwards on the trail. Removing a retained literal only replaces it
+     * by proven earlier antecedents, so successful walks remain valid.
      */
-    private boolean recursiveRedundant(int candidate, BitSet retained, long until) {
-        int[] pending = new int[values.length];
-        BitSet visited = new BitSet();
-        int size = 0;
-        pending[size++] = candidate;
-        visited.set(candidate);
-        while (size > 0) {
-            if (work >= until) return false;
-            charge();
-            int id = pending[--size];
-            int[] antecedents = reason(id);
-            if (antecedents == null) return false;
-            for (int literal : antecedents) {
-                if (work >= until) return false;
+    private final class Minimizer {
+        final int[] path = new int[values.length], next = new int[values.length];
+        final BitSet implied = new BitSet(), blocked = new BitSet();
+
+        boolean redundant(int candidate, BitSet retained) {
+            int top = 0;
+            path[0] = candidate;
+            next[0] = 0;
+            while (top >= 0) {
                 charge();
-                int other = literal / 2;
-                if (other == id || levels[other] == 0 || retained.get(other) && other != candidate) continue;
-                // Reasons must precede the implied value on the trail. Keep
-                // the original clause if an unexpected dependency is present.
-                if (positions[other] >= positions[id]) return false;
-                if (!visited.get(other)) {
-                    visited.set(other);
-                    pending[size++] = other;
+                int id = path[top];
+                int[] why = reason(id);
+                if (why == null) break;
+                if (next[top] == why.length) {
+                    implied.set(id);
+                    top--;
+                    continue;
                 }
+                int other = why[next[top]++] / 2;
+                if (other == id || levels[other] == 0) continue;
+                if (positions[other] >= positions[id]) break;
+                if (retained.get(other) || implied.get(other)) continue;
+                if (blocked.get(other)) break;
+                path[++top] = other;
+                next[top] = 0;
             }
+            if (top < 0) return true;
+            while (top >= 0) blocked.set(path[top--]);
+            return false;
         }
-        return true;
     }
 
     /**
@@ -697,22 +714,21 @@ final class CountCdcl implements AutoCloseable {
      * resolvent falls back to the independently sound first-UIP clause path.
      */
     private int resolveWeightedConflict() {
-        long available = Math.min(32768, allowance / 32) - weightedWork;
         if (weightedConflict == null || weightedRows.size() >= 128 ||
-                weightedConflict.source.terms().size() > 256 || available <= 0)
+                weightedConflict.source.terms().size() > 256)
             return -1;
         long started = work;
         try {
-            return resolveWeightedConflict(available, started);
+            return resolveWeightedRows();
         } finally {
             weightedWork += work - started;
         }
     }
 
-    private int resolveWeightedConflict(long available, long started) {
+    private int resolveWeightedRows() {
         var current = weightedConflict.source;
         int parent = weightedConflict.proofIndex, result = -1;
-        for (int at = trail.size() - 1, rounds = 0; at >= 0 && rounds < 8 && weightedRows.size() < 128 && work - started < available; at--) {
+        for (int at = trail.size() - 1, rounds = 0; at >= 0 && rounds < 8 && weightedRows.size() < 128; at--) {
             charge();
             int id = trail.get(at) / 2;
             LazyReason why = lazyReasons[id];
@@ -755,7 +771,7 @@ final class CountCdcl implements AutoCloseable {
                 // multiple of the reason's pivot using only declared domain
                 // bounds, then divide. This reduces slack without inventing
                 // assumptions from the current assignment.
-                if (weightedRows.size() > 125 || work - started >= available) continue;
+                if (weightedRows.size() > 125) continue;
                 var repaired = repairReason(why.row, b.abs());
                 if (repaired == null) continue;
                 var resolved = cancel(current, parent, repaired.consequence(), weightedBase() + weightedRows.size(), id);
@@ -998,7 +1014,7 @@ final class CountCdcl implements AutoCloseable {
      * absent from the first 128 externally reported conflicts.
      */
     int copyBooleanConflicts(int variables, long[] masks, long[] ones) {
-        if (values.length != variables || variables > 64 || masks.length != ones.length || masks.length > 64) return 0;
+        if (values.length != variables || variables > 64 || masks.length != ones.length || masks.length == 0 || masks.length > 64) return 0;
         for (int i = 0; i < values.length; i++) {
             budget.check();
             if (lower[i].signum() != 0 || !upper[i].equals(BigInteger.ONE)) return 0;
@@ -1010,21 +1026,22 @@ final class CountCdcl implements AutoCloseable {
             return compared != 0 ? compared : Long.compare(b.used, a.used);
         };
         var best = new PriorityQueue<Clause>(Math.max(1, masks.length), order.reversed());
-        long started = budget.threadTicks();
-        for (int at = clauses.size() - 1; at >= 0 && budget.workSince(started) < 8192; at--) {
+        for (int at = clauses.size() - 1; at >= 0; at--) {
             budget.check();
             var clause = clauses.get(at);
-            if (!clause.learned || clause.deleted || masks.length == 0) continue;
+            if (!clause.learned || clause.deleted) continue;
             if (best.size() < masks.length) best.add(clause);
             else if (order.compare(clause, best.peek()) < 0) { best.remove(); best.add(clause); }
         }
         // Binary implications live directly in the watch lists, not in the
         // clause database. Visit each pair once despite watch-order swaps.
-        for (int literal = 0; literal < watches.size() && budget.workSince(started) < 8192; literal++) {
+        // All watched pairs have the same rank. Once the least useful
+        // selected clause is binary or shorter a later pair cannot improve it.
+        pairs: for (int literal = 0; literal < watches.size(); literal++) {
             for (var entry : watches.get(literal)) {
-                if (budget.workSince(started) >= 8192) break;
+                if (best.size() == masks.length && best.peek().literals.length <= 2) break pairs;
                 budget.check();
-                if (!(entry instanceof int[] pair) || literal != Math.min(pair[0], pair[1]) || masks.length == 0)
+                if (!(entry instanceof int[] pair) || literal != Math.min(pair[0], pair[1]))
                     continue;
                 var clause = new Clause(pair, true, 2);
                 if (best.size() < masks.length) best.add(clause);
@@ -1081,7 +1098,7 @@ final class CountCdcl implements AutoCloseable {
             long before = budget.threadTicks();
             var proof = CountAffineConflictProof.clause(values.length, axioms,
                     value.assumptions().stream().map(CountProof::row).toList());
-            var verdict = CountProof.verify(proof, Math.min(16384, budget.remainingWork() / 32), budget::charge);
+            var verdict = CountProof.verify(proof, budget.remainingWork(), budget::charge);
             work += charges.add(budget, before);
             if (verdict != CountProof.Verdict.VERIFIED) return false;
         }

@@ -15,6 +15,7 @@ public final class CountCdclFiniteTest {
     private static long conflicts, cuts;
 
     public static void main(String[] args) throws Exception {
+        sharedClock();
         var random = new Random(2026101102L);
         for (int sample = 0; sample < 150; sample++) {
             Model model = model(random, sample);
@@ -26,6 +27,33 @@ public final class CountCdclFiniteTest {
         System.out.println("Finite PB: " + models + " paired original-model oracles; primitive rows=" + primitive +
                 ", arbitrary rows=" + arbitrary + ", resumptions=" + resumes + ", conflicts=" + conflicts +
                 ", derived rows=" + cuts + "; identical work, trail, reasons and independently replayed proofs");
+    }
+
+    private static void sharedClock() {
+        BigInteger[] low = {BigInteger.ZERO}, high = {BigInteger.ONE};
+        var force = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ONE.negate());
+        var forbid = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);
+        for (boolean impossible : List.of(false, true)) {
+            var rows = impossible ? List.of(force, forbid) : List.of(force);
+            long expected = -1;
+            for (boolean handoff : List.of(false, true)) {
+                var budget = new PlanningBudget(0, 128, 1L << 20, () -> false, System::nanoTime);
+                budget.start();
+                try (var search = handoff ? new CountCdcl(rows, low, high, budget, 1).retained() :
+                        new CountCdcl(rows, low, high, budget)) {
+                    while (true) {
+                        if (!search.step()) continue;
+                        if (!search.paused()) break;
+                        search.resume(1);
+                    }
+                    require(search.infeasible() == impossible && (impossible ? search.counts() == null :
+                            Arrays.equals(search.counts(), high)), "small shared budget lost a Boolean result");
+                }
+                require(budget.reservedBytes() == 0 && budget.searchWork() > 0, "missing Boolean accounting");
+                if (handoff) require(expected == budget.searchWork(), "yield charged extra search work");
+                else expected = budget.searchWork();
+            }
+        }
     }
 
     private static Model model(Random random, int sample) {
