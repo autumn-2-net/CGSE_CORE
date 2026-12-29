@@ -34,13 +34,13 @@ public final class CountSparseProofTest {
         var rows = List.of(new Constraint(Map.of(0, k), k),
                 new Constraint(Map.of(0, k.negate()), k.add(ONE).negate()));
         var guessed = new CountNumericRelaxation.Result(new double[]{1}, new double[]{0, 0}, false, 0, 0);
-        check(ExactBasisCheck.replay(rows, objective, guessed, b, 4000).status() == UNKNOWN, "Rounded false point");
-        var ray = ExactBasisCheck.check(1, rows, objective, new int[]{0, 2}, 2, b, 4000);
+        check(LpTurns.replay(rows, objective, guessed, b).status() == UNKNOWN, "Rounded false point");
+        var ray = basis(1, rows, objective, new int[]{0, 2}, 2, b);
         check(ray.status() == INFEASIBLE, "Missed separating ray");
         var proof = CountProof.certificate("adjacent", 1, rows, List.of(), ray.dual(), true);
         check(CountProof.verify(proof, 4096) == CountProof.Verdict.VERIFIED, "Ray does not replay");
         var relaxed = List.of(rows.get(0), new Constraint(rows.get(1).terms(), k.negate()));
-        check(ExactBasisCheck.check(1, relaxed, objective, new int[]{0, 2}, 2, b, 4000).status() == UNKNOWN,
+        check(basis(1, relaxed, objective, new int[]{0, 2}, 2, b).status() == UNKNOWN,
                 "Inherited a separator on a feasible sibling");
         var stale = CountProof.certificate("relaxed", 1, relaxed, List.of(), ray.dual(), true);
         check(CountProof.verify(stale, 4096) != CountProof.Verdict.VERIFIED, "Replayed against wrong RHS");
@@ -49,22 +49,20 @@ public final class CountSparseProofTest {
         var tiny = List.of(new Constraint(Map.of(0, scale), ONE));
         var cost = new BigInteger[]{ONE};
         var rounded = new CountNumericRelaxation.Result(new double[]{1e-9}, new double[]{1e-9}, false, 0, 0);
-        var point = ExactBasisCheck.replay(tiny, cost, rounded, b, 4096);
+        var point = LpTurns.replay(tiny, cost, rounded, b);
         var exact = new ExactRational(ONE, scale);
         check(point.status() == UNKNOWN || point.status() == OPTIMAL && point.point()[0].equals(exact),
                 "Tolerance used as a proof");
-        long first = -1;
-        for (long visit = 0; visit < 4096; visit++) {
-            long mark = b.searchWork();
-            point = ExactBasisCheck.check(1, tiny, cost, new int[]{0}, -1, b, visit);
-            check(b.searchWork() - mark <= visit && b.reservedBytes() == 0, "Replay exceeded its grant");
-            if (point.status() != UNKNOWN) {
-                check(point.status() == OPTIMAL && point.point()[0].equals(exact), "Exact basis replay");
-                first = visit;
-                break;
-            }
+        point = basis(1, tiny, cost, new int[]{0}, -1, b);
+        check(point.status() == OPTIMAL && point.point()[0].equals(exact), "Exact basis replay");
+        check(b.reservedBytes() == 0, "Exact check leaked");
+    }
+
+    private static ExactBasisCheck.Result basis(int n, List<Constraint> rows, BigInteger[] cost, int[] columns,
+                                                int leaving, PlanningBudget budget) {
+        try (var test = ExactBasisCheck.checking(n, rows, cost, columns, leaving, budget)) {
+            return test == null ? ExactBasisCheck.UNKNOWN : test.advance();
         }
-        check(first > 0, "No exact solution within the bounded factorization");
     }
 
     private static List<Constraint> rows(int n, int demand, int extra) {

@@ -42,7 +42,6 @@ final class CountLpStructure implements AutoCloseable {
         // Includes the retained source row references, CSR arrays, and exact
         // row sums, not just the primitive array payloads.
         long bytes = 4096L + 256L * terms + 512L * rows.size() + 64L * variables;
-        if (bytes > budget.availableBytes() / 8) return null;
         if (!budget.tryReserve(bytes)) return null;
         try {
             var offsets = new int[rows.size() + 1];

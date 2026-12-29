@@ -22,23 +22,25 @@ public final class SparseVisitBudgetTest {
         return List.copyOf(rows);
     }
 
-    private static long solve(int n, int width, boolean impossible, long grant, int q) {
+    private static long solve(int n, int width, boolean impossible, long work, boolean sliced) {
         var rows = rows(n, width, impossible);
         var cost = new BigInteger[n];
         Arrays.fill(cost, width == 1 ? ONE.negate() : ONE);
-        var b = new PlanningBudget(0, 100_000, () -> false);
+        var b = new PlanningBudget(0, Math.max(1, work), () -> false);
+        if (work == 0) b.charge(1);
         try (var s = new CountSparseRelaxation(true)) {
             CountNumericRelaxation.Result hint;
             do {
                 long before = b.searchWork();
-                hint = s.solve(n, rows, cost, b, grant - before, q);
-                require(b.searchWork() <= grant, "exceeded grant");
+                hint = sliced ? LpTurns.visit(b, () -> s.solve(n, rows, cost, b)) : s.solve(n, rows, cost, b);
                 if (s.pending()) require(hint == null && s.snapshot() == null && b.searchWork() > before,
                         "premature export or stalled");
             } while (s.pending());
             long spent = b.searchWork();
             if (hint == null) return -spent;
-            var checked = ExactBasisCheck.replay(rows, cost, hint, b, 50_000);
+            var replay = new PlanningBudget(0, 50_000, () -> false);
+            var checked = LpTurns.replay(rows, cost, hint, replay);
+            require(replay.reservedBytes() == 0, "replay leaked");
             require(checked.status() == (impossible ? INFEASIBLE : OPTIMAL), "invalid proposal");
             return spent;
         } finally {
@@ -54,10 +56,10 @@ public final class SparseVisitBudgetTest {
         Arrays.fill(cost, ZERO);
         var b = new PlanningBudget(0, 100_000, () -> false);
         try (var s = new CountSparseRelaxation(true)) {
-            require(s.solve(n, positive, cost, b, 10_000, 1) == null && s.pending(), "expected pending setup");
-            var answer = s.solve(n, negative, cost, b, 10_000, 10_000);
+            require(LpTurns.visit(b, () -> s.solve(n, positive, cost, b)) == null && s.pending(), "expected pending setup");
+            var answer = s.solve(n, negative, cost, b);
             require(answer != null && answer.phaseOneInfeasible(), "old rows escaped");
-            require(ExactBasisCheck.replay(negative, cost, answer, b, 10_000).status() == INFEASIBLE, "invalid ray");
+            require(LpTurns.replay(negative, cost, answer, b).status() == INFEASIBLE, "invalid ray");
         }
         require(b.reservedBytes() == 0, "replaced workspace leaked");
     }
@@ -69,14 +71,17 @@ public final class SparseVisitBudgetTest {
     public static void main(String[] args) {
         for (int n : new int[]{1, 11, 29}) for (boolean bad : new boolean[]{false, true}) {
             int width = Math.min(n, 3);
-            long once = solve(n, width, bad, 10_000, 10_000);
+            long once = solve(n, width, bad, 10_000, false);
             require(once > 0, "fixture not solved");
-            for (int q : new int[]{1, 3, 17, 4096}) {
-                require(solve(n, width, bad, once, q) == once, "rounded up per visit");
-                require(solve(n, width, bad, once - 1, q) <= 0, "unpaid work");
+            require(solve(n, width, bad, once, true) == once, "rounded up per visit");
+            try {
+                solve(n, width, bad, once - 1, true);
+                throw new AssertionError("unpaid work");
+            } catch (PlanningBudget.Exhausted exhausted) {
+                require(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong limit");
             }
         }
         replacePending();
-        System.out.println("Exact sparse grant, last unit and model identity passed");
+        System.out.println("Exact sparse work, last unit and model identity passed");
     }
 }

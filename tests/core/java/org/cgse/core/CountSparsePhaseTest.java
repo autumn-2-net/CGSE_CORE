@@ -49,7 +49,7 @@ public final class CountSparsePhaseTest {
                     }
                     var target = optimum(rows, p, q);
                     var constraints = rows.stream().map(Row::constraint).toList();
-                    var answer = session.solve(2, constraints, costs, budget, 100_000);
+                    var answer = session.solve(2, constraints, costs, budget);
                     if (answer == null) throw new AssertionError("No answer " + iteration + "/" + trial);
                     if (target == Double.NEGATIVE_INFINITY) {
                         if (!answer.phaseOneInfeasible() || answer.point() != null)

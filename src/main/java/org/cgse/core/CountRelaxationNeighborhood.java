@@ -14,22 +14,18 @@ final class CountRelaxationNeighborhood implements CountContinuation {
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final CountLpHint.Session relaxation = new CountLpHint.Session();
-    private final long maximumWork;
     private BigInteger[] seed, counts;
     private double[] point;
     private int[] free;
     private CountQuickSolve repair;
-    private long memory, repairMemory, work, until, lpWork, trialStarted, visits;
-    private static final long LP_BATCH = 262144;
-    private long batchEnd;
+    private long memory, repairMemory, work, lpWork, visits;
     private int attempt;
-    private boolean complete, paused;
+    private boolean complete;
 
     static CountRelaxationNeighborhood create(CountModelViews.View view, CountModelViews.Domains domains,
-                                              PlanningBudget budget, long quantum) {
+                                              PlanningBudget budget) {
         int n = domains.size();
-        if (n < 64 || n > 512 || view.rows().size() > 1024 || view.shape().terms() > 32768 ||
-                budget.remainingWork() < 262144) return null;
+        if (n < 64 || n > 512 || view.rows().size() > 1024 || view.shape().terms() > 32768) return null;
         boolean wide = false;
         for (int i = 0; i < n; i++) {
             budget.check();
@@ -42,50 +38,25 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         if (!wide) return null;
         long bytes = 4096L + 256L * n + 16L * view.rows().size();
         if (!budget.tryReserve(bytes)) return null;
-        return new CountRelaxationNeighborhood(view.rows(), domains.lower(), domains.upper(), budget, quantum, bytes);
+        return new CountRelaxationNeighborhood(view.rows(), domains.lower(), domains.upper(), budget, bytes);
     }
 
     private CountRelaxationNeighborhood(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                        BigInteger[] upper, PlanningBudget budget, long quantum, long bytes) {
+                                        BigInteger[] upper, PlanningBudget budget, long bytes) {
         this.rows = List.copyOf(rows); this.lower = lower; this.upper = upper;
         this.budget = budget; memory = bytes;
-        maximumWork = Math.min(4_194_304, budget.remainingWork() / 8);
-        until = quantum;
     }
 
     @Override public boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         budget.checkpoint();
-        if (work >= maximumWork) return finish("local_limit");
-        // Split the historical LP batch into interruptible steps. The owner
-        // may hand off between steps without treating every pivot as a failed
-        // portfolio trial or discarding unfinished numerical service.
-        if (work >= until && (point != null || lpWork >= batchEnd)) { paused = true; return true; }
         long before = budget.threadTicks();
         try {
             if (point == null) {
-                // Copying an already completed point is part of exact candidate
-                // processing. It cannot start another numerical visit.
-                long allowance = relaxation.ready() ? maximumWork - work : maximumWork / 2 - lpWork;
-                var admission = new CountLpHint.Attempt();
-                long remaining = budget.remainingWork();
-                long grant = Math.min(Math.min(LP_BATCH, allowance), remaining);
-                long minimum = relaxation.minimumVisit();
-                // The local service may end at the next committed pivot.
-                // Keep the existing request guard for entering a numerical
-                // step when a different worker has drained that account.
-                if (grant < minimum || !relaxation.ready() && remaining < CountLpHint.MIN_VISIT)
-                    return finish("relaxation_limit");
-                if (lpWork >= batchEnd) batchEnd = lpWork + LP_BATCH;
-                long visit = Math.max(minimum,
-                        Math.min(CountPortfolioPolicy.MAX_QUANTUM, batchEnd - lpWork));
-                try (var result = relaxation.pending() ? relaxation.resume(Math.min(grant, visit), admission) :
-                        relaxation.start(rows, lower, upper, budget, grant, visit, admission)) {
+                try (var result = relaxation.pending() ? relaxation.resume() :
+                        relaxation.start(rows, lower, upper, budget)) {
                     if (result == null) {
                         if (!relaxation.pending()) return finish("no_relaxation_point");
-                        // Another worker can consume the shared allowance after
-                        // the grant check. Do not spin on a retained refusal.
-                        if (budget.threadTicks() == before) return finish("relaxation_stalled");
                         return false;
                     }
                     point = result.point.clone();
@@ -111,8 +82,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
                     if (valid(restored)) { counts = restored; return finish("verified_candidate"); }
                 }
             }
-            long allowance = Math.min(524288, maximumWork / 4);
-            if (done || work + charges.pending(budget, before) - trialStarted >= allowance) {
+            if (done) {
                 clearRepair();
                 if (++attempt >= 4) return finish("cores_unresolved");
             }
@@ -166,8 +136,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
             }
             projected.add(new ExactLinearProgram.Constraint(terms, rhs));
         }
-        trialStarted = work;
-        repair = new CountQuickSolve(projected, lo, hi, budget, false, true, 16384);
+        repair = new CountQuickSolve(projected, lo, hi, budget, false, true);
         visits++;
         return true;
     }
@@ -190,7 +159,7 @@ final class CountRelaxationNeighborhood implements CountContinuation {
     }
 
     private boolean finish(String reason) {
-        complete = true; paused = false;
+        complete = true;
         budget.note("count_relaxation_neighborhood", reason + "; variables=" + lower.length + "; attempts=" +
                 (attempt + 1) + "; lp_work=" + lpWork + "; work=" + work);
         return true;
@@ -199,8 +168,6 @@ final class CountRelaxationNeighborhood implements CountContinuation {
         if (repair != null) { repair.close(); repair = null; }
         budget.release(repairMemory); repairMemory = 0;
     }
-    @Override public boolean paused() { return paused; }
-    @Override public void resume(long quantum) { until = CountContinuation.deadline(work, quantum, budget); paused = false; }
     @Override public BigInteger[] counts() { return counts; }
     @Override public long work() { return work; }
     @Override public long progress() { return visits; }

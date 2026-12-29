@@ -33,13 +33,14 @@ public final class ExactProbeSliceTest {
         return new Model(List.copyOf(rows), c, target);
     }
 
-    private static long solve(Model m, int q, ExecutorService other) throws Exception {
+    private static long solve(Model m, ExecutorService other) throws Exception {
         var b = new PlanningBudget(0, 500_000, () -> false);
         try (var p = ExactLinearProgram.probe(m.rows, m.cost, b, null)) {
             require(p != null, "probe declined");
             for (int i = 0; ; i++) {
                 require(i <= 500_000, "no progress");
-                boolean done = other != null && i % 73 == 1 ? other.submit(() -> p.visit(q)).get() : p.visit(q);
+                boolean done = other == null ? p.step() : i % 73 == 1
+                        ? other.submit(() -> LpTurns.visit(b, p::step)).get() : LpTurns.visit(b, p::step);
                 if (done) break;
                 require(p.result() == null, "partial evidence");
             }
@@ -62,16 +63,16 @@ public final class ExactProbeSliceTest {
         Arrays.setAll(basis, j -> j);
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, stop::get);
-        try (var test = ExactBasisCheck.checking(basis.length, m.rows, m.cost, basis, -1, b, 100_000)) {
+        try (var test = ExactBasisCheck.checking(basis.length, m.rows, m.cost, basis, -1, b)) {
             require(test != null, "basis declined");
             for (int i = 0; i < 1_000; i++) {
                 long before = b.searchWork();
-                require(test.advance(1) == null && b.searchWork() == before + 1, "lost cursor");
+                require(LpTurns.visit(b, test::advance) == null && b.searchWork() == before + 1, "lost cursor");
             }
             require(b.reservedBytes() > 0, "missing owner");
             stop.set(true);
             try {
-                test.advance(1);
+                LpTurns.visit(b, test::advance);
                 throw new AssertionError("lost cancellation");
             } catch (CancellationException expected) {
                 require(b.reservedBytes() == 0, "cancelled basis still owns storage");
@@ -89,8 +90,8 @@ public final class ExactProbeSliceTest {
             // A double hint of 2^54 requires exact basis reconstruction.
             var large = model(ONE.shiftLeft(54));
             for (var m : List.of(large, model(ONE), model(null))) {
-                long work = solve(m, 4096, null);
-                for (int q : new int[]{1, 17}) require(solve(m, q, other) == work, "visit-dependent work");
+                long work = solve(m, null);
+                require(solve(m, other) == work, "visit-dependent work");
             }
             cancel(large);
         } finally {

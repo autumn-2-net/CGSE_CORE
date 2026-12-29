@@ -99,10 +99,7 @@ final class CountInterior implements AutoCloseable {
             }
             return false;
         }
-        // Include the cost of matching a suspended tableau. Each call may
-        // yield at a pivot boundary; the owner enforces its local allowance.
-        long quantum = Math.max(1024L, 4L * (scaled.size() + cost.length));
-        var result = simplex.solve(cost.length, scaled, cost, budget, Math.min(quantum, budget.remainingWork()));
+        var result = simplex.solve(cost.length, scaled, cost, budget);
         if (result == null) return !simplex.pending();
         if (result.point() == null) return true;
         var point = new BigInteger[dimension];

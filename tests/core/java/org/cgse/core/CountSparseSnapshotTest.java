@@ -78,10 +78,10 @@ public final class CountSparseSnapshotTest {
             check(impossible ? objective < 0 : objective == 0);
         }
 
-        Result solve(CountSparseRelaxation session, PlanningBudget budget, long quantum) {
-            long start = budget.threadTicks();
+        Result solve(CountSparseRelaxation session, PlanningBudget budget, boolean sliced) {
             for (int i = 0; i < 10000; i++) {
-                var r = session.solve(c.length, rows, c, budget, LIMIT - budget.workSince(start), quantum);
+                var r = sliced ? LpTurns.visit(budget, () -> session.solve(c.length, rows, c, budget))
+                        : session.solve(c.length, rows, c, budget);
                 if (!session.pending()) { verify(r); return r; }
                 check(r == null && session.snapshot() == null);
             }
@@ -101,7 +101,7 @@ public final class CountSparseSnapshotTest {
         var z = Problem.chain(80, 1205, 3, 7, 8);
         Snapshot frozen;
         try (var parent = new CountSparseRelaxation(true)) {
-            p.solve(parent, b, LIMIT);
+            p.solve(parent, b, false);
             long used = b.searchWork();
             frozen = parent.snapshot();
             check(frozen != null && b.searchWork() == used && b.cachePreparationWork() > 0);
@@ -111,38 +111,38 @@ public final class CountSparseSnapshotTest {
         long held = b.reservedBytes();
         try (frozen) {
             try (var first = new CountSparseRelaxation(frozen)) {
-                q.solve(first, b, 1);
+                q.solve(first, b, true);
                 check(first.warm());
-                c.solve(first, b, LIMIT);
+                c.solve(first, b, false);
                 check(first.warm());
                 try (var next = first.snapshot(); var child = new CountSparseRelaxation(next)) {
                     check(next != null);
-                    c.solve(child, b, 1);
+                    c.solve(child, b, true);
                     check(child.warm());
                     // Dropping a border invalidates the inherited coefficient model.
-                    q.solve(child, b, LIMIT);
+                    q.solve(child, b, false);
                     check(!child.warm());
                 }
             }
             try (var ray = new CountSparseRelaxation(frozen)) {
-                z.solve(ray, b, 1);
+                z.solve(ray, b, true);
                 check(ray.warm() && ray.snapshot() == null);
-                q.solve(ray, b, LIMIT);
+                q.solve(ray, b, false);
                 check(!ray.warm());
             }
             try (var other = new CountSparseRelaxation(frozen)) {
-                Problem.chain(80, 1205, 5, 1, 4).solve(other, b, LIMIT);
+                Problem.chain(80, 1205, 5, 1, 4).solve(other, b, false);
                 check(!other.warm());
             }
             try (var objective = new CountSparseRelaxation(frozen)) {
                 var changed = Problem.chain(80, 1205, 3, 1, 9);
                 changed.c()[0] = bi(-100_000);
-                changed.solve(objective, b, LIMIT);
+                changed.solve(objective, b, false);
                 check(!objective.warm());
             }
             var another = account();
             try (var cross = new CountSparseRelaxation(frozen)) {
-                q.solve(cross, another, LIMIT);
+                q.solve(cross, another, false);
                 check(!cross.warm());
             }
             check(another.reservedBytes() == 0 && b.reservedBytes() == held);
@@ -156,7 +156,7 @@ public final class CountSparseSnapshotTest {
         var q = Problem.chain(80, 102, 3, 3, 3);
         var b = account();
         try (var actor = new CountSparseRelaxation()) {
-            p.solve(actor, b, LIMIT);
+            p.solve(actor, b, false);
             long room = b.availableBytes();
             b.reserve(room);
             check(actor.snapshot() == null);
@@ -167,26 +167,27 @@ public final class CountSparseSnapshotTest {
                 try (var child = new CountSparseRelaxation(snap)) {
                     room = b.availableBytes();
                     b.reserve(room);
-                    check(child.solve(80, q.rows(), q.c(), b, LIMIT, LIMIT) == null);
+                    check(child.solve(80, q.rows(), q.c(), b) == null);
                     check(child.snapshot() == null);
                     b.release(room);
                 }
                 check(b.reservedBytes() == live);
-                for (int k : new int[] {1, 10, 67, 79, 150, 370}) {
-                    long used = b.searchWork();
-                    try (var child = new CountSparseRelaxation(snap)) {
-                        var r = child.solve(80, q.rows(), q.c(), b, k, k);
-                        if (r != null) q.verify(r);
-                        else check(child.snapshot() == null);
+                for (int turns : new int[] {1, 2, 3, 4}) {
+                    try (var child = new CountSparseRelaxation(snap, true)) {
+                        for (int k = 0; k < turns; k++) {
+                            var r = LpTurns.visit(b, () -> child.solve(80, q.rows(), q.c(), b));
+                            if (r != null) { q.verify(r); break; }
+                            check(child.pending() && child.snapshot() == null);
+                        }
                     }
-                    check(b.searchWork() - used <= k && b.reservedBytes() == live);
+                    check(b.reservedBytes() == live);
                 }
             }
         }
         check(b.reservedBytes() == 0);
         var noCache = new PlanningBudget(0, LIMIT, LIMIT, 0, MEMORY, () -> false, System::nanoTime);
         try (var actor = new CountSparseRelaxation()) {
-            p.solve(actor, noCache, LIMIT);
+            p.solve(actor, noCache, false);
             check(actor.snapshot() == null);
         }
         check(noCache.reservedBytes() == 0);
@@ -201,7 +202,7 @@ public final class CountSparseSnapshotTest {
                 b.memory(memory);
                 var parent = new CountSparseRelaxation();
                 var p = Problem.chain(120, seed, 4, 0, 0);
-                p.solve(parent, b, LIMIT);
+                p.solve(parent, b, false);
                 var snap = parent.snapshot();
                 var gate = new CyclicBarrier(4);
                 var tasks = new ArrayList<Future<Void>>();
@@ -213,7 +214,7 @@ public final class CountSparseSnapshotTest {
                             gate.await(10, TimeUnit.SECONDS);
                             for (int i = 1; i <= 12; i++) {
                                 var r = Problem.chain(120, s, 4, i == 12 ? 3 : 1, 100 * x + i);
-                                r.solve(actor, b, 512);
+                                r.solve(actor, b, true);
                                 check(actor.warm());
                             }
                         }
@@ -223,7 +224,7 @@ public final class CountSparseSnapshotTest {
                 snap.close();
                 gate.await(10, TimeUnit.SECONDS);
                 try (parent) {
-                    for (int i = 1; i <= 12; i++) Problem.chain(120, seed, 4, 1, i * 52).solve(parent, b, LIMIT);
+                    for (int i = 1; i <= 12; i++) Problem.chain(120, seed, 4, 1, i * 52).solve(parent, b, false);
                 }
                 for (var task : tasks) task.get(30, TimeUnit.SECONDS);
                 check(memory.used() == 0 && b.reservedBytes() == 0);
@@ -241,13 +242,13 @@ public final class CountSparseSnapshotTest {
             var left = new AtomicInteger(Integer.MAX_VALUE);
             var b = new PlanningBudget(0, LIMIT, MEMORY, () -> left.getAndDecrement() == 0, System::nanoTime);
             try (var actor = new CountSparseRelaxation()) {
-                p.solve(actor, b, LIMIT);
+                p.solve(actor, b, false);
                 long paid = b.reservedBytes();
                 boolean published = false;
                 left.set(delay);
                 try (var snap = actor.snapshot()) {
                     published = true;
-                    try (var child = new CountSparseRelaxation(snap)) { q.solve(child, b, 17); }
+                    try (var child = new CountSparseRelaxation(snap)) { q.solve(child, b, true); }
                 } catch (CancellationException expected) {
                     check(left.get() < 0);
                 }
@@ -269,7 +270,7 @@ public final class CountSparseSnapshotTest {
         var original = new Problem(rows, c, new double[] {6, 3}, false);
         Snapshot seed;
         try (var actor = new CountSparseRelaxation(true)) {
-            original.solve(actor, b, 1);
+            original.solve(actor, b, true);
             seed = actor.snapshot();
             check(seed != null);
         }
@@ -286,7 +287,7 @@ public final class CountSparseSnapshotTest {
                 var p = new Problem(List.copyOf(v), cost, new double[] {k, Math.min(6, 9-k)}, false);
                 try (var saved = next; var child = new CountSparseRelaxation(saved, true)) {
                     check(saved != null);
-                    p.solve(child, b, 1);
+                    p.solve(child, b, true);
                     check(child.warm());
                     next = child.snapshot();
                     check(next != null);
@@ -295,12 +296,12 @@ public final class CountSparseSnapshotTest {
             next.close();
             try (var other = new CountSparseRelaxation(seed, true)) {
                 var p = Problem.chain(2, 3, 1, 0, 0);
-                p.solve(other, b, LIMIT);
+                p.solve(other, b, false);
                 check(!other.warm());
             }
             try (var other = new CountSparseRelaxation(seed, true)) {
                 var p = new Problem(List.of(v.get(1), v.get(0), v.get(2), v.get(3)), cost, new double[] {7, 2}, false);
-                p.solve(other, b, LIMIT);
+                p.solve(other, b, false);
                 check(!other.warm());
             }
         }
@@ -315,7 +316,7 @@ public final class CountSparseSnapshotTest {
             return false;
         }, System::nanoTime);
         try (var s = new CountSparseRelaxation()) {
-            Problem.chain(12, 338, 2, 0, 0).solve(s, b, LIMIT);
+            Problem.chain(12, 338, 2, 0, 0).solve(s, b, false);
             try (var snap = s.snapshot()) {
                 check(snap != null);
                 gate.set(snap);
@@ -333,18 +334,18 @@ public final class CountSparseSnapshotTest {
         var gate = new CountDownLatch(3);
         var release = new CountDownLatch(1);
         try (var root = new CountSparseRelaxation()) {
-            Problem.chain(80, 514, 3, 0, 0).solve(root, b, LIMIT);
+            Problem.chain(80, 514, 3, 0, 0).solve(root, b, false);
             try (var saved = root.snapshot()) {
                 var work = new ArrayList<Future<Boolean>>();
                 for (int k = 1; k <= 3; k++) {
                     var variant = Problem.chain(80, 514, 3, 3, k);
                     work.add(pool.submit(() -> {
                         try (var child = new CountSparseRelaxation(saved, true)) {
-                            check(child.solve(80, variant.rows(), variant.c(), b, LIMIT, 1) == null && child.pending());
+                            check(LpTurns.visit(b, () -> child.solve(80, variant.rows(), variant.c(), b)) == null && child.pending());
                             gate.countDown();
                             check(release.await(10, TimeUnit.SECONDS));
                             try {
-                                child.solve(80, variant.rows(), variant.c(), b, LIMIT, LIMIT);
+                                child.solve(80, variant.rows(), variant.c(), b);
                                 return false;
                             } catch (CancellationException signal) {
                                 return !child.pending() && child.snapshot() == null;

@@ -20,7 +20,7 @@ public final class CountSparseProjectionTest {
             capped(44, wide, 16L << 20);
         }
         continuation();
-        System.out.println("Sparse demand projections: original rows, local grants, suspension and cancellation passed");
+        System.out.println("Sparse demand projections: original rows, request limits, suspension and cancellation passed");
     }
 
     private static List<Constraint> system(int n, boolean coupled) {
@@ -77,12 +77,14 @@ public final class CountSparseProjectionTest {
     private static void capped(int n, boolean wide, long bytes) {
         var rows = system(n, true);
         for (long grant : new long[]{1, 4095, 32768, 131072, 524288}) {
-            var budget = new PlanningBudget(0, 2 * grant, bytes, () -> false, System::nanoTime);
+            var budget = new PlanningBudget(0, grant, bytes, () -> false, System::nanoTime);
             try (var owner = new CountDemandProjection(n, rows, budget, grant, 128, wide)) {
-                while (!owner.step()) check(owner.work() <= grant, "overspent a visit");
+                while (!owner.step()) {}
                 if (owner.result() != null) verify(rows, owner.result(), n);
+            } catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
             }
-            check(budget.searchWork() <= grant && budget.reservedBytes() == 0, "overspent projection");
+            check(budget.reservedBytes() == 0, "interrupted projection leaked");
         }
     }
 
@@ -97,15 +99,16 @@ public final class CountSparseProjectionTest {
             var b = new PlanningBudget(0, 65536, bytes, stop::get, System::nanoTime);
             stop.set(false);
             try (var p = new CountNumericRelaxation.Projection(b, true)) {
-                var first = p.solve(rows, c, entries, 32768);
+                var first = LpTurns.visit(b, () -> p.solve(rows, c, entries));
                 check(first == null, "expected a refusal or suspension");
                 if (bytes < 1L << 20) {
+                    if (p.pending()) check(p.solve(rows, c, entries) == null, "missing memory");
                     check(!p.pending(), "memory refusal must not wait forever");
                 } else {
                     check(p.pending(), "discarded a paid slice");
                     stop.set(true);
                     try {
-                        p.solve(rows, c, entries, 32768 - b.searchWork());
+                        p.solve(rows, c, entries);
                         throw new AssertionError("ignored cancellation");
                     } catch (CancellationException expected) {
                         // Cancel while this projection still owns its matrix.

@@ -28,30 +28,28 @@ public final class ExactBasisTailTest {
 
     public static void main(String[] args) {
         var test = new ExactBasisTailTest();
-        long paid = test.run(100_000, Long.MAX_VALUE, MEMORY, false, true);
-        test.run(paid, 1, MEMORY, false, true);
-        test.run(paid, 7, MEMORY, false, true);
-        test.run(paid - 1, 1, MEMORY, false, false);
-        test.run(paid, 1, 1024, false, false);
-        test.run(paid, 1, MEMORY, true, false);
+        long paid = test.run(100_000, false, MEMORY, false, true);
+        test.run(paid, true, MEMORY, false, true);
+        test.run(paid - 1, true, MEMORY, false, false);
+        test.run(paid, true, 1024, false, false);
+        test.run(paid, true, MEMORY, true, false);
     }
 
-    private long run(long work, long quantum, long memory, boolean interrupt, boolean optimal) {
+    private long run(long work, boolean sliced, long memory, boolean interrupt, boolean optimal) {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, work, memory, cancelled::get, System::nanoTime);
         boolean prepaid = false;
-        try (var test = ExactBasisCheck.checking(N, rows, cost, basis, -1, budget, work)) {
+        try (var test = ExactBasisCheck.checking(N, rows, cost, basis, -1, budget)) {
             if (test == null) throw new AssertionError("Missing exact verification");
             while (true) {
                 long mark = budget.serviceTicks(), before = budget.searchTicks();
-                var result = test.advance(quantum);
+                var result = sliced ? LpTurns.visit(budget, test::advance) : test.advance();
                 long service = budget.serviceSince(mark);
-                if (service > quantum) throw new AssertionError("Visit exceeded its service");
                 if (result != null) {
                     if (interrupt) throw new AssertionError("Cancellation did not stop the tail");
                     if (optimal) {
                         checkPoint(result);
-                        if (quantum == 1 && !prepaid) throw new AssertionError("Prepaid tail never yielded");
+                        if (sliced && !prepaid) throw new AssertionError("Prepaid tail never yielded");
                     } else if (result.status() != ExactLinearProgram.Result.UNKNOWN ||
                             result.point() != null || result.dual() != null)
                         throw new AssertionError("Incomplete replay produced evidence");
@@ -63,10 +61,12 @@ public final class ExactBasisTailTest {
                     if (interrupt) cancelled.set(true);
                 }
             }
+        } catch (PlanningBudget.Exhausted stop) {
+            if (optimal || interrupt || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
         } catch (CancellationException stop) {
             if (!interrupt || !cancelled.get()) throw stop;
         }
-        if (budget.reservedBytes() != 0 || budget.searchWork() > work)
+        if (budget.reservedBytes() != 0 || optimal && budget.searchWork() > work)
             throw new AssertionError("Unbalanced exact verification");
         return budget.searchWork();
     }

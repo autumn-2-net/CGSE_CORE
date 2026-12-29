@@ -170,13 +170,13 @@ public final class CountDemandProjectionTest {
         // cap. The 10 MiB case fits a cold tableau but cannot retain its matrix.
         for (long bytes : new long[]{10L << 20, 32L << 20}) {
             var budget = new PlanningBudget(0, 8_000_000, bytes, () -> false, System::nanoTime);
-            check(CountNumericRelaxation.solve(variables, rows, objective, budget, 2_000_000) == null,
+            check(CountNumericRelaxation.solve(variables, rows, objective, budget) == null,
                     "Wide projection changed ordinary branch admission");
             try (var session = new CountNumericRelaxation.Session(true, true)) {
                 for (int demand : new int[]{1, 2}) {
                     rows.set(variables, row(Map.of(0, -1), -demand));
                     CountNumericRelaxation.Result proposal;
-                    do { proposal = session.solve(variables, rows, objective, budget, 2_000_000); }
+                    do { proposal = session.solve(variables, rows, objective, budget); }
                     while (proposal == null && session.pending());
                     check(proposal != null && proposal.point() != null && !proposal.phaseOneInfeasible(),
                             "Funded wide tableau or its cold fallback was declined");
@@ -189,7 +189,7 @@ public final class CountDemandProjectionTest {
         }
         var denied = new PlanningBudget(0, 8_000_000, 4096, () -> false, System::nanoTime);
         try (var session = new CountNumericRelaxation.Session(true, true)) {
-            check(session.solve(variables, rows, objective, denied, 2_000_000) == null && !session.pending(),
+            check(session.solve(variables, rows, objective, denied) == null && !session.pending(),
                     "Memory refusal retained a wide numeric continuation");
         }
         check(denied.reservedBytes() == 0, "Refused wide tableau retained memory");
@@ -198,7 +198,7 @@ public final class CountDemandProjectionTest {
         var largeObjective = new BigInteger[1024]; Arrays.fill(largeObjective, BigInteger.ZERO);
         var cap = new PlanningBudget(0, 8_000_000, 128L << 20, () -> false, System::nanoTime);
         try (var session = new CountNumericRelaxation.Session(true, true)) {
-            check(session.solve(1024, oversized, largeObjective, cap, 2_000_000) == null && !session.pending(),
+            check(session.solve(1024, oversized, largeObjective, cap) == null && !session.pending(),
                     "Wide projection bypassed its total cell cap");
         }
         check(cap.peakBytes() == 0, "Rejected dimensions allocated a tableau");

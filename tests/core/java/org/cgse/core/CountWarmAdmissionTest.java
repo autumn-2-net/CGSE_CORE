@@ -9,12 +9,17 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.math.BigInteger.*;
+import static org.cgse.core.ExactLinearProgram.Constraint;
 
 /** The frozen matrix stays funded by its original lease during sparse LP replay. */
 public final class CountWarmAdmissionTest {
     private static final int N = 128;
 
     public static void main(String[] args) {
+        for (boolean append : new boolean[]{false, true}) {
+            long paid = warmRay(256, 16, append, 2_000_000, false);
+            if (warmRay(256, 16, append, paid, true) != paid) throw new AssertionError("Visit-dependent work");
+        }
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 2_000_000, 2L << 20, cancelled::get, System::nanoTime);
         var input = new ArrayList<ExactLinearProgram.Constraint>();
@@ -56,9 +61,9 @@ public final class CountWarmAdmissionTest {
                 }
                 long before = budget.reservedBytes();
                 try (var probe = ExactLinearProgram.probe(rows, cost, budget, saved)) {
-                    if (probe == null || probe.visit(1)) throw new AssertionError("Missing suspended LP");
+                    if (probe == null || LpTurns.visit(budget, probe::step)) throw new AssertionError("Missing suspended LP");
                     cancelled.set(true);
-                    probe.visit(1);
+                    LpTurns.visit(budget, probe::step);
                     throw new AssertionError("Ignored cancellation");
                 } catch (CancellationException expected) {
                     if (!cancelled.get()) throw expected;
@@ -74,10 +79,41 @@ public final class CountWarmAdmissionTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked frozen LP");
     }
 
+    private static long warmRay(int n, int width, boolean append, long cap, boolean sliced) {
+        var cost = new BigInteger[n];
+        Arrays.fill(cost, ZERO);
+        var rows = new ArrayList<Constraint>();
+        for (int i = 0; i < n; i++) {
+            var row = new LinkedHashMap<Integer, BigInteger>();
+            for (int j = 0; j < width; j++) row.put((i + j) % n, j == 0 ? TWO : ONE);
+            rows.add(new Constraint(row, ONE));
+        }
+        var b = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime);
+        try (var source = new CountSparseRelaxation(true)) {
+            var root = source.solve(n, List.copyOf(rows), cost, b);
+            if (root == null || root.phaseOneInfeasible()) throw new AssertionError("parent missing");
+            // All terms are nonnegative, so both child variants are impossible.
+            if (append) rows.add(new Constraint(Map.of(0, ONE), ONE.negate()));
+            else rows.set(0, new Constraint(rows.get(0).terms(), ONE.negate()));
+            try (var saved = source.snapshot();
+                 var child = ExactLinearProgram.probe(List.copyOf(rows), cost, b, saved)) {
+                if (saved == null || child == null) throw new AssertionError("rejected a funded warm probe");
+                while (!(sliced ? LpTurns.visit(b, child::step) : child.step())) b.checkpoint();
+                if (child.result() != ExactLinearProgram.Result.INFEASIBLE) throw new AssertionError("lost ray");
+                var proof = CountProof.certificate("warm", n, rows, List.of(), child.certificate(), true);
+                if (CountProof.verify(proof, 50_000) != CountProof.Verdict.VERIFIED)
+                    throw new AssertionError("invalid ray");
+                return b.searchWork();
+            }
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("leak");
+        }
+    }
+
     private static CountSparseRelaxation.Snapshot freeze(List<ExactLinearProgram.Constraint> rows,
                                                          BigInteger[] cost, PlanningBudget budget) {
         try (var solver = new CountSparseRelaxation(true)) {
-            var result = solver.solve(N, rows, cost, budget, 100_000, 100_000);
+            var result = solver.solve(N, rows, cost, budget);
             if (result == null || result.phaseOneInfeasible()) throw new AssertionError("Missing cold point");
             return Objects.requireNonNull(solver.snapshot());
         }
@@ -87,7 +123,7 @@ public final class CountWarmAdmissionTest {
                               CountSparseRelaxation.Snapshot saved, ExactLinearProgram.Result expected) {
         long before = budget.reservedBytes();
         try (var probe = ExactLinearProgram.probe(rows, cost, budget, saved)) {
-            if (probe != null) while (!probe.visit(17)) {}
+            if (probe != null) while (!LpTurns.visit(budget, probe::step)) {}
             var actual = probe == null ? ExactLinearProgram.Result.UNKNOWN : probe.result();
             if (actual != expected) throw new AssertionError("Expected " + expected + ", got " + actual);
             if (actual == ExactLinearProgram.Result.OPTIMAL) {

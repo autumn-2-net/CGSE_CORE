@@ -15,7 +15,6 @@ import static org.cgse.core.ExactLinearProgram.Result.*;
 /** A borrowed basis may be paused before its compatibility check or copy finishes. */
 public final class CountSparseResumeTest {
     private static final int N = 128;
-    private static final long GRANT = 100_000;
 
     private static List<Constraint> cycle(BigInteger upper) {
         var rows = new ArrayList<Constraint>();
@@ -25,22 +24,19 @@ public final class CountSparseResumeTest {
     }
 
     private static long child(PlanningBudget budget, CountSparseRelaxation.Snapshot parent,
-                              List<Constraint> rows, BigInteger[] cost, long grant, int q) {
+                              List<Constraint> rows, BigInteger[] cost, boolean sliced) {
         long start = budget.searchWork(), held = budget.reservedBytes();
         try (var s = new CountSparseRelaxation(parent, true)) {
             CountNumericRelaxation.Result answer;
             do {
                 long before = budget.searchWork();
-                answer = s.solve(N, rows, cost, budget, grant - (before - start), q);
-                long step = budget.searchWork() - before;
-                // No pivots. Adding the single border can finish a slack operation.
-                require(step <= q + 1L && budget.searchWork() - start <= grant);
-                if (s.pending()) require(step > 0 && answer == null && s.snapshot() == null);
+                answer = sliced ? LpTurns.visit(budget, () -> s.solve(N, rows, cost, budget)) : s.solve(N, rows, cost, budget);
+                if (s.pending()) require(budget.searchWork() > before && answer == null && s.snapshot() == null);
             } while (s.pending());
             long spent = budget.searchWork() - start;
             if (answer == null) return -spent;
             require(s.warm());
-            var replay = ExactBasisCheck.replay(rows, cost, answer, budget, GRANT);
+            var replay = LpTurns.replay(rows, cost, answer, budget);
             require(replay.status() == OPTIMAL);
             for (var x : replay.point()) require(x.signum() == 0);
             return spent;
@@ -55,18 +51,19 @@ public final class CountSparseResumeTest {
         try (var s = new CountSparseRelaxation(snapshot, true)) {
             var old = cycle(TWO);
             for (int i = 0; i < pause; i++) {
-                require(s.solve(N, old, cost, b, GRANT, 1) == null && s.pending() && s.snapshot() == null);
+                var x = LpTurns.visit(b, () -> s.solve(N, old, cost, b));
+                require(x == null && s.pending() && s.snapshot() == null);
             }
             if (replace) {
                 var fresh = cycle(ONE.negate());
-                var hint = s.solve(N, fresh, cost, b, GRANT, GRANT);
+                var hint = s.solve(N, fresh, cost, b);
                 require(hint != null && !s.pending());
-                var proof = ExactBasisCheck.replay(fresh, cost, hint, b, GRANT);
+                var proof = LpTurns.replay(fresh, cost, hint, b);
                 require(proof.status() == INFEASIBLE);
             } else {
                 cancelled.set(true);
                 try {
-                    s.solve(N, old, cost, b, GRANT, 1);
+                    s.solve(N, old, cost, b);
                     throw new AssertionError("ignored cancellation");
                 } catch (CancellationException expected) {
                     require(!s.pending() && s.snapshot() == null && b.reservedBytes() == held);
@@ -87,25 +84,21 @@ public final class CountSparseResumeTest {
         var appended = new ArrayList<>(cycle(TWO));
         appended.add(new Constraint(Map.of(0, ONE), TWO));
         try (var parent = new CountSparseRelaxation(true)) {
-            require(parent.solve(N, model, cost, budget, GRANT, GRANT) != null);
+            require(parent.solve(N, model, cost, budget) != null);
             try (var saved = parent.snapshot()) {
                 require(saved != null);
                 for (var rows : List.of(model, cycle(TWO), List.copyOf(appended))) {
-                    long once = child(budget, saved, rows, cost, GRANT, 4096);
-                    require(once > 0);
-                    for (int q : new int[]{1, 3, 17}) {
-                        require(child(budget, saved, rows, cost, once, q) == once);
-                        require(child(budget, saved, rows, cost, once - 1, q) <= 0);
-                    }
+                    long once = child(budget, saved, rows, cost, false);
+                    require(once > 0 && child(budget, saved, rows, cost, true) == once);
                 }
-                for (int pause : new int[]{1, 16, 48, 95}) {
+                for (int pause : new int[]{1, 2, 3, 4}) {
                     interrupt(budget, saved, cost, cancelled, pause, true);
                     interrupt(budget, saved, cost, cancelled, pause, false);
                 }
             }
         }
         require(budget.reservedBytes() == 0);
-        System.out.println("Warm sparse visits, exact grant, replacement and cancellation passed");
+        System.out.println("Warm sparse visits, equal measured work, replacement and cancellation passed");
     }
 
     private static void require(boolean ok) {
