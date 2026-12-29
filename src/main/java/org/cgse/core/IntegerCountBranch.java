@@ -482,7 +482,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else scheduling.close();
             scheduling = null;
             if (status == CountSchedule.Result.DEAD) {
-                execution.refine(model);
                 needsRepair = true;
                 supportSearch = new CountSupportSearch<>(model, counts, budget);
             } else if (status == CountSchedule.Result.UNKNOWN) unresolved();
@@ -502,8 +501,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (supportSearch != null) {
-            if (!supportSearch.step()) return;
+            if (!supportSearch.step()) {
+                execution.refine(model);
+                return;
+            }
             var status = supportSearch.result();
+            if (status == CountSupportSearch.Result.UNKNOWN && !execution.refine(model)) return;
             if (status == CountSupportSearch.Result.WITNESS) {
                 // This witness may use different counts than the dead candidate.
                 // It is checked against the immutable order, not accepted as a

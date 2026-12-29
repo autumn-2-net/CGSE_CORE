@@ -13,6 +13,12 @@ public final class CountConservationPoolsTest {
         scope();
         randomNets();
         limits();
+        cooperative();
+        for (var kind : CountPlaceSets.Kind.values()) {
+            int calls = cancellation(kind, Integer.MAX_VALUE);
+            check(calls > 10, "missing " + kind + " checkpoints");
+            for (int at = 1; at <= calls; at++) cancellation(kind, at);
+        }
         System.out.println("Conservation pools: exact resource sums, 96 finite nets, supply/producer/external changes, wide coefficients and limits passed");
     }
 
@@ -22,16 +28,90 @@ public final class CountConservationPoolsTest {
                 recipe("join", Map.of("L", unit, "R", unit), Map.of("B", unit, "G", 1L)));
     }
 
+    private static List<List<String>> separate(RecipeCountModel<String> model, PlanningBudget budget) {
+        try (var work = new CountPlaceSets<>(model, budget, CountPlaceSets.Kind.CONSERVATION)) {
+            while (!work.step()) verify(work.result(), model.recipes, model.stock, model.external);
+            return work.result();
+        }
+    }
+
+    private static int cancellation(CountPlaceSets.Kind kind, int at) {
+        int[] calls = {0};
+        boolean[] armed = {false};
+        var budget = new PlanningBudget(0, 100_000, 1L << 20, () -> armed[0] && ++calls[0] >= at, System::nanoTime);
+        try (var model = RecipeCountModel.forShell(fork(1), Map.of("G", BigInteger.ONE), Map.of("B", 1L), Set.of(), budget)) {
+            long held = budget.reservedBytes();
+            armed[0] = true;
+            try (var work = new CountPlaceSets<>(model, budget, kind)) {
+                while (!work.step()) { /* cancel at every visit including independent checks */ }
+                check(at == Integer.MAX_VALUE, "missed " + kind + " cancellation " + at);
+                for (var pool : work.result()) {
+                    if (kind == CountPlaceSets.Kind.CONSERVATION) verify(List.of(pool), model.recipes, model.stock, Set.of());
+                    else for (var recipe : model.recipes) {
+                        boolean trap = kind == CountPlaceSets.Kind.TRAP;
+                        var before = trap ? recipe.inputs() : recipe.outputs();
+                        var after = trap ? recipe.outputs() : recipe.inputs();
+                        check(Collections.disjoint(pool, before.keySet()) || !Collections.disjoint(pool, after.keySet()),
+                                "place-set direction escaped raw recipe verification");
+                    }
+                }
+            } catch (CancellationException cancelled) {
+                check(calls[0] >= at, "spurious cancellation");
+            } finally { armed[0] = false; }
+            check(budget.reservedBytes() == held, "cancelled " + kind + " retained a resource");
+        }
+        check(budget.reservedBytes() == 0, "cancelled model leaked");
+        return calls[0];
+    }
+
+    private static void cooperative() {
+        int[] checkpoints = {0};
+        int[] closeAt = {-1};
+        var receiver = new java.util.concurrent.atomic.AtomicReference<CountExecution<String>>();
+        var budget = new PlanningBudget(0, 100_000, 1L << 20, () -> {
+            var cursor = receiver.get();
+            if (cursor == null) return false;
+            check(!Thread.holdsLock(cursor), "shared execution lock held during search");
+            if (++checkpoints[0] == closeAt[0]) cursor.close();
+            return false;
+        }, System::nanoTime);
+        try (var model = RecipeCountModel.forShell(fork(1), Map.of("G", BigInteger.ONE), Map.of("B", 1L), Set.of(), budget);
+             var other = RecipeCountModel.forShell(fork(1), Map.of("G", BigInteger.ONE), Map.of("B", 2L), Set.of(), budget)) {
+            long held = budget.reservedBytes();
+            try (var execution = CountExecution.deferred(model, budget)) {
+                receiver.set(execution);
+                try { execution.refine(other); throw new AssertionError("foreign pool model"); }
+                catch (IllegalArgumentException expected) { /* same recipe positions, different funding */ }
+                int turns = 0;
+                while (!execution.refine(model)) turns++;
+                check(turns > model.recipes.size() && checkpoints[0] > turns, "synchronous separator");
+                execution.proofs();
+                receiver.set(null);
+            }
+            check(budget.reservedBytes() == held, "completed separator leaked");
+            try (var execution = new CountExecution<>(model, budget)) {
+                receiver.set(execution);
+                check(!execution.refine(model), "missing incremental model");
+                closeAt[0] = checkpoints[0] + 1;
+                execution.refine(model);
+                check(execution.proofs().isEmpty(), "closed owner published a late result");
+                receiver.set(null);
+            }
+            check(budget.reservedBytes() == held, "closing an active separator leaked");
+        }
+        check(budget.reservedBytes() == 0, "cooperative model leaked");
+    }
+
     private static void scope() {
         for (long unit : new long[]{1, Long.MAX_VALUE / 2 + 1}) {
             var recipes = fork(unit);
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), Map.of("B", unit), Set.of(), budget);
                  var execution = new CountExecution<>(model, budget)) {
-                var pools = CountConservationPools.separate(model, budget);
+                var pools = separate(model, budget);
                 check(!pools.isEmpty(), "split token sum was not discovered");
                 verify(pools, recipes, model.stock, Set.of());
-                execution.refine(model);
+                while (!execution.refine(model)) { /* cooperative turns */ }
                 var point = recipes.stream().map(r -> ExactRational.ONE).toArray(ExactRational[]::new);
                 check(execution.violated(point) != null, "pooled startup guard missed the dead multiset");
             }
@@ -46,7 +126,7 @@ public final class CountConservationPoolsTest {
                     List.of(new GraphRecipe.Slot<>("B", 1, 0, true, false)), Map.of("B", 2L)));
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("G", BigInteger.ONE), stock, external, budget)) {
-                check(CountConservationPools.separate(model, budget).isEmpty(), "old pool escaped refreshed semantics " + variant);
+                check(separate(model, budget).isEmpty(), "old pool escaped refreshed semantics " + variant);
             }
             check(budget.reservedBytes() == 0, "refreshed pool leaked");
         }
@@ -71,7 +151,7 @@ public final class CountConservationPoolsTest {
             Collections.shuffle(recipes, random);
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("k1", BigInteger.ONE), stock, Set.of(), budget)) {
-                var pools = CountConservationPools.separate(model, budget);
+                var pools = separate(model, budget);
                 found += pools.size();
                 verify(pools, recipes, stock, Set.of());
                 // Independent raw firing enumeration: every encountered state
@@ -130,16 +210,16 @@ public final class CountConservationPoolsTest {
         var budget = budget();
         try (var model = RecipeCountModel.forShell(fork(1), Map.of("G", BigInteger.ONE), Map.of("B", 1L), Set.of(), budget)) {
             long held = budget.availableBytes(); budget.reserve(held);
-            check(CountConservationPools.separate(model, budget).isEmpty(), "memory refusal exported a pool");
+            check(separate(model, budget).isEmpty(), "memory refusal exported a pool");
             budget.release(held);
             budget.cancel();
-            try { CountConservationPools.separate(model, budget); throw new AssertionError("separator ignored cancellation"); }
+            try { separate(model, budget); throw new AssertionError("separator ignored cancellation"); }
             catch (CancellationException expected) { /* Every query shares cancellation. */ }
         }
         check(budget.reservedBytes() == 0, "cancelled separator leaked");
         budget = new PlanningBudget(0, 4096, 64L << 20, () -> false, System::nanoTime);
         try (var model = RecipeCountModel.forShell(fork(1), Map.of("G", BigInteger.ONE), Map.of("B", 1L), Set.of(), budget)) {
-            check(CountConservationPools.separate(model, budget).isEmpty(), "tiny budget admitted auxiliary search");
+            check(!separate(model, budget).isEmpty(), "small shared budget refused a cheap certificate");
         }
         check(budget.reservedBytes() == 0, "tiny budget leaked");
     }

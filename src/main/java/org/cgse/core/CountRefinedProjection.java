@@ -115,7 +115,10 @@ final class CountRefinedProjection<K> implements AutoCloseable {
                     return done = true;
                 }
                 if (execution == null) execution = new CountExecution<>(model, budget);
-                if (refinePools) { execution.refine(model); refinePools = false; }
+                if (refinePools) {
+                    if (!execution.refine(model)) return false;
+                    refinePools = false;
+                }
                 CountGuard guard = condition(checking);
                 if (guard != null) {
                     refined = true;
