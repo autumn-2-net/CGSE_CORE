@@ -51,7 +51,14 @@ public final class ConfigurableBudgetTest {
 
     private static void largeLimits() {
         long expanded = PlanningBudget.parallelWorkLimit(Integer.MAX_VALUE, 4, true);
-        check(expanded == 4_294_967_294L, "Parallel int cap overflowed");
+        check(expanded == 8_589_934_588L, "Parallel int cap overflowed");
+        for (int width : new int[]{1, 2, 3, 4, 5, 8, 16, Integer.MAX_VALUE}) {
+            long unit = Long.MAX_VALUE / width;
+            check(PlanningBudget.parallelWorkLimit(101, width, true) == 101L * width, "Rounded parallel limit");
+            check(PlanningBudget.parallelWorkLimit(unit, width, true) == unit * width, "Premature saturation");
+            check(PlanningBudget.parallelWorkLimit(Long.MAX_VALUE, width, true) == Long.MAX_VALUE, "Overflow");
+            check(PlanningBudget.parallelWorkLimit(101, width, false) == 101, "Changed equal-work limit");
+        }
         var b = budget(expanded, expanded, Integer.MAX_VALUE);
         b.charge(expanded); b.compilationCharge(expanded);
         check(b.tryCacheCharge(Integer.MAX_VALUE) && !b.tryCacheScan(1), "Large retention cap overflowed");

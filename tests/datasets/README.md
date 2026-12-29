@@ -56,10 +56,11 @@ stop once that family's charged work catches up with the original family;
 atomic steps can overshoot this soft scheduling boundary. This is a headless replay of real
 captured inventory and all 68,187 recipes, not a live Minecraft server test.
 The multi-worker mode uses the production retained-work scheduler, including
-compiler forks. `--expanded-budget` applies `PlanningBudget.parallelWorkLimit`;
-results record the effective cap and peak active workers. Search and compilation
-keep separate accounts and share each account across the workers. This does not
-multiply the allowance independently for each worker.
+compiler forks. `--expanded-budget` multiplies each configured work limit by the
+worker count once via `PlanningBudget.parallelWorkLimit`. All workers debit one
+search account and one compilation account. Results record the effective cap
+and peak active workers. Leave the flag off for equal-work comparisons. Timing
+and memory limits are configured separately.
 
 The three miracle campaigns cover measured seed repair, shuffled quantity
 boundaries and funded entry into another material of a selected cycle.

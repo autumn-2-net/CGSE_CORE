@@ -9,7 +9,7 @@ public final class HistoricalBudgetRangeTest {
     static PlanningBudget make(long limit){return new PlanningBudget(0,limit,64L<<20,()->false,System::nanoTime);}
     public static void main(String[]args){
         long limit=PlanningBudget.parallelWorkLimit(Integer.MAX_VALUE,4,true);
-        check(limit==4294967294L,"int expansion");
+        check(limit==4L*Integer.MAX_VALUE,"int expansion");
         var b=make(limit);long before=b.threadWork();b.charge(limit-1);
         check(b.nodes()==limit-1&&b.remainingWork()==1,"large cumulative work");
         check(b.threadWork()-before==limit-1,"large thread work");b.check();

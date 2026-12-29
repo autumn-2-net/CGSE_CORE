@@ -251,15 +251,12 @@ public final class PlanningBudget {
         enableMetrics();
     }
 
-    /** Expand one configured allowance; workers share the resulting cap. */
+    /** Scale one allowance once, using the scheduler's admitted width. Every
+     * branch continues to debit the same request-wide account at full cost. */
     public static long parallelWorkLimit(long base, int workers, boolean expanded) {
         if (base <= 0 || workers <= 0) throw new IllegalArgumentException("Invalid planning limits");
         if (!expanded || workers == 1) return base;
-        // Two workers get 1.5x, three 1.75x, and four or more at most 2x.
-        // Extra work is an explicit policy choice, not a discount in accounting.
-        int quarters = Math.min(4, workers);
-        long bonus = base / 4 * quarters + base % 4 * quarters / 4;
-        return base > Long.MAX_VALUE - bonus ? Long.MAX_VALUE : base + bonus;
+        return base > Long.MAX_VALUE / workers ? Long.MAX_VALUE : base * workers;
     }
 
     public void start() {
