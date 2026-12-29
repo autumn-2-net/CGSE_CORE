@@ -1601,7 +1601,7 @@ public final class CountProof {
     /** Debit each unbounded propagation loop at the row that consumes it.
      * Advancing the mark before the callback prevents a second debit when an
      * enclosing account refuses the operation or reports cancellation. */
-    private static final class ReplayMeter implements java.util.function.LongConsumer {
+    static final class ReplayMeter implements java.util.function.LongConsumer {
         private final long[] left;
         private final java.util.function.LongConsumer charged;
         private long mark;

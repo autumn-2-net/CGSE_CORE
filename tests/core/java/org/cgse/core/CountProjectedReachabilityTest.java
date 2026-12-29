@@ -173,7 +173,17 @@ public final class CountProjectedReachabilityTest {
                         check(BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L)).compareTo(need.getValue()) >= 0, "unfunded reused execution");
                 } else {
                     check(Set.of(GraphPlan.Result.INFEASIBLE, GraphPlan.Result.MISSING_INPUT, GraphPlan.Result.MISSING_SEED).contains(plan.result()), "root proof not used: " + plan.result());
-                    check(journal.executions().stream().anyMatch(p -> p.scope().equals("forward_original_closure") && p.states().size() == 49), "49-state root certificate missing");
+                    check(work.originalProofComplete(), "A conditional preview cannot certify the original stock");
+                    check(journal.executions().stream().anyMatch(p -> p.scope().equals("forward_original_closure") &&
+                            p.states().size() == 49 && ExecutionProof.verify(p, 1_000_000) == CountProof.Verdict.VERIFIED),
+                            "Verified 49-state root certificate missing");
+                    if (!plan.missingExact().isEmpty()) {
+                        var summary = GraphFixtureRegression.summary(plan.steps(), plan.recipes(), new IdentityHashMap<>());
+                        for (var need : summary.need().entrySet())
+                            check(BigInteger.valueOf(stock.getOrDefault(need.getKey(), 0L))
+                                    .add(plan.missingExact().getOrDefault(need.getKey(), BigInteger.ZERO))
+                                    .compareTo(need.getValue()) >= 0, "Underfunded preview");
+                    }
                 }
                 System.out.println("radox/main/" + mode + " result=" + plan.result() + "; work=" + budget.nodes());
             } finally { work.close(); }
