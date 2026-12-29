@@ -128,6 +128,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private AllocationSearch.Candidate<K> activationAssembly;
     private boolean quantityDeferred;
     private boolean missingPreview = true;
+    private boolean expandAllocations;
     private Boolean quantityBlocked;
     private boolean needsMultipleSources;
     private Boolean stockBlocked;
@@ -204,6 +205,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     public GraphPlanningWork<K> catalysts(CatalystPolicy policy) {
         requireConfigurable();
         catalystPolicy = graphMode == GraphMode.ACYCLIC ? CatalystPolicy.MINIMAL : policy;
+        return this;
+    }
+
+    /**
+     * Continue beyond representative source changes and explore integer lot
+     * splits and their combinations. Uses the same work and memory account.
+     * The returned archive still makes no claim of global completeness.
+     */
+    public GraphPlanningWork<K> exploreRefillAllocations() {
+        requireConfigurable();
+        expandAllocations = true;
         return this;
     }
 
@@ -357,7 +369,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 }
             }
         } catch (PlanningBudget.Exhausted limit) {
-            throw limit; // admission is owned by the enclosing scheduler
+            // An owner's own step may stop in a portfolio arm before drive()
+            // is entered. Slice admission and child joins belong to the caller.
+            if (!admitted || nesting != 0 || PlanRetention.inFlight(waitingFor())) throw limit;
+            limited(limit);
+            return true;
         } catch (RuntimeException failure) {
             afterFailure(failure);
             return true;
@@ -2665,7 +2681,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 missingExpansion = CountPayments.fromRequest(compiler, target, amount, stock, external,
                         requiredSeeds, excluded, preserve, forceCraft, budget);
             }
-            missingExpansion.publishTo(this::publishExpansion);
+            missingExpansion.exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
             if (nesting != 0) missingExpansion.bootstrap();
             budget.note("missing_preview", "order_proven_infeasible; from_goals; backward_requirements");
             phase = 21;
@@ -2985,7 +3001,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 missingExpansion != null) return;
         positiveRefillTried = true;
         positiveRefill = CountPayments.fromRequest(compiler, target, amount, stock, external,
-                requiredSeeds, excluded, preserve, forceCraft, budget);
+                requiredSeeds, excluded, preserve, forceCraft, budget).exploreAllocations(expandAllocations);
     }
 
     private void stepPositiveRefill() {
@@ -3135,24 +3151,26 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean expandMissing(GraphPlan<K> plan) {
-        if (verifiedMinimum(terminalMinimum, plan)) return false;
-        if (verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan)) {
+        if (!missingPreview) return false;
+        boolean priced = verifiedMinimum(terminalMinimum, plan);
+        if (priced && !CountPayments.needed(compiler, plan, nesting == 0)) return false;
+        if (priced || verifiedMinimum(returnMinimum, plan) || settledSeedTrade(plan)) {
             // A tight bound settles the primary price. It doesn't preclude
             // a different source attaining the same bound.
             if (verifying != null) { verifying.close(); verifying = null; }
             missingExpansion = new CountPayments<>(compiler, plan, stock, external,
                     excluded, forceCraft, false, budget).atMinimum().requestedSeeds(requiredSeeds)
-                    .publishTo(this::publishExpansion);
+                    .exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
             phase = 21;
             return true;
         }
-        if (!missingPreview || !CountPayments.needed(compiler, plan, nesting == 0)) return false;
+        if (!CountPayments.needed(compiler, plan, nesting == 0)) return false;
         var known = verifying != null ? verifying.checkedFold(plan) : null;
         if (verifying != null) { verifying.close(); verifying = null; }
         refillBoundaryPending = true;
         missingExpansionRequiresDeficits = false;
         missingExpansion = new CountPayments<>(compiler, plan, stock, external, excluded, forceCraft, false, budget)
-                .requestedSeeds(requiredSeeds).publishTo(this::publishExpansion);
+                .requestedSeeds(requiredSeeds).exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
         if (nesting != 0) missingExpansion.bootstrap();
         if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
             missingExpansion.retainUnchanged(completeDomain() && outcomes.latest().originalInfeasible());

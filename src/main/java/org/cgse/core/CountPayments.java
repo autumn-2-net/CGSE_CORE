@@ -33,6 +33,7 @@ final class CountPayments<K> implements AutoCloseable {
     private RefillProducerOrder<K> order;
     private boolean ownOrder, ranked, initial, imported, active, closed;
     private boolean minimum, replace = true, feedback, defer, unchanged, unitMinimum;
+    private boolean exploreAllocations;
     private RefillBoundaryDiagnostics<K> diagnostics;
     private GraphPlan<K> last, finished, initialResult;
     private Consumer<GraphPlan<K>> publish;
@@ -89,6 +90,7 @@ final class CountPayments<K> implements AutoCloseable {
     // exploring fresh production domains. Restricted graphs never run cycles.
     CountPayments<K> bootstrap() { replace = feedback = false; return this; }
     CountPayments<K> atMinimum() { minimum = true; return this; }
+    CountPayments<K> exploreAllocations(boolean enabled) { exploreAllocations = enabled; return this; }
     CountPayments<K> publishTo(Consumer<GraphPlan<K>> subscriber) { publish = subscriber; return this; }
     CountPayments<K> deferDiagnostics() { defer = true; return this; }
 
@@ -108,7 +110,7 @@ final class CountPayments<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
-        try {
+        try (var retained = book == null || diagnostics != null ? null : budget.retained(book)) {
             if (book == null) {
                 held = ignoreTarget && stock.containsKey(request.target()) ?
                         PlanningInventory.withAmount(stock, request.target(), java.math.BigInteger.ZERO) : stock;
@@ -168,14 +170,14 @@ final class CountPayments<K> implements AutoCloseable {
             budget.check();
             if (produced(outstanding.next())) {
                 terminal = false;
-                priced = primary;
+                priced = RefillFrontier.flat(primary);
                 outstanding = null;
                 return true;
             }
             if (!budget.continueTurn()) return false;
         }
         terminal = true;
-        priced = primary;
+        priced = RefillFrontier.flat(primary);
         outstanding = null;
         return true;
     }
@@ -216,7 +218,7 @@ final class CountPayments<K> implements AutoCloseable {
         cyclic = order != null && order.hasCycles() && compiler.mode() == GraphMode.FULL;
         if (minimum) {
             if (cyclic && paid.recipes().size() > 1) add(Task.PERIOD, paid);
-            if (replace && PlanRetention.unitBill(paid)) add(Task.SOURCES, paid);
+            if (replace) add(Task.SOURCES, paid);
             return;
         }
         if (prefix.pendingLoan()) add(Task.LOAN, initialResult);
@@ -262,7 +264,7 @@ final class CountPayments<K> implements AutoCloseable {
 
         Trial(Task kind, GraphPlan<K> base) {
             this.kind = kind;
-            this.base = base;
+            this.base = RefillFrontier.flat(base);
         }
 
         // These searches repair an existing intermediate shortage. A
@@ -290,19 +292,20 @@ final class CountPayments<K> implements AutoCloseable {
             boolean done;
             switch (kind) {
                 case SOURCES -> {
-                    boolean exchange = minimum || unitMinimum && retainsTerminal(base);
+                    boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
                             if (sources == null) {
                         sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
                                 budget, order != null && order.get(request.target()) != null ? order : null);
-                        if (exchange) sources.exchangeUnits();
+                        if (atPriceBound && PlanRetention.unitBill(base)) sources.exchangeUnits();
+                        if (exploreAllocations) sources.exploreAllocations();
                     }
                     done = sources.step();
                     if (done) {
                         if (order == null) order = sources.completedOrder();
-                        if (!exchange && sources.coupled() && feedback && force && excluded.isEmpty())
+                        if (!atPriceBound && sources.coupled() && feedback && force && excluded.isEmpty())
                             add(Task.BALANCE, sources.result());
                     }
-                    return offer(sources.result(), done);
+                    return offer(sources.offered(), done);
                 }
                 case BALANCE -> {
                     if (balance == null) {

@@ -219,6 +219,22 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
         Storage(PlanningBudget budget) { this.budget = budget; }
 
+        <K> GraphPlan<K> reclaim(GraphPlan<K> plan, long request) {
+            if (held == 0 || plan == null || plan.alternatives().isEmpty()) return plan;
+            long need = Math.min(held, budget.shortage(request));
+            if (need == 0) return plan;
+            var all = copy(plan.alternatives());
+            var keep = all.fitting(borrowed + (held - need));
+            if (all == keep) return plan;
+            long balance = Math.max(0, keep.bytes - borrowed);
+            budget.release(held - balance);
+            held = balance;
+            if (!limited) budget.note("refill_archive", "memory_reclaimed");
+            limited = true;
+            return (plan.alternativesCompared() ? plan.comparedAlternatives(keep) : plan.withAlternatives(keep))
+                    .withLimitedAlternatives();
+        }
+
         <K> GraphPlan<K> retain(GraphPlan<K> incumbent, GraphPlan<K> next) {
             if (next == null) return null;
             if (borrowed == -1) borrowed = incumbent == null ? 0 : copy(incumbent.alternatives()).bytes;

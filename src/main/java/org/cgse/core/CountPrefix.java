@@ -55,29 +55,12 @@ final class CountPrefix<K> implements AutoCloseable {
     private RefillPairCounts.Choice<K> jointChoice;
     private RefillCover<K> pair;
     private K refillInput;
-    private Map<K, BigInteger> ceiling;
-    private boolean productiveReturn;
-
-    void requireImprovement(Map<K, BigInteger> bill) { ceiling = bill; }
-
+    private CountSplitTrail splits;
+    void distribute(CountSplitTrail trail) { splits = trail; }
     private void bind(GraphRecipe<K> recipe) {
-        productiveReturn |= recipe.productiveReturn();
         recipes.put(recipe.id(), recipe);
     }
 
-    // Further prepends cannot lower the initial requirement of a material
-    // with no producer. Decline just this private trial; no negative result
-    // about the order or any other recipe domain follows.
-    private boolean exceedsBill(K key, BigInteger need) {
-        if (ceiling == null || need.signum() <= 0 || !compiler.producers(key).isEmpty()) return false;
-        return excessive(key, missing(key, need));
-    }
-
-    private boolean excessive(K key, BigInteger gap) {
-        if (gap.compareTo(ceiling.getOrDefault(key, BigInteger.ZERO)) <= 0) return false;
-        phase = Phase.DONE;
-        return true;
-    }
     private boolean simpleSourcesOnly;
     private boolean preferredTargetPlateau, preferCompleteTarget;
     private boolean protectProductionCredit;
@@ -253,6 +236,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     .compareTo(deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta)) >= 0) {
                 pair.close(); pair = null; phase = Phase.SOURCE; return false;
             }
+            if (splits != null && pair instanceof RefillBatchMixture<?>) sources = Collections.emptyIterator();
             proposal = new Proposal(pair, delta); pair = null;
             keys = summary.delta().keySet().iterator(); outputSupport = true; phase = Phase.SUPPORT;
             return false;
@@ -501,7 +485,12 @@ final class CountPrefix<K> implements AutoCloseable {
                     if (node == null || node.sources.isEmpty()) break;
                     if (simpleSourcesOnly && direct(node)) break;
                     sources = node.sources.iterator(); mayMix = false; mixing = false; partialOpportunity = false; pairTried = false; phase = Phase.SOURCE;
-                    if (node.sources.size() == 2 && refillInput == null) {
+                    if (splits != null && node.sources.size() > 1 && !node.cycle) {
+                        pair = new RefillBatchMixture<>(node, recipes,
+                                deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta),
+                                splits, budget);
+                        phase = Phase.PAIR;
+                    } else if (node.sources.size() == 2 && refillInput == null) {
                         var a = node.sources.get(0).recipe; var b = node.sources.get(1).recipe;
                         if (!a.id().equals(b.id()) && RefillBatchCounts.ordinary(a, expanding) && RefillBatchCounts.ordinary(b, expanding) &&
                                 a.inputs().keySet().equals(b.inputs().keySet()) &&
@@ -594,7 +583,6 @@ final class CountPrefix<K> implements AutoCloseable {
                 // retained suffix. No other proposal runs during partial apply.
                 if (entries.hasNext()) {
                     var entry = entries.next();
-                    if (exceedsBill(entry.getKey(), entry.getValue())) return true;
                     prefixPort(entry.getKey());
                     if (entry.getValue().signum() == 0) required.remove(entry.getKey());
                     else required.put(entry.getKey(), entry.getValue());
@@ -638,11 +626,6 @@ final class CountPrefix<K> implements AutoCloseable {
                     var entry = entries.next(); BigInteger value = missing(entry.getKey(), entry.getValue());
                     if (value.signum() > 0) {
                         K key = entry.getKey();
-                        // Prefix decisions are complete. Startup checks can
-                        // only add inventory unless a bound, productive
-                        // self-loop can be reopened by the portfolio.
-                        if (ceiling != null && (!original.preserveSeeds() || !productiveReturn) &&
-                                excessive(key, value)) return true;
                         deficits.put(key, value);
                         if (terminalSeedReplacement && (original.seeds().containsKey(key) || requestedSeeds.containsKey(key) ||
                                 compiler.hasVerificationProducer(key))) terminalSeedReplacement = false;
@@ -711,7 +694,6 @@ final class CountPrefix<K> implements AutoCloseable {
         var value = BigInteger.valueOf(port.getValue()).multiply(directRuns);
         var old = required.getOrDefault(key, BigInteger.ZERO);
         var need = outputSupport ? old.subtract(value) : old.add(value);
-        if (!outputSupport && exceedsBill(key, need)) return true;
         if (need.signum() <= 0) required.remove(key);
         else {
             required.put(key, need);

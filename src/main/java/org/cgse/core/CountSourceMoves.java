@@ -12,7 +12,7 @@ import java.util.*;
  * or neither of two producers. No product of choices, and no absence proof.
  */
 final class CountSourceMoves<K> implements AutoCloseable {
-    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, ANCHOR, TRIAL, DONE }
+    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, ANCHOR, TRIAL, SPLIT, DONE }
 
     private final class Group {
         final K key;
@@ -44,17 +44,12 @@ final class CountSourceMoves<K> implements AutoCloseable {
         void ready() {
             if (choices.size() < 2) return;
             multiple = true;
-            if (exchange) {
-                if (raw > 0 && other > 0) substitutions.add(this);
-                return;
-            }
+            if (exchange && raw > 0 && other > 0) substitutions.add(this);
             boolean split = raw > 1 && other > 0 || raw == 1 && funded > 1;
             stockChoice |= split;
             if (joint.size() >= 2) pairs.add(this);
             if (indirect || joint.size() > 1) coupled = true;
-            // Same-input and independent raw-input covers have exact pricing
-            // in the prefix itself. Avoid a full re-expansion per raw lot.
-            if (indirect || joint.size() == 1 || split) moves.add(this);
+            moves.add(this);
         }
     }
 
@@ -86,7 +81,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private boolean exchange;
     private final List<Group> substitutions = new ArrayList<>();
     private final Set<K> priced = new HashSet<>();
-    private GraphPlan<K> replacement;
+    // A candidate is offered before any local comparison. Only the
+    // private direction of the next coordinate move depends on that
+    // comparison. All pricing and retention belongs to PaymentBook.
+    private GraphPlan<K> offered;
+    GraphPlan<K> offered() { return offered; }
     private Iterator<Map.Entry<K, Long>> seeds;
     private Iterator<Map.Entry<K, BigInteger>> needs;
     private boolean ranked, outputs, stockChoice, coupled, normalize = true;
@@ -96,6 +95,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private int atGroup, at, jointGroup, first, second;
     private RefillPairCounts.Choice<K> pair;
     private CountPrefix<K> attempt;
+    private CountSplitTrail splits;
     private RefillFrontier.Comparison<K> comparison;
     private long memory;
 
@@ -121,10 +121,14 @@ final class CountSourceMoves<K> implements AutoCloseable {
      * currencies. Reprice each active raw input once, using the same lot
      * cover and physical prefix as ordinary mixed-source substitution. */
     void exchangeUnits() { exchange = true; }
+    void exploreAllocations() { splits = new CountSplitTrail(budget); }
 
     boolean step() {
+        boolean delivered = offered != null;
+        offered = null;
         if (stage == Stage.DONE) return true;
         budget.checkpoint();
+        if (delivered && attempt != null && comparison == null) return settle(false);
         if (attempt != null) return expand();
         if (verification != null) {
             if (!verification.step()) return false;
@@ -152,7 +156,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         ports = current.inputs().keySet().iterator();
                         outputs = false; stage = Stage.PORTS;
                     } else {
-                    if (!multiple || exchange && substitutions.isEmpty()) return done();
+                        if (!multiple) return done();
                         reserve(768);
                         seeds = original.seeds().entrySet().iterator();
                         stage = Stage.GOALS;
@@ -244,7 +248,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 case TRIAL -> {
                     if (result.feasible()) return done();
                     if (exchange) {
-                        if (atGroup == substitutions.size()) return done();
+                        if (atGroup == substitutions.size()) {
+                            atGroup = at = 0;
+                            exchange = false;
+                            break;
+                        }
                         var g = substitutions.get(atGroup);
                         if (at == g.choices.size()) { atGroup++; at = 0; break; }
                         var lot = g.choices.get(at++);
@@ -288,7 +296,16 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         changed = g.key;
                         prior = preferences.put(changed, id);
                         build();
-                    } else return done();
+                    } else if (splits != null) stage = Stage.SPLIT;
+                    else return done();
+                    return false;
+                }
+                case SPLIT -> {
+                    if (!splits.advance()) return false;
+                    if (splits.exhausted()) return done();
+                    attempt = CountPrefix.sourceAlternative(compiler, boundary, stock, external, excluded,
+                            force, ignoreTargetStock, budget, order, credit, Map.of());
+                    attempt.distribute(splits);
                     return false;
                 }
                 default -> throw new IllegalStateException("Source cursor");
@@ -302,7 +319,6 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 force, ignoreTargetStock, budget, order, credit, preferences) :
                 CountPrefix.jointAlternative(compiler, boundary, stock, external, excluded,
                         force, ignoreTargetStock, budget, order, credit, pair);
-        if (!exchange && !canGuide()) attempt.requireImprovement(result.missingExact());
     }
 
     private boolean expand() {
@@ -310,14 +326,9 @@ final class CountSourceMoves<K> implements AutoCloseable {
             if (!attempt.step()) return false;
             var offer = attempt.result();
             if (offer == null || force && attempt.prefixProduction().compareTo(credit) < 0) return settle(false);
+            offered = offer;
             if (offer.feasible()) return settle(true);
-            if (exchange) {
-                if (PlanRetention.unitBill(offer) && !offer.missingExact().containsKey(payment)) {
-                    replacement = offer;
-                    memory += attempt.takeResultCharge();
-                }
-                return settle(false);
-            }
+            if (exchange || stage == Stage.SPLIT) return false;
             comparison = new RefillFrontier.Comparison<>(offer, result, budget);
             return false;
         }
@@ -354,7 +365,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
             }
         }
         guideComparison = false;
-        boolean retry = !result.feasible() && !replayTarget && attempt.preferredTargetPlateau();
+        boolean retry = !exchange && !result.feasible() && !replayTarget && attempt.preferredTargetPlateau();
         attempt.close(); attempt = null;
         comparison = null;
         if (retry) {
@@ -375,7 +386,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     }
 
     private boolean done() { stage = Stage.DONE; return true; }
-    GraphPlan<K> result() { return result.feasible() || replacement == null ? result : replacement; }
+    GraphPlan<K> result() { return result; }
     boolean coupled() { return coupled; }
     RefillProducerOrder<K> completedOrder() { return ranked ? order : null; }
     long takeResultCharge() {
@@ -398,6 +409,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     @Override public void close() {
         if (verification != null) { verification.close(); verification = null; }
         if (attempt != null) { attempt.close(); attempt = null; }
+        if (splits != null) { splits.close(); splits = null; }
         if (order != null && !borrowed) order.close();
         order = null;
         budget.release(memory + resultBytes + guideBytes);

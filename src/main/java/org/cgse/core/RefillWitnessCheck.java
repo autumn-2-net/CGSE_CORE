@@ -85,7 +85,7 @@ final class RefillWitnessCheck<K> {
     }
 
     boolean differentOpening(GraphPlan<K> paid) {
-        return accepted() && reference == paid && paid != null &&
+        return accepted() && PlanRetention.sameWitness(reference, paid) &&
                 (differentOpening || subject.initialExact().size() != paid.initialExact().size());
     }
 
@@ -93,7 +93,7 @@ final class RefillWitnessCheck<K> {
      * fewer keys mean at least one former gap has disappeared. This says
      * nothing about reserve dominance or optimality of the count vector. */
     boolean reducesBill(GraphPlan<K> paid) {
-        return accepted() && reference == paid && paid != null && !costlier &&
+        return accepted() && PlanRetention.sameWitness(reference, paid) && !costlier &&
                 (cheaper || deficits < paid.missingExact().size());
     }
 

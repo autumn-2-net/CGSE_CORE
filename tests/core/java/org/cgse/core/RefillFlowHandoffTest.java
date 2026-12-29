@@ -42,12 +42,14 @@ public final class RefillFlowHandoffTest {
                     var work = new GraphPlanningWork<>(compiler, "G", amount, stock, Set.of(), Map.of(), false, true, b, GraphMode.ACYCLIC);
                     try (var domain = compiler.beginDomain("G", amount, stock, Set.of(), Map.of(), true, GraphMode.ACYCLIC, b)) {
                         while (!domain.step()) {}
-                        var hint = domain.unitFlowHint();
-                        check(hint != null, "unit flow not exercised");
                         while (!work.step()) {}
                         var plan = work.result();
                         check(plan == work.latest().plan() && !work.latest().originalInfeasible(), "restricted statement escaped");
-                        check(plan.refillCycles().isEmpty() && plan.patternTimesExact().equals(hint.counts()), "flow replay");
+                    var counts = plan.patternTimesExact();
+                    check(plan.refillCycles().isEmpty() && counts.get("finish").equals(BigInteger.valueOf(amount)), "flow replay");
+                    for (var r : rows) if (counts.containsKey(r.id()))
+                        check(domain.result().producers(r.outputs().keySet().iterator().next()).contains(r),
+                                "Executed a row outside the projected domain " + r.id());
                         check(plan.seedOptimality() == null && plan.refillOptimality() == null, "restricted bound");
                         replay(plan, stock);
                         var gap = BigInteger.valueOf(amount).shiftLeft(1).subtract(BigInteger.valueOf(stock.values().stream().mapToLong(v -> v).sum()));
@@ -56,10 +58,13 @@ public final class RefillFlowHandoffTest {
                         check(plan.conditionalPreview() && !plan.feasible(), "unfunded execution");
                         for (String key : plan.missingExact().keySet()) {
                             var allowed = domain.result().producers(key);
-                            boolean incoming = allowed.stream().anyMatch(row -> hint.counts().containsKey(row.id()));
-                            if (incoming) mixed++;
+                        boolean incoming = allowed.stream().anyMatch(row -> counts.containsKey(row.id()));
+                        // A source cut may be partially supplied from stock at the
+                        // purchased material itself. Require actual transfer of both.
+                        if (plan.initialExact().get(key).compareTo(plan.missingExact().get(key)) > 0 &&
+                                counts.size() > 1) mixed++;
                             if (!incoming && plan.missingExact().size() == 1) {
-                                check(allowed.isEmpty(), "idle producer at supply cut " + key + " order=" + hint.order());
+                            check(allowed.isEmpty(), "idle producer at supply cut " + key);
                                 cuts++;
                             }
                             var expected = allowed.isEmpty() ? GraphPlan.MissingSource.EXCLUDED_SOURCES : GraphPlan.MissingSource.UNEXPANDED_SOURCE;
@@ -73,7 +78,23 @@ public final class RefillFlowHandoffTest {
     }
 
     private enum Stop { WORK, LIMIT, CANCEL, FINISH }
-    @SuppressWarnings("unchecked")
+
+    private static void firings(PlanStep step, List<String> sequence) {
+        if (step instanceof PlanStep.Sequence word) {
+            for (var item : word.children()) firings(item, sequence);
+        } else if (step instanceof PlanStep.Repeat repeat) {
+            for (long i = 0; i < repeat.times(); i++) firings(repeat.body(), sequence);
+        } else if (step instanceof PlanStep.Batch batch) {
+            for (long i = 0; i < batch.runs(); i++) sequence.add(batch.recipe());
+        }
+    }
+
+    private static List<String> firings(GraphPlan<String> plan) {
+        var sequence = new ArrayList<String>();
+        firings(plan.steps(), sequence);
+        return sequence;
+    }
+
     private static void handoff(Stop stop) throws Exception {
         var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("A", 1), new GraphRecipe.Slot<>("feed", 1)), Map.of("B", 1L));
         var compiler = new GraphCompiler<>(List.of(make, recipe("return", "B", 1, "A", 2), recipe("finish", "A", 20, "G", 1)));
@@ -81,15 +102,17 @@ public final class RefillFlowHandoffTest {
         var b = budget();
         var work = new GraphPlanningWork<>(compiler, "G", 1, stock, false, true, b);
         try {
-            var field = GraphPlanningWork.class.getDeclaredField("missingExpansion");
-            field.setAccessible(true);
-            GraphPlan<String> paid = null;
-            for (int turn = 0; paid == null; turn++) {
-                check(turn < 100000 && !work.step(), "no completed sizing");
-                var x = (CountPayments<String>) field.get(work);
-                if (x != null && x.result() != null && x.result().missing().equals(Map.of("B", 5L))) paid = x.result();
+            GraphPlan<String> paid;
+            while (true) {
+                check(!work.step(), "No live publication before completion");
+                paid = work.latest().plan();
+                if (paid == null || !paid.missing().equals(Map.of("B", 5L))) continue;
+                var archive = paid.alternatives().stream().map(GraphPlan::missing).toList();
+                if (archive.contains(Map.of("B", 4L, "feed", 2L)) &&
+                        archive.contains(Map.of("B", 1L, "feed", 8L))) break;
             }
-            check(paid.alternatives().size() == 2 && paid.refillCycles().isEmpty(), "archive fixture");
+            replay(paid, stock);
+            for (var option : paid.alternatives()) replay(option, stock);
             var before = b.refillDiagnosticWork();
             switch (stop) {
                 case WORK -> b.charge(b.remainingWork());
@@ -101,7 +124,10 @@ public final class RefillFlowHandoffTest {
                 var p = work.result();
                 check(stop != Stop.CANCEL && work.latest().plan() == p && work.latest().originalInfeasible(), "publication");
                 if (stop == Stop.FINISH) check(!p.refillCycles().isEmpty() && b.refillDiagnosticWork() > before, "normal display");
-                else check(p == paid && b.refillDiagnosticWork() == before, "new diagnostic started after handoff");
+                else check(p.missingExact().equals(paid.missingExact()) && p.initialExact().equals(paid.initialExact())
+                                && firings(p).equals(firings(paid)) && p.recipes().equals(paid.recipes()) &&
+                                p.seeds().equals(paid.seeds()) && b.refillDiagnosticWork() == before,
+                        "Started a new diagnostic or replaced the paid witness after cutoff");
                 System.out.println(stop + " primary " + p.missingExact() + " status=" + p.result() + " opts=" + p.alternatives().stream().map(GraphPlan::missingExact).toList());
                 var bills = p.alternatives().stream().map(GraphPlan::missing).toList();
                 check(bills.contains(Map.of("B", 4L, "feed", 2L)) && bills.contains(Map.of("B", 1L, "feed", 8L)), "archive lost");

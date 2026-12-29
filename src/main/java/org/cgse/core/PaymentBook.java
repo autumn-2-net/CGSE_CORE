@@ -12,7 +12,7 @@ import java.util.function.Predicate;
  * binding, startup and delivery checks against the same request. Ranking is
  * interruptible and cannot withdraw a completed physical receipt.
  */
-final class PaymentBook<K> implements AutoCloseable {
+final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable {
     private final GraphPlan<K> request;
     private final PlanningBudget budget;
     private final RefillWitnessCheck<K> check;
@@ -66,7 +66,7 @@ final class PaymentBook<K> implements AutoCloseable {
                     && item.preserveSeeds() == request.preserveSeeds() && PlanRetention.usable(item)
                     && !PlanRetention.sameWitness(current, item)) {
                 candidate = RefillFrontier.flat(item);
-                if (verify) check.compareOpening(current);
+                if (verify) check.compareOpening(current == null ? null : RefillFrontier.flat(current));
                 else commit(false);
                 return;
             }
@@ -80,6 +80,13 @@ final class PaymentBook<K> implements AutoCloseable {
     GraphPlan<K> receipt() { return receipt; }
     boolean complete() { return current != null && current.feasible(); }
     GraphPlan<K> result() { return accepted != null ? accepted : current; }
+
+    @Override public void trim(long request, PlanningBudget.Pressure level) {
+        // Neither a running comparison nor a provisional commit may lose
+        // its input. Reprice only refers to the flat leader.
+        if (level != PlanningBudget.Pressure.CACHE && merge == null && ranking == null && accepted == null)
+            current = storage.reclaim(current, request);
+    }
 
     private void commit(boolean reduces) {
         if (option < 0) receipt = candidate;
