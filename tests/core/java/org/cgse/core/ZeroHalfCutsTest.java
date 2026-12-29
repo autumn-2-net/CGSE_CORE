@@ -20,17 +20,17 @@ public final class ZeroHalfCutsTest {
             check(!fits(cuts, model.point), "Cut did not separate the fractional point");
             check(separate(cycle(n, order, true), false, 64L << 20, true).isEmpty(), "Open chain was closed into a cycle");
         }
-        Model five = cycle(5, 0, false);
-        var oldBudget = budget(64L << 20);
-        try (var old = new CountRoundingCuts(five.rows, five.low, five.point, oldBudget)) {
-            while (!old.step()) {}
-            check(old.cuts().isEmpty(), "Control should need more than three rows");
-        }
-        check(oldBudget.reservedBytes() == 0, "Control leaked");
         exhaustive();
-        boundsAndClosure();
+        boundsAndClosure(9, 3, 0, 0, 0);
+        boundsAndClosure(5, 9, 0, 0, 0);
+        boundsAndClosure(5, 2, 2, 36, 0);
+        boundsAndClosure(5, 2, 0, 0, 1100);
+        boundsAndClosure(17, 17, 130, 1030, 0);
+        check(separate(cycle(257, 0, false), true, 1 << 20, true).size() == 1, "Wide sparse cycle");
+        check(separate(cycle(257, 0, true), true, 1 << 20, true).isEmpty(), "Wide open path");
+        singletonCancellation();
         boundaries();
-        System.out.println("Zero-half: 24 odd cycles, 24 open neighbors, 240 exhaustive signed/large-offset models; bound premises, sparse closure, certificate replay and resource boundaries passed");
+        System.out.println("Zero-half: 25 odd cycles, 25 open neighbors, 240 exhaustive signed/large-offset models; bound premises, sparse closure, certificate replay and resource boundaries passed");
     }
 
     static Model cycle(int n, int order, boolean missing) {
@@ -82,32 +82,41 @@ public final class ZeroHalfCutsTest {
         }
     }
 
-    private static void boundsAndClosure() throws Exception {
+    private static void boundsAndClosure(int length, int groups, int tails, int padding, int bits) throws Exception {
         for (boolean missing : new boolean[]{false, true}) {
-            int length = 9, n = 3 * length;
-            Model source = cycle(n, 0, false);
-            var low = Arrays.copyOf(source.low, n + 1);
-            var high = Arrays.copyOf(source.high, n + 1);
+            int n = groups * length;
+            var low = new BigInteger[n + 1 + tails];
+            var high = new BigInteger[low.length];
+            Arrays.fill(low, BigInteger.ZERO);
+            Arrays.fill(high, 0, n, BigInteger.ONE);
             low[n] = BigInteger.ONE;
             high[n] = BigInteger.TWO;
             var rows = new ArrayList<ExactLinearProgram.Constraint>();
-            for (int g = 0; g < 3; g++) for (int i = 0; i < length; i++) {
+            for (int i = 0; i < padding; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(
+                    n + 1, BigInteger.ONE.negate(), n + 2, BigInteger.ONE.negate()), BigInteger.valueOf(i)));
+            for (int g = 0; g < groups; g++) for (int i = 0; i < length; i++) {
                 if (missing && g == 0 && i == length - 1) continue;
-                rows.add(new ExactLinearProgram.Constraint(Map.of(g * length + i, BigInteger.ONE,
-                        g * length + (i + 1) % length, BigInteger.ONE, n, BigInteger.ONE), BigInteger.TWO));
+                var pair = new LinkedHashMap<Integer, BigInteger>();
+                pair.put(g * length + i, BigInteger.ONE);
+                pair.put(g * length + (i + 1) % length, BigInteger.ONE);
+                pair.put(n, BigInteger.ONE);
+                // The extra terms telescope on a complete cycle.
+                for (int j = 1; j <= tails; j++) pair.put(n + j, BigInteger.valueOf(i == 0 ? length - 1 : -1));
+                rows.add(new ExactLinearProgram.Constraint(pair, BigInteger.TWO));
             }
             var demand = new LinkedHashMap<Integer, BigInteger>();
-            for (int i = 0; i < n; i++) demand.put(i, BigInteger.ONE.negate());
-            demand.put(n, BigInteger.valueOf(13));
+            var scale = BigInteger.ONE.shiftLeft(bits);
+            for (int i = 0; i < n; i++) demand.put(i, scale.negate());
+            demand.put(n, BigInteger.valueOf(groups * (length / 2) + 1).multiply(scale));
             rows.add(new ExactLinearProgram.Constraint(demand, BigInteger.ZERO));
             var model = new Model(rows, low, high, null);
             var cuts = separate(model, true, 64L << 20, true);
             if (!missing) check(cuts.stream().anyMatch(c -> c.terms().equals(Map.of(n, BigInteger.ONE)) && c.upper().signum() == 0), "Lost shared lower-bound premise in closure");
             else {
-                var witness = new ExactRational[n + 1];
+                var witness = new ExactRational[low.length];
                 Arrays.fill(witness, ExactRational.ZERO);
                 witness[n] = ExactRational.ONE;
-                for (int g = 0; g < 3; g++) for (int i = 0; i < length - (g == 0 ? 0 : 1); i += 2) witness[g * length + i] = ExactRational.ONE;
+                for (int g = 0; g < groups; g++) for (int i = 0; i < length - (g == 0 ? 0 : 1); i += 2) witness[g * length + i] = ExactRational.ONE;
                 check(fits(rows, witness) && fits(cuts, witness), "Open feasible neighbor lost to sparse closure");
             }
         }
@@ -119,7 +128,7 @@ public final class ZeroHalfCutsTest {
         budget.proofJournal(journal);
         List<ExactLinearProgram.Constraint> cuts;
         try (var search = pairs ? CountZeroHalfCuts.pairs(model.rows, model.low, model.high, budget) :
-                new CountZeroHalfCuts(model.rows, model.low, model.high, model.point, budget)) {
+                new CountZeroHalfCuts(model.rows, model.low, id -> true, budget)) {
             if (search == null) cuts = List.of();
             else { while (!search.step()) {} cuts = search.cuts(); }
         }
@@ -135,11 +144,6 @@ public final class ZeroHalfCutsTest {
             established.add(new CountProof.Row(Map.of(i, BigInteger.ONE.negate()), model.low[i].negate()));
             if (model.high[i] != null) established.add(new CountProof.Row(Map.of(i, BigInteger.ONE), model.high[i]));
         }
-        for (var proof : journal.rounding()) {
-            check(established.containsAll(proof.axioms()), "Invented rounding premise");
-            check(CountProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "Invalid rounding certificate");
-            established.add(proof.consequence());
-        }
         for (var proof : journal.derivations()) {
             check(established.containsAll(proof.axioms()), "Invented sparse-closure premise");
             check(CountProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "Invalid aggregation certificate");
@@ -149,28 +153,77 @@ public final class ZeroHalfCutsTest {
         return cuts;
     }
 
+    private static void singletonCancellation() throws Exception {
+        // Two parallel signed pairs imply x <= 0. In the second model
+        // the signs reverse and imply x >= 1. One remaining term suffices
+        // to carry either consequence into a third, non-Boolean coordinate.
+        for (int direction : new int[]{1, -1}) {
+            var one = BigInteger.ONE;
+            var zero = BigInteger.ZERO;
+            var sign = BigInteger.valueOf(direction);
+            var rhs = direction > 0 ? one : zero;
+            var rows = List.of(
+                    new ExactLinearProgram.Constraint(Map.of(0, sign, 1, one), rhs),
+                    new ExactLinearProgram.Constraint(Map.of(0, sign, 1, one.negate()), rhs.subtract(one)),
+                    new ExactLinearProgram.Constraint(Map.of(0, sign.negate(), 2, sign.negate()), sign.negate()));
+            var model = new Model(rows, new BigInteger[]{zero, zero, zero}, new BigInteger[]{one, one, BigInteger.TWO}, null);
+            var cuts = separate(model, true, 64L << 20, true);
+            check(cuts.contains(new ExactLinearProgram.Constraint(Map.of(2, sign.negate()), rhs.negate())),
+                    "Missing signed singleton transfer");
+            for (int x = 0; x <= 1; x++) for (int y = 0; y <= 1; y++) for (int z = 0; z <= 2; z++) {
+                var point = new ExactRational[]{ExactRational.of(BigInteger.valueOf(x)), ExactRational.of(BigInteger.valueOf(y)),
+                        ExactRational.of(BigInteger.valueOf(z))};
+                if (fits(rows, point)) check(fits(cuts, point), "Eliminated feasible signed triple");
+            }
+        }
+    }
+
     private static void boundaries() throws Exception {
         Model model = cycle(97, 0, false);
         for (long bytes : new long[]{512, 16384, 131072}) separate(model, false, bytes, true);
-        for (int threshold : new int[]{0, 100, 500, 1000, 2500}) {
+        var measured = budget(64L << 20);
+        List<ExactLinearProgram.Constraint> baseline;
+        try (var search = CountZeroHalfCuts.pairs(model.rows, model.low, model.high, measured)) {
+            while (!search.step()) {}
+            baseline = search.cuts();
+        }
+        check(!baseline.isEmpty() && measured.reservedBytes() == 0, "No complete reference");
+        var consuming = budget(64L << 20);
+        long retained;
+        try (var search = CountZeroHalfCuts.pairs(model.rows, model.low, model.high, consuming)) {
+            while (!search.step()) {}
+            retained = search.transferBytes();
+        }
+        check(retained > 0 && consuming.reservedBytes() == retained, "Lost row storage at handoff");
+        consuming.release(retained);
+        check(consuming.reservedBytes() == 0, "Retained cuts leaked");
+        for (long slice : new long[]{1, 11, 128}) {
+            var ticket = budget(64L << 20);
+            try (var search = CountZeroHalfCuts.pairs(model.rows, model.low, model.high, ticket)) {
+                check(CountFrontierChecks.finish(ticket, slice, search::step) > 0, "No handoff");
+                check(baseline.equals(search.cuts()), "Changed cut after handoff");
+            }
+            check(ticket.nodes() == measured.nodes() && ticket.reservedBytes() == 0, "Repeated work or retained memory");
+        }
+        for (long threshold : new long[]{0, 1, measured.nodes() / 8, measured.nodes() / 4, measured.nodes() / 2}) {
             PlanningBudget[] owner = {null};
             owner[0] = new PlanningBudget(0, 20_000_000, 64L << 20,
                     () -> owner[0] != null && owner[0].nodes() >= threshold, System::nanoTime);
-            try (var search = new CountZeroHalfCuts(model.rows, model.low, model.high, model.point, owner[0])) {
+            try (var search = new CountZeroHalfCuts(model.rows, model.low, id -> true, owner[0])) {
                 while (!search.step()) {}
                 throw new AssertionError("Cancellation ignored");
             } catch (CancellationException expected) {}
             check(owner[0].reservedBytes() == 0, "Cancellation leaked");
             var shared = budget(64L << 20);
-            try (var search = new CountZeroHalfCuts(model.rows, model.low, model.high, model.point, shared)) {
+            try (var search = new CountZeroHalfCuts(model.rows, model.low, id -> true, shared)) {
                 shared.charge(20_000_000 - threshold);
                 try { while (!search.step()) {} throw new AssertionError("Shared cutoff ignored"); }
                 catch (PlanningBudget.Exhausted expected) {}
             }
             check(shared.reservedBytes() == 0, "Shared cutoff leaked");
         }
-        var tiny = new PlanningBudget(0, 1024, 64L << 20, () -> false, System::nanoTime);
-        try (var search = new CountZeroHalfCuts(model.rows, model.low, model.high, model.point, tiny)) {
+        var tiny = new PlanningBudget(0, measured.nodes() / 8, 64L << 20, () -> false, System::nanoTime);
+        try (var search = new CountZeroHalfCuts(model.rows, model.low, id -> true, tiny)) {
             try {
                 while (!search.step()) {}
                 throw new AssertionError("Missing request stop");

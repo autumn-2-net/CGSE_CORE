@@ -664,11 +664,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (zeroHalf != null) {
             if (!zeroHalf.step()) return;
             var cuts = zeroHalf.cuts();
+            workspace += zeroHalf.transferBytes();
             zeroHalf.close();
             zeroHalf = null;
-            long bytes = cuts.stream().mapToLong(row -> 192L + 128L * row.terms().size()).sum();
-            if (!cuts.isEmpty() && budget.tryReserve(bytes)) {
-                workspace += bytes;
+            if (!cuts.isEmpty()) {
                 linearConstraints.addAll(cuts);
                 learnedMaterials.addAll(cuts);
             }
