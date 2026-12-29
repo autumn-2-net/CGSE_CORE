@@ -382,9 +382,18 @@ final class ExactLinearProgram implements AutoCloseable {
         return result != null;
     }
 
+    static long denseBytes(int variables, int rows) {
+        // Basis and nonbasis identifiers share one signed int namespace.
+        if (variables < 0 || rows < 0 || (long) variables + rows + 2 > Integer.MAX_VALUE - 8L)
+            return Long.MAX_VALUE;
+        long cells = (variables + 2L) * (rows + 2L);
+        long index = 64L * (variables + rows + 2L);
+        return cells > (Long.MAX_VALUE - index) / 768L ? Long.MAX_VALUE : cells * 768L + index;
+    }
+
     private void startTable(Basis ancestor) {
         long cells = (rows + 2L) * (variables + 2L);
-        long bytes = cells * 768L + 64L * (rows + variables + 2L);
+        long bytes = denseBytes(variables, rows);
         if (variables > 384 || rows > 512 || cells > 65_536 || !budget.tryReserve(bytes)) {
             if (ExactRevisedProgram.suitable(variables, this.constraints))
                 sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget);
