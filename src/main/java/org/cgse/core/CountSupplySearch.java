@@ -43,6 +43,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private PlanVerification.Fold<K> checkedFold;
     private RefillPublication<K> publication;
     private GraphPlan<K> candidate, checked, archive;
+    private boolean reviewingCorner;
     private BigInteger extra = BigInteger.ZERO;
     private Iterator<Map.Entry<K, CountFarkasProof.Price>> priceScan;
     private Phase phase = Phase.LOAD;
@@ -71,7 +72,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         failure = budget.failureDetail();
     }
 
-    boolean tightTransfer() { return blocked && joint; }
+    boolean tightTransfer() { return blocked && joint && publication == null; }
 
     private final Map<K, BigInteger> floorsByKey = new LinkedHashMap<>();
     private CountFunding<K> funded;
@@ -96,17 +97,31 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             // Every paid coordinate attains its independent lower bound.
             // The original-stock proof is still required for a negative.
             long bytes = funded.takeCharge();
-            // All other receipts from this arm refer to more expensive
-            // terminal purchases. They die with this owner, apart from
-            // any opening whose charge has already been transferred.
-            budget.release(retained);
-            retained = savedBytes = bytes;
-            checked = plan;
-            archive = null;
+            var prior = result();
+            // A lower bound on purchases does not compare circulating stock.
+            // Retain previously verified schedules until the Pareto merge has
+            // checked all resource dimensions.
+            if (replay != null) {
+                replay.reset();
+                replay = null;
+                releaseReceipt(candidateBytes);
+            }
+            if (publication != null) publication.close();
+            if (checkedFold != null) releaseReceipt(checkedFold.bytes());
             checkedFold = null;
-            attained = plan.missingExact().size();
+            retained += bytes;
+            savedBytes = bytes;
+            checked = plan;
             joint = false;
-            finish();
+            if (prior == null) {
+                attained = plan.missingExact().size();
+                finish();
+            } else {
+                archive = RefillPublication.interrupted(plan, prior, budget);
+                publication = new RefillPublication<>(plan, prior, budget);
+                reviewingCorner = true;
+                phase = Phase.PUBLISH;
+            }
         }
         funded.close();
         funded = null;
@@ -156,11 +171,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 case REFINE -> refine();
                 case DIRECT -> direct();
                 case COMPARE -> compare();
-                case PUBLISH -> {
-                    if (!publication.step()) yield false;
-                    checked = archive = publication.result();
-                    yield finish();
-                }
+                case PUBLISH -> publish();
                 case DONE -> true;
             };
         } catch (PlanningBudget.Exhausted limit) {
@@ -509,18 +520,12 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private boolean replay(AllocationSearch.Candidate<K> assembly) {
-        // An alternative must dominate the retained bill to merit replay.
-        // Do not spend a second charged pass after the physical check succeeds.
-        if (checkingAlternative && !improves()) {
-            candidate = checked;
-            return assess();
-        }
         long bytes = assembly.witnessBytes();
         if (!budget.tryReserve(bytes)) return retryMix();
         candidateBytes = bytes;
         retained += bytes;
         replay = new RefillWitnessCheck<>(compiler, stock, external, Map.of(), Set.of(), true, budget);
-        if (checked != null && !checkingAlternative && descent == null) replay.compareOpening(checked);
+        if (checked != null) replay.compareOpening(checked);
         replay.fromAssembly(assembly);
         phase = Phase.REPLAY;
         return false;
@@ -578,26 +583,20 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         // This replay certifies a single physical word. Publish it before
         // retiring the old assembly or starting price/lot comparisons.
         if (!candidate.alternatives().isEmpty()) candidate = candidate.withAlternatives(List.of());
-        boolean replaces = checkingAlternative || polishing || candidate.feasible();
-        boolean compare = checked != null && !replaces;
+        boolean compare = checked != null && !candidate.feasible();
         if (compare) {
+            // Keep the old price reference stable while publishing the
+            // checked challenger to the interruption and owner channels.
+            archive = replay.samePrice(checked) ? checked : replay.reducesBill(checked)
+                    ? RefillPublication.interrupted(candidate, checked, budget)
+                    : RefillPublication.interrupted(checked, candidate, budget);
             publication = new RefillPublication<>(checked, candidate, budget);
-            checked = archive = replay.reducesBill(checked) ? RefillPublication.interrupted(candidate, checked, budget) :
-                    replay.differentOpening(checked) ?
-                    checked.withAlternatives(List.of(candidate)) :
-                    RefillPublication.interrupted(checked, candidate, budget);
         } else {
+            if (checked != null) releaseReceipt(retained - candidateBytes -
+                    (checkedFold == null ? 0L : checkedFold.bytes()));
             checked = candidate;
             archive = null;
-            if (replaces) {
-                budget.release(savedBytes);
-                retained -= savedBytes;
-            }
             savedBytes = candidateBytes;
-        }
-        if (polishing) {
-            descent.close();
-            descent = null;
         }
         // Keep at most one fold across repricing. The coordinator compares
         // it with the selected word and its physical bindings before reuse.
@@ -611,10 +610,48 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         replay = null;
         if (candidate.feasible()) return finish();
         if (compare) {
-            priceScan = prices.entrySet().iterator();
-            phase = Phase.COMPARE;
+            if (checkingAlternative || polishing) phase = Phase.PUBLISH;
+            else {
+                extra = BigInteger.ZERO;
+                priceScan = prices.entrySet().iterator();
+                phase = Phase.COMPARE;
+            }
             return false;
         }
+        return afterReceipt(projectedMix);
+    }
+
+    private void releaseReceipt(long bytes) {
+        budget.release(bytes);
+        retained -= bytes;
+    }
+
+    private boolean publish() {
+        if (!publication.step()) return false;
+        var merged = publication.result();
+        publication.close();
+        publication = null;
+        boolean promoted = !PlanRetention.sameWitness(merged, checked);
+        if (reviewingCorner) {
+            // Reuse a bound only for the bill which attained it.
+            attained = promoted ? 0 : checked.missingExact().size();
+        } else if (!promoted && merged.alternatives().size() == checked.alternatives().size()) {
+            releaseReceipt(candidateBytes);
+        } else if (promoted) {
+            if (merged.alternatives().isEmpty()) releaseReceipt(savedBytes);
+            savedBytes = candidateBytes;
+        }
+        checked = archive = merged;
+        if (reviewingCorner || !checkingAlternative && descent == null) return finish();
+        if (descent != null) {
+            if (!promoted) return resumeDebits();
+            descent.close();
+            descent = null;
+        }
+        return afterReceipt(false);
+    }
+
+    private boolean afterReceipt(boolean projectedMix) {
         if (checkingAlternative) {
             // The accepted word gets its own check against the original floors.
             if (blocked) index = attained = matched = aboveFloor = 0;
@@ -639,19 +676,6 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 checked.missingExact().size() != 1) return false;
         return checked.missingExact().getOrDefault(pairedFloor, BigInteger.ZERO)
                 .compareTo(credits.get(pairedFloor)) > 0;
-    }
-
-    private boolean improves() {
-        var bill = candidate.missingExact();
-        var old = checked.missingExact();
-        boolean better = bill.size() < old.size();
-        for (var entry : bill.entrySet()) {
-            budget.check();
-            int order = entry.getValue().compareTo(old.getOrDefault(entry.getKey(), BigInteger.ZERO));
-            if (order > 0) return false;
-            better |= order < 0;
-        }
-        return better;
     }
 
     private boolean assess() {
@@ -997,8 +1021,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
 
     boolean fundedStockTried() { return fundedStockTried; }
     boolean blocked() { return blocked; }
-    boolean tight() { return blocked && checked != null && attained == checked.missingExact().size(); }
-    GraphPlan<K> result() { return checked; }
+    boolean tight() {
+        return blocked && publication == null && checked != null && attained == checked.missingExact().size();
+    }
+    GraphPlan<K> result() { return archive == null ? checked : archive; }
 
     boolean checkedOptions(GraphPlan<K> plan) {
         return PlanRetention.sameArchive(archive, plan);
@@ -1009,7 +1035,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // The owner may retain the first verified physical word while we
     // continue improving it. Fold, model and later alternatives stay here.
     long takeOpeningCharge() {
-        if (checked == null || checked.feasible() || !checked.alternatives().isEmpty() ||
+        if (publication != null || checked == null || checked.feasible() || !checked.alternatives().isEmpty() ||
                 savedBytes <= 0 || savedBytes > retained) return 0;
         long bytes = savedBytes;
         savedBytes = 0;

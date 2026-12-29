@@ -84,11 +84,6 @@ final class RefillWitnessCheck<K> {
         reference = paid;
     }
 
-    boolean differentOpening(GraphPlan<K> paid) {
-        return accepted() && PlanRetention.sameWitness(reference, paid) &&
-                (differentOpening || subject.initialExact().size() != paid.initialExact().size());
-    }
-
     /** All three dimensions of a receipt, compared while paying for
      * verification. No map read is needed at the handoff boundary. */
     boolean samePrice(GraphPlan<K> paid) {
