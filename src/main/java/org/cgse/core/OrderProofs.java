@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** One immutable order's explanations, translated by recipe identity across strategies. */
-final class OrderProofs<K> implements AutoCloseable {
+final class OrderProofs<K> implements AutoCloseable, PlanningBudget.Reclaimable {
 
     RecipeCountModel<K> model;
     private final PlanningBudget budget;
@@ -84,14 +84,15 @@ final class OrderProofs<K> implements AutoCloseable {
         void publish() { outgoing.transfer(pool, conflicts); }
 
         private final class Delivery {
-            long seen, evictions, retry, attempted;
+            long seen, evictions, retry, attempted, attemptedEvictions;
 
             void transfer(CountConflictPool source, CountConflictPool destination) {
                 budget.checkpoint();
                 if (source.isEmpty()) return;
                 long revision = source.revision();
                 boolean lost = evictions != destination.evictions();
-                if (!lost && (seen == revision || attempted == revision && retry > budget.availableBytes())) return;
+                if (!lost && seen == revision) return;
+                if (attempted == revision && attemptedEvictions == destination.evictions() && retry > budget.availableBytes()) return;
                 if (!compatible(local)) return;
                 var rows = source.since(lost ? 0 : seen);
                 // Record an unconditional proof before an optional remapping
@@ -104,6 +105,7 @@ final class OrderProofs<K> implements AutoCloseable {
                 if (source == pool) imported += rows.size();
                 retry = destination.admit(rows);
                 attempted = revision;
+                attemptedEvictions = destination.evictions();
                 // No advance on a partial import. A later withdrawal by
                 // another publisher reopens the complete resident snapshot.
                 if (retry == 0) {
@@ -263,6 +265,12 @@ final class OrderProofs<K> implements AutoCloseable {
             return core;
         }
         return null;
+    }
+
+    @Override
+    public void trim(long request, PlanningBudget.Pressure level) {
+        conflicts.trim(request, level);
+        if (prefixRevision != conflicts.revision()) prefixConflicts = List.of();
     }
 
     @Override

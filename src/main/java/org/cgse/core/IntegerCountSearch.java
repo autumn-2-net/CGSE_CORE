@@ -65,13 +65,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private CountReachability<K> reachability;
     private IntegerCountBranch<K> reachabilityProbe;
     private long reachabilityWork;
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+    private final Service service = new Service();
     private final PlanningBudget.Charges shellCharges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges reachabilityCharges = new PlanningBudget.Charges();
-    private long work, firstWitnessWork = -1, firstWitnessNanos;
-    // Unsigned ticks, not rounded visits. Each bucket is a subset of
-    // the two request clocks and is drained exactly once per wave.
-    private long frontierWork, continuationWork;
+    private long firstWitnessWork = -1, firstWitnessNanos;
     private int branches, rounds, suspensions, boundPrunes, choicePrunes, peakWidth;
     private long descents, steals;
 
@@ -232,13 +229,13 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         exchange.receive();
         budget.note("integer_counts_transfer", "complete_scope; recipes=" + model.recipes.size() +
-                "; retained_work=" + work + "; branches=" + branches);
+                "; retained_work=" + service.work() + "; branches=" + branches);
         return Handoff.TRANSFERRED;
     }
 
     /** Pull original order clauses into an optional program view. No reverse inference is made. */
     void importProgramConflicts(RecipeCountModel<K> original, Map<String, PlanStep> programs, List<CountConflict> conflicts) {
-        if (model == null || partitionComplete() || conflicts.isEmpty() || work != 0) return;
+        if (model == null || partitionComplete() || conflicts.isEmpty() || service.work() != 0) return;
         Map<String, Integer> positions = new HashMap<>();
         for (int i = 0; i < original.recipes.size(); i++) positions.put(original.recipes.get(i).id(), i);
         List<Map<Integer, BigInteger>> terms = new ArrayList<>();
@@ -259,7 +256,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     boolean step(PlanningScheduler.Slice slice) {
-        try (var retained = budget.retained(checkpoints);
+        try (var shared = proofs == null ? null : budget.retained(proofs);
+             var feedback = budget.retained(choiceConflicts);
+             var retained = budget.retained(checkpoints);
              var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
             return stepMeasured(slice);
         } catch (Error failure) {
@@ -298,7 +297,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 exchange.receive();
                 exchange.publish();
             } finally {
-                work += charges.add(budget, before);
+                service.account(budget, before);
             }
         }
         // A verified plan is already visible. Finish its peers that are
@@ -316,7 +315,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             long before = budget.threadTicks();
             boolean smallPopulation;
             try { smallPopulation = compileRecovery && CountReachability.smallClosedPopulation(model); }
-            finally { work += charges.add(budget, before); }
+            finally { service.account(budget, before); }
             if (smallPopulation) {
                 prepareReachability();
                 // Optional admission failure must not suppress the older
@@ -361,7 +360,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         try {
             prepareDispatch();
         } finally {
-            work += charges.add(budget, setup);
+            service.account(budget, setup);
         }
         if (pending.isEmpty() && deferred.isEmpty()) {
             tree.finish();
@@ -513,7 +512,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         boolean needPartition = split && !partition;
         // Both classes advance on actual service. A newly created sibling
         // cannot dilute the credit of the retained continuation queue.
-        if (!deferred.isEmpty() && Long.compareUnsigned(continuationWork, frontierWork) <= 0)
+        if (!deferred.isEmpty() && service.preferContinuation())
             selected.add(deferred.removeFirst());
         // Charge nothing until admission. During selection, the new siblings
         // have not yet opened their models, so they are absent from the ledger.
@@ -623,18 +622,33 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         for (var branch : wave) if (branch.state == IntegerCountBranch.State.FOUND) retain(branch);
     }
 
+    /** Worker receipts are drained once per wave. Coordinator work
+     * contributes to the same rounded total without biasing either lane. */
+    static final class Service {
+        private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
+        private long frontier, continuation, total;
+
+        void collect(IntegerCountBranch<?> branch) {
+            long ticks = branch.drainWorkTicks();
+            if (branch.deferredVisit) continuation += ticks;
+            else frontier += ticks;
+            total += charges.addTicks(ticks);
+        }
+
+        void account(PlanningBudget budget, long mark) {
+            total += charges.add(budget, mark);
+        }
+
+        long work() { return total; }
+
+        boolean preferContinuation() { return Long.compareUnsigned(continuation, frontier) <= 0; }
+    }
+
     private void merge(List<IntegerCountBranch<K>> wave, boolean continueSearch) {
         // Commit every paid conclusion before feedback, child setup or
         // another sibling can hit the request limit.
         for (var branch : wave) {
-            // Captured extra service is charged to raw work and request budget,
-            // but creates no debt in the ordinary continuation/frontier ratio.
-            long ticks = branch.drainWorkTicks();
-            if (branch.deferredVisit) continuationWork += ticks;
-            else frontierWork += ticks;
-            // Branch and coordinator can run on different workers. Merge the
-            // exact visit once, rounding after all branches have contributed.
-            work += charges.addTicks(ticks);
+            service.collect(branch);
             if (branch.choicePruned) choicePrunes++;
         }
         // All worker debits above come from branch-owned receipts,
@@ -654,7 +668,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
             consumeBranches(wave, continueSearch);
         } finally {
-            work += charges.add(budget, before);
+            service.account(budget, before);
         }
     }
 
@@ -697,9 +711,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // Optional cache refusal/eviction loses pruning, never coverage.
             branch.usedMaterials.clear();
             branch.learnedMaterials.clear();
-            branch.learnedChoices.clear();
-            branch.releaseExecutionConflicts();
-            branch.usedChoices.clear();
             // A proof scout may discover a useful count vector whose execution
             // requires support branching. Keep the primary search responsible
             // for those domains; otherwise a bounded optional task could spawn
@@ -778,13 +789,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             if (supportConflicts.size() == 64) break;
             supportConflicts.add(conflict);
         }
-        // Partial auxiliary conflicts do not change the primary branch's
-        // established decision order. Only a closed
-        // root proof is promoted immediately; incumbent plans are shared
-        // after the same original-recipe execution verification as before.
-        if (branch.auxiliaryMode == 0) choiceConflicts.add(branch.learnedChoices);
-        else choiceConflicts.add(branch.learnedChoices.stream().filter(c -> c.assumptions().isEmpty()).toList());
-        choiceConflicts.used(branch.usedChoices);
+        branch.publishChoices(choiceConflicts);
     }
 
     private boolean duplicateAuxiliary(IntegerCountBranch<K> branch) {
@@ -855,9 +860,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (best == null) {
             best = candidate;
             outcomes.select(candidate.plan());
-            firstWitnessWork = work;
+            firstWitnessWork = service.work();
             firstWitnessNanos = System.nanoTime();
-            budget.note("integer_counts_first", "work=" + work + "; elapsed_ms=" + (firstWitnessNanos - started) / 1_000_000.0 +
+            budget.note("integer_counts_first", "work=" + service.work() + "; elapsed_ms=" + (firstWitnessNanos - started) / 1_000_000.0 +
                     "; branches=" + branches + "; result=" + branch.plan.result());
         } else {
             var previous = best;
@@ -908,7 +913,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             }
         } finally {
             shellWork += shellCharges.add(budget, before);
-            work += charges.add(budget, before);
+            service.account(budget, before);
         }
         if (shellProbe.state == IntegerCountBranch.State.OPEN) return false;
         boolean found = shellProbe.state == IntegerCountBranch.State.FOUND;
@@ -968,7 +973,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private void accountReachability(long before) {
         reachabilityWork += reachabilityCharges.add(budget, before);
-        work += charges.add(budget, before);
+        service.account(budget, before);
     }
 
     private boolean stepReachability() {
@@ -1175,9 +1180,9 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (proved && !unresolved && outstanding.get() == 0 && !settled()) outcomes.proveOriginal();
         budget.note("integer_counts", "branches=" + branches + "; slices=" + rounds + "; suspended=" + suspensions +
                 "; peak_width=" + peakWidth + "; descents=" + descents + "; steals=" + steals +
-                "; work=" + work + "; incumbent_bytes=" + (best == null ? 0 : best.memory()) +
+                "; work=" + service.work() + "; incumbent_bytes=" + (best == null ? 0 : best.memory()) +
                 "; bound_prunes=" + boundPrunes + "; unresolved=" + unresolved + "; witness=" + (best != null) +
-                "; first_work=" + firstWitnessWork + "; improvement_work=" + (firstWitnessWork < 0 ? 0 : work - firstWitnessWork) +
+                "; first_work=" + firstWitnessWork + "; improvement_work=" + (firstWitnessWork < 0 ? 0 : service.work() - firstWitnessWork) +
                 "; improvement_ms=" + (firstWitnessWork < 0 ? 0 : (System.nanoTime() - firstWitnessNanos) / 1_000_000.0));
         choiceConflicts.report();
         materialConflicts.report();

@@ -3,80 +3,72 @@
 
 package org.cgse.core;
 
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.Executors;
 
-/** Raw paid service, not the number of slices, determines the next lane. Each supplier pays a fixed number of real SCANs. */
+/** Lane selection uses raw branch service, including receipts produced on
+ * a different worker. The coordinator rounds branch and feedback work once. */
 public final class CountWorkMigrationTest {
-    static Object field(Object owner, String name) throws Exception {
-        var f = owner.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(owner);
-    }
-
-    static long inject(IntegerCountBranch<String> branch, int scans) {
-        var b = branch.budget;
-        var mark = b.threadTicks();
-        branch.run(List.of(), List.of(), List.of(), null, () -> {
-            b.operations(PlanningBudget.Operation.SCAN, 0, scans);
-            return true;
-        });
-        long received = b.threadTicks() - mark;
-        if (received != 4L * scans) throw new AssertionError("stop hook did not isolate the paid visit");
-        return received;
-    }
-
-    @SuppressWarnings("unchecked")
-    static boolean sample(int[] regular, int[] delayed) throws Exception {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L, true);
-        var rule = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("T", 1L));
-        boolean match;
-        try (var owner = new IntegerCountSearch<>(new GraphCompiler<>(List.of(rule)), "T", 1, Map.of("A", 1L),
-                Map.of(), Set.of(), Set.of(), false, true, b, 0L, null, false)) {
-            var pending = (Deque<IntegerCountBranch<String>>) field(owner, "pending");
-            var first = pending.removeFirst();
-            var wave = new ArrayList<IntegerCountBranch<String>>();
-            long normal = 0, deferred = 0;
-            for (int kind = 0; kind < 2; ++kind) {
-                for (int scans : kind == 0 ? regular : delayed) {
-                    var branch = wave.isEmpty() ? first : new IntegerCountBranch<>(first.model, first.execution,
-                            first.target, first.amount, first.stock, first.seeds, first.external, first.preserve,
-                            first.force, b, first.started, List.of());
-                    branch.deferredVisit = kind == 1;
-                    wave.add(branch);
-                    if (kind == 0) normal += inject(branch, scans);
-                    else deferred += inject(branch, scans);
-                }
-            }
-            var merge = IntegerCountSearch.class.getDeclaredMethod("merge", List.class, boolean.class);
-            merge.setAccessible(true);
-            merge.invoke(owner, wave, true);
-            long total = (long) field(owner, "work");
-            if (total != PlanningBudget.units(normal + deferred)) throw new AssertionError("coordinator ledger");
-            var take = IntegerCountSearch.class.getDeclaredMethod("take", int.class, int.class);
-            take.setAccessible(true);
-            var chosen = ((List<IntegerCountBranch<String>>) take.invoke(owner, 1, 4)).get(0);
-            boolean expected = deferred <= normal;
-            match = chosen.deferredVisit == expected;
-            System.out.printf("normal=%d/%d branches deferred=%d/%d branches total=%d expectedDelayed=%s actualDelayed=%s%n",
-                    normal, regular.length, deferred, delayed.length, total, expected, chosen.deferredVisit);
-            chosen.close();
-        }
-        if (b.reservedBytes() != 0) throw new AssertionError("lifetime");
-        return match;
-    }
-
     public static void main(String[] args) throws Exception {
-        int mismatch = 0;
-        if (!sample(new int[]{2}, new int[]{8})) mismatch++;
-        if (!sample(new int[]{2}, new int[]{2, 2, 2, 2})) mismatch++;
-        if (!sample(new int[]{15}, new int[]{8})) mismatch++;
-        if (!sample(new int[]{5, 5, 5}, new int[]{8})) mismatch++;
-        if (!sample(new int[]{24}, new int[]{8})) mismatch++;
-        if (!sample(new int[]{24}, new int[]{2, 2, 2, 2})) mismatch++;
-        if (mismatch != 0) throw new AssertionError("continuation service mismatch " + mismatch + "/6");
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L, true);
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 64; i++) {
+            stock.put("A" + i, 1L);
+            recipes.add(new GraphRecipe<>("r" + i, "r" + i,
+                    List.of(new GraphRecipe.Slot<>("A" + i, 1)), Map.of("T", 1L)));
+        }
+        var worker = Executors.newSingleThreadExecutor();
+        try (var model = RecipeCountModel.forProofs(new GraphCompiler<>(recipes), "T", 1,
+                     stock, Map.of(), Set.of(), Set.of(), true, budget);
+             var execution = CountExecution.deferred(model, budget)) {
+            if (model.recipes.size() != 64) throw new AssertionError("model coverage");
+            for (int[] regular : List.of(new int[]{2}, new int[]{15}, new int[]{5, 5, 5}, new int[]{24}))
+                for (int[] delayed : List.of(new int[]{8}, new int[]{2, 2, 2, 2})) {
+                    var service = new IntegerCountSearch.Service();
+                    long before = budget.searchWork();
+                    long ticks = 0;
+                    try (var branch = new IntegerCountBranch<>(model, execution, "T", 1, stock, Map.of(),
+                                 Set.of(), false, true, budget, 0, List.of());
+                         var pool = new CountConflictPool(budget)) {
+                        for (int lane = 0; lane < 2; lane++) {
+                            branch.deferredVisit = lane == 1;
+                            for (int scans : lane == 0 ? regular : delayed) {
+                                worker.submit(() -> {
+                                    // A stale worker clock must not enter the receipt.
+                                    budget.operations(PlanningBudget.Operation.SCAN, 0, 37);
+                                    branch.run(List.of(), List.of(), List.of(), null, () -> {
+                                        budget.operations(PlanningBudget.Operation.SCAN, 0, scans);
+                                        return true;
+                                    });
+                                }).get();
+                                service.collect(branch);
+                                ticks += (long) PlanningBudget.Operation.SCAN.ticks * scans;
+                                service.collect(branch);
+                                if (service.work() != PlanningBudget.units(ticks)) throw new AssertionError("receipt");
+                            }
+                        }
+                        boolean expected = Arrays.stream(delayed).sum() <= Arrays.stream(regular).sum();
+                        for (int n : new int[]{0, 64}) {
+                            // All independent forbidden xi <= -1 are impossible for physical recipe counts.
+                            for (int i = 0; i < n; i++)
+                                branch.learnedChoices.add(new CountConflict(List.of(
+                                        CountConflict.bound(i, BigInteger.ONE.negate(), false))));
+                            long mark = budget.threadTicks();
+                            branch.publishChoices(pool);
+                            service.account(budget, mark);
+                            long charged = budget.threadTicks() - mark;
+                            if (n == 0 ? charged != 0 : charged <= 0 || charged >= (long) n * n)
+                                throw new AssertionError("uncharged or quadratic sparse admission " + charged);
+                            ticks += charged;
+                            if (service.work() != PlanningBudget.units(ticks) || service.work() > budget.searchWork() - before + 1)
+                                throw new AssertionError("lost coordinator work");
+                            if (service.preferContinuation() != expected) throw new AssertionError("lane service");
+                        }
+                    }
+                }
+        } finally { worker.shutdownNow(); }
+        if (budget.reservedBytes() != 0) throw new AssertionError("leak");
     }
 }

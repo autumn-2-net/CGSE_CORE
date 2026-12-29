@@ -59,7 +59,18 @@ public final class CountConflictExchangeTest {
                 if (publishing) shared.publish(shared.model, List.of(clause(id)));
                 else pool.add(List.of(clause(id)));
             }
+            check((publishing ? shared.forModel(local) : pool.snapshot()).contains(a), "spurious eviction");
+            long request = b.availableBytes() + 1;
+            try (var pressure = b.retained(publishing ? shared : pool)) {
+                b.reserve(request);
+            }
             check(!(publishing ? shared.forModel(local) : pool.snapshot()).contains(a), "fixture did not evict");
+            try {
+                within.run();
+                work = b.nodes();
+                within.run();
+                check(work == b.nodes(), "eviction retried despite unchanged shortage");
+            } finally { b.release(request); }
             within.run();
             check((publishing ? shared.forModel(local) : pool.snapshot()).contains(a), "lost eviction invalidation");
         }

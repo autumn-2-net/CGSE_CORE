@@ -2372,6 +2372,17 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         budget.note("count_view_conflicts", "imported=" + values.size() + "; branch_guards=" + current.size());
     }
 
+    /** Drain one publication exactly once. Partial auxiliary conflicts
+     * cannot establish an original-domain negative conclusion. */
+    void publishChoices(CountConflictPool pool) {
+        if (auxiliaryMode == 0) pool.add(learnedChoices);
+        else pool.add(learnedChoices.stream().filter(c -> c.assumptions().isEmpty()).toList());
+        pool.used(usedChoices);
+        learnedChoices.clear();
+        releaseExecutionConflicts();
+        usedChoices.clear();
+    }
+
     List<CountConflict> knownChoices() {
         return knownChoices;
     }

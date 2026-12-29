@@ -57,7 +57,7 @@ public final class CountSearchOwnershipTest {
                      Set.of(), Set.of(), true, budget), budget)) {
             var model = model(search);
             var beforePending = new ArrayList<>((Collection<?>) get(search, "pending"));
-            long work = number(search, "work"), global = budget.searchWork();
+            long global = budget.searchWork(), local = budget.threadSearchTicks();
             // Every witness fires one first and one last transition. Publish
             // independently indexed clauses from both orders before joining.
             var localClause = requiredTransition(model, 0);
@@ -67,7 +67,7 @@ public final class CountSearchOwnershipTest {
                     false, true, budget, STARTED, proofs);
             check(joined == (differentOrder ? IntegerCountSearch.Handoff.SHARED : IntegerCountSearch.Handoff.TRANSFERRED),
                     "Different recipe order lost its independent search: " + joined);
-            check(model(search) == model && number(search, "work") == work && budget.searchWork() >= global,
+            check(model(search) == model && budget.threadSearchTicks() >= local && budget.searchWork() >= global,
                     "Handoff rebuilt columns or refunded completed work");
             check(new ArrayList<>((Collection<?>) get(search, "pending")).equals(beforePending), "Handoff replaced live branches");
             check(proofs.forModel(model).contains(localClause), "Local clause lost its recipe-coordinate translation");
@@ -208,7 +208,6 @@ public final class CountSearchOwnershipTest {
 
     @SuppressWarnings("unchecked")
     private static RecipeCountModel<String> model(Object owner) throws Exception { return (RecipeCountModel<String>) get(owner, "model"); }
-    private static long number(Object owner, String field) throws Exception { return (Long) get(owner, field); }
     private static Object get(Object owner, String field) throws Exception {
         var f = owner.getClass().getDeclaredField(field); f.setAccessible(true); return f.get(owner);
     }

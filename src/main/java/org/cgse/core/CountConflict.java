@@ -10,11 +10,11 @@ import java.util.*;
 record CountConflict(List<ExactLinearProgram.Constraint> assumptions) {
 
     CountConflict {
-        Map<Map<Integer, BigInteger>, ExactLinearProgram.Constraint> strongest = new LinkedHashMap<>();
+        Map<ExactLinearProgram.RowKey, ExactLinearProgram.Constraint> strongest = new LinkedHashMap<>();
         for (var input : assumptions) {
             var row = CountReduction.normalize(input);
-            var old = strongest.get(row.terms());
-            if (old == null || row.upper().compareTo(old.upper()) < 0) strongest.put(row.terms(), row);
+            var old = strongest.get(row.key());
+            if (old == null || row.upper().compareTo(old.upper()) < 0) strongest.put(row.key(), row);
         }
         assumptions = List.copyOf(strongest.values());
     }
