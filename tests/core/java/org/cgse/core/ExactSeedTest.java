@@ -11,8 +11,7 @@ public final class ExactSeedTest {
     static final BigInteger M = BigInteger.valueOf(Long.MAX_VALUE);
     static final BigInteger PLUS = M.add(BigInteger.ONE);
 
-    static void run(String arg) {
-        String mode = arg.replace("old", "");
+    static void run(String mode) {
         var seed = Map.of("S", Long.MAX_VALUE);
         var exact = PlanningInventory.exactSnapshot(Map.of("S", PLUS));
         if (!exact.equals(seed) || !PlanningInventory.exactAmount(exact, "S").equals(PLUS))
@@ -37,7 +36,7 @@ public final class ExactSeedTest {
         PlanVerifier.verify(old);
         PlanVerifier.verifyRuntimeInventory(old);
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, !arg.endsWith("old"));
+                () -> false, System::nanoTime);
         GraphPlanningWork<String> request = null;
         try {
             try {
@@ -71,7 +70,7 @@ public final class ExactSeedTest {
 
     public static void main(String[] args) {
         if (args.length == 0)
-            args = "same wideStock under direct reuse noRecipe directold reuseold noRecipeold fund emit delta".split(" ");
+            args = "same wideStock under direct reuse noRecipe fund emit delta".split(" ");
         for (String arg : args) run(arg);
     }
 }

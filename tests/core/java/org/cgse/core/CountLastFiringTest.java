@@ -11,7 +11,7 @@ public final class CountLastFiringTest {
     private record Cut(int step, long paid) {}
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control exact reverse exactold partial positive".split(" ") : args) sample(mode);
+        for (String mode : args.length == 0 ? "control exact reverse partial positive".split(" ") : args) sample(mode);
         System.out.println("CountLastFiringTest PASS");
     }
 
@@ -21,7 +21,7 @@ public final class CountLastFiringTest {
     }
 
     private static Cut run(String mode, Cut cut) {
-        var b = new PlanningBudget(0, WIDE, WIDE, 0, 64L << 20, () -> false, System::nanoTime, !mode.contains("old"));
+        var b = new PlanningBudget(0, WIDE, WIDE, 0, 64L << 20, () -> false, System::nanoTime);
         var press = new GraphRecipe<>("press", "press", List.of(new GraphRecipe.Slot<>("blank", 1)), Map.of("die", 1L));
         var roll = new GraphRecipe<>("roll", "roll", List.of(new GraphRecipe.Slot<>("blank", 1)), Map.of("strip", 1L));
         var stamp = new GraphRecipe<>("stamp", "stamp", List.of(new GraphRecipe.Slot<>("die", 1),

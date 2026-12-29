@@ -17,7 +17,7 @@ public final class CountStrideReceiptTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "proof journal positive decline proofold".split(" ") : args) sample(mode);
+        for (String mode : args.length == 0 ? "proof journal positive decline".split(" ") : args) sample(mode);
         System.out.println("CountStrideReceiptTest PASS");
     }
 
@@ -30,7 +30,7 @@ public final class CountStrideReceiptTest {
         var low = new BigInteger[]{z(0), z(0), z(0)};
         var high = new BigInteger[]{z(36), z(3), z(3)};
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, !mode.contains("old"));
+                () -> false, System::nanoTime);
         if (mode.contains("journal")) b.proofJournal(new CountProof.Journal(8L << 20));
         try (var reduction = new CountReduction(rows, low, high, b);
              var views = CountModelViews.create(rows, low, high, b);

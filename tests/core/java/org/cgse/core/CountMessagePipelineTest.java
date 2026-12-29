@@ -23,7 +23,7 @@ public final class CountMessagePipelineTest {
         // One case needs a productive LCG frontier to keep its slice.
         // The smaller kernel needs that time for the arithmetic handoff.
         for (var file : List.of("message-sparse-144-arity5-0.txt", "message-sparse-48-2.txt"))
-            run(file, read(file), true, 1_000_000);
+            run(file, read(file), 1_000_000);
         if (args.length > 0 && args[0].equals("handoff")) return;
         for (int seed = 0; seed < 2; seed++) {
             String name = "message-sparse-144-" + seed + ".txt";
@@ -44,10 +44,10 @@ public final class CountMessagePipelineTest {
         // of the search. The holdout needs the undisturbed DFS priors.
         for (String file : List.of("message-sparse-144-arity7-1.txt", "message-sparse-257-arity6-0.txt",
                 "message-sparse-257-arity6-2.txt", "message-sparse-144-arity7-holdout.txt"))
-            run(file, read(file), true);
-        run("mixed/upper", capacities(read("message-sparse-144-arity7-1.txt"), false, 14, 6, 0), true);
-        run("mixed/bands", capacities(read("message-sparse-257-arity6-0.txt"), true, 33, 30, 13), true);
-        run("wide/combined", combine(read("message-sparse-257-arity6-0.txt"), BigInteger.valueOf(1000)), true);
+            run(file, read(file));
+        run("mixed/upper", capacities(read("message-sparse-144-arity7-1.txt"), false, 14, 6, 0));
+        run("mixed/bands", capacities(read("message-sparse-257-arity6-0.txt"), true, 33, 30, 13));
+        run("wide/combined", combine(read("message-sparse-257-arity6-0.txt"), BigInteger.valueOf(1000)));
     }
 
     // Each pair of independently generated balances becomes one wide
@@ -165,19 +165,15 @@ public final class CountMessagePipelineTest {
     }
 
     private static void run(String name, Model model) {
-        run(name, model, false);
+        run(name, model, WORK);
     }
 
-    private static void run(String name, Model model, boolean next) {
-        run(name, model, next, WORK);
-    }
-
-    private static void run(String name, Model model, boolean next, long work) {
+    private static void run(String name, Model model, long work) {
         // The checked fixture point establishes SAT. It
         // is never passed to the solver or used to choose its branches.
         verify(model.rows, model.lower, model.upper, model.planted);
         var budget = new PlanningBudget(0, work, work, PlanningBudget.CACHE_PREPARATION_WORK,
-                256L << 20, () -> false, System::nanoTime, next);
+                256L << 20, () -> false, System::nanoTime);
         // The replay additionally checks primitive recipe prefixes and
         // the produced target before restoring original coordinates.
         var result = CountModelReplay.solve("main-counts", model.rows, model.lower, model.upper, budget, work);

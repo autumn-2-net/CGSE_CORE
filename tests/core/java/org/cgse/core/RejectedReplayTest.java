@@ -9,7 +9,7 @@ import java.util.*;
  * past an invalid prefix, delivery or retained seed. Uses the public entry only. */
 public final class RejectedReplayTest {
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "valid validold prefix prefixold delivery deliveryold seed seedold".split(" ") : args)
+        for (String mode : args.length == 0 ? "valid prefix delivery seed".split(" ") : args)
             sample(mode);
     }
 
@@ -25,7 +25,7 @@ public final class RejectedReplayTest {
         try { PlanVerifier.verify(plan); }
         catch (IllegalArgumentException expected) { rejected = true; }
         if (rejected == valid) throw new AssertionError("bad independent oracle");
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false, () -> 1L, !mode.endsWith("old"));
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false, () -> 1L);
         try (var verification = new PlanVerification<>(plan,b)) {
             for (int call = 1; call <= 2; ++call) {
                 try {

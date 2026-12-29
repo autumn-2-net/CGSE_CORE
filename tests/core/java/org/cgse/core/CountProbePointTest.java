@@ -38,7 +38,7 @@ public final class CountProbePointTest {
         if (mode.startsWith("reverse")) Collections.reverse(rules);
         var compiler = new GraphCompiler<>(rules);
         var budget = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, !mode.endsWith("old"));
+                () -> false, System::nanoTime);
         try (var model = RecipeCountModel.create(compiler, "P0", 1, stock, seeds, Set.of(), Set.of(), false, budget);
              var execution = CountExecution.deferred(model, budget);
              var branch = new IntegerCountBranch<>(model, execution, "P0", 1, stock, seeds,
@@ -97,7 +97,7 @@ public final class CountProbePointTest {
     }
 
     public static void main(String[] args) {
-        if (args.length == 0) args = "two twoold blocked blockedold plain plainold reverse tool tiny".split(" ");
+        if (args.length == 0) args = "two blocked plain reverse tool tiny".split(" ");
         for (String mode : args) run(mode);
     }
 }

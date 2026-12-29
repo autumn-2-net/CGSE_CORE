@@ -21,7 +21,7 @@ public final class SourceRootReceiptTest {
         var destination = changed ? new GraphCompiler<>(List.of(a, press("B", "scrap"))) : compiler;
         Map<String, Long> stock = conditional ? Map.of("dust", 1L) : changed ? Map.of("scrap", 1L) : Map.of();
         Map<String, Long> finalStock = supplied ? Map.of("ore", 1L) : stock;
-        var b = new PlanningBudget(0, WIDE, WIDE, 0, 16L << 20, () -> false, () -> 1L, !mode.endsWith("old"));
+        var b = new PlanningBudget(0, WIDE, WIDE, 0, 16L << 20, () -> false, () -> 1L);
         var model = RecipeCountModel.forProofs(compiler, "plate", 1L, stock, Map.of(), Set.of(), Set.of(), false, b);
         try (var proofs = new OrderProofs<>(model, b)) {
             int index = compiler.producers("plate").indexOf(a);
@@ -61,7 +61,7 @@ public final class SourceRootReceiptTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control work workold restricted supplied catalog".split(" ") : args)
+        for (String mode : args.length == 0 ? "control work restricted supplied catalog".split(" ") : args)
             sample(mode);
     }
 

@@ -40,7 +40,7 @@ public final class CountFeedbackCloseTest {
     }
     static void run(String mode) throws Exception {
         var probe = new Probe(mode);
-        var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L << 20,() -> false,System::nanoTime,!mode.endsWith("old"));
+        var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L << 20,() -> false,System::nanoTime);
         var ore=new Key("ore",probe);
         var flux=new Key("flux",probe);
         var t=new Key("T",probe);
@@ -112,7 +112,7 @@ public final class CountFeedbackCloseTest {
             throw new AssertionError("failed optional comparison dropped verified winner",stopped);
     }
     public static void main(String[] args) throws Exception {
-        if (args.length==0) args="plain plainold once repeat repeatold cancel fatal".split(" ");
+        if (args.length==0) args="plain once repeat cancel fatal".split(" ");
         for (var mode:args) run(mode);
     }
 }

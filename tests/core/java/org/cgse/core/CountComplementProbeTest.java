@@ -16,12 +16,11 @@ public final class CountComplementProbeTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"one", "oneold", "guard", "root",
-                "guardold", "rootold", "reverse", "score", "memory"} : args) run(mode);
+        for (String mode : args.length == 0 ? new String[]{"one", "guard", "root",
+                "reverse", "score", "memory"} : args) run(mode);
     }
 
-    private static void run(String arg) {
-        String mode = arg.replace("old", "");
+    private static void run(String mode) {
         boolean guard = mode.equals("guard"), one = mode.equals("one"), refused = mode.equals("memory");
         var rules = new ArrayList<>(List.of(edge("x", "A", "B", "P", "Q"),
                 edge("y", "B", "C", "Q", "R"), edge("z", "C", "A", "R", "P")));
@@ -32,7 +31,7 @@ public final class CountComplementProbeTest {
         var stock = Map.of("A", 1L, "B", 1L, "C", 1L, "D", 1L);
         var seeds = one ? Map.of("Q", 1L) : Map.of("Q", 1L, "R", 1L);
         var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, !arg.endsWith("old"));
+                () -> false, System::nanoTime);
         try (var model = RecipeCountModel.create(compiler, "P", 1, stock, seeds, Set.of(), Set.of(), false, b);
              var execution = CountExecution.deferred(model, b)) {
             int n = model.recipes.size(), x = -1, backup = -1;
@@ -88,7 +87,7 @@ public final class CountComplementProbeTest {
                         throw new AssertionError("incomplete probe promoted");
                 } else if (branch.state != IntegerCountBranch.State.DEAD || !branch.assumptionsClosed ||
                         branch.proofContradiction == guard || !branch.children.isEmpty())
-                    throw new AssertionError("proved split was discarded " + arg);
+                    throw new AssertionError("proved split was discarded " + mode);
             }
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("budget leak " + b.reservedBytes());
