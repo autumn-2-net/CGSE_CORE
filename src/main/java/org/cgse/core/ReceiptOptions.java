@@ -20,7 +20,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private final ReceiptOptions<K> left, right;
     private final GraphPlan<K> value;
     private final int count, height;
-    private final long bytes, largest, sample;
+    private final long bytes, largest, sample, minimum, tie, repeatedSupports;
     private final java.math.BigInteger uniformTotal;
     private final int uniformKeys;
     private final long amountBits, supportBits;
@@ -29,7 +29,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private ReceiptOptions() {
         left = right = null;
         value = null;
-        bytes = largest = sample = count = height = 0;
+        minimum = tie = repeatedSupports = bytes = largest = sample = count = height = 0;
         uniformTotal = null;
         uniformKeys = -1;
         amountBits = supportBits = 0;
@@ -43,15 +43,16 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         count = height = 1;
         // A result shell and index nodes, material maps and immutable binding
         // table. Recipes themselves belong to the shared catalogue.
-        bytes = 576L + 192L * option.recipes().size()
+        bytes = 624L + 192L * option.recipes().size()
                 + 160L * ((long) option.missingExact().size() + option.initialExact().size() + option.seeds().size());
-        largest = bytes;
+        minimum = largest = bytes;
+        repeatedSupports = 0;
         var indexed = option.missingExact() instanceof ReceiptAmounts<?, ?> a ? a : null;
         uniformTotal = indexed == null ? null : indexed.positiveTotal();
         uniformKeys = uniformTotal == null ? -1 : indexed.size();
         amountBits = indexed == null ? 0 : indexed.amountBit();
         supportBits = indexed == null ? 0 : indexed.supportBit();
-        sample = ReceiptAmounts.sample(option.missingExact()) ^ Long.rotateLeft(ReceiptAmounts.sample(option.initialExact()), 31);
+        tie = sample = ReceiptAmounts.sample(option.missingExact()) ^ Long.rotateLeft(ReceiptAmounts.sample(option.initialExact()), 31);
         restricted = false;
     }
 
@@ -68,6 +69,10 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         uniformKeys = first.uniformKeys == second.uniformKeys ? first.uniformKeys : -1;
         amountBits = first.amountBits | second.amountBits;
         supportBits = first.supportBits | second.supportBits;
+        repeatedSupports = first.repeatedSupports | second.repeatedSupports | (first.supportBits & second.supportBits);
+        var cheapest = first.prefer(second, Long.MAX_VALUE, 0) ? first : second;
+        minimum = cheapest.minimum;
+        tie = cheapest.tie;
         restricted = false;
     }
 
@@ -84,6 +89,9 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         uniformKeys = original.uniformKeys;
         amountBits = original.amountBits;
         supportBits = original.supportBits;
+        minimum = original.minimum;
+        tie = original.tie;
+        repeatedSupports = original.repeatedSupports;
         restricted = true;
     }
 
@@ -214,20 +222,51 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         return largest > other.largest || largest == other.largest && sample > other.sample;
     }
 
-    private ReceiptOptions<K> shed() {
+    // Only an actual allocation shortfall enters here. Group fingerprints
+    // influence which optional records survive pressure, never comparison
+    // or proof. Collisions may reduce diversity, so report every eviction.
+    private ReceiptOptions<K> shed(long need, long repeated) {
         if (value != null) return empty();
-        return left.larger(right) ? first().shed().concat(last()) : first().concat(last().shed());
+        boolean a = left.largest >= need && (left.supportBits & repeated) != 0;
+        boolean b = right.largest >= need && (right.supportBits & repeated) != 0;
+        boolean dropLeft = a != b ? a : left.larger(right);
+        return dropLeft ? first().shed(need, repeated).concat(last()) : first().concat(last().shed(need, repeated));
+    }
+
+    private boolean prefer(ReceiptOptions<K> other, long room, long rare) {
+        if (minimum > room || other.minimum > room) return minimum <= room;
+        boolean a = (supportBits & rare) != 0, b = (other.supportBits & rare) != 0;
+        if (a != b) return a;
+        return minimum < other.minimum || minimum == other.minimum && tie < other.tie;
+    }
+
+    private ReceiptOptions<K> representative(long room, long rare) {
+        var branch = this;
+        while (branch.value == null)
+            branch = branch.left.prefer(branch.right, room, rare) ? branch.first() : branch.last();
+        return branch;
     }
 
     private ReceiptOptions<K> fitting(long room) {
         if (bytes <= room) return this;
-        // For an incremental admission exactly one eviction suffices. Prefer
-        // more representatives, breaking size ties independently of arrival.
-        if (bytes - largest <= room) return shed();
-        // A bulk import may exceed the available space by many records.
-        // Share a fitting range instead of rebuilding the entire tree.
-        if (left.bytes > room) return first().fitting(room);
-        return first().concat(last().fitting(room - left.bytes));
+        if (minimum > room) return empty();
+        if (bytes - largest <= room) return shed(bytes - room, repeatedSupports);
+
+        // Bulk import or reclamation. Keep whole fitting ranges. If both
+        // sides are too large, protect a representative from one side
+        // before descending into the other. No flat scan at interruption.
+        long rare = supportBits & ~repeatedSupports;
+        if (left.minimum + right.minimum > room) return representative(room, rare);
+        if (left.bytes + right.minimum <= room)
+            return first().concat(last().fitting(room - left.bytes));
+        if (right.bytes + left.minimum <= room)
+            return first().fitting(room - right.bytes).concat(last());
+        if (left.prefer(right, room, rare)) {
+            var anchor = first().representative(room - right.minimum, rare);
+            return anchor.concat(last().fitting(room - anchor.bytes));
+        }
+        var anchor = last().representative(room - left.minimum, rare);
+        return first().fitting(room - anchor.bytes).concat(anchor);
     }
 
     /** One account per growing archive. Borrowed input belongs to the caller.

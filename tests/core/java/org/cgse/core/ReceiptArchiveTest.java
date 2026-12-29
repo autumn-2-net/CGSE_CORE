@@ -17,7 +17,57 @@ public final class ReceiptArchiveTest {
         return plan.withRefillOptimality(new GraphPlan.RefillOptimality(true, true));
     }
 
+    private static GraphPlan<String> share(String left, int x, String right, int y) {
+        var id = left + x + right + y;
+        var recipe = new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(left, x),
+                new GraphRecipe.Slot<>(right, y)), Map.of("end", 1L));
+        var plan = new GraphPlan<>("end", 1, false, new PlanStep.Batch(id, 1),
+                Map.of(id, recipe), recipe.inputs(), Map.of(), recipe.inputs(),
+                GraphPlan.Result.MISSING_INPUT, 1, 0);
+        PlanVerifier.verify(plan.fundedForVerification());
+        return plan;
+    }
+
+    private static void families() {
+        var main = make(0);
+        var group = new ArrayList<GraphPlan<String>>();
+        for (int i = 1; i < 96; i++) group.add(share("ore", i, "dust", 96 - i));
+        var other = share("wood", 12, "oil", 27);
+        for (int where : new int[] { 0, 47, group.size() }) {
+            var arrivals = new ArrayList<>(group);
+            arrivals.add(where, other);
+            for (var kind : List.of("bulk", "stream", "reclaim")) {
+                boolean reclaim = "reclaim".equals(kind);
+                long cap = reclaim ? 2L << 20 : 8192;
+                var budget = new PlanningBudget(0, 100_000, cap, () -> false, System::nanoTime);
+                try (var store = new ReceiptOptions.Storage(budget)) {
+                    var result = main;
+                    if ("stream".equals(kind)) {
+                        for (var option : arrivals) {
+                            var next = ReceiptOptions.copy(result.alternatives()).append(option);
+                            result = store.retain(result, main.comparedAlternatives(next));
+                        }
+                    } else {
+                        result = store.retain(result, main.comparedAlternatives(ReceiptOptions.copy(arrivals)));
+                        if (reclaim) {
+                            if (result.alternativesLimited()) throw new AssertionError("Premature eviction");
+                            result = store.reclaim(result, cap - 8192);
+                        }
+                    }
+                    if (!result.alternativesLimited() || !result.alternativesCompared() ||
+                            result.alternatives().size() < 2 || !result.alternatives().contains(other) ||
+                            !PlanRetention.sameWitness(result, main) || budget.reservedBytes() > 8192)
+                        throw new AssertionError("Lost a payable source " + kind + " " + where + " " +
+                                result.alternatives().size() + " " + budget.reservedBytes());
+                    for (var option : result.alternatives()) PlanVerifier.verify(option.fundedForVerification());
+                }
+                if (budget.reservedBytes() != 0) throw new AssertionError("Archive pressure leak");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        families();
         var start = make(0);
         var published = new PlanChannel<String>(1);
         var paid = ReceiptOptions.<String>empty();
