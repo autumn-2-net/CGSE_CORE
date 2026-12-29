@@ -270,7 +270,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 if (pending.isEmpty()) {
                     // Dominance compares markings, not the set of
                     // realizations. No closure proof after rejection.
-                    if (rejected) return finish(Result.UNKNOWN);
+                    if (rejected || witnessOnly) return finish(Result.UNKNOWN);
                     // Check the closure again with ORIGINAL input/output arcs.
                     // A missed predecessor, stale antichain label or unsafe
                     // macro cannot turn a search failure into an absence proof.
@@ -378,7 +378,18 @@ final class BackwardCoverability<K> implements AutoCloseable {
                 BigInteger out = BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L));
                 before.add(in.add(node.required().get(k).subtract(out).max(BigInteger.ZERO)));
             }
-            if (!covered(before)) throw new IllegalStateException("Invalid coverability fixpoint");
+            if (!covered(before)) {
+                // A predecessor outside the optimistic startup box was never
+                // put on the word queue. Add its excluded cone to the proof
+                // frontier. The growing frontier is itself rechecked against
+                // every original recipe before CLOSED can be returned.
+                int k = outside(before);
+                if (k < 0) throw new IllegalStateException("Invalid coverability fixpoint");
+                reserveNode();
+                var bound = new ArrayList<>(Collections.nCopies(keys.size(), BigInteger.ZERO));
+                bound.set(k, initial.get(k).add(BigInteger.ONE));
+                basis.add(new Node(List.copyOf(bound), null, null, 0, 0));
+            }
             if (++verifyRecipe < recipes.size()) return false;
         }
         verifyRecipe = 0;
@@ -388,6 +399,20 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private boolean covered(List<BigInteger> vector) {
         for (Node node : basis) if (leq(node.required(), vector)) return true;
         return false;
+    }
+
+    private int outside(List<BigInteger> vector) {
+        for (int k = unbounded.nextClearBit(0); k < keys.size(); k = unbounded.nextClearBit(k + 1)) {
+            charge();
+            if (vector.get(k).compareTo(initial.get(k)) > 0) return k;
+        }
+        return -1;
+    }
+
+    private void reserveNode() {
+        long bytes = 192L + keys.size() * 96L;
+        if (!budget.tryReserve(bytes)) throw new LocalLimit();
+        memory += bytes;
     }
 
     private void remember(Node node) {
@@ -401,9 +426,10 @@ final class BackwardCoverability<K> implements AutoCloseable {
             finish(Result.WITNESS);
             return;
         }
-        long bytes = 192L + keys.size() * 96L;
-        if (!budget.tryReserve(bytes)) throw new LocalLimit();
-        memory += bytes;
+        // No executable prefix can supply a coordinate that the original
+        // startup closure kept finite above its initial marking.
+        if (startupDone && outside(node.required()) >= 0) return;
+        reserveNode();
         basis.removeIf(old -> subsumes(node, old));
         basis.add(node);
         pending.addLast(node);

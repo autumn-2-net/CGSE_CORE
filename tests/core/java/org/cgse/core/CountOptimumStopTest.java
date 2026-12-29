@@ -58,7 +58,7 @@ public final class CountOptimumStopTest {
 
     private static long hitting(long allowance, boolean measure, boolean solved) {
         // Fourteen disjoint singleton cores force all selectors; the optimum is exactly fourteen.
-        var b = budget();
+        var b = new PlanningBudget(0, allowance, 64L << 20, () -> false, System::nanoTime);
         var weights = new BigInteger[14];
         Arrays.fill(weights, BigInteger.ONE);
         var cores = new ArrayList<BitSet>();
@@ -67,8 +67,12 @@ public final class CountOptimumStopTest {
             core.set(i);
             cores.add(core);
         }
-        try (var s = new CountHittingSet(cores, weights, b, allowance)) {
-            while (!s.step()) if (measure && s.lowerBound().equals(s.cost())) break;
+        try (var s = new CountHittingSet(cores, weights, b)) {
+            try {
+                while (!s.step()) if (measure && s.lowerBound().equals(s.cost())) break;
+            } catch (PlanningBudget.Exhausted stop) {
+                if (solved || measure || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            }
             boolean equal = s.lowerBound().equals(s.cost());
             if (s.infeasible() || !Arrays.equals(s.counts(), weights) ||
                     !BigInteger.valueOf(14).equals(s.cost()) ||

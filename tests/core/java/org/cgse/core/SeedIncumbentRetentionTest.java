@@ -72,11 +72,16 @@ public final class SeedIncumbentRetentionTest {
             while (!probe.cardinalityProven() && !probe.step()) {}
             if (!probe.cardinalityProven() || probe.lowerBound() != 1) throw new AssertionError("cardinality control");
         }
-        var budget = new PlanningBudget(0, 8 * (sample.nodes() + 1), () -> false);
+        var budget = new PlanningBudget(0, sample.nodes() + 1, () -> false);
         GraphPlan<String> retained;
         try (var search = new SeedOptimization<>(recipes, original(), STOCK, Map.of(), Set.of(), Set.of(), true, budget)) {
-            while (!search.step()) {
-                if (mode.equals("pause") && search.cardinalityProven()) break;
+            try {
+                while (!search.step()) {
+                    if (mode.equals("pause") && search.cardinalityProven()) break;
+                }
+                if (mode.equals("cut")) throw new AssertionError("missed request cutoff");
+            } catch (PlanningBudget.Exhausted stop) {
+                if (!mode.equals("cut") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
             }
             retained = search.result();
         }

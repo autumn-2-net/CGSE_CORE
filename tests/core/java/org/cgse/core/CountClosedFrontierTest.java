@@ -48,7 +48,7 @@ public final class CountClosedFrontierTest {
         var costs = new BigInteger[]{valueOf(4),valueOf(3),valueOf(4)};
         var sets = List.of(BitSet.valueOf(new long[]{3}),BitSet.valueOf(new long[]{6}));
         // Selector 1 alone hits both cores for 3. Omitting it costs 4+4.
-        try (var arm = new CountHittingSet(sets,costs,b,65536)) {
+        try (var arm = new CountHittingSet(sets,costs,b)) {
             boolean done=false;
             while (!done && !arm.lowerBound().equals(arm.cost())) done=arm.step();
             if (!valueOf(3).equals(arm.cost()) || !arm.lowerBound().equals(arm.cost()) ||

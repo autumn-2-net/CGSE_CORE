@@ -64,8 +64,8 @@ public final class SeedSupportProjectionTest {
     private static void evaluate(List<BitSet> rows, int n, long grant, long bytes, boolean required) {
         int optimum = exact(rows, n);
         var before = rows.stream().map(x -> (BitSet) x.clone()).toList();
-        var b = new PlanningBudget(0, WORK, bytes, () -> false, System::nanoTime);
-        try (var arm = CountHittingSet.unitCosts(rows, n, b, grant)) {
+        var b = new PlanningBudget(0, grant, bytes, () -> false, System::nanoTime);
+        try (var arm = CountHittingSet.unitCosts(rows, n, b)) {
             samples++;
             if (arm == null) {
                 check(!required && n > 64, "unexpected rejection " + n + " / " + grant);
@@ -80,20 +80,24 @@ public final class SeedSupportProjectionTest {
             replay(arm, before, n, optimum);
             if (required) check(arm.optimal() || arm.infeasible(), "incomplete " + n + " " + b.diagnostics());
             if (arm.optimal() || arm.infeasible()) solved++;
+        } catch (PlanningBudget.Exhausted stop) {
+            if (required || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
         } finally {
-            if (n > 64) check(b.nodes() <= Math.min(grant, WORK / 16), "grant overrun " + grant + " " + b.nodes());
+            if (required) check(b.nodes() <= grant, "request overrun " + grant + " " + b.nodes());
             check(b.reservedBytes() == 0 && before.equals(rows), "retained workspace or mutated input");
             scanned += b.nodes();
         }
     }
 
     private static void decline(List<BitSet> rows, int n, long grant, long bytes) {
-        var b = new PlanningBudget(0, WORK, bytes, () -> false, System::nanoTime);
-        try (var arm = CountHittingSet.unitCosts(rows, n, b, grant)) {
+        var b = new PlanningBudget(0, grant, bytes, () -> false, System::nanoTime);
+        try (var arm = CountHittingSet.unitCosts(rows, n, b)) {
             check(arm == null || !arm.optimal() && !arm.infeasible() && arm.lowerBound().signum() == 0 &&
                     arm.counts() == null, "decline promoted to evidence");
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
         } finally {
-            check(b.reservedBytes() == 0 && b.nodes() <= grant, "decline leak");
+            check(b.reservedBytes() == 0, "decline leak");
         }
     }
 
@@ -103,7 +107,7 @@ public final class SeedSupportProjectionTest {
             var visits = new AtomicInteger();
             int limit = stop;
             var b = new PlanningBudget(0, WORK, MEMORY, () -> visits.incrementAndGet() == limit, System::nanoTime);
-            try (var arm = CountHittingSet.unitCosts(rows, n, b, 4096)) {
+            try (var arm = CountHittingSet.unitCosts(rows, n, b)) {
                 check(arm != null, "unexpected admission refusal");
                 while (!arm.step()) replay(arm, rows, n, optimum);
                 replay(arm, rows, n, optimum);
@@ -125,7 +129,7 @@ public final class SeedSupportProjectionTest {
         var denied = new PlanningBudget(0, WORK, () -> false);
         var original = new BigInteger[65];
         Arrays.fill(original, ONE);
-        try (var arm = new CountHittingSet(triangle, original, denied, 4096)) {
+        try (var arm = new CountHittingSet(triangle, original, denied)) {
             check(arm.step() && arm.counts() == null && arm.lowerBound().equals(ZERO) && !arm.optimal(),
                     "unprojected bottleneck changed");
         }
@@ -147,7 +151,7 @@ public final class SeedSupportProjectionTest {
         decline(distinct, 1026, 65_536, MEMORY);
         decline(Collections.nCopies(129, cut(0, 64)), 65, 4096, MEMORY);
         decline(List.of(cut(999_999)), 1_000_000, 4096, MEMORY);
-        decline(triangle, 65, 255, MEMORY);
+        evaluate(triangle, 65, 255, MEMORY, true);
         for (int bits = 1; bits <= 16; bits++) evaluate(triangle, 65, 4096, 1L << bits, false);
         for (int g = 255; g < 401; g++) evaluate(triangle, 65, g, MEMORY, false);
         // Dense repeated choices, but just three distinct signatures.

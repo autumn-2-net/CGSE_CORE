@@ -15,6 +15,7 @@ public final class CountReachabilityTest {
         randomConservedNets();
         scopesAndLimits();
         constructorCancellation();
+        startupBoxBoundary();
         rootHandoff();
         System.out.println("Count reachability: 600 exact BFS cases, proof replay, root handoff, stock changes, external/read/configuration arcs, cutoffs and cancellation passed");
     }
@@ -114,6 +115,21 @@ public final class CountReachabilityTest {
             }
         }
         check(budget.reservedBytes() == 0, "portfolio leaked");
+    }
+
+    private static void startupBoxBoundary() {
+        // A second burn needs more fuel than is reachable. Proving this
+        // also requires blocking the refill recipe on its own finite input.
+        var burn = recipe("burn", Map.of("fuel", 1L), Map.of("T", 1L));
+        var refill = recipe("refill", Map.of("raw", 1L), Map.of("fuel", 1L));
+        var recipes = List.of(burn, refill);
+        for (long raw : List.of(0L, 1L)) {
+            var stock = Map.of("fuel", 1L, "raw", raw);
+            var goals = Map.of("T", BigInteger.TWO, "fuel", BigInteger.ZERO, "raw", BigInteger.ZERO);
+            check(bfs(recipes, stock, goals) == (raw == 1), "wrong fuel fixture");
+            portfolio(recipes, stock, goals, raw == 1);
+            portfolio(List.of(refill, burn), stock, goals, raw == 1);
+        }
     }
 
     private static void constructorCancellation() {

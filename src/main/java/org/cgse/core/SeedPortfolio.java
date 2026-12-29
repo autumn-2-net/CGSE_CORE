@@ -8,8 +8,6 @@ import java.util.*;
 
 /** Inventory-constrained seed search followed by optional base-material/seed tradeoffs. */
 final class SeedPortfolio<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock, mandatory;
     private final Set<K> external;
@@ -25,8 +23,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
     private AllocationSearch.Candidate<K> assembling;
     private RefillWitnessCheck<K> replay;
     private GraphPlan<K> proposal;
-    private long rescheduleWork, rescheduleCharge;
-    private long rescheduleAllowance;
+    private long rescheduleCharge;
     private Map<K, BigInteger> rescheduleStock, rescheduleGoals;
     private K terminalProbe;
     private boolean multipleTerminals, probeTried;
@@ -85,10 +82,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
             if (missingSeed && best.recipes().size() <= 256) beginReschedule();
         }
         if (rescheduling != null) {
-            long before = budget.threadTicks();
-            boolean done = rescheduleWork >= rescheduleAllowance || rescheduling.step();
-            rescheduleWork += charges.add(budget, before);
-            if (!done) return false;
+            if (!rescheduling.step()) return false;
             var word = rescheduling.result();
             rescheduling.close(); rescheduling = null;
             if (word != null)
@@ -96,7 +90,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
                         mandatory, external, best.preserveSeeds(), force, true, budget, System.nanoTime())
                         .startupCatalog(compiler.verificationCatalog(), excluded);
             else if (!probeTried && !multipleTerminals && terminalProbe != null &&
-                    !best.missingExact().containsKey(terminalProbe) && rescheduleWork < rescheduleAllowance) {
+                    !best.missingExact().containsKey(terminalProbe)) {
                 // A finite one-unit terminal hypothesis retains the old nested
                 // execution capability without forward loans. Search must finish
                 // and Candidate must derive every actual deficit from its word.
@@ -149,7 +143,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         search = null;
         // Never turn a runnable order into a refill request. Fixed-material
         // search already considers all actual inventory on feasible orders.
-        if (!flexible && !best.feasible() && !best.seeds().isEmpty() && budget.remainingWork() >= 8192) {
+        if (!flexible && !best.feasible() && !best.seeds().isEmpty()) {
             flexible = true;
             if (!sameDomain) {
                 search = searchFor(best);
@@ -209,7 +203,6 @@ final class SeedPortfolio<K> implements AutoCloseable {
         long bytes = 256L + 192L * keys + 128L * ((long) mandatory.size() + 1);
         if (!budget.tryReserve(bytes)) return;
         rescheduleCharge = bytes;
-        rescheduleAllowance = Math.min(262_144, budget.remainingWork() / 8);
         var held = rescheduleStock = new LinkedHashMap<K, BigInteger>();
         for (var recipe : best.recipes().values()) for (K key : recipe.inputs().keySet()) fundRescheduleKey(key, held);
         var goals = rescheduleGoals = new LinkedHashMap<K, BigInteger>();

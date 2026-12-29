@@ -44,7 +44,7 @@ public final class SeedDebitOracleTest {
     private final int id;
     private final List<int[]> vectors = new ArrayList<>();
     private int minimum = 4;
-    private int reports, types, pareto;
+    private int reports, types, pareto, interrupted;
 
     // Debit before each return, including the first firing.
     private record Fold(int[] limits, int[] need, int[] peak, int[] used) {}
@@ -191,7 +191,13 @@ public final class SeedDebitOracleTest {
         try (var search = new SeedOptimization<>(new GraphCompiler<>(catalog), initial, positive(stock),
                      positive(reserve), Set.of(), Set.of(), force, budget, false)) {
             search.publishTo(this::audit);
-            while (!search.step()) {
+            try {
+                while (!search.step()) {}
+            } catch (PlanningBudget.Exhausted stop) {
+                // Small reruns deliberately interrupt the request. Check the
+                // retained word and all claims even when the final trial paused.
+                if (quota == 2_000_000 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+                interrupted++;
             }
             var p = search.result();
             audit(p);
@@ -207,7 +213,7 @@ public final class SeedDebitOracleTest {
         int samples = args.length > 0 ? Integer.parseInt(args[0]) : 192;
         long seed = args.length > 1 ? Long.parseLong(args[1]) : 0x2724d5L;
         int start = args.length > 2 ? Integer.parseInt(args[2]) : 0;
-        int tested = 0, checks = 0, types = 0, pareto = 0, failed = 0, stock = 0;
+        int tested = 0, checks = 0, types = 0, pareto = 0, failed = 0, stock = 0, interrupted = 0;
         for (int i = start; i < start + samples; i++) {
             var test = new SeedDebitOracleTest(i, seed);
             try {
@@ -217,6 +223,7 @@ public final class SeedDebitOracleTest {
                 checks += test.reports;
                 types += test.types;
                 pareto += test.pareto;
+                interrupted += test.interrupted;
                 if (test.initial.feasible()) stock++;
             } catch (RuntimeException | AssertionError e) {
                 failed++;
@@ -224,7 +231,7 @@ public final class SeedDebitOracleTest {
             }
         }
         System.out.println("models=" + tested + " stock=" + stock + " audited=" + checks + " types=" + types
-                + " pareto=" + pareto + " failed=" + failed);
+                + " pareto=" + pareto + " smallStops=" + interrupted + " failed=" + failed);
         if (failed != 0) throw new AssertionError("false reports=" + failed);
     }
 }

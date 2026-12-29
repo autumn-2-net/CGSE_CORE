@@ -19,7 +19,6 @@ final class SeedOptimization<K> implements AutoCloseable {
     private final Set<String> excluded;
     private final boolean force;
     private final PlanningBudget budget;
-    private final long allowance;
     private long work, stepStarted;
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final Deque<K> pending = new ArrayDeque<>();
@@ -38,6 +37,8 @@ final class SeedOptimization<K> implements AutoCloseable {
     private SequenceSummary<K> summary;
     private BackwardCoverability<?> searching;
     private SeedOutput<K> output;
+    private SeedStartupGuard<K> startup;
+    private Map<K, Long> proposedSeeds;
     private PlanVerification<K> verifying;
     private PlanStep program;
     private boolean proposing;
@@ -90,7 +91,6 @@ final class SeedOptimization<K> implements AutoCloseable {
         this.excluded = excluded;
         this.force = force;
         this.budget = budget;
-        allowance = Math.min(262_144, budget.remainingWork() / 8);
         pending.add(plan.target());
         pending.addAll(mandatory.keySet());
         lowerBound = mandatory.size();
@@ -127,7 +127,6 @@ final class SeedOptimization<K> implements AutoCloseable {
     private boolean advance() {
         if (complete) return true;
         budget.check();
-        if (usedWork() >= allowance) return finish("budget");
         switch (phase) {
             case 0 -> {
                 if (!pending.isEmpty()) {
@@ -275,7 +274,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                             BigInteger[] lower = new BigInteger[choices.size()], upper = new BigInteger[choices.size()];
                             Arrays.fill(lower, BigInteger.ZERO);
                             Arrays.fill(upper, BigInteger.ONE);
-                            learnedSelection = new CountDomainSearch(selectionRows, lower, upper, budget, 32768);
+                            learnedSelection = new CountDomainSearch(selectionRows, lower, upper, budget);
                             return false;
                         }
                     }
@@ -405,11 +404,27 @@ final class SeedOptimization<K> implements AutoCloseable {
                     counting = null;
                     return false;
                 }
-                if (!summarizing.step()) return false;
+                if (startup == null) {
+                    if (!summarizing.step()) return false;
+                    var fold = summarizing.result();
+                    if (!loops.inspect(fold, mandatory, external, budget)) return false;
+                    proposedSeeds = seedTerms(fold);
+                    releaseLoops();
+                    if (proposedSeeds == null) {
+                        summarizing = null;
+                        rejected();
+                        return false;
+                    }
+                    startup = new SeedStartupGuard<>(compiler.verificationCatalog(), excluded, fold, stock,
+                            proposedSeeds, external, original.target(), original.amount(), budget);
+                }
+                if (!startup.step()) return false;
                 var fold = summarizing.result();
-                if (!loops.inspect(fold, mandatory, external, budget)) return false;
-                candidate = assemble(fold);
-                releaseLoops();
+                startup.lost().forEach((key, amount) -> proposedSeeds.merge(key, amount, Math::max));
+                startup.close();
+                startup = null;
+                candidate = assemble(fold, proposedSeeds);
+                proposedSeeds = null;
                 summarizing = null;
                 if (candidate == null || proposing && best == original &&
                         candidate.seeds().size() >= best.seeds().size()) {
@@ -644,8 +659,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 supportBound(++packed);
             }
         }
-        // One verified selector already meets every pricing row. Save
-        // the optional grant for the first clause which needs more.
+        // A common selector already meets every pricing row at unit cost.
         pricingDirty = common < 0;
     }
 
@@ -655,16 +669,13 @@ final class SeedOptimization<K> implements AutoCloseable {
      * master, and its solution is not an executable seed plan.
      */
     private boolean priceSupports() {
-        long allowance = Math.min(16384, this.allowance / 16);
         if (supportPricing == null) {
-            if (supportCuts.size() < 3 || supportCuts.size() > 128 ||
-                    !pricingDirty || supportPricingWork + 256 >= allowance)
-                return false;
+            // Disjoint packing is exact for one or two supports.
+            if (supportCuts.size() < 3 || !pricingDirty) return false;
             pricingDirty = false;
             long before = budget.threadTicks();
             try {
-                supportPricing = CountHittingSet.unitCosts(List.copyOf(supportCuts.keySet()), choices.size(), budget,
-                        Math.min(4096, allowance - supportPricingWork));
+                supportPricing = CountHittingSet.unitCosts(List.copyOf(supportCuts.keySet()), choices.size(), budget);
                 if (supportPricing == null) return false;
             } finally {
                 supportPricingWork += pricingCharges.add(budget, before);
@@ -693,7 +704,7 @@ final class SeedOptimization<K> implements AutoCloseable {
         memory += bytes;
     }
 
-    private GraphPlan<K> assemble(SequenceSummary<K> value) {
+    private Map<K, Long> seedTerms(SequenceSummary<K> value) {
         if (force && value.delta(original.target()).signum() <= 0) return null;
         Map<K, Long> seeds = new LinkedHashMap<>(mandatory);
         for (K key : value.keys()) if (!external.contains(key) && value.required(key).signum() > 0) {
@@ -706,11 +717,10 @@ final class SeedOptimization<K> implements AutoCloseable {
             if (amount.compareTo(ExactAmounts.LONG_MAX) > 0) return null;
             if (amount.signum() > 0) seeds.merge(key, amount.longValueExact(), Math::max);
         }
-        try (var startup = new SeedStartupGuard<>(compiler.verificationCatalog(), excluded, value, stock, seeds, external,
-                original.target(), original.amount(), budget)) {
-            while (!startup.step()) {}
-            startup.lost().forEach((key, amount) -> seeds.merge(key, amount, Math::max));
-        }
+        return seeds;
+    }
+
+    private GraphPlan<K> assemble(SequenceSummary<K> value, Map<K, Long> seeds) {
         // The relaxed marking may let a raw item act as an unselected
         // catalyst. Reject the witness, never close that trial as a proof.
         if (!funding.allowed(seeds)) return null;
@@ -799,6 +809,9 @@ final class SeedOptimization<K> implements AutoCloseable {
     @Override
     public void close() {
         releaseLoops();
+        if (startup != null) startup.close();
+        startup = null;
+        proposedSeeds = null;
         staging = null;
         if (supportPricing != null) supportPricing.close();
         supportPricing = null;

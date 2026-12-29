@@ -66,7 +66,7 @@ final class CountCoreSoft implements AutoCloseable {
                 }
                 cores.add(core);
                 master = new CountHittingSet(cores, soft.stream().map(CountSoftSearch.Soft::weight).toArray(BigInteger[]::new),
-                        budget, Math.min(16384, Math.max(256, (allowance - work) / 2)));
+                        budget);
                 return false;
             }
             if (master != null) {
