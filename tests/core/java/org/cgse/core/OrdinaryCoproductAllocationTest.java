@@ -20,8 +20,7 @@ public final class OrdinaryCoproductAllocationTest {
         return List.of(recipe("a", Map.of("raw", 1L), a), recipe("b", Map.of("raw", 1L), b), recipe("finish", inputs, Map.of("T", 1L)));
     }
     private static void physical(GraphPlan<String> plan) {
-        PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        PlanVerifier.verify(plan.fundedForVerification());
         check(SequenceSummary.of(plan.steps(), plan.recipes()).delta("T").compareTo(BigInteger.valueOf(plan.amount())) >= 0, "not a manufacturing word");
     }
     private static void solve(List<GraphRecipe<String>> recipes, long raw, long workLimit, boolean reserve, GraphMode mode) {
@@ -41,12 +40,12 @@ public final class OrdinaryCoproductAllocationTest {
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "joint ordinary allocation leaked workspace");
     }
-    private static void limitedIncumbent(boolean funded, GraphMode mode) throws Exception {
+    private static void limitedIncumbent(boolean funded, GraphMode mode) {
         limitedIncumbent(funded, mode, false);
         if (!funded) limitedIncumbent(false, mode, true);
     }
 
-    private static void limitedIncumbent(boolean funded, GraphMode mode, boolean reserve) throws Exception {
+    private static void limitedIncumbent(boolean funded, GraphMode mode, boolean reserve) {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
         // With no opening stock the original order now closes immediately
         // on a proved two-raw minimum. Give the interrupted order one real
@@ -54,10 +53,12 @@ public final class OrdinaryCoproductAllocationTest {
         var reserved = reserve ? Map.of("raw", 1L) : Map.<String, Long>of();
         var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes(false, false)), "T", 1,
                 funded ? Map.of("raw", 3L) : reserved, Set.of(), reserved, true, true, budget, mode);
-        var pending = GraphPlanningWork.class.getDeclaredField("sharedCountsBase"); pending.setAccessible(true);
         try {
-            for (int steps = 0; pending.get(work) == null; steps++) {
-                check(steps < 10000, "ordinary joint allocation boundary not reached");
+            GraphPlan<String> incumbent;
+            for (;;) {
+                incumbent = work.latest().plan();
+                if (incumbent != null && (funded ? incumbent.feasible()
+                        : incumbent.missingExact().keySet().equals(Set.of("raw")))) break;
                 if (!work.step()) continue;
                 check(!reserve && !funded && mode == GraphMode.FULL, "required interruption not reached");
                 var early = work.result();
@@ -72,8 +73,13 @@ public final class OrdinaryCoproductAllocationTest {
                         "wrong early co-product cover");
                 return;
             }
-            var incumbent = (GraphPlan<?>) pending.get(work);
-            try { budget.charge(budget.remainingWork() + 1); } catch (PlanningBudget.Exhausted expected) {}
+            physical(incumbent);
+            try {
+                budget.charge(budget.remainingWork() + 1);
+                throw new AssertionError("Budget ceiling bypassed");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong budget boundary");
+            }
             while (!work.step()) {}
             var retained = work.result(); physical(retained);
             check(funded ? retained.feasible() : !retained.missingExact().isEmpty(), "optional joint limit erased a verified incumbent");
@@ -115,7 +121,7 @@ public final class OrdinaryCoproductAllocationTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (boolean outputs : List.of(false, true)) for (boolean inputs : List.of(false, true)) {
             var base = recipes(outputs, inputs);
             for (int first = 0; first < 3; first++) for (int second = 0; second < 3; second++) if (second != first) {

@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountSearchOwnershipTest {
     private static final long STARTED = 1234;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (int order = 0; order < 6; order++) for (int fuel : new int[]{8, 9, 12}) {
             handoff(order, fuel, false);
             handoff(order, fuel, true);
@@ -45,34 +45,35 @@ public final class CountSearchOwnershipTest {
         return search;
     }
 
-    private static void handoff(int order, int fuel, boolean differentOrder) throws Exception {
+    private static void handoff(int order, int fuel, boolean differentOrder) {
         var recipes = recipes(order);
         var full = new GraphCompiler<>(recipes);
         var localRecipes = new ArrayList<>(recipes);
         if (differentOrder) Collections.reverse(localRecipes);
         var stock = Map.of("F", (long) fuel, "A0", 1L);
         var budget = budget(new AtomicBoolean());
-        try (var search = scout(new GraphCompiler<>(localRecipes), stock, budget);
+        var localCompiler = new GraphCompiler<>(localRecipes);
+        try (var model = RecipeCountModel.forProofs(localCompiler, "G", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
+             var search = new IntegerCountSearch<>(localCompiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
+                     false, true, budget, STARTED);
              var proofs = new OrderProofs<>(RecipeCountModel.forProofs(full, "G", 1, stock, Map.of(),
                      Set.of(), Set.of(), true, budget), budget)) {
-            var model = model(search);
-            var beforePending = new ArrayList<>((Collection<?>) get(search, "pending"));
-            long global = budget.searchWork(), local = budget.threadSearchTicks();
-            // Every witness fires one first and one last transition. Publish
-            // independently indexed clauses from both orders before joining.
+            // Both transitions are necessary irrespective of count order. Use
+            // the ordinary program-to-count and order-to-count handoffs.
             var localClause = requiredTransition(model, 0);
-            ((CountConflictPool) get(search, "choiceConflicts")).add(List.of(localClause));
+            search.importProgramConflicts(model, Map.of(), List.of(localClause));
+            check(!search.step(), "No paid frontier for the handoff");
+            long global = budget.searchWork(), local = budget.threadSearchTicks();
             proofs.publish(proofs.model, List.of(requiredTransition(proofs.model, 8)));
             var joined = search.joinFullSearch(full, "G", 1, stock, Map.of(), Set.of(), Set.of(),
                     false, true, budget, STARTED, proofs);
             check(joined == (differentOrder ? IntegerCountSearch.Handoff.SHARED : IntegerCountSearch.Handoff.TRANSFERRED),
                     "Different recipe order lost its independent search: " + joined);
-            check(model(search) == model && budget.threadSearchTicks() >= local && budget.searchWork() >= global,
-                    "Handoff rebuilt columns or refunded completed work");
-            check(new ArrayList<>((Collection<?>) get(search, "pending")).equals(beforePending), "Handoff replaced live branches");
-            check(proofs.forModel(model).contains(localClause), "Local clause lost its recipe-coordinate translation");
-            check(((CountConflictPool) get(search, "choiceConflicts")).snapshot().contains(requiredTransition(model, 8)),
-                    "Incoming order clause was not translated into the retained columns");
+            check(search.admitted() && budget.threadSearchTicks() >= local && budget.searchWork() >= global,
+                    "Handoff forgot the model or refunded completed work");
+            check(proofs.forModel(model).contains(localClause), "Outgoing clause lost its recipe coordinates");
+            check(proofs.forModel(model).contains(requiredTransition(model, 8)),
+                    "Incoming clause lost its recipe coordinates");
             long paid = budget.searchWork();
             check(search.joinFullSearch(full, "G", 1, stock, Map.of(), Set.of(), Set.of(), false, true,
                     budget, STARTED, proofs) == IntegerCountSearch.Handoff.DECLINED && budget.searchWork() == paid,
@@ -90,7 +91,7 @@ public final class CountSearchOwnershipTest {
         return new CountConflict(List.of(new ExactLinearProgram.Constraint(terms, BigInteger.ZERO)));
     }
 
-    private static void scopeGuards() throws Exception {
+    private static void scopeGuards() {
         var recipes = recipes(0);
         var full = new GraphCompiler<>(recipes);
         var stock = Map.of("F", 9L, "A0", 1L);
@@ -120,12 +121,12 @@ public final class CountSearchOwnershipTest {
                 check(join(search, new GraphCompiler<>(replacement), stock, budget, proofs) == IntegerCountSearch.Handoff.DECLINED,
                         "Recipe id hid a semantic change");
             }
-            check(get(search, "proofs") == null && proofs.model == null, "Declined scope attached proofs");
+            check(proofs.model == null, "Declined scope attached proofs");
             long held = budget.availableBytes() - 1;
             budget.reserve(held);
             try { check(join(search, full, stock, budget, proofs) == IntegerCountSearch.Handoff.DECLINED, "Memory admission bypassed"); }
             finally { budget.release(held); }
-            check(get(search, "proofs") == null && !(boolean) get(search, "complete"), "Declined memory mutated live ownership");
+            check(search.admitted() && !search.partitionComplete(), "Declined memory mutated live ownership");
             // An unrelated recipe outside the full goal closure changes no premise.
             var unrelated = new ArrayList<>(recipes);
             unrelated.add(new GraphRecipe<>("irrelevant", "irrelevant", List.of(new GraphRecipe.Slot<>("U", 1)), Map.of("V", 1L)));
@@ -136,29 +137,53 @@ public final class CountSearchOwnershipTest {
         check(budget.reservedBytes() == 0, "Scope rejection leaked memory");
     }
 
-    private static void soleOwner() throws Exception {
+    private static void soleOwner() {
         var recipes = recipes(1);
         var compiler = new GraphCompiler<>(recipes);
         var stock = Map.of("F", 9L, "A0", 1L);
         var budget = budget(new AtomicBoolean());
-        try (var search = scout(compiler, stock, budget); var proofs = new OrderProofs<String>(null, budget);
+        try (var proofs = new OrderProofs<String>(null, budget);
              var neighborhood = new GraphSupportNeighborhood<>(compiler, "G", 1, stock, Set.of(), Map.of(), Set.of(),
                      false, true, budget, STARTED)) {
-            set(neighborhood, "search", search);
-            var taken = neighborhood.takeFullSearch(compiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
-                    false, true, budget, STARTED, proofs);
-            check(taken == search && get(neighborhood, "search") == null && !neighborhood.ready(), "Ownership was copied instead of moved");
-            check(!neighborhood.beginTurn(), "Former owner restarted the transferred search");
-            neighborhood.close();
-            neighborhood.close();
-            check(!(boolean) get(search, "complete") && !((AtomicBoolean) get(search, "released")).get(),
-                    "Former owner released the primary frontier");
-            finish(search, recipes, stock, true);
+            // Each complete path needs extra fuel. Together the two previews
+            // expose all sources, including the 9-fuel route in the full model.
+            for (int path = 0; path < 2; path++) {
+                var sources = new LinkedHashMap<String, GraphRecipe<String>>();
+                var steps = new ArrayList<PlanStep>();
+                long fuel = 0;
+                for (int i = 0; i < 9; i++) {
+                    String prefix = "r" + i + "/";
+                    var recipe = recipes.stream().filter(r -> r.id().startsWith(prefix)).skip(path).findFirst().orElseThrow();
+                    sources.put(recipe.id(), recipe);
+                    steps.add(new PlanStep.Batch(recipe.id(), 1));
+                    fuel += recipe.inputs().get("F");
+                }
+                check(fuel > 9, "Preview is already funded");
+                var candidate = new GraphPlan<>("G", 1, false, new PlanStep.Sequence(steps), sources,
+                        Map.of("A0", 1L, "F", fuel), Map.of(), Map.of("F", fuel - 9), GraphPlan.Result.MISSING_INPUT, 0, 0);
+                PlanVerifier.verify(candidate.fundedForVerification());
+                neighborhood.offer(compiler, new GraphCompiler.Compiled<>(sources, Map.of(), List.of()), candidate);
+            }
+            check(neighborhood.beginTurn(), "Full support never started");
+            IntegerCountSearch<String> taken;
+            do {
+                check(!neighborhood.step(), "Exhausted the local search before transfer");
+                taken = neighborhood.takeFullSearch(compiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
+                        false, true, budget, STARTED, proofs);
+            } while (taken == null);
+            try (var owned = taken) {
+                check(!neighborhood.ready() && !neighborhood.beginTurn(), "Former owner restarted transferred work");
+                check(neighborhood.takeFullSearch(compiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
+                        false, true, budget, STARTED, proofs) == null, "Second transfer duplicated the search");
+                neighborhood.close();
+                neighborhood.close();
+                finish(owned, recipes, stock, true);
+            }
         }
         check(budget.reservedBytes() == 0, "Transfer cleanup leaked memory");
     }
 
-    private static void cancellation() throws Exception {
+    private static void cancellation() {
         var compiler = new GraphCompiler<>(recipes(0));
         var stock = Map.of("F", 9L, "A0", 1L);
         var cancelled = new AtomicBoolean();
@@ -206,13 +231,5 @@ public final class CountSearchOwnershipTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static RecipeCountModel<String> model(Object owner) throws Exception { return (RecipeCountModel<String>) get(owner, "model"); }
-    private static Object get(Object owner, String field) throws Exception {
-        var f = owner.getClass().getDeclaredField(field); f.setAccessible(true); return f.get(owner);
-    }
-    private static void set(Object owner, String field, Object value) throws Exception {
-        var f = owner.getClass().getDeclaredField(field); f.setAccessible(true); f.set(owner, value);
-    }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
 }

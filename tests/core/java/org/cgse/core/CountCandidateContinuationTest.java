@@ -3,88 +3,74 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.util.*;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.FutureTask;
+import java.util.concurrent.*;
 
-/** A paid candidate survives worker changes but cannot bypass global limits. */
+/** Move or interrupt the real owner at every observable boundary up to publication. */
 public final class CountCandidateContinuationTest {
+    private enum Action { MOVE, CANCEL, EXHAUST }
+
     public static void main(String[] args) throws Exception {
-        for (String stage : List.of("scheduling", "assembling", "verifying")) {
-            continuation(stage, false);
-            continuation(stage, true);
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            for (int visits = 1; ; visits++) {
+                if (!exercise(visits, Action.MOVE, worker)) {
+                    if (visits == 1) throw new AssertionError("no interruptible frontier");
+                    return;
+                }
+                exercise(visits, Action.CANCEL, worker);
+                exercise(visits, Action.EXHAUST, worker);
+            }
+        } finally {
+            worker.shutdownNow();
         }
-        spentCeiling();
-        System.out.println("Candidate continuation: schedule/assembly/verification, global limit, cancellation and cleanup passed");
     }
 
-    private static void continuation(String stage, boolean cancel) throws Exception {
+    private static boolean exercise(int visits, Action action, ExecutorService worker) throws Exception {
         var recipe = HistoricalFixtures.r("craft", Map.of("raw", 1L), Map.of("goal", 1L));
-        var budget = budget();
+        var stock = Map.of("raw", 1L);
+        var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "goal", 1,
-                Map.of("raw", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            var branch = root(search);
-            // Drive actual propagation and count discovery in small steps until
-            // the candidate reaches the requested downstream stage.
-            while (get(branch, stage) == null) {
-                check(branch.state == IntegerCountBranch.State.OPEN, "Candidate ended before " + stage);
-                branch.run(List.of(), List.of(), List.of(), null, () -> false);
+                stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
+            for (int i = 0; i < visits; i++) {
+                boolean done = CountFrontierChecks.visit(budget, 1, search::step);
+                if (done || search.result() != null) {
+                    if (action != Action.MOVE || search.result() == null || search.infeasible())
+                        throw new AssertionError("inconsistent publication boundary");
+                    PlanVerifier.verify(search.result());
+                    PlanVerifier.verifyRuntimeInventory(search.result());
+                    return false;
+                }
             }
-            check(search.result() == null, "Unverified counts became a plan");
-            if (cancel) {
-                budget.cancel();
-                boolean stopped = false;
-                try { search.step(); } catch (CancellationException expected) { stopped = true; }
-                check(stopped, "Candidate preference bypassed cancellation");
-            } else {
-                long paid = budget.searchWork();
-                var task = new FutureTask<Boolean>(() -> {
-                    while (!search.step()) {}
-                    return true;
-                });
-                new Thread(task, "candidate-visitor").start();
-                task.get();
-                check(budget.searchWork() >= paid, "Lost work at " + stage + " handoff");
-                var plan = search.result();
-                check(plan != null && plan.feasible(), "Continued candidate was lost");
-                var summary = HistoricalFixtures.summary(plan.steps(), Map.of(recipe.id(), recipe));
-                HistoricalFixtures.verify(new HistoricalFixtures.Fixture(stage, List.of(recipe), Map.of("raw", 1L), "goal", 1, true), summary);
+            long paid = budget.searchWork();
+            switch (action) {
+                case MOVE -> {
+                    worker.submit(() -> CountFrontierChecks.finish(budget, 1, search::step)).get(30, TimeUnit.SECONDS);
+                    var plan = search.result();
+                    if (budget.searchWork() < paid || plan == null || !plan.feasible())
+                        throw new AssertionError("continued candidate or work lost");
+                    var summary = HistoricalFixtures.summary(plan.steps(), Map.of(recipe.id(), recipe));
+                    HistoricalFixtures.verify(
+                            new HistoricalFixtures.Fixture("handoff", List.of(recipe), stock, "goal", 1, true), summary);
+                }
+                case CANCEL -> {
+                    budget.cancel();
+                    try { search.step(); throw new AssertionError("cancel ignored"); }
+                    catch (CancellationException expected) {}
+                }
+                case EXHAUST -> {
+                    budget.charge(budget.remainingWork());
+                    try { search.step(); throw new AssertionError("limit ignored"); }
+                    catch (PlanningBudget.Exhausted limit) {
+                        if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+                    }
+                }
             }
+            if (action != Action.MOVE && (search.result() != null || search.infeasible()))
+                throw new AssertionError("unfinished search promoted at " + visits);
+            return true;
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("lost workspace at " + visits);
         }
-        check(budget.reservedBytes() == 0, "Candidate handoff leaked memory");
     }
-
-    private static void spentCeiling() throws Exception {
-        var recipe = HistoricalFixtures.r("craft", Map.of("raw", 1L), Map.of("goal", 1L));
-        var budget = budget();
-        try (var search = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "goal", 1,
-                Map.of("raw", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            var branch = root(search);
-            while (branch.scheduling == null) {
-                check(branch.state == IntegerCountBranch.State.OPEN, "No scheduling stage");
-                branch.run(List.of(), List.of(), List.of(), null, () -> false);
-            }
-            budget.charge(budget.remainingWork());
-            try { search.step(); throw new AssertionError("Live candidate bypassed the global limit"); }
-            catch (PlanningBudget.Exhausted stop) {
-                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong candidate limit");
-            }
-            check(search.result() == null && !search.infeasible(), "Suspension was treated as a conclusion");
-        }
-        check(budget.reservedBytes() == 0, "Capped candidate leaked memory");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static IntegerCountBranch<String> root(IntegerCountSearch<String> search) throws Exception {
-        return ((Deque<IntegerCountBranch<String>>) get(search, "pending")).getFirst();
-    }
-
-    private static PlanningBudget budget() { return new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime); }
-    private static Object get(Object owner, String name) throws Exception {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-    private static void check(boolean value, String detail) { if (!value) throw new AssertionError(detail); }
 }
