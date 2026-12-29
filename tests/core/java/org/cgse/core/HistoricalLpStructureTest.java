@@ -58,13 +58,17 @@ public final class HistoricalLpStructureTest {
         check(Objects.equals(whole.cut, shared.cut), "handoff changed exact explanation " + label);
     }
 
-    private static void exact(CountLpLearning.Result result, int size, List<ExactLinearProgram.Constraint> rows) {
-        if (result == null || result.cut == null) return;
-        cuts++;
-        var cut = result.cut;
+    static void verify(CountLpLearning.Cut cut, int size, List<ExactLinearProgram.Constraint> rows) {
         var proof = new CountProof.Derivation("metadata", size, rows.stream().map(CountProof::row).toList(),
                 List.of(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(cut.row()))));
         check(CountProof.verify(proof, 2_000_000) == CountProof.Verdict.VERIFIED, "invalid proof");
+    }
+
+    static void exact(CountLpLearning.Result result, int size, List<ExactLinearProgram.Constraint> rows) {
+        if (result == null || result.cut == null) return;
+        cuts++;
+        var cut = result.cut;
+        verify(cut, size, rows);
         // The explanation must hold outside this branch's fixings as well.
         choices: for (int mask = 0; mask < (1 << size); mask++) {
             for (var row : rows) if (!valid(row, mask)) continue choices;

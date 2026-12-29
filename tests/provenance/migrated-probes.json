@@ -885,6 +885,42 @@
       "migration": "Preserve both 117-based alternating workloads through dimension 64. Check all 1800 points against the unmodified rows and cold objectives, report measured service and avoid private cache counters.",
       "source_artifact_sha256": "82b0ab439b198213a98e493e8e6b85bc25c879061190870f0e0423c96468daf0",
       "original_sha256_lf": "4b410d141bb7d835738471df8728de8647dcb0d773d76c0b54f6ebc14fb74205"
+    },
+    {
+      "id": "WarmBasisProbe-23bc4367258e",
+      "original_path": "probes/java/solver-adaptive-20261003/WarmBasisProbe-23bc4367258e/WarmBasisProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalWarmBasisTest.java",
+      "class": "org.cgse.core.HistoricalWarmBasisTest",
+      "migration": "Replay the changing bound population and all four coefficient scales. Check global cuts on unprojected Boolean assignments and verify cold and retained objectives, switching the numerical invalidation test to a non-finite RHS input.",
+      "source_artifact_sha256": "23bc4367258e4c9b7666c960f17dd62b1b82168a4bc66e61839cc92153869b1c",
+      "original_sha256_lf": "b81f19d8a91c950663318b81fe3198471aeaa26a2e843a0d2ea261d9c62d0ebe"
+    },
+    {
+      "id": "WarmBasisProbe-f66d1c5581a2",
+      "original_path": "probes/java/solver-adaptive-20261003/WarmBasisProbe-f66d1c5581a2/WarmBasisProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalWarmBasisTest.java",
+      "class": "org.cgse.core.HistoricalWarmBasisTest",
+      "migration": "Run the earlier two-scale 372775 population separately, share the identical 16183019 numeric stream and use real scheduler turns for continuation and cancellation.",
+      "source_artifact_sha256": "f66d1c5581a26a300cd8ad797ccc3089c565f1d5f8bb8aff5038b6c9a2062a41",
+      "original_sha256_lf": "4cbfe6530ae7d9c935115f7afaa76d7ffccd70692b0ff58d87f0818d15fbade8"
+    },
+    {
+      "id": "WarmMediumProbe-428a9ff79a85",
+      "original_path": "probes/java/solver-adaptive-20261003/WarmMediumProbe-428a9ff79a85/WarmMediumProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalWarmBasisTest.java",
+      "class": "org.cgse.core.HistoricalWarmBasisTest",
+      "migration": "Reproduce all 720 planted projections with fixed prefixes. Check warm and cold domains and every lifted cut against the source rows, reporting both work totals.",
+      "source_artifact_sha256": "428a9ff79a850f8848da21bd84c1d69095147895096124fc25077bf57bd30c7d",
+      "original_sha256_lf": "00e3f5efad529c4c0ac172c66a2aba4ea4644d976f1a96f5231be8d80497977f"
+    },
+    {
+      "id": "WarmProjectedProbe-850705e4385b",
+      "original_path": "probes/java/solver-adaptive-20261003/WarmProjectedProbe-850705e4385b/WarmProjectedProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalWarmBasisTest.java",
+      "class": "org.cgse.core.HistoricalWarmBasisTest",
+      "migration": "Reproduce the 360 alternating last-column projections and the fixed, unsupported-offset and dimension-change transitions. Verify lifted cuts and reject stale results without inspecting internal counters.",
+      "source_artifact_sha256": "850705e4385be49754c58e1c9fedd4fcfbc6a103626b16b35eaf8543785d54dc",
+      "original_sha256_lf": "3bed5e54a470a73bf4d721d13724a0457f442a682adce0061570e5158f6833c4"
     }
   ]
 }
