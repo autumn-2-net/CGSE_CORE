@@ -72,6 +72,7 @@ public final class HistoricalExecutionGuardsTest {
         var seen = reachable(all, stock, maximum, depth);
         try (var model = RecipeCountModel.forShell(all, Map.of(), stock, Set.of(), b);
              var execution = new CountExecution<>(model, b)) {
+            while (!execution.refine(model)) { /* also test cooperatively discovered pools */ }
             var rules = execution.proofs();
             for (var counts : seen) accept(rules, counts, b);
             var rng = new Random(17);

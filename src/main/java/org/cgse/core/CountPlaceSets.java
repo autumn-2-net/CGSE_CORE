@@ -17,6 +17,7 @@ final class CountPlaceSets<K> implements AutoCloseable {
     private final List<K> keys = new ArrayList<>();
     private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
     private final List<List<K>> result = new ArrayList<>();
+    private final List<List<K>> published = Collections.unmodifiableList(result);
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private BigInteger[] low, high;
     private CountCdcl search;
@@ -32,8 +33,8 @@ final class CountPlaceSets<K> implements AutoCloseable {
         this.kind = kind;
     }
 
-    int size() { return result.size(); }
-    List<List<K>> result() { return List.copyOf(result); }
+    /** Read-only view of the checked prefix, including later publications. */
+    List<List<K>> result() { return published; }
 
     boolean step() {
         if (done) return true;
@@ -158,15 +159,17 @@ final class CountPlaceSets<K> implements AutoCloseable {
             if (!valid) throw new IllegalStateException("Invalid resource pool");
             return false;
         }
+        // The candidate belongs to the scratch reservation. Pay for each
+        // surviving immutable vector independently of its blocking row.
+        if (!reserve(96L + 8L * candidate.size())) return true;
         var pool = List.copyOf(candidate);
         if (kind == Kind.CONSERVATION && !CountConservationPools.excludes(goal, pool, model.stock, budget))
             throw new IllegalStateException("No initial pool deficit");
         result.add(pool);
         candidate = null;
-        // Bound retained guard families, including the potentially exponential
-        // antichain of mutually incomparable place sets. No search-work grant.
-        if (kind == Kind.CONSERVATION) return result.size() == 8;
-        if (result.size() == 4) return true;
+        if (kind == Kind.CONSERVATION) return false;
+        // Exclude this set and all supersets. The antichain may be
+        // exponential. Consumers need not wait for its enumeration.
         var block = new TreeMap<Integer, BigInteger>();
         for (K key : pool) {
             budget.check();

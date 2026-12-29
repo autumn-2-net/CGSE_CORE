@@ -118,23 +118,32 @@ final class CountRefinedProjection<K> implements AutoCloseable {
                 return done = true;
             }
             if (execution == null) execution = new CountExecution<>(model, budget);
-            if (refinePools) {
-                if (!execution.refine(model)) return false;
-                refinePools = false;
-            }
+
             CountGuard guard = null;
             if (startup == null) {
                 guard = condition(checking);
                 if (guard == null) startup = new CountStartup<>(model, checking, budget);
             }
             if (startup != null) {
-                if (!startup.step()) return false;
+                // Never wait for the entire place-set antichain. Give its
+                // cursor turns alongside the startup check of this vector.
+                if (refinePools) {
+                    refinePools = false;
+                    execution.refine(model);
+                    return false;
+                }
+                if (!startup.step()) {
+                    refinePools = rejected;
+                    return false;
+                }
                 var cut = startup.cut();
                 startup.close();
                 startup = null;
                 if (cut != null) guard = cut.guard();
+                else if (rejected) guard = condition(checking);
             }
             if (guard != null) {
+                refinePools = false;
                 refined = true;
                 branch(guard);
                 checking = null; rejected = false;

@@ -14,6 +14,7 @@ public final class CountConservationPoolsTest {
         randomNets();
         limits();
         cooperative();
+        independentFamilies();
         for (var kind : CountPlaceSets.Kind.values()) {
             int calls = cancellation(kind, Integer.MAX_VALUE);
             check(calls > 10, "missing " + kind + " checkpoints");
@@ -100,6 +101,65 @@ public final class CountConservationPoolsTest {
             check(budget.reservedBytes() == held, "closing an active separator leaked");
         }
         check(budget.reservedBytes() == 0, "cooperative model leaked");
+    }
+
+    private static void independentFamilies() {
+        // Each individual machine is one unit short. Combining any two
+        // machines would hide that deficit in the other machine's stock.
+        var rules = new ArrayList<GraphRecipe<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 11; i++) {
+            String key = "m" + i;
+            stock.put(key, 1L);
+            rules.add(recipe(key, Map.of(key, 2L, "power", 1L), Map.of(key, 2L, "goal", 1L)));
+        }
+        var b = budget();
+        try (var model = RecipeCountModel.forShell(rules, Map.of("goal", BigInteger.ONE),
+                stock, Set.of("power"), b)) {
+            var pools = separate(model, b);
+            for (var key : stock.keySet()) check(pools.contains(List.of(key)), "unvisited machine " + key);
+        }
+        check(b.reservedBytes() == 0, "conservation family leaked");
+
+        // Independent self loops make every distinct pair a minimal proper set.
+        rules.clear();
+        for (int i = 0; i < 5; i++) {
+            String key = "p" + i;
+            rules.add(recipe(key, Map.of(key, 1L), Map.of(key, 1L)));
+        }
+        try (var model = RecipeCountModel.forShell(rules, Map.of(), Map.of(), Set.of(), b)) {
+            for (var kind : List.of(CountPlaceSets.Kind.SIPHON, CountPlaceSets.Kind.TRAP))
+                try (var sets = new CountPlaceSets<>(model, b, kind)) {
+                    while (!sets.step()) { /* retain all distinct minimal pairs */ }
+                    var actual = sets.result().stream().map(Set::copyOf).toList();
+                    for (int i = 0; i < 5; i++) for (int j = 0; j < i; j++)
+                        check(actual.contains(Set.of("p" + i, "p" + j)), kind + " missed pair " + i + "/" + j);
+                }
+        }
+        check(b.reservedBytes() == 0, "place-set family leaked");
+
+        // The stock-free loops also give a large antichain. Obtain each
+        // one-place complement without first enumerating that antichain.
+        for (int i = 5; i < 18; i++) {
+            String key = "p" + i;
+            rules.add(recipe(key, Map.of(key, 1L), Map.of(key, 1L)));
+        }
+        var scan = new PlanningBudget(0, 200_000, 8L << 20, () -> false, System::nanoTime);
+        try (var model = RecipeCountModel.forShell(rules, Map.of(), Map.of(), Set.of(), scan);
+             var execution = new CountExecution<>(model, scan)) {
+            var missing = new HashSet<>(model.keys);
+            while (!missing.isEmpty() && !execution.refine(model)) {
+                for (var proof : execution.proofs()) {
+                    if (proof.materials().size() != model.keys.size() - 1) continue;
+                    var complement = new HashSet<>(model.keys);
+                    complement.removeAll(proof.materials());
+                    check(complement.size() == 1, "non-distinct material ids");
+                    missing.removeAll(complement);
+                }
+            }
+            check(missing.isEmpty(), "complement starvation " + missing);
+        }
+        check(scan.reservedBytes() == 0, "early stop retained a separator");
     }
 
     private static void scope() {

@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /** Inventory-scoped necessary conditions at the first/last firing of a recipe. */
 final class CountExecution<K> implements AutoCloseable {
@@ -22,9 +23,11 @@ final class CountExecution<K> implements AutoCloseable {
     private volatile List<Pool<K>> published = List.of();
     private volatile boolean refining;
     private boolean busy, closed, prepared;
-    private CountPlaceSets.Kind kind = CountPlaceSets.Kind.CONSERVATION;
-    private CountPlaceSets<K> separator;
-    private int installed;
+    private final List<CountPlaceSets<K>> separators = new ArrayList<>();
+    private AnytimeQueue portfolio;
+    private int omitted;
+    private long incidences;
+    private boolean joint, complements, finished;
 
     CountExecution(RecipeCountModel<K> model, PlanningBudget budget) {
         this(model, budget, false);
@@ -57,18 +60,15 @@ final class CountExecution<K> implements AutoCloseable {
     private void build() {
         // Reusable tokens are exact read arcs. Consumed configuration inputs
         // depend on push grouping and cannot use a per-firing absence proof.
-        long incidences = 0;
-        boolean joint = false;
         for (var recipe : model.recipes) {
             budget.check();
             if (recipe.batchSensitiveInputs()) {
-                kind = null;
+                finished = true;
                 return;
             }
             incidences += (long) recipe.inputs().size() + recipe.outputs().size();
             if (recipe.inputs().size() > 1) joint = true;
         }
-        if (!joint) kind = CountPlaceSets.Kind.SIPHON;
         // Scratch for the filtered key list and returned-key index. Compiled
         // pools retain only their original material ids and nonzero terms.
         long bytes = 512L + 112L * model.keys.size();
@@ -83,10 +83,9 @@ final class CountExecution<K> implements AutoCloseable {
             if (!returned.isEmpty()) {
                 partition(model, returned.stream().map(List::of).toList(), incidences);
             }
-            // Small overlapping pools, including catalyst forms outside a single component.
-            if (keys.size() > 2 && keys.size() <= 16) for (K omitted : keys) {
-                if (!compile(model, keys.stream().filter(key -> !key.equals(omitted)).toList())) return;
-            }
+            // Overlapping complements can cost a full model scan each.
+            // Nominate them lazily alongside the Boolean separators.
+            complements = keys.size() > 2;
             compileFeedbackPools(model, keys, incidences);
         } finally { budget.release(bytes); }
     }
@@ -238,8 +237,7 @@ final class CountExecution<K> implements AutoCloseable {
                     if (group >= 0) members.computeIfAbsent(group, ignored -> new ArrayList<>()).add(key);
                 }
             }
-            members.values().removeIf(pool -> pool.size() < 2 || pool.size() == keys.size() ||
-                    (keys.size() <= 16 && pool.size() == keys.size() - 1));
+            members.values().removeIf(pool -> pool.size() < 2 || pool.size() == keys.size());
             int before = pools.size();
             partition(model, members.values(), incidences);
             int added = pools.size() - before;
@@ -332,39 +330,66 @@ final class CountExecution<K> implements AutoCloseable {
         if (owner != model) throw new IllegalArgumentException("Foreign execution model");
         prepare();
         synchronized (this) {
-            if (closed || busy || kind == null) return true;
+            if (closed || busy || finished) return true;
             busy = refining = true;
         }
         boolean success = false;
         try {
-            if (separator == null) separator = new CountPlaceSets<>(model, budget, kind);
-            boolean done = separator.step();
-            if (installed < separator.size()) {
-                var pool = separator.result().get(installed++);
-                Set<K> keys = new HashSet<>(pool);
-                boolean duplicate = false;
-                for (var old : pools) {
-                    budget.check();
-                    if (old.materials().size() == keys.size() && keys.containsAll(old.materials())) {
-                        duplicate = true;
-                        break;
-                    }
+            if (portfolio == null) {
+                portfolio = new AnytimeQueue(budget);
+                if (complements) portfolio.add((BooleanSupplier) this::omit);
+                for (var kind : CountPlaceSets.Kind.values()) {
+                    if (!joint && kind == CountPlaceSets.Kind.CONSERVATION) continue;
+                    var sets = new CountPlaceSets<>(model, budget, kind);
+                    separators.add(sets);
+                    portfolio.add((BooleanSupplier) () -> separate(sets));
                 }
-                if (!duplicate && !compile(model, pool)) kind = null;
             }
-            if (done || kind == null) {
-                separator.close();
-                separator = null;
-                if (kind != null) kind = switch (kind) {
-                    case CONSERVATION -> installed == 0 ? CountPlaceSets.Kind.SIPHON : null;
-                    case SIPHON -> CountPlaceSets.Kind.TRAP;
-                    case TRAP -> null;
-                };
-                installed = 0;
+            var ticket = portfolio.select();
+            if (ticket == null) finished = true;
+            else try (var turn = ticket.begin()) {
+                if (((BooleanSupplier) ticket.key()).getAsBoolean()) ticket.finish();
             }
             success = true;
-            return kind == null;
+            return finished;
         } finally { releaseBuilder(success); }
+    }
+
+    private boolean omit() {
+        K skip = model.keys.get(omitted++);
+        if (!model.external.contains(skip)) install(model.keys, skip);
+        return omitted == model.keys.size();
+    }
+
+    private boolean separate(CountPlaceSets<K> sets) {
+        var found = sets.result();
+        int before = found.size();
+        boolean done = sets.step();
+        if (found.size() > before) install(found.get(before), null);
+        if (done) {
+            separators.remove(sets);
+            sets.close();
+        }
+        return done;
+    }
+
+    private void install(List<K> source, K skip) {
+        long bytes = 192L + 96L * source.size();
+        if (!budget.tryReserve(bytes)) return;
+        try {
+            var keys = new LinkedHashSet<K>();
+            for (K key : source) {
+                budget.check();
+                if (!key.equals(skip) && !model.external.contains(key)) keys.add(key);
+            }
+            for (var old : pools) {
+                budget.check();
+                if (old.materials().size() != keys.size()) continue;
+                budget.charge(keys.size());
+                if (keys.containsAll(old.materials())) return;
+            }
+            partition(model, List.of(List.copyOf(keys)), incidences);
+        } finally { budget.release(bytes); }
     }
 
     private void releaseBuilder(boolean success) {
@@ -392,8 +417,9 @@ final class CountExecution<K> implements AutoCloseable {
     }
 
     private void discard() {
-        if (separator != null) separator.close();
-        separator = null;
+        for (var separator : separators) separator.close();
+        separators.clear();
+        portfolio = null;
         published = List.of();
         pools.clear();
         budget.release(memory);
