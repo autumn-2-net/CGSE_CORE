@@ -61,7 +61,8 @@ public final class CountAnytimeTest {
             var join = new CompletableFuture<List<IntegerCountBranch<String>>>();
             field("dispatched").set(s,wave);
             field("running").set(s,join);
-            first.run(suspended ? 1 : 4096,List.of(),List.of(),List.of(),null,()->false);
+            do { first.run(List.of(),List.of(),List.of(),null,()->false); }
+            while (!suspended && first.state == IntegerCountBranch.State.OPEN);
             check(!first.proofContradiction && (suspended ? first.state==IntegerCountBranch.State.OPEN :
                     first.state==IntegerCountBranch.State.DEAD && first.assumptionsClosed),"wrong first half "+first.state);
             if (!live) join.complete(wave);
@@ -74,7 +75,8 @@ public final class CountAnytimeTest {
                     memory==b.reservedBytes() && payment==b.searchWork() && !field("unresolved").getBoolean(s);
             boolean beforeJoin = true;
             if (live) {
-                last.run(4096,List.of(),List.of(),List.of(),null,()->false);
+                while (last.state == IntegerCountBranch.State.OPEN)
+                    last.run(List.of(),List.of(),List.of(),null,()->false);
                 check(last.assumptionsClosed && !last.proofContradiction,"bad opposite half");
                 beforeJoin=s.confirmedInfeasible();
                 join.complete(wave);
@@ -88,19 +90,18 @@ public final class CountAnytimeTest {
 
     static final class Deadline implements LongSupplier {
         boolean armed, fired;
+        IntegerCountBranch<String> owner;
         boolean decline;
         PlanningBudget budget;
         long held;
         public long getAsLong() {
-            if (decline) for(var at:Thread.currentThread().getStackTrace())
-                if (at.getClassName().equals(IntegerCountSearch.class.getName()) && at.getMethodName().equals("enqueue")) {
-                    decline=false;
-                    held=budget.availableBytes();
-                    budget.reserve(held);
-                    break;
-                }
-            if (armed && !fired) for (var call : Thread.currentThread().getStackTrace())
-                if (call.getMethodName().equals("learnUnexecutableCounts")) { fired=true; break; }
+            if (decline && owner.partitioned && !owner.children.isEmpty()) {
+                decline=false;
+                held=budget.availableBytes();
+                budget.reserve(held);
+            }
+            if (armed && owner.scheduling != null && owner.scheduling.result()==CountSchedule.Result.DEAD)
+                fired=true;
             return fired ? 2_000_000_000L : 1L;
         }
     }
@@ -123,27 +124,30 @@ public final class CountAnytimeTest {
                 false,false,b,0,null,global)) {
             var pending=queue(s,"pending");
             var root=pending.getFirst();
+            clock.owner=root;
             root.initialized=true;
             root.counts=root.model.recipes.stream().map(r->r.id().equals("press2") ? ZERO : ONE).toArray(BigInteger[]::new);
             root.lower=root.model.recipes.stream().map(r->r.id().startsWith("press") ? ZERO : ONE).toArray(BigInteger[]::new);
             root.upper=root.model.recipes.stream().map(r->ONE).toArray(BigInteger[]::new);
             check(root.counts.length==4,"missing columns");
             root.scheduling=new CountSchedule<>(root.model,root.counts,b);
-            root.schedulingWork=8192;
+            // Observe the actual partition created by the suspended schedule.
             if (mode.contains("declined")) {
                 clock.budget=b;
                 clock.decline=true;
-                try { check(!s.step(),"unexpected completion"); }
+                try { while (!root.partitioned) check(!s.step(),"unexpected completion"); }
                 finally { b.release(clock.held); }
                 check(clock.held>0 && root.partitioned && pending.size()==1 && pending.getFirst()==root &&
                         field("unresolved").getBoolean(s),"no coverage refusal");
                 clock.armed=true;
-                root.run(4096,List.of(),List.of(),List.of(),null,()->false);
+                while (root.scheduling != null && root.state == IntegerCountBranch.State.OPEN)
+                    root.run(List.of(),List.of(),List.of(),null,()->false);
                 check(clock.fired && !s.infeasible() && !s.confirmedInfeasible(),
                         "declined complement was counted as closed");
                 return;
             }
-            check(!s.step() && root.partitioned && pending.size()>=2 && pending.getLast()==root,
+            while (!root.partitioned) check(!s.step(), "No live schedule partition");
+            check(pending.size()>=2 && pending.getLast()==root,
                     "missing lexicographic partition "+root.state+" "+pending.size()+" "+b.diagnostics());
             if (global) {
                 while (!s.step()) {}
@@ -158,7 +162,7 @@ public final class CountAnytimeTest {
             boolean first=mode.contains("first");
             if (first) {
                 for (int i=0; root.scheduling!=null && root.state==IntegerCountBranch.State.OPEN && i<4096; i++)
-                    root.run(1,List.of(),List.of(),List.of(),null,()->false);
+                    root.run(List.of(),List.of(),List.of(),null,()->false);
                 check(root.scheduling==null && b.diagnostics().contains("result=DEAD") && !s.infeasible(),
                         "one vector cannot settle its own complement");
             }
@@ -211,7 +215,7 @@ public final class CountAnytimeTest {
             clock.armed=!mode.contains("control");
             try {
                 for (int i=0; root.scheduling!=null && root.state==IntegerCountBranch.State.OPEN && i<4096; i++)
-                    root.run(1,List.of(),List.of(),List.of(),null,()->false);
+                    root.run(List.of(),List.of(),List.of(),null,()->false);
             } finally { join.complete(wave); }
             check(unknown || b.diagnostics().contains("result=DEAD"),"no physical rejection "+b.diagnostics());
             if (clock.armed && !clock.fired) b.charge(b.remainingWork());
@@ -241,7 +245,7 @@ public final class CountAnytimeTest {
                 while (root.state==IntegerCountBranch.State.OPEN && visits++<1000) {
                     check(s.confirmedPlan()==null && !s.confirmedInfeasible(),
                             "unverified plan became visible");
-                    root.run(1,List.of(),List.of(),List.of(),null,()->false);
+                    root.run(List.of(),List.of(),List.of(),null,()->false);
                 }
                 check(root.state==IntegerCountBranch.State.FOUND && root.plan.feasible(),"no physical plan");
                 if (mode.contains("cancel")) cancel.set(true);
