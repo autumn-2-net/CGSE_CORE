@@ -14,6 +14,7 @@ public final class CountLpCoreTest {
         expansion(false);
         expansion(true);
         outsideCore();
+        check(sparse(false) == sparse(true), "resumption changed work");
         exhaustive();
         limits();
         System.out.println("LP cores: eight integral changes, widened fixings, 64 exhaustive models, exact wide arithmetic, worker handoffs, limits and restricted proof scope passed");
@@ -32,21 +33,20 @@ public final class CountLpCoreTest {
         var low = domain(n, 0); low[23] = BigInteger.ONE;
         var high = domain(n, 1);
         var point = new double[n]; point[0] = point[1] = 0.5; point[23] = 1;
-        var savedLow = low.clone(); var savedPoint = point.clone();
+        var savedLow = low.clone();
         var budget = budget();
         var workers = new ExecutorService[]{Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor()};
         try (var core = CountLpCoreSearch.create(rows, low, high, point, prices(n), budget)) {
             check(core != null, "core declined");
             // The core owns its point and bounds; later LP/parent updates must
             // not change either the local assumptions or coordinate recovery.
-            low[22] = BigInteger.ONE; point[22] = 1;
+            low[22] = BigInteger.TWO; point[22] = Double.NaN;
             int visits = 0;
             while (!workers[visits++ % 2].submit(core::step).get(30, TimeUnit.SECONDS))
                 check(visits < 10000, "core stalled");
             var value = core.counts();
             check(value != null && valid(rows, savedLow, high, value), "widened core lost the original witness");
             for (int i = 10; i < 18; i++) check(value[i].equals(BigInteger.ONE), "missing simultaneous change");
-            check(value[22].equals(BigInteger.ZERO) && savedPoint[22] == 0, "borrowed parent state escaped");
         } finally { for (var worker : workers) worker.shutdownNow(); }
         check(budget.reservedBytes() == 0, "expanded core leaked memory");
     }
@@ -60,13 +60,36 @@ public final class CountLpCoreTest {
         try (var core = CountLpCoreSearch.create(rows, low, high, point, prices(n), budget)) {
             check(core != null, "missing restricted core");
             while (!core.step()) {}
-            check(core.counts() == null, "unreleased coordinate changed");
+            check(!core.infeasible() && core.counts() != null && valid(rows, low, high, core.counts()),
+                    "late coordinate excluded after local closure");
         }
         try (var original = new CountLcg(rows, low, high, budget)) {
             while (!original.step()) {}
             check(original.counts() != null && valid(rows, low, high, original.counts()), "restricted failure closed the parent");
         }
         check(budget.reservedBytes() == 0, "closed core leaked memory");
+    }
+
+    private static long sparse(boolean sliced) {
+        int n = 257;
+        var scale = BigInteger.ONE.shiftLeft(1100);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < 2048; i++) rows.add(row(Map.of(i % 33, 1), i % 2));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(n - 1, scale.negate()), scale.negate()));
+        var low = domain(n, 0); var high = domain(n, 1);
+        var point = new double[n];
+        Arrays.fill(point, 0, 33, 0.5);
+        var hint = new ExactLinearProgram.Constraint(Map.of(n - 1, scale), BigInteger.ZERO);
+        var budget = new PlanningBudget(0, 4_000_000, 2L << 20, () -> false, System::nanoTime);
+        try (var core = CountLpCoreSearch.create(rows, low, high, point, hint, budget)) {
+            check(core != null, "sparse input declined");
+            if (sliced) check(CountFrontierChecks.finish(budget, 1, core::step) > 0, "no yield");
+            else while (!core.step()) {}
+            check(!core.infeasible() && core.counts() != null && valid(rows, low, high, core.counts()),
+                    "sparse late coordinate lost under measured storage");
+        }
+        check(budget.reservedBytes() == 0, "sparse projection leaked memory");
+        return budget.nodes();
     }
 
     private static void exhaustive() {

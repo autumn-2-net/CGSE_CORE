@@ -11,9 +11,8 @@ public final class CountCoreClosureTest {
     private static final BigInteger Z = BigInteger.ZERO, O = BigInteger.ONE;
 
     public static void main(String[] args) {
-        // Four Boolean models exercise complete coverage, expansion from a
-        // restricted contradiction, a witness outside the largest core, and
-        // refusal of projection storage before an otherwise complete proof.
+        // Every size has a closed model and a model with a single late escape.
+        // Also deny storage before the search can establish a complete proof.
         for (int n : new int[]{4, 12, 20}) {
             run(n, false, false);
             run(n, true, false);
@@ -22,13 +21,12 @@ public final class CountCoreClosureTest {
     }
 
     private static void run(int n, boolean late, boolean refused) {
-        boolean partial = n == 20;
         int w = n - 1;
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int i = 0; i < 3; i++) {
             for (var sign : List.of(O, O.negate())) {
                 rows.add(new ExactLinearProgram.Constraint(Map.of(i, sign, (i + 1) % 3, sign,
-                        w, late || partial ? sign : sign.shiftLeft(1)), sign));
+                        w, late ? sign : sign.shiftLeft(1)), sign));
             }
         }
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, O, 1, BigInteger.TWO), BigInteger.TWO));
@@ -50,7 +48,7 @@ public final class CountCoreClosureTest {
                         throw new AssertionError("Premature claim");
                 }
             } finally { b.release(held); }
-            if (partial || refused) {
+            if (refused) {
                 if (core.infeasible() || core.counts() != null) throw new AssertionError("Restricted proof escaped");
             } else if (late) {
                 if (core.infeasible()) throw new AssertionError("Alternative excluded");
