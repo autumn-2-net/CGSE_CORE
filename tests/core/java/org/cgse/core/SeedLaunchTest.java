@@ -25,6 +25,45 @@ public final class SeedLaunchTest {
         return amount.longValueExact();
     }
 
+    private static void sharedPrelude() {
+        // Each A_i is delivered to the launch, and a separate unit is
+        // consumed in each firing making A_(i-1). Demands therefore grow
+        // by one per level, even when the slots are listed in reverse.
+        int n = 16;
+        long required = n * (n + 1L) / 2L;
+        for (boolean reversed : new boolean[]{false, true}) {
+            var rows = new ArrayList<GraphRecipe<String>>();
+            rows.add(action("open", Map.of("T", 1L), Map.of("U", 1L, "slag", 1L)));
+            var order = new LinkedHashMap<String, Long>();
+            for (int i = 0; i < n; i++) {
+                order.put("A" + (reversed ? n - 1 - i : i), 1L);
+                var inputs = new LinkedHashMap<String, Long>();
+                inputs.put("U", 1L);
+                if (i + 1 < n) inputs.put("A" + (i + 1), 1L);
+                rows.add(action("part" + i, inputs, Map.of("A" + i, 1L)));
+            }
+            rows.add(action("release", order, Map.of("T", required + 1)));
+            var bound = floor(rows, Map.of(), Set.of());
+            if (bound != required) throw new AssertionError("Lost shared debit " + bound + "/" + required);
+        }
+    }
+
+    private static void alternativeRoutes() {
+        // Both routes to X_0 cost one or more T. The downstream chain is
+        // arbitrarily deep and its order should not alter the certificate.
+        var rows = new ArrayList<GraphRecipe<String>>();
+        rows.add(action("open", Map.of("T", 1L), Map.of("X0", 1L)));
+        rows.add(action("other", Map.of("T", 2L), Map.of("X0", 1L)));
+        for (int i = 1; i <= 16; i++)
+            rows.add(action("step" + i, Map.of("X" + (i - 1), 1L), Map.of("X" + i, 1L)));
+        rows.add(action("release", Map.of("X16", 1L), Map.of("T", 2L)));
+        for (int order = 0; order < 2; order++) {
+            if (floor(rows, Map.of(), Set.of()) != 1 || floor(rows, Map.of("X3", 1L), Set.of()) != 0)
+                throw new AssertionError("Missed a supply route in order " + order);
+            Collections.reverse(rows);
+        }
+    }
+
     private static void bounds() {
         var take = action("take", Map.of("T", 6L), Map.of("T", 2L, "A", 2L, "B", 3L));
         var fire = action("fire", Map.of("A", 3L, "B", 8L), Map.of("T", 15L));
@@ -64,6 +103,36 @@ public final class SeedLaunchTest {
         if (!SeedLaunch.floor(List.of(huge, buy), "T", Map.of(), Set.of(), b)
                 .equals(BigInteger.valueOf(Long.MAX_VALUE).pow(2)))
             throw new AssertionError("Truncated startup debt");
+        var middle = action("middle", Map.of("X", Long.MAX_VALUE), Map.of("Y", 1L));
+        var end = action("end", Map.of("Y", Long.MAX_VALUE), Map.of("T", 1L));
+        if (!SeedLaunch.floor(List.of(huge, middle, end), "T", Map.of(), Set.of(), b)
+                .equals(BigInteger.valueOf(Long.MAX_VALUE).pow(3)) || b.reservedBytes() != 0)
+            throw new AssertionError("Truncated replenishment multiplicity");
+        var rows = List.of(huge, middle, end);
+        var tight = new PlanningBudget(0, 10000L, b.peakBytes() - 1, () -> false, System::nanoTime);
+        if (SeedLaunch.floor(rows, "T", Map.of(), Set.of(), tight).signum() != 0 || tight.reservedBytes() != 0)
+            throw new AssertionError("Partial wide debt escaped");
+        var twice = action("twice", Map.of("T", Long.MAX_VALUE), Map.of("Z", 1L));
+        var prefix = action("prefix", Map.of("Z", Long.MAX_VALUE), Map.of("X", 1L));
+        var wide = List.of(twice, prefix, middle, end);
+        var fees = new PlanningBudget(0, 10000L, () -> false);
+        if (!SeedLaunch.floor(wide, "T", Map.of(), Set.of(), fees)
+                .equals(BigInteger.valueOf(Long.MAX_VALUE).pow(4)) || fees.reservedBytes() != 0)
+            throw new AssertionError("Wide debt was changed");
+        var observed = new PlanningBudget[1];
+        long[] initial = {0};
+        var stop = observed[0] = new PlanningBudget(0, 10000L, () -> {
+            if (observed[0] == null) return false;
+            long rented = observed[0].reservedBytes();
+            if (initial[0] == 0) initial[0] = rented;
+            return rented > initial[0];
+        });
+        try {
+            SeedLaunch.floor(wide, "T", Map.of(), Set.of(), stop);
+            throw new AssertionError("Did not cancel a wide sweep");
+        } catch (java.util.concurrent.CancellationException expected) {
+            if (stop.reservedBytes() != 0) throw new AssertionError("Cancellation retained wide scratch");
+        }
     }
 
     private record Move(int[] pay, int[] refund) {
@@ -124,6 +193,8 @@ public final class SeedLaunchTest {
 
     public static void main(String[] args) {
         bounds();
+        sharedPrelude();
+        alternativeRoutes();
         random(args.length > 0 ? Integer.parseInt(args[0]) : 1200, args.length > 1 ? Long.parseLong(args[1]) : 7364291);
     }
 }
