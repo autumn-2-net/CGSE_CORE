@@ -22,7 +22,33 @@ final class ExactLinearProgram implements AutoCloseable {
         UNKNOWN
     }
 
+    /** Exact key for a borrowed, unmodified sparse vector. Map.hashCode sums
+     * column ^ value, so adjacent +1/-1 network rows can all share the same
+     * bucket. Mix each pair before summing to preserve order independence.
+     * Equality still compares every coefficient, including on collisions. */
+    record RowKey(Map<Integer, BigInteger> terms) {
+        @Override public int hashCode() { return rowHash(terms); }
+
+        private static int rowHash(Map<Integer, BigInteger> terms) {
+            return terms instanceof Coefficients values ? values.rowHash() : mix(terms);
+        }
+
+        private static int mix(Map<Integer, BigInteger> terms) {
+            int hash = 0;
+            for (var term : terms.entrySet()) {
+                int pair = term.getKey() * 0x9e3779b9 + term.getValue().hashCode();
+                pair = (pair ^ pair >>> 16) * 0x85ebca6b;
+                hash += pair ^ pair >>> 13;
+            }
+            return hash;
+        }
+    }
+
     record Constraint(Map<Integer, BigInteger> terms, BigInteger upper) {
+
+        RowKey key() { return new RowKey(terms); }
+        @Override public int hashCode() { return 31 * RowKey.rowHash(terms) + Objects.hashCode(upper); }
+
 
         Constraint {
             // Propagation and bounded candidate search must not depend on the
@@ -99,8 +125,13 @@ final class ExactLinearProgram implements AutoCloseable {
         private final Map<Integer, BigInteger> values;
         private volatile byte zeros; // 0 unknown, 1 absent, 2 present
         private volatile BigInteger gcd;
-        private int hash;
-        private volatile boolean hashed;
+        private int hash, vectorHash;
+        private volatile boolean hashed, vectorHashed;
+
+        int rowHash() {
+            if (!vectorHashed) { vectorHash = RowKey.mix(values); vectorHashed = true; }
+            return vectorHash;
+        }
 
         Coefficients(Map<Integer, BigInteger> owned) {
             values = Collections.unmodifiableMap(owned);
@@ -501,15 +532,15 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private static boolean retainsConstraints(List<Constraint> rows, List<Constraint> ancestor, PlanningBudget budget) {
-        Map<Map<Integer, BigInteger>, BigInteger> limits = new HashMap<>();
+        Map<RowKey, BigInteger> limits = new HashMap<>();
         for (var row : rows) {
             budget.check();
-            limits.merge(row.terms(), row.upper(), BigInteger::min);
+            limits.merge(row.key(), row.upper(), BigInteger::min);
         }
         for (var row : ancestor) {
             budget.check();
             if (row.terms().isEmpty() && row.upper().signum() >= 0) continue;
-            BigInteger limit = limits.get(row.terms());
+            BigInteger limit = limits.get(row.key());
             if (limit == null || limit.compareTo(row.upper()) > 0) return false;
         }
         return true;

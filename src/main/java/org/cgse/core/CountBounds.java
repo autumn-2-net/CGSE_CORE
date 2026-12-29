@@ -166,7 +166,7 @@ final class CountBounds implements AutoCloseable {
                 inherit(seed, rows);
                 return;
             }
-            Map<Map<Integer, BigInteger>, Integer> known = new HashMap<>();
+            Map<ExactLinearProgram.RowKey, Integer> known = new HashMap<>();
             BitSet redundant = new BitSet();
             for (int r = 0; r < rows.size(); r++) {
                 BitSet reason = null;
@@ -184,16 +184,17 @@ final class CountBounds implements AutoCloseable {
                         tryRatios = true;
                         break;
                     }
-                Integer same = known.get(row.terms());
+                var vector = row.key();
+                Integer same = known.get(vector);
                 if (same != null && this.rows.get(same).upper().compareTo(row.upper()) <= 0) {
                     redundant.set(r);
                     continue;
                 }
                 if (same != null) redundant.set(same);
-                known.put(row.terms(), r);
+                known.put(vector, r);
                 Map<Integer, BigInteger> opposite = new HashMap<>();
                 row.terms().forEach((key, value) -> opposite.put(key, value.negate()));
-                Integer other = known.get(opposite);
+                Integer other = known.get(new ExactLinearProgram.RowKey(opposite));
                 if (row.terms().isEmpty() && row.upper().signum() < 0 ||
                         other != null && row.upper().add(this.rows.get(other).upper()).signum() < 0) {
                     if (explain) {
@@ -232,7 +233,7 @@ final class CountBounds implements AutoCloseable {
     }
 
     /** Cancel an entire two-variable form, e.g. a+b<=1 and f-a-b<=0 imply f<=1. */
-    private void combinePairs(Map<Map<Integer, BigInteger>, Integer> known, Set<ExactLinearProgram.Constraint> distinct) {
+    private void combinePairs(Map<ExactLinearProgram.RowKey, Integer> known, Set<ExactLinearProgram.Constraint> distinct) {
         int originalSize = rows.size();
         for (int r = 0; r < originalSize; r++) {
             var row = rows.get(r);
@@ -247,7 +248,7 @@ final class CountBounds implements AutoCloseable {
                 BigInteger gcd = a.getValue().gcd(b.getValue());
                 Map<Integer, BigInteger> opposite = Map.of(a.getKey(), a.getValue().negate().divide(gcd),
                         b.getKey(), b.getValue().negate().divide(gcd));
-                Integer paired = known.get(opposite);
+                Integer paired = known.get(new ExactLinearProgram.RowKey(opposite));
                 if (paired == null) continue;
                 Map<Integer, BigInteger> remaining = new LinkedHashMap<>(row.terms());
                 remaining.remove(a.getKey());

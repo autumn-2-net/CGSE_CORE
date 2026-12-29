@@ -93,6 +93,28 @@ public final class CountRowReuseTest {
         var a = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.TWO), BigInteger.ZERO);
         var b = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.valueOf(3)), BigInteger.TEN);
         check(a.terms().hashCode() == b.terms().hashCode() && !a.terms().equals(b.terms()), "No hash collision fixture");
+
+        // Two rates can share the entire vector hash. With x >= 1 and
+        // y <= 32, 32x <= y is feasible but (2^32+1)x <= y is not.
+        var unit = BigInteger.valueOf(32);
+        var scale = BigInteger.ONE.shiftLeft(32).add(BigInteger.ONE);
+        var rates = new ArrayList<ExactLinearProgram.Constraint>();
+        for (var factor : List.of(unit, scale))
+            rates.add(new ExactLinearProgram.Constraint(Map.of(0, factor, 1, BigInteger.ONE.negate()), BigInteger.ZERO));
+        check(unit.hashCode() == scale.hashCode() && !rates.get(0).equals(rates.get(1)), "rate fixture");
+        for (int n : List.of(1, 2)) for (boolean reverse : List.of(true, false)) {
+            var constraints = new ArrayList<>(rates.subList(0, n));
+            constraints.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ONE.negate()));
+            constraints.add(new ExactLinearProgram.Constraint(Map.of(1, BigInteger.ONE), unit));
+            if (reverse) Collections.reverse(constraints);
+            var budget = new PlanningBudget(0, 10_000, 1L << 20, () -> false, System::nanoTime);
+            try (var propagation = CountBounds.propagationOnly(2, constraints, budget)) {
+                while (!propagation.step()) {}
+                check(propagation.blocked() == (n == 2), "collision changed the rate constraint");
+                if (n == 1) check(unit.equals(propagation.lowerBounds()[1]), "lost the feasible rate");
+            }
+            check(budget.reservedBytes() == 0, "rate propagation leaked");
+        }
     }
 
     private static void semantics() {

@@ -42,8 +42,8 @@ final class CountDemandProjection implements AutoCloseable {
     private final BitSet inCoupledBlock = new BitSet();
     private BitSet relaxedStock;
     private final BitSet nonnegative = new BitSet();
-    private final LinkedHashMap<Map<Integer, BigInteger>, BigInteger> projected = new LinkedHashMap<>();
-    private final Map<Map<Integer, BigInteger>, List<Integer>> projectedRoots = new LinkedHashMap<>();
+    private final LinkedHashMap<ExactLinearProgram.RowKey, BigInteger> projected = new LinkedHashMap<>();
+    private final Map<ExactLinearProgram.RowKey, List<Integer>> projectedRoots = new LinkedHashMap<>();
     private final Map<Integer, ExactLinearProgram.Constraint> neutralRows = new HashMap<>();
     private List<ExactLinearProgram.Constraint> reduced;
     private BigInteger[] costs;
@@ -591,7 +591,7 @@ final class CountDemandProjection implements AutoCloseable {
         var groupedLow = new BigInteger[variables]; Arrays.fill(groupedLow, BigInteger.ZERO);
         for (int v = 0; v < variables; v++) { hit(); groupedLow[canonical[v]] = groupedLow[canonical[v]].add(low[v]); }
         var produced = new int[variables];
-        var distinct = new LinkedHashMap<Map<Integer, BigInteger>, BigInteger>();
+        var distinct = new LinkedHashMap<ExactLinearProgram.RowKey, BigInteger>();
         for (var row : proposal) {
             var terms = new LinkedHashMap<Integer, BigInteger>();
             for (var t : row.terms().entrySet()) { hit(); terms.put(canonical[t.getKey()], t.getValue()); }
@@ -603,12 +603,13 @@ final class CountDemandProjection implements AutoCloseable {
             // it need not free a whole single-supplier chain in the LP.
             if (repairPivots && row.upper().signum() > 0 && belowSpacing(terms, row.upper()))
                 row = new ExactLinearProgram.Constraint(row.terms(), BigInteger.ZERO);
-            BigInteger old = distinct.get(terms);
-            if (old == null) { reserve(192L + 80L * terms.size()); distinct.put(terms, row.upper()); }
-            else if (row.upper().compareTo(old) < 0) distinct.put(terms, row.upper());
+            var shape = new ExactLinearProgram.RowKey(terms);
+            BigInteger old = distinct.get(shape);
+            if (old == null) { reserve(192L + 80L * terms.size()); distinct.put(shape, row.upper()); }
+            else if (row.upper().compareTo(old) < 0) distinct.put(shape, row.upper());
         }
         for (var entry : distinct.entrySet()) {
-            hit(); var terms = entry.getKey();
+            hit(); var terms = entry.getKey().terms();
             rows.add(new ExactLinearProgram.Constraint(terms, entry.getValue()));
             for (var t : terms.entrySet()) {
                 if (t.getValue().signum() < 0 && ++produced[t.getKey()] > 1) sharedOutputs = true;
@@ -1084,7 +1085,7 @@ final class CountDemandProjection implements AutoCloseable {
             for (int i = 0; i < dual.length; i++) {
                 hit();
                 if (!Double.isFinite(dual[i]) || dual[i] == 0) continue;
-                var roots = projectedRoots.get(reduced.get(i).terms());
+                var roots = projectedRoots.get(reduced.get(i).key());
                 if (roots != null) nearestNeutral(roots, seen, pending, changed, false);
             }
             if (changed.isEmpty()) return false;
@@ -1116,21 +1117,22 @@ final class CountDemandProjection implements AutoCloseable {
             b = CheckedAmounts.floorDiv(b, common);
         }
         bounded(b);
-        BigInteger old = projected.get(integers);
+        var shape = new ExactLinearProgram.RowKey(integers);
+        BigInteger old = projected.get(shape);
         // Keep one immutable coefficient map for both the row index
         // and the LP, including when a tighter RHS replaces the row.
-        if (old == null) integers = new ExactLinearProgram.Constraint(integers, b).terms();
+        if (old == null) shape = new ExactLinearProgram.Constraint(integers, b).key();
         if (!neutralRows.isEmpty() && (old == null || b.compareTo(old) < 0)) {
             Collection<Integer> roots = phase == 2 ? rows.get(cursor - 1).terms().keySet() : List.of(cursor - 1);
             reserve(128L + 32L * roots.size());
-            projectedRoots.put(integers, List.copyOf(roots));
+            projectedRoots.put(shape, List.copyOf(roots));
         }
         if (old == null) {
             reserve(128L + 192L * integers.size());
             entries += integers.size();
-            projected.put(integers, b);
+            projected.put(shape, b);
         }
-        else if (b.compareTo(old) < 0) projected.put(integers, b);
+        else if (b.compareTo(old) < 0) projected.put(shape, b);
         if (!denseFits() && !sparseFits()) throw new Limit();
     }
 
@@ -1143,7 +1145,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private void finishProjection() {
-        reduced = projected.entrySet().stream().map(e -> new ExactLinearProgram.Constraint(e.getKey(), e.getValue())).toList();
+        reduced = projected.entrySet().stream().map(e -> new ExactLinearProgram.Constraint(e.getKey().terms(), e.getValue())).toList();
         var sum = new LinkedHashMap<Integer, ExactRational>();
         // The objective may have more support than an individual expression.
         for (var e : expressions.values()) for (var t : e.entrySet()) {
