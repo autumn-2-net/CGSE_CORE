@@ -109,9 +109,15 @@ final class CountPayments<K> implements AutoCloseable {
             carry = previous;
     }
 
+    // One seed advance can improve a word and then close its last
+    // interval. Each notification is the producer's cumulative archive.
+    // Coalesce at this consumer only. The producer still publishes at
+    // the exact paid boundary, and a later stop drains that prefix.
+    private GraphPlan<K> seedArchive;
+
     private void receiveSeeds(GraphPlan<K> plan) {
         if (plan != null && (PlanRetention.sameWitness(plan, request) || seeds.productionVerifiedResult(plan))) {
-            book.offer(plan, true);
+            seedArchive = plan;
         }
     }
 
@@ -382,7 +388,15 @@ final class CountPayments<K> implements AutoCloseable {
                     start();
                     return initial;
                 }
-                case SEEDS -> { return seeds.step(); }
+                case SEEDS -> {
+                    try {
+                        return seeds.step();
+                    } finally {
+                        var archive = seedArchive;
+                        seedArchive = null;
+                        if (archive != null) book.offer(archive, true);
+                    }
+                }
                 case SOURCES -> {
                     boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
                             if (sources == null) {
