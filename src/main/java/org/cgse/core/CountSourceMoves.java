@@ -12,7 +12,7 @@ import java.util.*;
  * or neither of two producers. No product of choices, and no absence proof.
  */
 final class CountSourceMoves<K> implements AutoCloseable {
-    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, BOUNDS, ANCHOR, TRIAL, SPLIT, DONE }
+    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, BOUNDS, LOTS, ANCHOR, TRIAL, SPLIT, DONE }
 
     private final class Group {
         final K key;
@@ -137,6 +137,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private RefillFrontier.Comparison<K> comparison;
     private long memory, combinations;
     private CountOpeningBounds<K> bounds;
+    private Lots lots;
     private int row, tight;
 
     CountSourceMoves(GraphCompiler<K> compiler, GraphPlan<K> original, Map<K, Long> stock,
@@ -279,7 +280,28 @@ final class CountSourceMoves<K> implements AutoCloseable {
                     stage = Stage.BOUNDS;
                     return false;
                 }
-                case BOUNDS -> {
+                case LOTS -> {
+                if (!lots.step()) return false;
+                if (lots.applies) {
+                    if (splits == null) return done();
+                    stage = Stage.SPLIT;
+                } else {
+                    budget.release(lots.bytes);
+                    memory -= lots.bytes;
+                    stage = Stage.TRIAL;
+                }
+                lots = null;
+            }
+            case BOUNDS -> {
+                if (force && !heldProduct && original.seeds().isEmpty() &&
+                        !coupled && moves.size() == 1 && !displacing && external.isEmpty()) {
+                    var g = moves.get(0);
+                    if (g.key.equals(original.target()) && RefillBatchCounts.ordinary(g.choices.get(0), g.key)) {
+                        lots = new Lots(g.choices);
+                        stage = Stage.LOTS;
+                        break;
+                    }
+                }
                     // Amortize a linear pass only over a larger family of
                     // source trials. A scalar price never ends this search.
                     if (bounds == null) {
@@ -409,6 +431,94 @@ final class CountSourceMoves<K> implements AutoCloseable {
             }
         } while (budget.continueTurn());
         return false;
+    }
+
+    // Factor a sweep over independent terminal lots. For common yield
+    // h and cost c[i], each exchange uses the same funded counts
+    // f[i] = floor(stock[i] / c[i]). If sum(f) < ceil(target/h),
+    // changing the payer moves ONLY the unfunded lots. This covers both
+    // the inverse price trials and the partial forks of pinned trials.
+    // The all-on-one endpoints and the general split cursor stay live.
+    private final class Lots {
+        final List<GraphRecipe<K>> rows;
+        final List<PlanStep> shared = new ArrayList<>();
+        final Map<K, BigInteger> price = new LinkedHashMap<>();
+        final Map<String, GraphRecipe<K>> programs = new LinkedHashMap<>();
+        final BigInteger needed;
+        BigInteger gap;
+        PlanStep funded;
+        boolean applies, endpoints;
+        long bytes;
+        int pos;
+        Iterator<Map.Entry<K, BigInteger>> copying;
+        Map<K, BigInteger> opening;
+
+        Lots(List<GraphRecipe<K>> rows) {
+            this.rows = rows;
+            needed = gap = CheckedAmounts.ceilDiv(credit, BigInteger.valueOf(rows.get(0).outputs().get(original.target())));
+        }
+
+        boolean step() {
+            if (!applies) {
+                if (pos < rows.size()) {
+                    var r = rows.get(pos++);
+                    if (!RefillBatchCounts.ordinary(r, original.target())) return true;
+                    var in = r.inputs().entrySet().iterator().next();
+                    if (!r.reusableInputs().isEmpty() || price.containsKey(in.getKey()) ||
+                            !r.outputs().equals(rows.get(0).outputs()) || programs.put(r.id(), r) != null) return true;
+                    if (!budget.tryReserveSpare(640)) return true;
+                    bytes += 640;
+                    memory += 640;
+                    var cost = BigInteger.valueOf(in.getValue());
+                    var free = PlanningInventory.exactAmount(stock, in.getKey()).divide(cost);
+                    gap = gap.subtract(free);
+                    if (gap.signum() <= 0) return true;
+                    price.put(in.getKey(), cost.multiply(free));
+                    if (free.signum() > 0) shared.add(PlanStep.batch(r.id(), free));
+                    return false;
+                }
+                long scratch = 1024L + 256L * rows.size();
+                if (!budget.tryReserveSpare(scratch)) return true;
+                memory += scratch;
+                applies = true;
+                endpoints = shared.isEmpty();
+                funded = FrozenPlanSteps.owned(shared);
+                pos = 0;
+            }
+            if (pos == rows.size()) {
+                if (endpoints) return true;
+                endpoints = true;
+                pos = 0;
+            }
+            var r = rows.get(pos);
+            var in = r.inputs().entrySet().iterator().next();
+            var key = in.getKey();
+            if (opening == null) {
+                opening = new ReceiptAmounts<>();
+                if (!endpoints) copying = price.entrySet().iterator();
+            }
+            if (copying != null && copying.hasNext()) {
+                var e = copying.next();
+                if (e.getValue().signum() > 0) opening.put(e.getKey(), e.getValue());
+                return false;
+            }
+            var runs = endpoints ? needed : gap;
+            var units = opening.getOrDefault(key, BigInteger.ZERO).add(runs.multiply(BigInteger.valueOf(in.getValue())));
+            opening.put(key, units);
+            var bill = units.subtract(PlanningInventory.exactAmount(stock, key));
+            var batch = PlanStep.batch(r.id(), runs);
+            var word = endpoints ? batch : new PlanStep.Sequence(List.of(funded, batch));
+            var shortage = new ReceiptAmounts<K, BigInteger>();
+            shortage.put(key, bill);
+            offered = GraphPlan.ownedRefill(original, word, endpoints ? Map.of(r.id(), r) : programs,
+                    opening, shortage, original.result(), budget.nodes());
+            // This is an independent move, never a checked incumbent or
+            // a coupled guide. PaymentBook replays it before retention.
+            opening = null;
+            copying = null;
+            pos++;
+            return false;
+        }
     }
 
     private void build() {

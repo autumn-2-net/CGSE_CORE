@@ -45,34 +45,62 @@ public final class CapturedProportionalStacksTest {
                 if (replay.conditional() != CountProof.Verdict.VERIFIED || !replay.checked().contains(CapturedProof.Claim.REFILL_PARETO))
                     throw new AssertionError("Detached bill " + replay + " " + budget.diagnostics());
             }
-            var consumed = new HashMap<String, BigInteger>();
-            var fired = BigInteger.ZERO;
-            for (var e : plan.patternTimesExact().entrySet()) {
-                String id = e.getKey();
-                var ordinal = new BigInteger(id.substring(id.lastIndexOf('#') + 1));
-                var slots = domain.resolve(ordinal).slots();
-                if (!slots.equals(plan.recipes().get(id).slots())) throw new AssertionError(id);
-                fired = fired.add(e.getValue());
-                for (var slot : slots)
-                    consumed.merge(slot.key(), e.getValue().multiply(BigInteger.valueOf(slot.amount())), BigInteger::add);
-            }
-            var bill = new HashMap<String, BigInteger>();
-            consumed.forEach((key, n) -> {
-                var deficit = n.subtract(BigInteger.valueOf(stock.get(key)));
-                if (deficit.signum() > 0) bill.put(key, deficit);
-            });
+            var bill = replay(plan, domain, stock, runs);
             var expected = BigInteger.valueOf(Math.max(0, -slack * width));
-            if (!fired.equals(BigInteger.valueOf(runs)) || !consumed.equals(plan.initialExact()) ||
-                    !consumed.equals(PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", runs, plan.seeds())) ||
-                    !bill.equals(plan.missingExact()) || !bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(expected) ||
+            if (!bill.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(expected) ||
                     (slack < 0 ? !(mode == GraphMode.ACYCLIC
                     ? plan.conditionalPreview() && !work.latest().originalInfeasible() && plan.refillOptimality() == null
                     : plan.result() == GraphPlan.Result.MISSING_INPUT && work.latest().originalInfeasible() &&
                     plan.refillOptimality() != null && plan.refillOptimality().quantitiesParetoProven()) : !plan.feasible()) || budget.nodes() > 100_000)
                 throw new AssertionError(mode + " " + bill + " " + budget.diagnostics());
             if (plan.feasible()) PlanVerifier.verifyRuntimeInventory(plan);
+            else {
+                // The primary can prove a minimum total and still have
+                // incomparable single-material alternatives. Check each against
+                // its exact ordinal and all slots, not a projected price.
+                var lot = BigInteger.valueOf(Arrays.stream(prices).sum());
+                var free = BigInteger.valueOf(runs / width - 1);
+                var mixed = lot.multiply(BigInteger.valueOf(runs).subtract(free.multiply(BigInteger.valueOf(width - 1))));
+                var alone = lot.multiply(BigInteger.valueOf(runs));
+                var expectedBills = new HashSet<Map<String, BigInteger>>();
+                stock.forEach((key, held) -> {
+                    expectedBills.add(Map.of(key, mixed.subtract(BigInteger.valueOf(held))));
+                    expectedBills.add(Map.of(key, alone.subtract(BigInteger.valueOf(held))));
+                });
+                for (var choice : plan.alternatives()) {
+                    expectedBills.remove(replay(choice, domain, stock, runs));
+                    PlanVerifier.verifyRuntimeInventory(choice.fundedForVerification());
+                }
+                if (!expectedBills.isEmpty() || plan.alternativesLimited())
+                    throw new AssertionError(mode + " lost single-input alternatives " + expectedBills);
+            }
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("workspace leak");
+    }
+
+    private static Map<String, BigInteger> replay(GraphPlan<String> plan, CapturedRecipeDomain<String> domain,
+                                                    Map<String, Long> stock, long runs) {
+        var consumed = new HashMap<String, BigInteger>();
+        var fired = BigInteger.ZERO;
+        for (var e : plan.patternTimesExact().entrySet()) {
+            String id = e.getKey();
+            var ordinal = new BigInteger(id.substring(id.lastIndexOf('#') + 1));
+            var slots = domain.resolve(ordinal).slots();
+            if (!slots.equals(plan.recipes().get(id).slots())) throw new AssertionError(id);
+            fired = fired.add(e.getValue());
+            for (var slot : slots)
+                consumed.merge(slot.key(), e.getValue().multiply(BigInteger.valueOf(slot.amount())), BigInteger::add);
+        }
+        var bill = new HashMap<String, BigInteger>();
+        consumed.forEach((key, n) -> {
+            var deficit = n.subtract(BigInteger.valueOf(stock.get(key)));
+            if (deficit.signum() > 0) bill.put(key, deficit);
+        });
+        if (!fired.equals(BigInteger.valueOf(runs)) || !consumed.equals(plan.initialExact()) ||
+                !consumed.equals(PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", runs, plan.seeds())) ||
+                !bill.equals(plan.missingExact()))
+            throw new AssertionError("Bad binding, startup or gap " + bill);
+        return bill;
     }
 
     // Generate witnesses independently of the matching code, including
