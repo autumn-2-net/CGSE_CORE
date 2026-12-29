@@ -32,6 +32,7 @@ public final class QuantityPotentialTest {
         }
         lateSourceAdmission();
         boundaries();
+        requiredSupport();
         longBoundary();
         lifetime();
         System.out.println("Quantity potential: permutations, stock/seed/external reuse, late source admission, full producer boundary, long precision and lifetime passed");
@@ -101,6 +102,41 @@ public final class QuantityPotentialTest {
                 check(aid.certificate().isEmpty() == (extra != 0), "long capacity rounded across a one-unit boundary");
             }
             check(b.reservedBytes() == 0, "long check leaked");
+        }
+    }
+
+    private static void requiredSupport() {
+        // The normalized certificate must cover the entire path, or no
+        // amount can be ruled out. A free return invalidates the implication.
+        for (boolean fanout : List.of(false, true)) {
+            int size = fanout ? 2051 : 131;
+            var recipes = new ArrayList<GraphRecipe<String>>();
+            for (int i = 0; i < size; i++) {
+                String from = fanout || i == 0 ? "raw" : "p" + i;
+                String to = fanout || i + 1 == size ? "T" : "p" + (i + 1);
+                recipes.add(recipe("stage" + i, Map.of(from, 1L), Map.of(to, 1L)));
+            }
+            for (int mode = 0; mode < 3; mode++) {
+                if (mode == 2) recipes.add(recipe("free", Map.of("raw", 1L), Map.of("raw", 1L, "T", 1L)));
+                Collections.shuffle(recipes, new Random(size + mode));
+                var stock = Map.of("raw", mode == 1 ? 3L : 2L);
+                var b = new PlanningBudget(0, 100_000, 64L << 20, () -> false, System::nanoTime);
+                try (var model = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), "T", 3,
+                        stock, Map.of(), Set.of(), Set.of(), b);
+                     var aid = new QuantityPotential<>(model, "T", recipes, b)) {
+                    while (!aid.step()) {}
+                    var weights = aid.certificate();
+                    if (mode == 0) {
+                        check(weights.size() == (fanout ? 2 : size + 1), "incomplete chain prices");
+                        for (var r : recipes)
+                            check(weights.get(r.inputs().keySet().iterator().next())
+                                    .compareTo(weights.get(r.outputs().keySet().iterator().next())) >= 0, "invalid conservation");
+                        check(weights.get("T").multiply(java.math.BigInteger.valueOf(3)).compareTo(weights.get("raw").shiftLeft(1)) > 0,
+                                "non-strict certificate");
+                    } else check(weights.isEmpty(), "funded order was rejected");
+                }
+                check(b.reservedBytes() == 0, "chain projection leaked");
+            }
         }
     }
 
