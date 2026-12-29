@@ -28,7 +28,7 @@ public final class CountRowBalanceTest {
 
     private static BigInteger[] prices(List<Constraint> rows, boolean migrate) throws Exception {
         var budget = new PlanningBudget(0,100000,()->false);
-        try (var trial = CountRowBalance.open(rows,3,true,budget,budget.remainingWork())) {
+        try (var trial = CountRowBalance.open(rows,3,true,budget)) {
             check(trial != null);
             int steps = 0;
             for (;;) {
@@ -121,9 +121,9 @@ public final class CountRowBalanceTest {
         var lifted = prices(projected,false);
         check(lifted!=null && lifted[2].equals(valueOf(11)));
         var tiny = new PlanningBudget(0,10000,64,()->false,System::nanoTime);
-        check(CountRowBalance.open(negative,3,true,tiny,10000)==null && tiny.reservedBytes()==0);
+        check(CountRowBalance.open(negative,3,true,tiny)==null && tiny.reservedBytes()==0);
         var budget = new PlanningBudget(0,10000,()->false);
-        try(var trial=CountRowBalance.open(negative,3,true,budget,10000)) {
+        try(var trial=CountRowBalance.open(negative,3,true,budget)) {
             check(trial!=null && !trial.step());
             budget.cancel();
             try { trial.step(); throw new AssertionError(); }

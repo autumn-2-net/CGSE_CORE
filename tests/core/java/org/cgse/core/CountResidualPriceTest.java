@@ -19,8 +19,8 @@ public final class CountResidualPriceTest {
     private static BigInteger[] search(List<Constraint> rows, int columns, boolean physical,
                                        ExecutorService worker) throws Exception {
         var b = new PlanningBudget(0,1000000,() -> false);
-        try (var arm = physical ? CountRowBalance.physical(rows,columns,b,b.remainingWork())
-                                : CountRowBalance.open(rows,columns,true,b,b.remainingWork())) {
+        try (var arm = physical ? CountRowBalance.physical(rows,columns,b)
+                                : CountRowBalance.open(rows,columns,true,b)) {
             check(arm != null);
             int step = 0;
             while (!(worker != null && (step & 1) == 1 ? worker.submit(arm::step).get() : arm.step())) {
@@ -107,13 +107,13 @@ public final class CountResidualPriceTest {
         // invalidate a previous result or escape the caller's cap.
         var measure = new PlanningBudget(0,100000,() -> false);
         long bytes;
-        try (var a = CountRowBalance.physical(rows,n+1,measure,100000)) {
+        try (var a = CountRowBalance.physical(rows,n+1,measure)) {
             check(a != null);
             bytes = measure.reservedBytes();
         }
         check(measure.reservedBytes() == 0);
         var b = new PlanningBudget(0,100000,bytes,() -> false,System::nanoTime);
-        try (var a = CountRowBalance.physical(rows,n+1,b,100000)) {
+        try (var a = CountRowBalance.physical(rows,n+1,b)) {
             check(a != null);
             while (!a.step()) {}
             if (a.prices() == null) check(a.right() == null);
@@ -169,7 +169,7 @@ public final class CountResidualPriceTest {
         check(b.reservedBytes() == 0);
         var tiny = new PlanningBudget(0,10000,64,() -> false,System::nanoTime);
         check(CountTightBox.open(rows,m,lo,hi,tiny,10000,1) == null && tiny.reservedBytes() == 0);
-        check(CountRowBalance.physical(pair(-1),3,tiny,10000) == null && tiny.reservedBytes() == 0);
+        check(CountRowBalance.physical(pair(-1),3,tiny) == null && tiny.reservedBytes() == 0);
         hi[0] = valueOf(8);
         try (var a = CountTightBox.open(rows,m,lo,hi,b,10000,1)) {
             check(a != null && !a.step() && a.step() && a.paused());

@@ -31,11 +31,11 @@ public final class CountCapacityPriceTest {
         return CountProof.certificate("row_balance",4,rows,List.of(),y,true);
     }
 
-    private static BigInteger[] offer(List<Constraint> rows, boolean physical, long quantum,
+    private static BigInteger[] offer(List<Constraint> rows, boolean physical, long cap,
                                       ExecutorService worker) throws Exception {
-        var budget = new PlanningBudget(0,100000,() -> false);
-        try (var arm = physical ? CountRowBalance.physical(rows,4,budget,quantum)
-                                : CountRowBalance.open(rows,4,true,budget,quantum)) {
+        var budget = new PlanningBudget(0,cap,() -> false);
+        try (var arm = physical ? CountRowBalance.physical(rows,4,budget)
+                                : CountRowBalance.open(rows,4,true,budget)) {
             if (arm == null) return null;
             int steps = 0;
             while (!(worker != null && (steps&1) == 0 ? worker.submit(arm::step).get() : arm.step())) {
@@ -48,6 +48,9 @@ public final class CountCapacityPriceTest {
             check(CountProof.verify(proof,0) == INCOMPLETE);
             check(CountProof.verify(proof,10000) == VERIFIED);
             return arm.prices();
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            return null;
         } finally {
             check(budget.reservedBytes() == 0);
         }
@@ -106,9 +109,9 @@ public final class CountCapacityPriceTest {
         // aggregate coefficient exceeds signed long during recovery.
         check(offer(rows,true,10000,null) == null);
         var b = new PlanningBudget(0,10000,64,() -> false,System::nanoTime);
-        check(CountRowBalance.physical(rows,4,b,10000) == null && b.reservedBytes() == 0);
+        check(CountRowBalance.physical(rows,4,b) == null && b.reservedBytes() == 0);
         var cancel = new PlanningBudget(0,10000,() -> false);
-        try (var a = CountRowBalance.physical(capacity(10),4,cancel,10000)) {
+        try (var a = CountRowBalance.physical(capacity(10),4,cancel)) {
             check(a != null && !a.step());
             cancel.cancel();
             try { a.step(); throw new AssertionError(); }

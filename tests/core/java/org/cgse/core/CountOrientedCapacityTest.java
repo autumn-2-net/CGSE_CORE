@@ -68,7 +68,7 @@ public final class CountOrientedCapacityTest {
         var rows = List.of(row(r,-5,0,-3,2,4,3,2), row(r,17,1,6,2,5),
                 row(r,5,0,1,1,-2,2,7), row(r,-1,2,-1), row(r,5,0,1));
         var b = new PlanningBudget(0,100000,() -> false);
-        try (var a = CountRowBalance.physical(rows,4,b,9000)) {
+        try (var a = CountRowBalance.physical(rows,4,b)) {
             check(a != null);
             while (!a.step()) check(a.prices()==null && a.reflected()==null);
             check(a.reflected()!=null && a.reflected().equals(BitSet.valueOf(new long[]{1})));
