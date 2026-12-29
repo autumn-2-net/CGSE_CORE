@@ -44,13 +44,23 @@ final class CountLowerCycle {
     // improvements are increases. Candidates come from the minimizing
     // corner of a row. Keep two to exclude the pivot's own coordinate.
     private int first = -1, second = -1;
+    private long staleThrough;
     private boolean jumped;
+
+    /** Bounds can loosen only on rollback. Previous causes then have no
+     * standing in the restored domain, including previously finite maxima. */
+    void restore(long sequence) {
+        staleThrough = sequence;
+        conflict = null;
+        jumped = false;
+        beginRow();
+    }
 
     void beginRow() { first = second = -1; }
 
     void observe(int v, boolean negated) {
         int key = 2 * v + (negated ? 1 : 0);
-        if (changed[key] == 0) return;
+        if (changed[key] <= staleThrough) return;
         if (first < 0 || changed[first] < changed[key]) {
             second = first;
             first = key;
@@ -76,7 +86,7 @@ final class CountLowerCycle {
         // propagation wave need not walk and re-eliminate the same ring
         // from every successive pivot.
         origin[variable] = pivot < 0 ? sequence : origin[pivot];
-        if (pivot < 0 || last == 0 || last < origin[variable]) return false;
+        if (pivot < 0 || last <= staleThrough || last < origin[variable]) return false;
         long before = sequence;
         for (int v = pivot; v != variable; v = via[v]) {
             charge.run();
