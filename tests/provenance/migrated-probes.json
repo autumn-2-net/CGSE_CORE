@@ -669,6 +669,33 @@
       "migration": "Replay the quantity threshold, competing exits, archive tampering, coordinate and inventory scope. Replace campaign input with 2048 supports on 256 generated finite models (seed 7331), using raw BFS to check every disabled binding before the first exit.",
       "source_artifact_sha256": "b6d3838e7432661a8e031aa2b65fe46faf59dea0d86232c319bf04d1cf10657a",
       "original_sha256_lf": "db036a0206fa442518ce34b301e01de45c9be7b0f02b27258e38d4c0ea5b4c4a"
+    },
+    {
+      "id": "LatticeReuseProbe-acc3fac24c45",
+      "original_path": "probes/java/solver-next-20261004/LatticeReuseProbe-acc3fac24c45/LatticeReuseProbe.java",
+      "replacement": "core/java/org/cgse/core/CountLatticeJoinTest.java",
+      "class": "org.cgse.core.CountLatticeJoinTest",
+      "migration": "Recreate the original random draws and wide integer shifts. Check every face in original coordinates with shared and freshly built row indexes, independent bounded enumeration, pressure, cancellation and cache scope.",
+      "source_artifact_sha256": "acc3fac24c4558fce9e90c52c39f167bf7080d6b64dc4f50b8aba778430a746b",
+      "original_sha256_lf": "75e3fc789e6c191d2ba7cd91912a048c365ad1a63c5025022465d19cab27f75e"
+    },
+    {
+      "id": "LatticeReuseProbe-d47df3109236",
+      "original_path": "probes/java/solver-next-20261004/LatticeReuseProbe-d47df3109236/LatticeReuseProbe.java",
+      "replacement": "core/java/org/cgse/core/CountLatticeJoinTest.java",
+      "class": "org.cgse.core.CountLatticeJoinTest",
+      "migration": "Recreate the original random draws and wide integer shifts. Check every face in original coordinates with shared and freshly built row indexes, independent bounded enumeration, pressure, cancellation and cache scope.",
+      "source_artifact_sha256": "d47df3109236320597bb4be9c754184ae6b95cde767072ab2a9f3869ddd6d1e2",
+      "original_sha256_lf": "ad776b53bcfc6b3e4bbfd962df1ef93452134b68fe6b3f75eeb7a0fd5655ecfe"
+    },
+    {
+      "id": "IntervalOracle-fc9030205f22",
+      "original_path": "probes/java/tools/IntervalOracle-fc9030205f22/IntervalOracle.java",
+      "replacement": "core/java/org/cgse/core/CountLatticeJoinTest.java",
+      "class": "org.cgse.core.CountLatticeJoinTest",
+      "migration": "Recreate the original random draws and wide integer shifts. Check every face in original coordinates with shared and freshly built row indexes, independent bounded enumeration, pressure, cancellation and cache scope.",
+      "source_artifact_sha256": "fc9030205f2201652d9e18dff366decb74354725501b6afd904e68adef240873",
+      "original_sha256_lf": "44b7a13e0430492fa2ffc181514b85f3c79fe128d00833c7490f5124f367ac6a"
     }
   ]
 }

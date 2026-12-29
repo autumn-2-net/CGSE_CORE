@@ -25,9 +25,7 @@ final class CountQuickSolve implements AutoCloseable {
     private CountDomainSearch domainSearch;
     private CountDecisionDiagram diagram;
     private ExactLinearProgram linear;
-    private CountLatticeRepair repair;
-    private CountDiving diving;
-    private boolean divingAttempted;
+    private CountRepairPortfolio repair;
     private CountDiophantine diophantine;
     private CountStructureSearch structural;
     private boolean structureAttempted;
@@ -35,11 +33,10 @@ final class CountQuickSolve implements AutoCloseable {
     private boolean congruenceAttempted;
     private CountLpSearch lpScout;
     private AnytimeQueue portfolio;
-    private AnytimeQueue.Ticket ordinary, lp, table, domains;
+    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding;
     private boolean equationAttempted;
-    private ExactRational[] point;
     private BigInteger[] counts;
-    private int phase, attempts;
+    private int phase;
     private boolean complete, infeasible;
     private boolean trial;
     private long memory;
@@ -158,7 +155,15 @@ final class CountQuickSolve implements AutoCloseable {
         if (portfolio == null) return advance();
         var ticket = portfolio.select();
         if (ticket == null) return complete = true;
-        try (var turn = ticket.begin()) {
+        try (var turn = ticket.begin(); var retained = repair == null ? null : budget.retained(repair)) {
+            if (ticket == rounding) {
+                if (!repair.step()) return false;
+                ticket.finish();
+                var value = repair.counts();
+                repair.close();
+                repair = null;
+                return value != null && finish(value, false);
+            }
             if (ticket == lp) {
                 if (!lpScout.step()) return false;
                 ticket.finish();
@@ -314,7 +319,7 @@ final class CountQuickSolve implements AutoCloseable {
         if (phase == 5) {
             if (!linear.step()) return false;
             var status = linear.result();
-            point = linear.point();
+            var point = linear.point();
             linear.close();
             linear = null;
             if (status == ExactLinearProgram.Result.INFEASIBLE) return finish(null, true);
@@ -324,7 +329,9 @@ final class CountQuickSolve implements AutoCloseable {
             }
             var integral = ExactLinearProgram.integralPoint(point);
             if (integral != null) return finish(integral, false);
-            phase++;
+            repair = new CountRepairPortfolio(reduction.rows(), reduction.lower(), reduction.upper(), point, null, budget);
+            rounding = portfolio.add(CountRepairPortfolio.class);
+            phase = 7;
         }
         if (phase == 7) {
             domainSearch = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -342,23 +349,7 @@ final class CountQuickSolve implements AutoCloseable {
             ordinary.finish();
             return (value != null || impossible) && finish(value, impossible);
         }
-        if (!divingAttempted) {
-            if (diving == null) diving = new CountDiving(reduction.rows(), reduction.lower(), reduction.upper(), point, budget);
-            if (!diving.step()) return false;
-            var value = diving.counts();
-            diving.close();
-            diving = null;
-            divingAttempted = true;
-            if (value != null) return finish(value, false);
-        }
-        if (repair == null) repair = new CountLatticeRepair(reduction.rows(), reduction.lower(), reduction.upper(), point, attempts, budget);
-        if (!repair.step()) return false;
-        var value = repair.counts();
-        repair.close();
-        repair = null;
-        if (value != null) return finish(value, false);
-        if (++attempts >= 4) phase = 7;
-        return false;
+        throw new IllegalStateException("Unknown quick count phase");
     }
 
     private void collect(List<CountConflict> conflicts) {
@@ -408,7 +399,6 @@ final class CountQuickSolve implements AutoCloseable {
         if (diagram != null) diagram.close();
         if (linear != null) linear.close();
         if (repair != null) repair.close();
-        if (diving != null) diving.close();
         if (congruence != null) congruence.close();
         if (lpScout != null) lpScout.close();
         lpScout = null;

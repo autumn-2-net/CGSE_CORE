@@ -91,7 +91,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountMeetInMiddle matching;
     boolean matchingTried;
     CountRepairPortfolio repair;
-    ExactRational[] repairPoint;
     ExactRational[] uncutRepairPoint;
     private boolean repairExhausted;
     CountBoolean binary;
@@ -244,7 +243,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         long turn = budget.serviceTicks();
         runStarted = before;
         measuringRun = true;
-        try (var scope = budget.retained(scheduleContinuations)) {
+        try (var scope = budget.retained(scheduleContinuations);
+             var tables = repair == null ? null : budget.retained(repair)) {
             if (state != State.OPEN || stopped.getAsBoolean()) return;
             if (proofTask && incumbent != null) {
                 // The original-domain feasibility question is already settled.
@@ -958,23 +958,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else afterBoolean();
             return;
         }
-        if (repair != null) {
-            if (!repair.step()) return;
-            counts = reduction.expand(repair.counts());
-            repair.close();
-            repair = null;
-            if (counts != null) {
-                repairPoint = null;
-                refineSupport();
-            } else {
-                repairExhausted = true;
-                neighborhoodPoint = repairPoint;
-                ExactRational[] local = Arrays.stream(reduction.representatives()).mapToObj(i -> repairPoint[i]).toArray(ExactRational[]::new);
-                neighborhood = new CountNeighborhood(reduction.rows(), reduction.lower(), reduction.upper(), local, budget);
-                repairPoint = null;
-            }
-            return;
-        }
         if (ratioProposal != null) {
             checkRatioPoint();
             return;
@@ -1149,7 +1132,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (cdcl != null) return "count_cdcl";
         if (obbt != null) return "count_obbt";
         if (diagram != null) return "count_diagram";
-        if (repair != null) return "count_heuristics";
         if (propagating != null) return "count_bounds";
         return compiled ? "count_lp" : "count_compile";
     }
@@ -1177,8 +1159,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (current.isEmpty() && !repairExhausted && fractionalChoice(point) >= 0) {
-            repairPoint = point;
-            beginRepair();
+            beginRepair(point);
             return;
         }
         branchPoint(point);
@@ -1251,11 +1232,21 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         } else throw new IllegalStateException("No candidate continuation");
     }
 
-    private void beginRepair() {
-        ExactRational[] reduced = Arrays.stream(reduction.representatives()).mapToObj(i -> repairPoint[i]).toArray(ExactRational[]::new);
-        ExactRational[] alternative = uncutRepairPoint == null ? null : Arrays.stream(reduction.representatives()).mapToObj(i -> uncutRepairPoint[i]).toArray(ExactRational[]::new);
-        repair = new CountRepairPortfolio(reduction.rows(), reduction.lower(), reduction.upper(), reduced, alternative, budget);
+    private void beginRepair(ExactRational[] point) {
+        int[] columns = reduction.representatives();
+        var reduced = Arrays.stream(columns).mapToObj(i -> point[i]).toArray(ExactRational[]::new);
+        var alternative = uncutRepairPoint == null ? null :
+                Arrays.stream(columns).mapToObj(i -> uncutRepairPoint[i]).toArray(ExactRational[]::new);
+        var low = reduction.lower();
+        var high = reduction.upper();
+        if (peers == null) peers = new BranchServices();
+        repair = new CountRepairPortfolio(reduction.rows(), low, high, reduced, alternative, budget);
         uncutRepairPoint = null;
+        repairExhausted = true;
+        // Rounding is only a proposal. Keep the unrounded relaxation and
+        // the ordinary branch available even if the residue table is wide.
+        neighborhoodPoint = point;
+        neighborhood = new CountNeighborhood(reduction.rows(), low, high, reduced, budget);
     }
 
     /**
@@ -1984,11 +1975,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean hasCompanions() {
-        return diophantine != null || matching != null || structural != null || lpSearch != null || scaling != null || jumping != null ||
+        return repair != null || diophantine != null || matching != null || structural != null ||
+                lpSearch != null || scaling != null || jumping != null ||
                 viewSearch != null && viewSearch.resumable();
     }
 
     private void closeCompanions() {
+        if (repair != null) repair.close();
+        repair = null;
         if (diophantine != null) diophantine.close();
         diophantine = null;
         if (matching != null) matching.close();
@@ -2022,6 +2016,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket equation = queue.add("count_diophantine");
         final AnytimeQueue.Ticket jump = queue.add("count_heuristics");
         final AnytimeQueue.Ticket join = queue.add("count_mitm");
+        final AnytimeQueue.Ticket rounding = queue.add("count_heuristics");
 
         void advance(BooleanSupplier stopped) {
             boolean hasViews = viewSearch != null && viewSearch.resumable();
@@ -2038,6 +2033,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             jump.ready(jumping != null);
             equation.ready(diophantine != null);
             join.ready(matching != null);
+            rounding.ready(repair != null);
             var choice = queue.select();
             if (choice == null) { state = State.UNRESOLVED; return; }
             try (var turn = choice.begin()) {
@@ -2055,7 +2051,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     return;
                 }
                 boolean impossible = false;
-                if (choice == equation) {
+                if (choice == rounding) {
+                    if (!repair.step()) return;
+                    counts = reduction.expand(repair.counts());
+                    repair.close();
+                    repair = null;
+                } else if (choice == equation) {
                     if (!diophantine.step()) return;
                     counts = reduction.expand(diophantine.counts());
                     diophantine.close();
@@ -2153,9 +2154,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (!sharedSchedules) scheduleContinuations.close();
         closeViews();
         closeCompanions();
-        if (repair != null) repair.close();
-        repair = null;
-        repairPoint = null;
         if (linear != null) linear.close();
         if (obbt != null) obbt.close();
         obbt = null;

@@ -11,6 +11,8 @@ final class CountLatticeStructure implements AutoCloseable {
 
     record Equation(Map<Integer, BigInteger> terms, BigInteger upper) {}
 
+    enum Face { RELAXATION, MIDDLE, UPPER, LOWER }
+
     private record Interval(ExactLinearProgram.Constraint row, BigInteger lower) {}
 
     private final List<ExactLinearProgram.Constraint> rows;
@@ -38,7 +40,7 @@ final class CountLatticeStructure implements AutoCloseable {
                 magnitudeBytes = Math.max(magnitudeBytes, (coefficient.bitLength() + 7L) / 8);
             }
         }
-        if (!budget.tryReserve(bytes)) return null;
+        if (!budget.tryReserveSpare(bytes)) return null;
         CountLatticeStructure result = new CountLatticeStructure(rows, budget);
         result.memory = bytes;
         result.magnitudeBytes = magnitudeBytes;
@@ -100,6 +102,10 @@ final class CountLatticeStructure implements AutoCloseable {
         return memory != 0 && rows == candidate && budget == owner;
     }
 
+    List<Face> faces() {
+        return intervals.isEmpty() ? List.of(Face.RELAXATION) : List.of(Face.values());
+    }
+
     boolean usable() {
         return equations.size() + intervals.size() >= 2;
     }
@@ -110,19 +116,19 @@ final class CountLatticeStructure implements AutoCloseable {
             budget.check();
             magnitude = Math.max(magnitude, (Math.max(lower[i].bitLength(), upper[i].bitLength()) + 7L) / 8);
         }
-        return 2048L + (512L + 8L * magnitude) * lower.length + (64L + 2L * magnitude) * rows.size();
+        return 2048L + (512L + 8L * magnitude) * lower.length + (64L + 2L * magnitude) * (equations.size() + (long) intervals.size());
     }
 
-    List<Equation> equations(ExactRational[] point, int attempt) {
+    List<Equation> equations(ExactRational[] point, Face orientation) {
         if (intervals.isEmpty()) return equations;
         List<Equation> result = new ArrayList<>(equations);
         for (var interval : intervals) {
             budget.check();
             var row = interval.row();
             BigInteger low = interval.lower(), high = row.upper(), face;
-            if (attempt == 1) face = low.add(high).shiftRight(1);
-            else if (attempt == 2) face = high;
-            else if (attempt == 3) face = low;
+            if (orientation == Face.MIDDLE) face = low.add(high).shiftRight(1);
+            else if (orientation == Face.UPPER) face = high;
+            else if (orientation == Face.LOWER) face = low;
             else {
                 ExactRational value = ExactRational.ZERO;
                 for (var term : row.terms().entrySet()) {
