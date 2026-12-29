@@ -47,7 +47,7 @@ public final class CountTreeDrainTest {
     }
 
     // Install only complementary partitions, never a result or a proof flag.
-    private static void prepare(IntegerCountSearch<String> search, int depth) throws Exception {
+    static void prepare(IntegerCountSearch<String> search, int depth) throws Exception {
         var split = IntegerCountBranch.class.getDeclaredMethod("splitPoint", ExactRational[].class, int.class);
         split.setAccessible(true);
         var point = new ExactRational[3];
