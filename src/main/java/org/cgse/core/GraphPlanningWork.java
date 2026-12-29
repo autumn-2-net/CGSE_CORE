@@ -1758,6 +1758,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (!capturedShortage() && !supplyTried && !external.contains(target)) {
             supplyTried = true;
             supplySearch = new CountSupplySearch<>(compiler, target, amount, stock, external, preserve, budget, started);
+            supplySearch.preferStockWhen(() -> positiveRefillVerified != null && !inventoryBlocked());
         }
         phase = step;
         return true;

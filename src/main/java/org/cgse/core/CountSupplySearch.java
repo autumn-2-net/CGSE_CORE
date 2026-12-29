@@ -4,6 +4,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /**
  * Propose physical programs with some terminal inputs available for purchase.
@@ -51,6 +52,11 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean readmitted;
     private int index, attained, matched;
     private boolean blocked, fundedStockTried, alternativePrice, joint;
+    private BooleanSupplier opening;
+
+    /** The owner reports its current paid offer at the trial boundary.
+     * It changes search order only, with no transfer of proof or model. */
+    void preferStockWhen(BooleanSupplier opening) { this.opening = opening; }
     private final List<K> protectedStock = new ArrayList<>();
     private K scarce, convertedOutput, pairedFloor;
     private boolean triedDirect, mixedSurplus;
@@ -290,6 +296,10 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             phase = Phase.PROPOSE;
             return false;
         }
+        // Retain the terminal trial on a failed stock attempt. If the
+        // request already has an opening, move the pending original-stock
+        // retry ahead of a second, potentially identical relaxed proposal.
+        if (!blocked && opening != null && canRetry() && opening.getAsBoolean()) return fundedRetry();
         return proposeDemand();
     }
 

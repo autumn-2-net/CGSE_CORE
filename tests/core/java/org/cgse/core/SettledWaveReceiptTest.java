@@ -16,40 +16,35 @@ public final class SettledWaveReceiptTest {
     private static final class Probe extends IllegalStateException {}
     private static final class Fatal extends Error {}
 
-    private static final class Clock implements LongSupplier {
+    private static final class Clock implements LongSupplier, PlanningScheduler.Work<GraphPlan<String>> {
         final String mode;
         final AtomicBoolean fired = new AtomicBoolean();
-        final ThreadLocal<Integer> count = ThreadLocal.withInitial(() -> 0);
-        PlanningBudget budget;
+        final ThreadLocal<Boolean> coordinator = ThreadLocal.withInitial(() -> false);
+        volatile boolean active;
         GraphPlanningWork<String> owner;
         volatile boolean paid;
         Clock(String mode) { this.mode = mode; }
 
+        @Override public boolean advance(PlanningScheduler.Slice slice) {
+            coordinator.set(true);
+            active = true;
+            try { return owner.advance(slice); }
+            finally { coordinator.remove(); }
+        }
+        @Override public CompletableFuture<?> waitingFor() { return owner.waitingFor(); }
+        @Override public GraphPlan<String> result() { return owner.result(); }
+        @Override public GraphPlan<String> limited(PlanningBudget.Exhausted stop) { return owner.limited(stop); }
+        @Override public void close() { owner.close(); }
+
         @Override public long getAsLong() {
-            if (budget == null || fired.get()) return 1;
-            if (owner == null) return 1;
+            if (!active || fired.get()) return 1;
             boolean worker = mode.startsWith("early") || mode.endsWith("Wave");
-            if (worker) {
-                int call = count.get() + 1;
-                count.set(call);
-                if ((call & 7) != 0) return 1;
-            }
+            // Worker partitions use the joined order's account outside the
+            // coordinator visit. Check service ownership across thread changes.
+            if (worker == coordinator.get()) return 1;
             var retained = owner.latest().plan();
             boolean receipt = retained != null && retained.conditionalPreview();
-            if (!worker && !receipt) return 1;
-
-            // Fail a real parallel edge worker or the next coordinator
-            // dispatch. A local scratch refusal need not stop the search.
-            var type = worker ? GraphCompilation.class : PlanningBudget.class;
-            String operation = worker ? "collectEdges" : "dispatch";
-            boolean reached = false;
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(type.getName()) && frame.getMethodName().equals(operation)) {
-                    reached = true;
-                    break;
-                }
-            }
-            if (!reached) return 1;
+            if (!receipt && !mode.startsWith("early")) return 1;
             if (fired.compareAndSet(false, true)) {
                 paid = receipt;
                 if (mode.startsWith("control")) return 1;
@@ -71,10 +66,9 @@ public final class SettledWaveReceiptTest {
         var rows = new ArrayList<GraphRecipe<String>>();
         if (!mode.startsWith("early")) rows.add(row("direct","raw","T"));
         String prev = "ore";
-        // Both straight chains can now finish in the supply pass. Retain
-        // both controls. Add a reversible stage to exercise a real parallel
-        // edge scan after the direct route has published its receipt.
-        boolean wave = mode.endsWith("Wave");
+        // The unpinned control can settle by ordinary stock allocation.
+        // Keep it alongside the reversible route with an explicit reserve.
+        boolean wave = mode.endsWith("Wave") || mode.equals("controlCycle");
         int stages = wave || mode.equals("controlLong") ? 17_000 : 520;
         for (int i = 1; i <= stages; i++) {
             String next = i == stages ? "T" : "m" + i;
@@ -85,18 +79,24 @@ public final class SettledWaveReceiptTest {
         var pool = new PlanningMemory(128L<<20);
         var clock = new Clock(mode);
         var b = new PlanningBudget(1,2_000_000,2_000_000,8192,128L<<20,()->false,clock).memory(pool);
-        clock.budget = b;
         var compiler = new GraphCompiler<>(rows);
-        var work = new GraphPlanningWork<>(compiler,"T",1,Map.of("ore",1L),false,true,b)
+        // An explicit reserve forces the complete domain to validate
+        // inventory even if a cheaper solver can settle the unpinned route.
+        boolean pinned = mode.endsWith("Wave");
+        var stock = pinned ? Map.of("ore",1L, "kept",1L) : Map.of("ore",1L);
+        var required = pinned ? Map.of("kept",1L) : Map.<String, Long>of();
+        var work = new GraphPlanningWork<>(compiler,"T",1,stock,Set.of(),required,false,true,b)
                 .catalysts(CatalystPolicy.MINIMAL);
         clock.owner = work;
+        boolean timedOut = false;
         try (var scheduler = new PlanningScheduler(2,1,128,2_000_000)) {
-            GraphPlan<String> plan = scheduler.submit(work,b).get(15,TimeUnit.SECONDS);
+            GraphPlan<String> plan = scheduler.submit(clock,b).get(15,TimeUnit.SECONDS);
             if (!clock.fired.get() || !clock.paid)
                 throw new AssertionError("No paid wave boundary " + b.diagnostics());
             if (mode.startsWith("control")) {
-                PlanVerifier.verify(plan);
-                if (!plan.feasible() || !plan.initialExact().equals(Map.of("ore",BigInteger.ONE)))
+                PlanVerifier.verifyRuntimeInventory(plan);
+                var expected = pinned ? Map.of("ore", BigInteger.ONE, "kept", BigInteger.ONE) : Map.of("ore", BigInteger.ONE);
+                if (!plan.feasible() || !plan.initialExact().equals(expected))
                     throw new AssertionError("Normal route not recovered: " + plan.result());
             } else {
                 if (mode.startsWith("cancel") || mode.startsWith("fatal") || mode.startsWith("early"))
@@ -114,14 +114,17 @@ public final class SettledWaveReceiptTest {
             if (clock.paid && mode.startsWith("cancel") && t instanceof CancellationException) return;
             if (clock.paid && mode.startsWith("fatal") && t instanceof Fatal) return;
             throw e;
+        } catch (TimeoutException slow) {
+            timedOut = true;
+            throw new AssertionError("Timeout " + mode + " " + b.diagnostics(), slow);
         } finally {
-            if (b.reservedBytes()!=0 || pool.used()!=0 || compiler.cacheMetrics().activeSearches()!=0)
-                throw new AssertionError("Ownership leak");
+            if (!timedOut && (b.reservedBytes() != 0 || pool.used() != 0 || compiler.cacheMetrics().activeSearches() != 0))
+                throw new AssertionError("Ownership leak " + mode + " " + b.diagnostics());
         }
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlLong controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
+        if (args.length == 0) args = "control fault wrapped memory early cancel fatal controlLong controlCycle controlWave faultWave wrappedWave memoryWave cancelWave fatalWave".split(" ");
         for (String mode : args) test(mode);
     }
 }

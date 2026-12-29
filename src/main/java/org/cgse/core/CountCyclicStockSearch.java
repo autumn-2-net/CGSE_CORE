@@ -49,6 +49,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private Map<K, Long> startupLoans = Map.of();
     private Map<K, Long> startupSeeds;
     private long startupMemory;
+    private int retainedRows;
     private int row, phase, retainedGoals;
     private boolean deferredReachability, floorProbe, mixedSurplus;
     private boolean tightened, originalTried, reverseTried, reverseCandidate, startupTried, done;
@@ -110,9 +111,9 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 model = parent != null ? parent.terminalView(external) :
                         RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
                 if (model == null) return finish();
-                // A borrowed floor probe never enters full-stock retention.
-                // Its only potential row edits belong to startup loans.
-                long bytes = 4096L + 768L * (model.recipes.size() + (floorProbe ? 0L : model.rowKeys.size()));
+                // Only physical startup loans and actually tightened rows need
+                // copies. A terminal stock check can borrow all other rows.
+                long bytes = 4096L + 768L * model.recipes.size();
                 if (!budget.tryReserve(bytes)) return finish();
                 memory = bytes;
                 for (var recipe : model.recipes) {
@@ -369,6 +370,11 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         BigInteger goal = target.equals(key) ? available.add(BigInteger.valueOf(amount)) : available;
         BigInteger previous = model.goal(key);
         if (goal.compareTo(previous) <= 0 || goal.bitLength() > 1024) return;
+        if (originalRows.size() == retainedRows) {
+            if (!budget.tryReserve(768)) return;
+            memory += 768;
+            retainedRows++;
+        }
         originalRows.put(index, constraint);
         originalGoals.put(key, model.goals.get(key));
         model.goals.put(key, goal);
@@ -416,7 +422,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private void rememberStartup() {
         if (startupTried || candidate.startupLoans.isEmpty()) return;
         long bytes = 256L + 384L * candidate.startupLoans.size() + 192L * seeds.size();
-        if (floorProbe) bytes += 768L * candidate.startupLoans.size();
+        bytes += 768L * Math.max(0, candidate.startupLoans.size() - retainedRows);
         if (!budget.tryReserve(bytes)) return;
         budget.release(startupMemory); startupMemory = bytes;
         startupLoans = new LinkedHashMap<>(candidate.startupLoans);
