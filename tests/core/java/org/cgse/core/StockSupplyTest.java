@@ -192,6 +192,39 @@ public final class StockSupplyTest {
         backchain(List.of(rule("grow", Map.of("T", 2L), "T")), Map.of("T", 1L), 1, 1000, false);
     }
 
+    private static void partialOffers() {
+        // The second bid was live on the first scan but competes with
+        // the chosen producer for X. Its advertised gain no longer exists.
+        var offers = new ArrayList<>(List.of(
+                rule("large", Map.of("T", 3L), "X"), rule("stale", Map.of("T", 2L), "X"),
+                rule("next", Map.of("T", 2L), "Y"), rule("last", Map.of("T", 1L), "Z")));
+        for (int i = 0; i < 2; i++) {
+            Collections.reverse(offers);
+            backchain(offers, Map.of("X", 1L, "Y", 1L, "Z", 1L), 6, 1000, true);
+            backchain(offers, Map.of("X", 1L, "Y", 1L), 6, 1000, false);
+        }
+        var family = new ArrayList<GraphRecipe<String>>();
+        var inventory = new HashMap<String, Long>();
+        for (int i = 0; i < 192; i++) {
+            String key = "key" + i;
+            inventory.put(key, 1L);
+            family.add(rule(key, Map.of("T", 1L), key, "ore"));
+        }
+        inventory.put("ore", 192L);
+        long work = backchain(family, inventory, 192, 8192, true);
+        var b = budget(8192, 1 << 20);
+        try (var walk = new StockBackchain<>(new GraphCompiler<>(family), "T", 192, inventory,
+                CatalystPolicy.STOCK, b)) {
+            while (b.searchWork() < work / 2) check(!walk.step());
+            b.cancel();
+            try {
+                while (!walk.step()) {}
+                throw new AssertionError("Cancelled partial supplier finished");
+            } catch (CancellationException expected) { check(!walk.funded()); }
+        }
+        check(b.reservedBytes() == 0);
+    }
+
     private static void workingCapital() {
         var recipes = List.of(rule("fill", Map.of("I", 1L), "borrow", "raw"),
                 rule("transfer", Map.of("J", 1L), "I"),
@@ -218,6 +251,7 @@ public final class StockSupplyTest {
     }
 
     public static void main(String[] args) throws Exception {
+        partialOffers();
         workingCapital();
         prefixes();
         smallCovers();

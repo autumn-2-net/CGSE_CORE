@@ -15,6 +15,8 @@ import java.util.*;
  * caller still checks it against the full startup and production contract.
  */
 final class StockBackchain<K> implements AutoCloseable {
+    private record Offer<K>(GraphRecipe<K> recipe, long supplied, int ordinal) {}
+
     private final class Debt {
         final K key;
         final long have;
@@ -25,6 +27,31 @@ final class StockBackchain<K> implements AutoCloseable {
         long returned;
         int expanded;
         boolean queued;
+        PriorityQueue<Offer<K>> alternatives;
+        long indexBytes;
+
+        void remember(GraphRecipe<K> recipe, long supply, int ordinal) {
+            long bytes = 256L + 64L * (alternatives == null ? 0 : alternatives.size());
+            if (bytes > indexBytes) {
+                if (!reserve(bytes - indexBytes)) return;
+                indexBytes = bytes;
+            }
+            if (alternatives == null) alternatives = new PriorityQueue<>((a, b) -> {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                int bySupply = Long.compare(b.supplied(), a.supplied());
+                return bySupply != 0 ? bySupply : Integer.compare(a.ordinal(), b.ordinal());
+            });
+            alternatives.add(new Offer<>(recipe, supply, ordinal));
+        }
+
+        void forget() {
+            if (alternatives == null) return;
+            alternatives = null;
+            memory -= indexBytes;
+            budget.release(indexBytes);
+            indexBytes = 0;
+        }
+
         Debt(K key) {
             this.key = key;
             have = available(key);
@@ -51,6 +78,8 @@ final class StockBackchain<K> implements AutoCloseable {
     private Iterator<Map.Entry<K, Long>> pricing, inputs, outputs;
     private GraphRecipe<K> source, chosen, upstream;
     private long deficit, gain, count, paid, runs, best, requested;
+    private int ordinal, selectedOrdinal;
+    private boolean retry;
 
     StockBackchain(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                    CatalystPolicy policy, PlanningBudget budget) {
@@ -112,7 +141,8 @@ final class StockBackchain<K> implements AutoCloseable {
             deficit = next.amount - next.have;
             if (deficit <= 0) return true;
             current = next;
-            sources = compiler.producers(current.key).iterator();
+            sources = null;
+            ordinal = 0;
             chosen = upstream = null;
             best = 0;
         } else if (inputs != null) {
@@ -140,13 +170,12 @@ final class StockBackchain<K> implements AutoCloseable {
                 paid = Math.min(paid, free / (debit - credit));
             } else if (have < debit) paid = 0;
             if (paid <= 0 || !pricing.hasNext()) price();
-        } else if (best < deficit && sources.hasNext()) {
-            source = sources.next();
+        } else if (best < deficit && nextProducer()) {
             if (source.inputs().containsKey(target)) return true;
             gain = source.outputs().getOrDefault(current.key, 0L) - source.inputs().getOrDefault(current.key, 0L);
             if (gain <= 0) return true;
             count = (deficit - 1) / gain + 1;
-            if (upstream == null) {
+            if (upstream == null && !retry) {
                 upstream = source;
                 requested = count;
             }
@@ -160,10 +189,39 @@ final class StockBackchain<K> implements AutoCloseable {
                 runs = requested;
                 current.expanded = pass;
             }
+            if (best == deficit) current.forget();
             if (!reserve(256)) return false;
             if (!chosen.inputs().isEmpty()) inputs = chosen.inputs().entrySet().iterator();
             outputs = chosen.outputs().entrySet().iterator();
         }
+        return true;
+    }
+
+    // A partial payment leaves the other bids available for the next
+    // visit to that material. They are ordering hints only. Re-price every
+    // port against the changed suffix, and rescan the complete family if
+    // the old bids no longer pay anything.
+    private boolean nextProducer() {
+        var bids = current.alternatives;
+        if (sources == null && bids != null && !bids.isEmpty()) {
+            if (best > bids.peek().supplied() ||
+                    best == bids.peek().supplied() && selectedOrdinal <= bids.peek().ordinal()) return false;
+            var offer = bids.remove();
+            source = offer.recipe();
+            ordinal = offer.ordinal();
+            retry = true;
+            return true;
+        }
+        if (sources == null) {
+            current.forget();
+            if (best > 0) return false;
+            sources = compiler.producers(current.key).iterator();
+            ordinal = 0;
+        }
+        if (!sources.hasNext()) return false;
+        source = sources.next();
+        ordinal++;
+        retry = false;
         return true;
     }
 
@@ -172,11 +230,13 @@ final class StockBackchain<K> implements AutoCloseable {
         if (paid <= 0) return;
         // Partial output is strictly smaller than the requested deficit.
         long supply = paid == count ? deficit : paid * gain;
-        if (supply > best) {
+        if (supply > best || supply == best && ordinal < selectedOrdinal) {
+            if (best > 0 && supply < deficit) current.remember(chosen, best, selectedOrdinal);
             best = supply;
+            selectedOrdinal = ordinal;
             chosen = source;
             runs = paid;
-        }
+        } else current.remember(source, supply, ordinal);
     }
 
     private boolean prepend(K key, long debit, long credit) {

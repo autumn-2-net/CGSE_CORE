@@ -31,6 +31,7 @@ public final class ConditionalReplayTest {
         int steps = 0;
         var stock = Map.of("A",1L);
         GraphPlan<String> held, answer;
+        var published = new ArrayList<GraphPlan<String>>();
         if (trial) {
             var split = make("split", Map.of("A",1L,"ore",1L), Map.of("A",1L,"B",1L));
             var join = make("join", Map.of("B",1L), Map.of("C",1L));
@@ -39,7 +40,7 @@ public final class ConditionalReplayTest {
             held = new GraphPlan<>("T",1,false,new PlanStep.Batch("finish",1),Map.of("finish",finish),
                     finish.inputs(),Map.of(),finish.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
             PlanVerifier.verify(held.fundedForVerification());
-            try (var work = new CountPayments<>(c,held,stock,Set.of(),Set.of(),true,false,b)) {
+            try (var work = new CountPayments<>(c,held,stock,Set.of(),Set.of(),true,false,b).publishTo(published::add)) {
                 steps = complete(b, stop, work::step);
                 answer = work.result();
             }
@@ -59,9 +60,26 @@ public final class ConditionalReplayTest {
             }
         }
         if (b.reservedBytes() != 0) throw new AssertionError("leak");
+        // A previous solution from a different opening is untrusted.
+        // Cancellation may precede its replay, but cannot erase an
+        // already issued receipt or expose the original prematurely.
+        if (trial) {
+            if (published.isEmpty()) {
+                if (stop < 0 || answer != null) throw new AssertionError("Unchecked payment escaped");
+                return steps;
+            }
+            if (answer == null || !PlanRetention.sameWitness(answer, published.get(published.size() - 1)))
+                throw new AssertionError("Lost issued payment");
+            for (var receipt : published) checkInvoice(receipt, stock);
+        }
         Map<String,Long> improved = trial ? Map.of("ore",1L) : Map.of("R",1L);
         if (answer.feasible() || !answer.missing().equals(improved) &&
                 !(stop >= 0 && answer.missing().equals(held.missing()))) throw new AssertionError("wrong primary");
+        checkInvoice(answer, stock);
+        return steps;
+    }
+
+    private static void checkInvoice(GraphPlan<String> answer, Map<String,Long> stock) {
         // Rebuild the exact invoice from the retained word and real stock.
         PlanVerifier.verify(answer.fundedForVerification());
         var invoice = new HashMap<String,Long>();
@@ -70,7 +88,6 @@ public final class ConditionalReplayTest {
             if (gap > 0) invoice.put(key, gap);
         });
         if (!invoice.equals(answer.missing())) throw new AssertionError("unfunded proposal");
-        return steps;
     }
 
     public static void main(String[] args) {
