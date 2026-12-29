@@ -35,8 +35,7 @@ public final class CountPackingClosedBoxTest {
             try (var population = core.continuedPopulation()) {
                 if ((population != null) != (free > Long.SIZE)) throw new AssertionError("Wrong face scope");
                 if (population != null) {
-                    population.resume(32768);
-                    while (!population.step()) {}
+                    CountFrontierChecks.finish(budget, 32768, population::step);
                     var x = owner.restoreAndCheck(owner.original(), population.counts());
                     if (x == null || !ONE.equals(x[64])) throw new AssertionError("Lost unique outside assignment");
                 }
