@@ -145,20 +145,40 @@ public final class HistoricalOrderRegressionTest {
         for(int i=0;i<8;i++)rs.add(recipe("dead"+i,Map.of("X"+i,1L),Map.of("C",1L)));
         if(deadFirst)Collections.rotate(rs,-2);return rs;
     }
-    static void modelChecks(){
-        var compiler=new GraphCompiler<>(List.of(recipe("make",Map.of("raw",1L),Map.of("C",1L))));
-        var budget=new PlanningBudget(0,100000,128L<<20,()->false,System::nanoTime);
-        var model=RecipeCountModel.create(compiler,"C",3,Map.of("C",100L,"raw",3L),Map.of(),Set.of(),Set.of(),true,budget);
-        check(model.goal("C").equals(BigInteger.valueOf(3)),"stored target retained as mandatory reserve");
-        check(model.constraints.size()==model.rowKeys.size()+2,"fresh-production row layout");
-        var cert=new ExactRational[model.constraints.size()];Arrays.fill(cert,ExactRational.ZERO);cert[cert.length-1]=ExactRational.ONE;
-        check(model.certificate(cert).isEmpty(),"production row published as resource certificate");
-        check(budget.reservedBytes()>0,"model uncharged");model.close();check(budget.reservedBytes()==0,"fresh model memory leak");
-        var tight=new PlanningBudget(0,100000,(512L<<10)+128L*2+128L*4,()->false,System::nanoTime);
-        var skipped=RecipeCountModel.create(compiler,"C",3,Map.of("C",100L,"raw",3L),Map.of(),Set.of(),Set.of(),true,tight);
-        check(skipped==null,"optional model must skip on production-row memory boundary");
-        check(tight.reservedBytes()==0,"failure during production-row reservation leaked memory");
-        cases+=5;System.out.println("MODEL ROWS AND MEMORY passed");
+    private static boolean accepts(RecipeCountModel<String> model, int runs) {
+        return model.constraints.stream().allMatch(row -> row.terms().getOrDefault(0, BigInteger.ZERO)
+                .multiply(BigInteger.valueOf(runs)).compareTo(row.upper()) <= 0);
+    }
+
+    private static void modelChecks() {
+        var recipes = List.of(recipe("make", Map.of("raw", 1L), Map.of("C", 1L)));
+        var compiler = new GraphCompiler<>(recipes);
+        var stock = Map.of("C", 100L, "raw", 3L);
+        var budget = new PlanningBudget(0, 100_000, 128L << 20, () -> false, System::nanoTime);
+        long charge;
+        try (var model = RecipeCountModel.create(compiler, "C", 3, stock, Map.of(), Set.of(), Set.of(), true, budget)) {
+            check(model.goal("C").equals(BigInteger.valueOf(3)), "stored target retained as mandatory reserve");
+            check(!accepts(model, 2) && accepts(model, 3) && !accepts(model, 4), "fresh-production count bounds");
+            var cert = new ExactRational[model.constraints.size()];
+            Arrays.fill(cert, ExactRational.ZERO);
+            cert[cert.length - 1] = ExactRational.ONE;
+            check(model.certificate(cert).isEmpty(), "production row published as resource certificate");
+            charge = budget.reservedBytes();
+            check(charge > 0, "model uncharged");
+        }
+        check(budget.reservedBytes() == 0, "fresh model memory leak");
+        for (boolean cached : new boolean[]{false, true}) {
+            for (long bytes : new long[]{charge - 1, charge}) {
+                var owner = cached ? compiler : new GraphCompiler<>(recipes);
+                var tight = new PlanningBudget(0, 100_000, bytes, () -> false, System::nanoTime);
+                try (var model = RecipeCountModel.create(owner, "C", 3, stock, Map.of(), Set.of(), Set.of(), true, tight)) {
+                    check((model != null) == (bytes == charge), "sparse charge boundary changed with cache=" + cached);
+                }
+                check(tight.reservedBytes() == 0, "sparse charge boundary leaked memory");
+            }
+        }
+        cases += 5;
+        System.out.println("MODEL ROWS AND MEMORY passed charge=" + charge);
     }
     public static void main(String[]args){modelChecks();countPath();loops();mixedAndLowBudget();randomized();System.out.println("PASS cases="+cases+" sequentially_verified="+verified);}
 }
