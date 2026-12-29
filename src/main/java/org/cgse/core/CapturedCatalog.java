@@ -4,8 +4,10 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.AbstractSet;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -46,6 +48,18 @@ public final class CapturedCatalog<K> {
     }
 
     public record Result<K>(GraphPlan<K> plan, Coverage coverage) {}
+
+    // Distinct from discovery order, which controls coverage and allocation.
+    // Iteration is always in original provider order, even after a cache hit.
+    private static Set<Integer> ordered(BitSet selected, int size) {
+        return new AbstractSet<>() {
+            @Override public int size() { return size; }
+            @Override public Iterator<Integer> iterator() { return selected.stream().iterator(); }
+            @Override public boolean contains(Object key) {
+                return key instanceof Integer id && id >= 0 && selected.get(id);
+            }
+        };
+    }
 
     private final List<Entry<K>> entries;
     private final boolean captureComplete;
@@ -165,6 +179,7 @@ public final class CapturedCatalog<K> {
             if (recipe.size() == 0) continue;
             for (var output : recipe.outputs())
                 if (output.amount() > 0 && target.equals(output.what())) return true;
+            if (!recipe.hasRemaining()) continue;
             for (var input : recipe.inputs())
                 for (var candidate : input.candidates())
                     if (target.equals(candidate.remaining())) return true;
@@ -210,7 +225,7 @@ public final class CapturedCatalog<K> {
         private boolean producerLookup, sharedProducers;
         private long producerMemory, producerReferences;
         private final Map<Integer, DomainState> active = new LinkedHashMap<>();
-        private final Set<Integer> sourceOrder = new TreeSet<>();
+        private Set<Integer> sourceOrder;
         private final Deque<K> pendingKeys = new ArrayDeque<>();
         private final Set<K> discovered = new HashSet<>();
         private final Deque<DomainState> pendingDomains = new ArrayDeque<>();
@@ -598,7 +613,10 @@ public final class CapturedCatalog<K> {
                 var value = recipe.outputs().get(output);
                 if (value.amount() > 0) producer(value.what());
                 output++;
-            } else if (input < recipe.inputs().size()) {
+                // The immutable capture already classified all alternatives,
+                // including candidates beyond the concrete expansion window.
+                if (output == recipe.outputs().size() && !recipe.hasRemaining()) nextIndexEntry();
+            } else if (recipe.hasRemaining() && input < recipe.inputs().size()) {
                 var choices = recipe.inputs().get(input).candidates();
                 if (candidate < choices.size()) {
                     var value = choices.get(candidate);
@@ -715,7 +733,7 @@ public final class CapturedCatalog<K> {
             if (values == null) {
                 reserve(144);
                 producerMemory += 144;
-                values = new ArrayList<>();
+                values = new ArrayList<>(1);
                 producers.put(key, values);
             }
             if (values.isEmpty() || values.get(values.size() - 1) != entry) {
@@ -752,13 +770,26 @@ public final class CapturedCatalog<K> {
                 boolean fullyExpanded = true;
                 long materialized = 0;
                 var scopes = new ArrayList<DomainCoverage>();
+                // Only now is the density known. The activation reservation
+                // includes an ordered-set node per source. When a bitmap fits
+                // in one word per source it is both smaller and linear to walk.
+                int words = (int) ((entries.size() + 63L) >>> 6);
+                BitSet bits = words <= active.size() ? new BitSet(entries.size()) : null;
+                if (bits == null) sourceOrder = new TreeSet<>();
+                else budget.compilationCharge(words + (long) active.size());
                 for (var state : active.values()) {
                     budget.compilationCheck();
+                    if (bits != null) bits.set(state.index);
+                    else {
+                        budget.compilationCharge(32 - Integer.numberOfLeadingZeros(sourceOrder.size() + 1));
+                        sourceOrder.add(state.index);
+                    }
                     if (state.fixed != null) materialized++;
                     fullyExpanded &= !state.domain.hasNext();
                     scopes.add(new DomainCoverage(entries.get(state.index).id(), state.domain.coveredPrefix(),
                             state.domain.size(), List.copyOf(state.additional), state.domain.captureComplete()));
                 }
+                if (bits != null) sourceOrder = ordered(bits, active.size());
                 coverage = new Coverage(++revision, scopes, fullyExpanded && captureComplete);
                 // Existing portable journals certify their concrete count model.
                 // Until they also carry capture domains, explicitly prevent the
@@ -1860,12 +1891,8 @@ public final class CapturedCatalog<K> {
 
         private DomainState activate(int index) {
             reserve(224);
-            // Discovery order still controls allocation and coverage. The small
-            // ordered set only skips inactive sources while freezing canonical
-            // variants, preserving their exact original catalog priority.
-            budget.compilationCharge(32 - Integer.numberOfLeadingZeros(active.size() + 1));
             var state = new DomainState(index);
-            active.put(index, state); sourceOrder.add(index);
+            active.put(index, state);
             coProducts |= entries.get(index).recipe().outputs().size() > 1;
             return state;
         }
@@ -1902,7 +1929,7 @@ public final class CapturedCatalog<K> {
             expanding = null;
             for (var state : active.values()) state.domain.close();
             active.clear();
-            sourceOrder.clear(); flattenSources = null;
+            sourceOrder = null; flattenSources = null;
             pendingDomains.clear();
             pendingKeys.clear();
             discovered.clear();
