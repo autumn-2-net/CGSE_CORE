@@ -1029,6 +1029,42 @@
       "migration": "Construct the exact two-column raw optimum (0, 1/2) and the integer diagonal on the original recipe model. Replay both sides of the fractional split for every integral pair in [0,2]^2 through branch assumptions, without editing solver fields.",
       "source_artifact_sha256": "8a7161efc6171f2b806a7ab23790a52b2eff344c7c59e1423550e75755a83625",
       "original_sha256_lf": "2c5308400323cdd4613e4779a5cad1896a98a52ab4337f4cb13d28351ba2c609"
+    },
+    {
+      "id": "SolverViewsTest-0e63049aa7ef",
+      "original_path": "probes/java/solver-strengthening-20261003/SolverViewsTest-0e63049aa7ef/SolverViewsTest.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCountViewsTest.java",
+      "class": "org.cgse.core.HistoricalCountViewsTest",
+      "migration": "These two archived sources have identical LF-normalized bytes. Check all equivalent count views and portfolio results against 1200 exact enumerations, then replay the 49-variable odd-cycle certificate after real owner handoffs. Exercise fractional clock, cancellation and search boundaries.",
+      "source_artifact_sha256": "0e63049aa7efe212d6c9d21979b55cdc7535e63690630c4cb9ab0a9a14f3a35f",
+      "original_sha256_lf": "2edc2559ab5c51de9763662b1687b9a636548b5813103550fbd9bcf2cadf0e55"
+    },
+    {
+      "id": "SolverViewsTest-8b2bccc141db",
+      "original_path": "probes/java/solver-portfolio-20261002/SolverViewsTest-8b2bccc141db/SolverViewsTest.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCountViewsTest.java",
+      "class": "org.cgse.core.HistoricalCountViewsTest",
+      "migration": "These two archived sources have identical LF-normalized bytes. Check all equivalent count views and portfolio results against 1200 exact enumerations, then replay the 49-variable odd-cycle certificate after real owner handoffs. Exercise fractional clock, cancellation and search boundaries.",
+      "source_artifact_sha256": "8b2bccc141db923f5dbefe37683dbaf9e343b17ff41099d2a220bc5076a0f3b7",
+      "original_sha256_lf": "2edc2559ab5c51de9763662b1687b9a636548b5813103550fbd9bcf2cadf0e55"
+    },
+    {
+      "id": "TransferOracle-1db536efdc69",
+      "original_path": "probes/java/solver-transfer-20260927/TransferOracle-1db536efdc69/TransferOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalTransferTest.java",
+      "class": "org.cgse.core.HistoricalTransferTest",
+      "migration": "Replay probing certificates and all cuts against 2000 finite-domain instances. Check jump gains directly from original row activities, verify any witness and interrupt each frontier separately at 255 request boundaries.",
+      "source_artifact_sha256": "1db536efdc69221e00de898580c28e5499cb400e3daccc55af9b171c65bae681",
+      "original_sha256_lf": "a07ae2f5b38d32140960720d8a508898c0b083fd7a6341d1c7ae45e748f5ed67"
+    },
+    {
+      "id": "RootReviewProbe-201175c03655",
+      "original_path": "probes/java/solver-expansion-20261003/RootReviewProbe-201175c03655/RootReviewProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalRootReviewTest.java",
+      "class": "org.cgse.core.HistoricalRootReviewTest",
+      "migration": "Retain all original cancellation, interruption and memory cases, expand the unbounded affine inverse and check primitive firing counts, ratio macros, overflow and cycles independently.",
+      "source_artifact_sha256": "201175c03655403b2f6fd3aee545f6100ba55f98ba44ea2ee5ecc1f25c06039f",
+      "original_sha256_lf": "24c28f5bcc7df805200e7c9373d525c23cc492bc6ca74960156e735df7b7d480"
     }
   ]
 }
