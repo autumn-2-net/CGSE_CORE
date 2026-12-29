@@ -253,14 +253,21 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     // A shortcut to existing pricing work. Never copied into the child's
     // own proof channel or into a changed request.
-    private boolean capturedShortage;
+    private CapturedCatalog<K>.Work receiptOwner;
 
     /** The immutable owner of this exact child has proved a shortage
      * on the entire captured catalogue. A binding subset cannot restore stock.
      * Only route the child into billing. Keep the certificate with its owner. */
     void refineCapturedReceipt(CapturedCatalog<K>.Work owner) {
         requireConfigurable();
-        capturedShortage = missingPreview && completeDomain() && owner.refillingSupport(this);
+        if (missingPreview && completeDomain()) receiptOwner = owner;
+    }
+
+    /** The parent may finish certifying an invoice while we are finding
+     * endpoints. Re-check at ordinary transitions, without canceling a
+     * running search or importing its proof into the restricted view. */
+    private boolean capturedShortage() {
+        return receiptOwner != null && receiptOwner.refillingSupport(this);
     }
 
     GraphPlanningWork<K> deferRefillView() {
@@ -1730,7 +1737,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         balance = new BalanceTrial<>(compiler, target, amount, stock, external, preserve, missingPreview, budget, started);
         // The zero-credit and positive-credit relaxations own separate cursors.
         // A short direct route can close the request while pricing is still live.
-        if (!capturedShortage && !supplyTried && !external.contains(target)) {
+        if (!capturedShortage() && !supplyTried && !external.contains(target)) {
             supplyTried = true;
             supplySearch = new CountSupplySearch<>(compiler, target, amount, stock, external, preserve, budget, started);
         }
@@ -1872,7 +1879,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         if (!inventoryBlocked() && balance.preferCounts() && !balance.checking() &&
                 !countAttempted && !quantityDeferred && !external.contains(target)) {
-            if (capturedShortage) {
+            if (capturedShortage()) {
                 balance.close();
                 balance = null;
                 beginMissingPreview();
@@ -2929,7 +2936,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void afterSolve() {
-        if (capturedShortage && !candidate.feasible()) {
+        if (capturedShortage() && !candidate.feasible()) {
             beginMissingPreview();
             return;
         }
@@ -3465,6 +3472,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public void close() {
         outcomes.retire();
+        receiptOwner = null;
         if (programs != null) { programs.close(); programs = null; }
         closeExchange();
         if (countDemand != null) countDemand.close();

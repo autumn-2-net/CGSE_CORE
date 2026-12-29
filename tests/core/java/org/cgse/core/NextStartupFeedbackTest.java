@@ -13,7 +13,7 @@ public final class NextStartupFeedbackTest {
     private static final long WORK = 60_000_000, MEMORY = 128L << 20;
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
     }
 
     private static void check(boolean ok, Object reason) {
@@ -32,14 +32,14 @@ public final class NextStartupFeedbackTest {
 
     private static Amount<String> output(String key, long n) { return new Amount<>(key, n); }
 
-    private static String funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
+    private static GraphPlan<String> funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                                  int amount, boolean previews) {
         return funded(entries, stock, amount, previews, WORK);
     }
 
-    private static String funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
+    private static GraphPlan<String> funded(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                                  int amount, boolean previews, long work) {
-        var b = new PlanningBudget(0, work, work, 8192, MEMORY, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, work, work, 8192, MEMORY, () -> false, System::nanoTime);
         try (var session = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(previews)) {
             while (!session.step()) {}
@@ -52,7 +52,7 @@ public final class NextStartupFeedbackTest {
             var proof = CapturedProof.verify(session.certificate(work, MEMORY), work, MEMORY);
             check(proof.execution() == CountProof.Verdict.VERIFIED &&
                     proof.coverage() == CountProof.Verdict.VERIFIED, proof);
-            return b.diagnostics();
+            return plan;
         } finally { check(b.reservedBytes() == 0, b.reservedBytes()); }
     }
 
@@ -69,8 +69,8 @@ public final class NextStartupFeedbackTest {
                 recipe("makeE", List.of(input(1, "raw")), output("E", 1)));
         var stock = Map.of("A", 1L, "G", 1L, "D", 1L, "raw", 11L, "R", 4L, "U", 4L);
         for (boolean preview : List.of(true, false)) {
-            var trace = funded(entries, stock, 12, preview);
-            check(trace.contains("blocked_components=2"), trace);
+            var plan = funded(entries, stock, 12, preview);
+            check(plan.initial().equals(stock), "both cycles must be started " + plan.initial());
         }
         // New stock makes the original unseeded count choice executable.
         funded(entries, Map.of("A", 5L, "G", 5L, "D", 1L, "raw", 11L), 12, true);
@@ -85,8 +85,8 @@ public final class NextStartupFeedbackTest {
                 recipe("decoy", List.of(input(1, "S")), output("b0", 1)),
                 recipe("Q", List.of(input(1, "U"), input(1, "S")), output("c0", 1), output("b1", 1), output("V", 1)),
                 recipe("R", List.of(input(1, "U"), input(1, "V")), output("b0", 1), output("c1", 1)));
-        var trace = funded(entries, Map.of("a0", 1L, "a1", 1L, "S", 1L), 3, true);
-        check(trace.contains("activation_order") && !trace.contains("blocked_components="), trace);
+        var plan = funded(entries, Map.of("a0", 1L, "a1", 1L, "S", 1L), 3, true);
+        check(plan.initial().equals(Map.of("a0", 1L, "a1", 1L, "S", 1L)), plan.initial());
     }
 
     // The selected alternatives return different containers. A credit
@@ -228,8 +228,8 @@ public final class NextStartupFeedbackTest {
                 recipe("Z", List.of(input(5, "B"), input(1, "Y")), output("T", 1)),
                 recipe("P", List.of(mixed), output("B", 5)),
                 recipe("Q", List.of(input(5, "B")), output("A", 3), output("C", 2), output("Y", 1)));
-        var trace = funded(entries, Map.of("A", 2L, "C", 3L), 1, true);
-        check(trace.contains("activation_order"), trace);
+        var plan = funded(entries, Map.of("A", 2L, "C", 3L), 1, true);
+        check(plan.initial().equals(Map.of("A", 2L, "C", 3L)), "wrong opening mixture " + plan.initial());
     }
 
     private static void largeWeights() {
@@ -257,7 +257,7 @@ public final class NextStartupFeedbackTest {
                 recipe("makeE", List.of(input(1, "raw")), output("E", 1)));
         for (long r : List.of(3L, 4L)) {
             var stock = Map.of("A", 1L, "D", 1L, "R", r, "raw", 11L);
-            var b = new PlanningBudget(0, 8000, 8000, 8192, MEMORY, () -> false, System::nanoTime, true);
+            var b = new PlanningBudget(0, 8000, 8000, 8192, MEMORY, () -> false, System::nanoTime);
             try (var session = new CapturedCatalog<>(entries).begin("T", 12, stock, false, true, b)
                     .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
                 while (!session.step()) {}

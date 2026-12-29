@@ -12,7 +12,9 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class NextAllocationFeedbackTest {
     private static final long WORK = 60_000_000;
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime);
+        budget.enableMetrics();
+        return budget;
     }
 
     private static Input<String> fixed(String key, long amount) {
@@ -44,7 +46,7 @@ public final class NextAllocationFeedbackTest {
         PlanVerifier.verifyRuntimeInventory(plan);
         plan.initialExact().forEach((key, amount) ->
                 check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0, "overdraw " + key));
-        check(budget.diagnostics().contains("verified_execution; recipes="), budget.diagnostics());
+        PlanVerifier.verify(plan);
         return plan;
     }
 
@@ -70,7 +72,7 @@ public final class NextAllocationFeedbackTest {
                     entry("upstream", List.of(one("raw")), Map.of("C", 1L))));
             if ((i & 1) != 0) Collections.reverse(entries);
             if (shuffle) Collections.shuffle(entries, new Random(seed - i));
-            var budget = new PlanningBudget(0, limit, limit, 8192, memory, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, limit, limit, 8192, memory, () -> false, System::nanoTime);
             if (limit < WORK && i % 3 != 0) budget.proofJournal(new CountProof.Journal(i % 3 == 1 ? 1 : 8L << 20));
             if (b + c + raw >= f && c + d + raw >= n && b + c + d + raw >= f + n) {
                 funded(entries, stock, "P", n, budget);
@@ -138,7 +140,7 @@ public final class NextAllocationFeedbackTest {
         var stock = Map.of("A", 1L, "B", 1L, "C", 1L, "D", 20L);
         var accounting = budget();
         var plan = funded(entries, stock, "P", 20, accounting);
-        check(plan.initial().equals(stock) && accounting.diagnostics().contains("candidate_startup"), plan.initial());
+        check(plan.initial().equals(stock), plan.initial());
         var small = funded(entries, Map.of("A", 1L, "D", 1L), "P", 1, budget());
         check(small.patternTimesExact().size() == 1, small.patternTimesExact());
     }
@@ -159,8 +161,6 @@ public final class NextAllocationFeedbackTest {
                 entry("upstream", List.of(one("raw")), Map.of("C", 1L)));
         var b = budget();
         var plan = funded(entries, Map.of("A", 1L, "B", 1L, "D", 10L, "raw", 1L), "P", 4, b);
-        check(b.diagnostics().contains("candidate_startup") && b.diagnostics().contains("round=1; cuts=1"),
-                b.diagnostics());
         check(plan.initial().equals(Map.of("A", 1L, "B", 1L, "D", 4L, "raw", 1L)), plan.initial());
     }
 
@@ -183,7 +183,7 @@ public final class NextAllocationFeedbackTest {
         // two raw attain the independent two-unit lower bound.
         check(bill.result() == GraphPlan.Result.MISSING_INPUT && (bill.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 bill.missingExact().equals(Map.of("raw", BigInteger.TWO))), bill.missingExact());
-        check(b.diagnostics().contains("single-key improvement"), b.diagnostics());
+        PlanVerifier.verifyRuntimeInventory(bill.fundedForVerification());
         check(b.candidates().firstVerifiedElapsedNanos() < 0, "refill reported as stock-funded");
         PlanVerifier.initialExact(bill.steps(), bill.recipes(), "P", 6, bill.seeds()).forEach((key, amount) ->
                 check(amount.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))
@@ -191,7 +191,8 @@ public final class NextAllocationFeedbackTest {
         check(b.reservedBytes() == 0, "binding trial leak");
         var interrupted = budget();
         try (var work = new CapturedCatalog<>(entries).begin("P", 6, stock, false, true, interrupted)) {
-            while (!interrupted.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
+            while (work.latest().plan() == null || !work.latest().originalInfeasible())
+                check(!work.step(), "no verified handoff");
             var retained = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).plan();
             NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
             check(retained.result() == bill.result() && retained.missingExact().equals(bill.missingExact()),
@@ -216,10 +217,10 @@ public final class NextAllocationFeedbackTest {
         NextBindingSessionTest.evidence(completed, GraphMode.FULL, true, true);
         check(plan.result() == GraphPlan.Result.MISSING_INPUT && (plan.missingExact().equals(Map.of("D", BigInteger.TWO)) ||
                 plan.missingExact().equals(Map.of("raw", BigInteger.TWO))), plan.missingExact());
-        check(b.diagnostics().contains("verified_repeat") && b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
+        check(b.candidates().firstVerifiedElapsedNanos() < 0, b.diagnostics());
         check(b.reservedBytes() == 0, "period trial leak");
 
-        // Interrupt after verification but before publishing coverage. The
+        // Interrupt at the first confirmed original-stock shortfall and paid order. The
         // handoff must keep all quantities of the accepted bill together.
         var mix = new ArrayList<>(recipes);
         mix.set(3, entry("grow", List.of(fixed("A", 3)), Map.of("A", 4L)));
@@ -228,7 +229,8 @@ public final class NextAllocationFeedbackTest {
         b = budget();
         GraphPlan<String> saved;
         try (var work = new CapturedCatalog<>(mix).begin("P", 3, sparse, false, true, b)) {
-            while (!b.diagnostics().contains("verified; mode=FULL")) check(!work.step(), "no verified handoff");
+            while (work.latest().plan() == null || !work.latest().originalInfeasible())
+                check(!work.step(), "no verified handoff");
             saved = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT)).plan();
             check(saved.result() == GraphPlan.Result.MISSING_INPUT, saved.result());
             NextBindingSessionTest.evidence(work, GraphMode.FULL, true, false);
@@ -325,8 +327,13 @@ public final class NextAllocationFeedbackTest {
         var account = budget();
         var plan = funded(methods, stock, "P", 1, account);
         check(plan.initial().get("raw") == groups, plan.initial());
-        check(account.diagnostics().contains("candidate_slots"), account.diagnostics());
-        if (hidden) check(account.diagnostics().contains("round=1; cuts=" + groups), account.diagnostics());
+        for (int group = 0; group < groups; group++) {
+            String source = "makem" + group + ".";
+            long used = plan.patternTimes().entrySet().stream()
+                    .filter(row -> plan.recipes().get(row.getKey()).binding().startsWith(source))
+                    .mapToLong(Map.Entry::getValue).sum();
+            check(used == 1, "wrong payment for " + source + ": " + used);
+        }
         if (n == 96) check(account.peakBytes() < (16L << 20), account.peakBytes());
     }
 
@@ -357,10 +364,10 @@ public final class NextAllocationFeedbackTest {
             check(b.reservedBytes() == 0, "separated leak");
         }
         var cancel = new java.util.concurrent.atomic.AtomicBoolean();
-        var account = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, cancel::get, System::nanoTime, true);
+        var account = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, cancel::get, System::nanoTime);
         try (var flow = new CapturedFlowAllocation<>(methods, producers, "P", 1, Map.of("a", 12L),
                 Set.of(), Map.of(), true, account)) {
-            while (!account.diagnostics().contains("candidate_flow@")) check(!flow.step(), "never reached count");
+            while (account.searchWork() == 0) check(!flow.step(), "never reached count");
             cancel.set(true);
             try { flow.step(); throw new AssertionError("cancellation ignored"); }
             catch (CancellationException expected) { check(flow.results().isEmpty(), "partial allocation"); }

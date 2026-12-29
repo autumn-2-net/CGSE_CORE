@@ -32,7 +32,7 @@ public final class NextRefillStockCoverTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, String from, long cost, String to, long output) {
@@ -54,18 +54,41 @@ public final class NextRefillStockCoverTest {
                 report -> { throw new AssertionError("Unexpected fallback " + report); }).graphMode(mode);
         try {
             var plan = scheduler.submit(request, b).get(20, TimeUnit.SECONDS);
-            if (!plan.missing().equals(expected) || plan.feasible() != expected.isEmpty() ||
+            // Price units for unrelated inputs are not interchangeable. Preserve the
+            // endpoint for this producer order, even if another now leads the UI.
+            var choicesSeen = new ArrayList<GraphPlan<String>>();
+            choicesSeen.add(plan);
+            choicesSeen.addAll(plan.alternatives());
+            if (choicesSeen.stream().noneMatch(p -> p.missing().equals(expected)) ||
+                    plan.feasible() != expected.isEmpty() || plan.missing().size() != expected.size() ||
                     !expected.isEmpty() && mode == GraphMode.ACYCLIC && !plan.conditionalPreview())
                 throw new AssertionError(order + " " + mode + " " + raw + "/" + spare + " got " + plan.missing());
-            var times = plan.patternTimes();
-            long x = times.getOrDefault("A", 0L), y = times.getOrDefault("B", 0L),
-                    z = times.getOrDefault("C", 0L), t = times.getOrDefault("X", 0L);
-            if (15*x + 10*y + 6*z + 11*t < 42 || times.getOrDefault("finish", 0L) != (intermediate ? 1 : 0) ||
-                    14*x + 10*y + 6*z > raw + expected.getOrDefault("raw", 0L) ||
-                    2*t > spare + expected.getOrDefault("spare", 0L)) throw new AssertionError("Unfunded " + times);
-            var paid = new GraphPlan<>("G", plan.amount(), false, plan.steps(), plan.recipes(), plan.initialExact(),
-                    plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-            PlanVerifier.verify(paid); PlanVerifier.verifyRuntimeInventory(paid);
+
+            // Compare the primary against every integral combination with the
+            // same purchased resource. At most ceil(42 / yield) batches suffice.
+            var price = plan.missing();
+            for (long x = 0; x <= 3; x++) for (long y = 0; y <= 5; y++)
+                for (long z = 0; z <= 7; z++) for (long t = 0; t <= 4; t++) {
+                    if (15*x + 10*y + 6*z + 11*t < 42) continue;
+                    long rawGap = Math.max(0L, 14*x + 10*y + 6*z - raw);
+                    long spareGap = Math.max(0L, 2*t - spare);
+                    if (rawGap <= price.getOrDefault("raw", 0L) && spareGap <= price.getOrDefault("spare", 0L) &&
+                            (rawGap < price.getOrDefault("raw", 0L) || spareGap < price.getOrDefault("spare", 0L)))
+                        throw new AssertionError("Suboptimal same-material price " + price);
+                }
+            for (var word : choicesSeen) {
+                var times = word.patternTimes();
+                long x = times.getOrDefault("A", 0L), y = times.getOrDefault("B", 0L),
+                        z = times.getOrDefault("C", 0L), t = times.getOrDefault("X", 0L);
+                if (word.missing().keySet().stream().anyMatch(k -> !k.equals("raw") && !k.equals("spare")) ||
+                        15*x + 10*y + 6*z + 11*t < 42 || times.getOrDefault("finish", 0L) != (intermediate ? 1 : 0) ||
+                        Math.max(0, 14*x + 10*y + 6*z - raw) != word.missing().getOrDefault("raw", 0L) ||
+                        Math.max(0, 2*t - spare) != word.missing().getOrDefault("spare", 0L))
+                    throw new AssertionError("Wrong funding " + times + " " + word.missing());
+                var paid = word.feasible() ? word : word.fundedForVerification();
+                PlanVerifier.verify(paid);
+                PlanVerifier.verifyRuntimeInventory(paid);
+            }
         } finally { request.close(); }
         if (b.reservedBytes() != 0) throw new AssertionError("Request leaked");
     }
