@@ -1301,6 +1301,14 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
         return boundarySearch != null && boundarySearch.checkedOptions(plan);
     }
 
+    // Annotation keeps the original primary unless a verified period
+    // explicitly displaced it. A different seed trade can carry the same
+    // original as an option without having won that comparison.
+    boolean rotatedOpening(GraphPlan<K> incumbent) {
+        return annotateOnly && periodsTried && PlanRetention.sameWitness(original, incumbent)
+                && result != null && !PlanRetention.sameWitness(original, result);
+    }
+
     boolean productionVerifiedResult(GraphPlan<K> plan) {
         return plan != null && plan.netProductionVerified();
     }

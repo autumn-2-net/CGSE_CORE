@@ -178,6 +178,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private RegenerativePeriod<K> periodTrial;
     private GraphPlan<K> terminalMinimum;
     private GraphPlan<K> returnMinimum;
+    private GraphPlan<K> preferredRotation;
     private RefillFrontier.Comparison<K> seriesComparison;
     private RefillPreviewSelection<K> previewSelection;
     private int phase;
@@ -2274,6 +2275,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             missingExpansionRetained = missingExpansion;
         }
         if (result != null) refillBoundaryPending = false;
+        if (missingExpansion.rotatedOpening(refillChoice)) preferredRotation = result;
         if (missingExpansion.productionVerifiedResult(result)) {
             productionVerified = result;
             admitBill(result);
@@ -2473,19 +2475,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (refillPublication == null) {
             if (!verifyFinalProduction()) return false;
             if (result.feasible() || result.missingExact().isEmpty()) return true;
-            // The fixed-return bound belongs to its own payment. If the
-            // selected archive already includes that receipt, re-entering it
-            // as the incumbent would undo a verified change of opening form.
-            if (PlanRetention.sameWitness(returnMinimum, refillChoice) &&
-                    PlanRetention.coversOptions(result.alternatives(), refillChoice) &&
-                    result.alternatives().stream().anyMatch(p -> PlanRetention.sameWitness(p, refillChoice))) return true;
             // Relabelling this exact verified bill after a stock proof
             // creates no new binding or alternative to replay.
             if (refillChoice != null && !PlanRetention.sameArchive(refillChoice, result) && result != positiveRefillVerified) {
                 refillPublication = new RefillPublication<>(refillChoice, result, budget).preferTerminal(compiler);
                 // Publishing an early invoice cannot give it permanent priority
                 // over an attained bound on a different set of terminals.
-                if (verifiedMinimum(terminalMinimum, result) || verifiedMinimum(returnMinimum, result))
+                if (verifiedMinimum(terminalMinimum, result) || verifiedMinimum(returnMinimum, result)
+                        || PlanRetention.sameWitness(preferredRotation, result))
                     refillPublication.preferProposal();
             } else if (displacedSource != null && result.alternatives().isEmpty())
                 refillPublication = new RefillPublication<>(result, displacedSource, budget).terminalTrade();
