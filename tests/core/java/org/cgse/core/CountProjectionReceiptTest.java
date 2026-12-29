@@ -27,9 +27,9 @@ public final class CountProjectionReceiptTest {
         var flux = Map.of(3 - press, BigInteger.TWO, 4, BigInteger.TWO, 0, BigInteger.ONE, 3, BigInteger.ONE);
         var rows = List.of(new ExactLinearProgram.Constraint(ore, BigInteger.valueOf(5)),
                 new ExactLinearProgram.Constraint(flux, BigInteger.ONE));
-        var b = new PlanningBudget(0, 20_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
         long allowance = mode.contains("wide") ? 1_000_000 : 32_768;
-        try (var pump = new CountFeasibilityPump(rows, low, high, start, b, allowance)) {
+        var b = new PlanningBudget(0, allowance, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        try (var pump = new CountFeasibilityPump(rows, low, high, start, b)) {
             while (!pump.step()) {}
             System.out.println("press=" + press + " spent=" + b.searchWork() + " " + b.diagnostics());
             // Round 5 perturbs column 1 to one and column 2 from two to one.

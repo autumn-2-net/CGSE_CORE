@@ -139,7 +139,7 @@ final class ExactLinearProgram implements AutoCloseable {
     private final BigInteger[] objective;
     private final PlanningBudget budget;
     private final int rows, variables;
-    private final long allowance;
+    private long probeLimit;
     private ExactRational[][] table;
     private int[] basic, nonbasic;
     private int phase, pivotRow = -1, pivotColumn, cell;
@@ -216,7 +216,7 @@ final class ExactLinearProgram implements AutoCloseable {
         this.variables = cost.length;
         this.rows = rows.size();
         this.memory = bytes;
-        this.allowance = grant;
+        this.probeLimit = grant;
         inputRows = null;
         keepBasis = allowPricing = false;
         probe = new CountSparseRelaxation(ancestor, true);
@@ -226,7 +226,7 @@ final class ExactLinearProgram implements AutoCloseable {
         long start = budget.threadTicks();
         try {
             if (hint == null) {
-                hint = probe.solve(variables, constraints, objective, budget, allowance - work,
+                hint = probe.solve(variables, constraints, objective, budget, probeLimit - work,
                         quantum);
                 if (probe.pending() || hint != null) return false;
                 result = Result.UNKNOWN;
@@ -234,8 +234,8 @@ final class ExactLinearProgram implements AutoCloseable {
             }
             if (exact == null) {
                 exact = reconstructed ? ExactBasisCheck.checking(variables, constraints, objective,
-                        probe.basic(), probe.leaving(), budget, allowance - work)
-                        : ExactBasisCheck.replaying(constraints, objective, hint, budget, allowance - work);
+                        probe.basic(), probe.leaving(), budget, probeLimit - work)
+                        : ExactBasisCheck.replaying(constraints, objective, hint, budget, probeLimit - work);
             }
             var replay = exact == null ? ExactBasisCheck.UNKNOWN : exact.advance(quantum);
             if (replay == null) return false;
@@ -358,13 +358,11 @@ final class ExactLinearProgram implements AutoCloseable {
         this.objective = objective.clone();
         this.budget = budget;
         this.keepBasis = keepBasis;
-        allowance = Math.min(500_000, budget.remainingWork() / 4);
         rows = this.constraints.size();
         long cells = (rows + 2L) * (variables + 2L);
         long bytes = cells * 768L + 64L * (rows + variables + 2L);
-        // Medium cold tableaux can spend their whole rational allowance just
-        // finding a basis. The numerical pass supplies indices only; exact
-        // factorization and rational optimization still own every verdict.
+        // For cold tableaux the numerical pass supplies basis indices only.
+        // Exact factorization and rational optimization own every verdict.
         if (ancestor == null && variables >= 64 && variables <= 128 && rows <= 256) {
             try {
                 numericalTried = true;
@@ -388,8 +386,8 @@ final class ExactLinearProgram implements AutoCloseable {
             sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget, ancestor, match);
             return;
         }
-        if (allowance < 1024 || variables > 384 || rows > 512 || cells > 65_536 || !budget.tryReserve(bytes)) {
-            if (allowance >= 1024 && ExactRevisedProgram.suitable(variables, this.constraints))
+        if (variables > 384 || rows > 512 || cells > 65_536 || !budget.tryReserve(bytes)) {
+            if (ExactRevisedProgram.suitable(variables, this.constraints))
                 sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget);
             else if (allowPricing && variables >= 64) {
                 priced = new ExactColumnProgram(variables, this.constraints, objective, budget);
@@ -439,17 +437,13 @@ final class ExactLinearProgram implements AutoCloseable {
         // Propagation often repeats the original unary upper bounds. Retain
         // the first occurrence so these equal rows do not double the basis.
         if (variables < 64 || variables > 128 || rows.size() > 1024) return rows;
-        long allowance = Math.min(16384, budget.remainingWork() / 64), started = budget.threadTicks();
         long bytes = 128L + 96L * rows.size();
-        if (allowance < 1024 || !budget.tryReserve(bytes)) return rows;
+        if (!budget.tryReserve(bytes)) return rows;
         try {
             Set<Constraint> distinct = new LinkedHashSet<>();
             for (var row : rows) {
                 budget.check();
-                for (var ignored : row.terms().entrySet()) {
-                    budget.check();
-                    if (budget.workSince(started) >= allowance) return rows;
-                }
+                budget.charge(row.terms().size());
                 distinct.add(row);
             }
             return distinct.size() == rows.size() ? rows : List.copyOf(distinct);
@@ -537,12 +531,11 @@ final class ExactLinearProgram implements AutoCloseable {
             if (result == Result.UNKNOWN && startPricing()) return false;
             return true;
         }
-        if (work >= allowance) return finish(Result.UNKNOWN);
         try {
             if (pivotRow >= 0) {
                 updatePivot();
                 // Zero phase-I residual gives a candidate *now*, before
-                // another allowance check or a degenerate cleanup pivot.
+                // a handoff or a degenerate cleanup pivot.
                 if (pivotRow < 0 && feasibilityOnly && phase == 1 &&
                         table[rows + 1][variables + 1].signum() == 0) return certifyFeasibility();
                 return false;
@@ -735,7 +728,7 @@ final class ExactLinearProgram implements AutoCloseable {
     private boolean startPricing() {
         // Pricing is a fallback for large sparse models, not an extra toll on
         // every small LP. Every master still checks the full original catalog.
-        if (!allowPricing || pricingTried || variables < 128 || budget.remainingWork() < 65536) return false;
+        if (!allowPricing || pricingTried || variables < 128) return false;
         pricingTried = true;
         releaseTable();
         point = certificate = optimumDual = null;

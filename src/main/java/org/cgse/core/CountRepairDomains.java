@@ -19,7 +19,17 @@ final class CountRepairDomains {
 
     static int widen(List<ExactLinearProgram.Constraint> rows, BigInteger[] originalLower, BigInteger[] originalUpper,
                      BigInteger[] lower, BigInteger[] upper, BitSet fixed, PlanningBudget budget, long allowance) {
-        if (fixed.isEmpty() || allowance <= 0) return 0;
+        return run(rows, originalLower, originalUpper, lower, upper, fixed, budget, allowance);
+    }
+
+    static int widen(List<ExactLinearProgram.Constraint> rows, BigInteger[] originalLower, BigInteger[] originalUpper,
+                     BigInteger[] lower, BigInteger[] upper, BitSet fixed, PlanningBudget budget) {
+        return run(rows, originalLower, originalUpper, lower, upper, fixed, budget, null);
+    }
+
+    private static int run(List<ExactLinearProgram.Constraint> rows, BigInteger[] originalLower, BigInteger[] originalUpper,
+                           BigInteger[] lower, BigInteger[] upper, BitSet fixed, PlanningBudget budget, Long allowance) {
+        if (fixed.isEmpty() || allowance != null && allowance <= 0) return 0;
         long bytes = 1024L + 256L * lower.length + 16L * lower.length * ((lower.length + 63L) / 64);
         if (!budget.tryReserve(bytes)) return 0;
         try {
@@ -30,11 +40,11 @@ final class CountRepairDomains {
     }
 
     private static int probe(List<ExactLinearProgram.Constraint> rows, BigInteger[] originalLower, BigInteger[] originalUpper,
-                             BigInteger[] lower, BigInteger[] upper, BitSet fixed, PlanningBudget budget, long allowance) {
+                             BigInteger[] lower, BigInteger[] upper, BitSet fixed, PlanningBudget budget, Long allowance) {
         long started = budget.threadSearchTicks();
         int released = 0;
         long copyWork = (4L * lower.length + 2L * lower.length * ((lower.length + 63L) / 64) + 3) / 4;
-        if (copyWork >= allowance) return 0;
+        if (allowance != null && copyWork >= allowance) return 0;
         budget.charge(copyWork);
         BigInteger[] probeLower = lower.clone(), probeUpper = upper.clone();
         BitSet[] lowerReasons = reasons(lower.length, fixed), upperReasons = reasons(lower.length, fixed);
@@ -45,7 +55,7 @@ final class CountRepairDomains {
                 BigInteger minimum = BigInteger.ZERO;
                 int unknown = 0;
                 for (var term : row.terms().entrySet()) {
-                    if (budget.searchSince(started) >= allowance) return released;
+                    if (allowance != null && budget.searchSince(started) >= allowance) return released;
                     budget.operation(PlanningBudget.Operation.SCAN, 1);
                     if (term.getValue().signum() == 0) continue;
                     BigInteger value = term.getValue().signum() > 0 ? probeLower[term.getKey()] : probeUpper[term.getKey()];
@@ -60,7 +70,7 @@ final class CountRepairDomains {
                     int selected = -1;
                     BigInteger potential = BigInteger.ZERO;
                     for (var term : row.terms().entrySet()) {
-                        if (budget.searchSince(started) >= allowance || released >= 32) return released;
+                        if (allowance != null && budget.searchSince(started) >= allowance || released >= 32) return released;
                         budget.operation(PlanningBudget.Operation.SCAN, 1);
                         int id = term.getKey();
                         if (!fixed.get(id)) continue;
@@ -104,7 +114,7 @@ final class CountRepairDomains {
                     break;
                 }
                 for (var term : row.terms().entrySet()) {
-                    if (budget.searchSince(started) >= allowance) return released;
+                    if (allowance != null && budget.searchSince(started) >= allowance) return released;
                     budget.operation(PlanningBudget.Operation.SCAN, 1);
                     int id = term.getKey();
                     BigInteger coefficient = term.getValue();

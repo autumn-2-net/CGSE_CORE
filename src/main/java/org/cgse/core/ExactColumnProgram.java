@@ -14,7 +14,6 @@ final class ExactColumnProgram implements AutoCloseable {
     private final BigInteger[] objective;
     private final PlanningBudget budget;
     private final BitSet selected = new BitSet();
-    private final long allowance;
     private ExactLinearProgram master;
     private int[] columns, rowIds;
     private ExactRational[] point, dual, certificate;
@@ -26,10 +25,9 @@ final class ExactColumnProgram implements AutoCloseable {
         this.rows = rows;
         this.objective = objective.clone();
         this.budget = budget;
-        allowance = Math.min(262144, budget.remainingWork() / 16);
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         long bytes = 4096L + 192L * variables + 128L * rows.size() + 192L * terms;
-        if (variables > 4096 || rows.size() > 4096 || terms > 65536 || allowance < 4096 || !budget.tryReserve(bytes)) {
+        if (variables > 4096 || rows.size() > 4096 || terms > 65536 || !budget.tryReserve(bytes)) {
             result = ExactLinearProgram.Result.UNKNOWN;
             return;
         }
@@ -41,7 +39,7 @@ final class ExactColumnProgram implements AutoCloseable {
         long before = budget.threadTicks();
         try {
             budget.check();
-            if (work >= allowance || rounds >= 24 || selected.cardinality() > 192) return finish(ExactLinearProgram.Result.UNKNOWN);
+            if (rounds >= 24 || selected.cardinality() > 192) return finish(ExactLinearProgram.Result.UNKNOWN);
             if (master == null) {
                 columns = selected.stream().toArray();
                 int[] inverse = new int[objective.length];

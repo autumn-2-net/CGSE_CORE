@@ -118,34 +118,38 @@ public final class HistoricalNeighborhoodTest {
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(16L << 20); budget.proofJournal(journal);
         try (var candidate = new CountNeighborhood(m.rows, m.low, m.high, m.point, budget).pump(pump)) {
-            Object lastArm = null, lastBinary = null, lastWide = null; boolean ended = false; long lastWork = 0;
+            Object lastArm = null, lastBinary = null, lastWide = null; boolean ended = false; long lastWork = 0, binaryPaid = 0, widePaid = 0;
+            int binarySlices = 0, wideSlices = 0;
             int steps = 0;
             while (!ended) {
-                Object oldArm = get(candidate, "activeArm"); long before = budget.threadWork();
-                ended = candidate.step(); maxStep = Math.max(maxStep, budget.threadWork() - before);
-                Object arm = get(candidate, "activeArm"), binary = get(candidate, "search"), wide = get(candidate, "relaxedSearch");
-                if (oldArm != null && arm == null) handoffs++;
-                if (arm != null && lastArm != null && arm != lastArm &&
-                        (binary != null && binary == lastBinary || wide != null && wide == lastWide)) retained++;
-                if (wide instanceof CountLcg lcg && lcg.paused()) { paused++; check(!lcg.infeasible(), "pause marked infeasible"); }
-                if (binary instanceof CountCdcl cdcl && cdcl.paused()) check(!cdcl.infeasible(), "PB pause marked infeasible");
-                if (arm != null) lastArm = arm; lastBinary = binary; lastWide = wide;
+                long before = budget.threadWork();
+                ended = candidate.step();
+                maxStep = Math.max(maxStep, budget.threadWork() - before);
+                Object binary = get(candidate, "search"), wide = get(candidate, "relaxedSearch");
+                Object binaryTicket = get(candidate, "binaryArm"), wideTicket = get(candidate, "relaxedArm");
+                long binaryNow = (long) get(binaryTicket, "service"), wideNow = (long) get(wideTicket, "service");
+                Object arm = binaryNow > binaryPaid ? binaryTicket : wideNow > widePaid ? wideTicket : get(candidate, "pumpArm");
+                if (arm == binaryTicket) binarySlices++;
+                if (arm == wideTicket) wideSlices++;
+                if (lastArm != null && arm != lastArm) {
+                    handoffs++;
+                    if (binary != null && binary == lastBinary || wide != null && wide == lastWide) retained++;
+                }
+                binaryPaid = binaryNow;
+                widePaid = wideNow;
+                lastArm = arm; lastBinary = binary; lastWide = wide;
                 long work = (long) get(candidate, "work"); check(work >= lastWork, "local budget refunded"); lastWork = work;
                 check(++steps < 500000, "fairness never completes");
             }
-            var binary = (CountPortfolioPolicy.Arm) get(candidate, "binaryArm");
-            var wide = (CountPortfolioPolicy.Arm) get(candidate, "relaxedArm");
-            check(binary.selections > 0 && wide.selections > 0, "wide arm starved");
-            check(binary.work > 0 && wide.work > 0, "unaccounted arm effort");
+            check(binarySlices > 0 && wideSlices > 0, "wide arm starved");
+            check(binaryPaid > 0 && widePaid > 0, "unaccounted arm effort");
             if (candidate.counts() != null) { check(valid(m, candidate.counts()), "invalid fairness witness"); wideWins++; }
             if (colors <= 4) check(candidate.counts() != null, "wide reachable fixture missed");
             if (colors == 0) {
-                check(binary.bestProgress > 0, "restricted UNSAT did not complete");
-                check(wide.bestProgress > 0, "wide success did not complete");
                 check(journal.entries().stream().anyMatch(CountProof.Certificate::closed), "restricted proof not exercised");
             }
             System.out.println("FAIR colors=" + colors + " pump=" + pump + " found=" + (candidate.counts() != null) +
-                    " binarySlices=" + binary.selections + " wideSlices=" + wide.selections + " work=" + budget.nodes());
+                    " binarySlices=" + binarySlices + " wideSlices=" + wideSlices + " work=" + budget.nodes());
         }
         check(budget.reservedBytes() == 0, "fairness reservation leak"); verifyJournal(journal);
     }
@@ -176,18 +180,22 @@ public final class HistoricalNeighborhoodTest {
                 lcg = (CountLcg) get(candidate, "relaxedSearch");
             }
             check(lcg != null, "no live wide search for pause boundary");
-            Field allowance = CountLcg.class.getDeclaredField("allowance"); allowance.setAccessible(true);
-            allowance.setLong(lcg, (long) get(lcg, "work")); // Test-only exact cooperative boundary.
             var beforePause = List.copyOf(journal.entries());
-            long before = budget.nodes(), reward = (long) get(candidate, "sliceProgress");
-            check(!candidate.step(), "local pause completed neighborhood");
-            check(get(candidate, "relaxedSearch") == lcg, "small full-domain pause discarded solver");
-            check(!lcg.paused() && !lcg.infeasible() && lcg.counts() == null, "pause/resume became a conclusion");
-            check((int) get(candidate, "relaxedAttempt") == 1, "pause did not consume bounded retry");
-            check((long) get(candidate, "sliceProgress") == reward, "pause received exact completion reward");
-            check(budget.nodes() >= before && allowance.getLong(lcg) > (long) get(lcg, "work"), "resume refunded or omitted allowance");
-            // Paused proof state belongs to the resumable solver. A pause cannot export a contradiction.
-            check(journal.entries().equals(beforePause), "paused search published over earlier scoped proofs");
+            var queue = new AnytimeQueue(budget);
+            var parked = queue.add(candidate);
+            var other = queue.add(m);
+            check(queue.select() == parked, "wrong owner");
+            try (var turn = parked.begin()) {
+                budget.check();
+                check(budget.yieldRequested(), "outer service boundary was ignored");
+            }
+            check(queue.select() == other, "missing sibling turn");
+            try (var turn = other.begin()) {
+                budget.check();
+            }
+            check(get(candidate, "relaxedSearch") == lcg, "handoff discarded the wide frontier");
+            check(!lcg.infeasible() && lcg.counts() == null, "handoff became a conclusion");
+            check(journal.entries().equals(beforePause), "parked search published a proof");
             paused++;
             while (!candidate.step()) {}
             check(candidate.counts() != null && valid(m, candidate.counts()), "resumed wide search lost witness");

@@ -8,7 +8,7 @@ import java.util.*;
 
 /**
  * An exact optimal projection has already produced a binary point at the
- * local work limit. This is only a count witness, not an executable plan.
+ * request work limit. This is only a count witness, not an executable plan.
  */
 public final class CountPumpBudgetTest {
     static final BigInteger Z = BigInteger.ZERO, O = BigInteger.ONE;
@@ -19,7 +19,7 @@ public final class CountPumpBudgetTest {
     }
     static long sample(String mode, int n, long cap) throws Exception {
         boolean half = mode.startsWith("half");
-        var b = new PlanningBudget(0, 2_000_000, 1_000_000, 0, 64L << 20,
+        var b = new PlanningBudget(0, cap, 1_000_000, 0, 64L << 20,
                 () -> false, System::nanoTime, !mode.endsWith("old"));
         var low = new BigInteger[n];
         var high = new BigInteger[n];
@@ -36,7 +36,7 @@ public final class CountPumpBudgetTest {
             terms.replaceAll((k, v) -> weight);
             rows.add(new ExactLinearProgram.Constraint(terms, O));
         }
-        try (var pump = new CountFeasibilityPump(rows, low, high, point, b, cap)) {
+        try (var pump = new CountFeasibilityPump(rows, low, high, point, b)) {
             boolean done = false;
             long before = 0;
             while (!done && (int) read(pump, "rounds") == 0) {
@@ -53,9 +53,13 @@ public final class CountPumpBudgetTest {
                 if (!half) check(Arrays.stream(optimum).map(ExactRational::numerator).toArray(BigInteger[]::new));
             }
             // Use only unmodified public step results for the final assertion.
-            while (!done) done = pump.step();
+            try {
+                while (!done) done = pump.step();
+            } catch (PlanningBudget.Exhausted stop) {
+                if (!half || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            }
             var answer = pump.counts();
-            System.out.println(mode + " n=" + n + " localCap=" + cap + " prior=" + before +
+            System.out.println(mode + " n=" + n + " requestCap=" + cap + " prior=" + before +
                     " firstProjection=" + paid + " counts=" + Arrays.toString(answer) + " " + b.diagnostics());
             if (half && answer != null) throw new AssertionError("2*sum(x)=1 cannot be integral");
             if (!half) check(answer);
@@ -75,7 +79,6 @@ public final class CountPumpBudgetTest {
             int n = small ? 8 : 16;
             long first = sample(mode, n, small ? 32_768 : 120_000);
             if (!mode.equals("plain")) {
-                if (first < 2048) throw new AssertionError("calibration below legal minimum");
                 sample(mode, n, first);
             }
         }

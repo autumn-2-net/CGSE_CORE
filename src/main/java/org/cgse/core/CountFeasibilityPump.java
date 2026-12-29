@@ -14,7 +14,6 @@ final class CountFeasibilityPump implements AutoCloseable {
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final Set<List<BigInteger>> rounded = new HashSet<>();
-    private final long allowance;
     private ExactRational[] point;
     private ExactLinearProgram projection;
     private BigInteger[] counts;
@@ -23,14 +22,13 @@ final class CountFeasibilityPump implements AutoCloseable {
     private boolean complete;
 
     CountFeasibilityPump(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                         ExactRational[] point, PlanningBudget budget, long maximumWork) {
+                         ExactRational[] point, PlanningBudget budget) {
         this.rows = rows;
         this.lower = lower;
         this.upper = upper;
         this.point = point;
         this.budget = budget;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 16);
-        if (point == null || lower.length > 48 || rows.size() > 192 || allowance < 2048) {
+        if (point == null || lower.length > 48 || rows.size() > 192) {
             complete = true;
             return;
         }
@@ -47,7 +45,6 @@ final class CountFeasibilityPump implements AutoCloseable {
         long started = budget.threadTicks();
         try {
             budget.check();
-            if (work >= allowance) return finish("local_limit");
             if (projection != null) {
                 if (!projection.step()) return false;
                 if (projection.result() != ExactLinearProgram.Result.OPTIMAL) return finish("projection_unresolved");
