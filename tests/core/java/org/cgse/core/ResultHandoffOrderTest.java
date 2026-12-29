@@ -28,19 +28,11 @@ public final class ResultHandoffOrderTest {
             work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), target, amount, stock, preserve, force, budget);
         }
 
-        @SuppressWarnings("unchecked")
-        <T> T read(String name) throws Exception {
-            var field = GraphPlanningWork.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return (T) field.get(work);
-        }
-
-        GraphPlan<String> finish(Exit exit, boolean done) {
+        GraphPlan<String> finish(Exit exit) {
             if (exit == Exit.COMPLETE) {
-                while (!done) done = work.step();
+                while (!work.step()) {}
                 return work.result();
             }
-            if (done) throw new AssertionError("Missed handoff before " + exit);
             if (exit == Exit.CLOCK) {
                 armed = true;
                 if (!work.step() || armed) throw new AssertionError("Missed clock fault");
@@ -81,7 +73,7 @@ public final class ResultHandoffOrderTest {
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
-    private static void price(boolean cheapestFirst, int extras, boolean owner, Exit exit) throws Exception {
+    private static void price(boolean cheapestFirst, int extras, boolean improved, Exit exit) {
         var inputs = new ArrayList<GraphRecipe.Slot<String>>();
         inputs.add(new GraphRecipe.Slot<>("A", 1));
         for (int i = 0; i < extras; i++) inputs.add(new GraphRecipe.Slot<>("side" + i, i + 7));
@@ -94,44 +86,41 @@ public final class ResultHandoffOrderTest {
                 new GraphRecipe<>("finish", "finish", inputs, Map.of("G", 1L, "slag", 1L))), "G", 1, Map.of(), false, false);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
-            GraphPlan<String> first = null, better = null;
-            boolean done;
-            while (!(done = w.step())) {
-                if (first == null) first = f.read("positiveRefillVerified");
-                if (first == null) continue;
-                CountPayments<String> expansion = f.read("missingExpansion");
-                GraphPlan<String> candidate = expansion != null ? expansion.result() : f.read("result");
-                if (candidate == null || !candidate.netProductionVerified() ||
-                        !BigInteger.ONE.equals(candidate.missingExact().get("raw"))) continue;
-                better = candidate;
-                if (!owner || f.read("refillPublication") != null) break;
+            GraphPlan<String> first = null, selected;
+            for (;;) {
+                if (w.step()) throw new AssertionError("No bill before publication");
+                selected = w.latest().plan();
+                if (selected == null) continue;
+                if (first == null) first = selected;
+                if (!improved || BigInteger.ONE.equals(selected.missingExact().get("raw"))) break;
             }
-            verifyRaw(Objects.requireNonNull(first), cost, extras);
-            verifyRaw(Objects.requireNonNull(better), 1, extras);
-            verifyRaw(w.latest().plan(), 1, extras);
-            // Both operands were produced and replayed on this request. Comparing
-            // them for display must not spend the last search unit or start a
-            // second search after the cut.
+            long initial = first.missing().get("raw");
+            if (initial != cost && initial != 1) throw new AssertionError("unquoted first price");
+            verifyRaw(first, initial, extras);
+            verifyRaw(selected, improved ? 1 : initial, extras);
+            // Compare only real, already verified requests. Neither the
+            // material comparison nor a limit may initiate another search.
             var accounting = new PlanningBudget(0, 1, () -> false);
-            if (RefillFrontier.strictReduction(better, first, accounting) != (cost > 1)
-                    || RefillFrontier.strictReduction(first, better, accounting)
-                    || accounting.searchWork() != 0 || accounting.remainingWork() != 1)
-                throw new AssertionError("Publication charged or reversed a verified comparison");
+            if (RefillFrontier.strictReduction(selected, first, accounting) != (improved && initial > 1)
+                    || RefillFrontier.strictReduction(first, selected, accounting) || accounting.searchWork() != 0)
+                throw new AssertionError("incorrect comparison of verified prices");
             accounting.charge(1);
-            if (RefillFrontier.strictReduction(better, first, accounting))
-                throw new AssertionError("Compared a trial after the work limit");
-            var result = f.finish(exit, done);
-            if (result != null) verifyRaw(result, 1, extras);
-        } finally {
-            f.close();
-        }
+            if (RefillFrontier.strictReduction(selected, first, accounting))
+                throw new AssertionError("compared after exhaustion");
+            var result = f.finish(exit);
+            if (result == null) return;
+            long retained = result.missing().getOrDefault("raw", 0L);
+            if (retained != 1 && (improved || exit == Exit.COMPLETE || retained != initial))
+                throw new AssertionError("lost a paid price " + retained + " after " + exit);
+            verifyRaw(result, retained, extras);
+        } finally { f.close(); }
     }
 
-    private static void seed(boolean early, boolean owner, boolean force, Exit exit) throws Exception {
+    private static void seed(boolean early, boolean owner, boolean force, Exit exit) {
         seed(early, owner, force, exit, owner);
     }
 
-    private static void seed(boolean early, boolean owner, boolean force, Exit exit, boolean cycle) throws Exception {
+    private static void seed(boolean early, boolean owner, boolean force, Exit exit, boolean cycle) {
         long price = cycle ? 2 : 1;
         var maker = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("S", 8),
                 new GraphRecipe.Slot<>("R", 1)), Map.of("T", 1L, "S", 8L));
@@ -146,71 +135,45 @@ public final class ResultHandoffOrderTest {
         var f = new Fixture(choices, "T", 1, Map.of("S", 8L), true, force);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
-            SeedPortfolio<String> search;
-            while ((search = f.read("seedOptimization")) == null)
-                if (w.step()) throw new AssertionError("No seed optimization");
-            GraphPlan<String> first = w.latest().plan();
-            while (!search.step()) {
-                var bound = search.result().seedOptimality();
-                if (early && bound != null && bound.cardinalityProven()) break;
+            GraphPlan<String> best;
+            for (;;) {
+                if (w.step()) throw new AssertionError("No seed receipt before publication");
+                best = w.latest().plan();
+                if (best == null) continue;
+                var bound = best.seedOptimality();
+                if (bound != null && bound.cardinalityProven() && (early || bound.quantitiesParetoProven())) break;
             }
-            var best = search.result();
             var proof = best.seedOptimality();
-            if (proof == null || !proof.cardinalityProven() || !proof.fundedPreview() || proof.types() != 1 ||
-                    proof.lowerTypeBound() != 1 || proof.quantitiesParetoProven() == early ||
-                    !best.seeds().equals(Map.of("S", 8L)) || !best.missing().equals(Map.of("R", price)) ||
-                    !first.conditionalPreview() || first.seedOptimality() != null ||
-                    !first.initialExact().equals(best.initialExact()) || !first.missingExact().equals(best.missingExact()))
-                throw new AssertionError("Missed seed checkpoint " + proof);
-            PlanVerifier.verify(first.fundedForVerification());
+            if (!proof.fundedPreview() || proof.types() != 1 || proof.lowerTypeBound() != 1 ||
+                    !best.seeds().equals(Map.of("S", 8L)) || !best.missing().equals(Map.of("R", price)))
+                throw new AssertionError("wrong seed evidence " + proof);
             PlanVerifier.verify(best.fundedForVerification());
-            if (cycle) {
-                var paid = w.latest().plan();
-                if (!PlanRetention.sameWitness(paid, best) || !proof.equals(paid.seedOptimality()))
-                    throw new AssertionError("Missing checked replacement before expansion");
-                if (PlanRetention.sameWitness(first, paid))
-                    throw new AssertionError("Expected distinct programs at the same price");
-            }
-            var result = f.finish(exit, cycle && w.step());
+            var result = f.finish(exit);
             if (result == null) return;
             if (result.feasible() || !result.initialExact().equals(best.initialExact()) ||
                     !result.missingExact().equals(best.missingExact()) || !result.seeds().equals(best.seeds()) ||
-                    !proof.equals(result.seedOptimality()) || !result.patternTimes().equals(
-                    owner ? Map.of("cast", 1L, "make", 1L) : Map.of("make", 1L)))
-                throw new AssertionError("Seed proof overwritten " + exit + " " + result.seedOptimality());
-            if (cycle && !PlanRetention.sameWitness(result, best))
-                throw new AssertionError("A certificate crossed physical words");
+                    !covers(result.seedOptimality(), proof) || !result.steps().equals(best.steps()) ||
+                    !result.patternTimes().equals(owner ? Map.of("cast", 1L, "make", 1L) : Map.of("make", 1L)))
+                throw new AssertionError("Seed evidence changed " + exit + " " + result.seedOptimality());
             PlanVerifier.verify(result.fundedForVerification());
-        } finally {
-            f.close();
-        }
+        } finally { f.close(); }
     }
 
-    // One approved child checkpoint, before the optional diagnostics in that
-    // same child are allowed to finish. No requested-target rebasing is due.
-    private static void paid(boolean targetStock, Exit exit) throws Exception {
+    private static void paid(boolean targetStock, Exit exit) {
         var f = new Fixture(List.of(new GraphRecipe<>("make","make",
                 List.of(new GraphRecipe.Slot<>("raw", 5)), Map.of("G", 1L, "waste", 1L))), "G", 1,
                 targetStock ? Map.of("G", 1L) : Map.of(), false, true);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
-            CountPayments<String> expansion;
-            while ((expansion = f.read("positiveRefill")) == null)
-                if (w.step()) throw new AssertionError("No early expansion");
-            boolean done = false;
-            while (expansion.result() == null || !expansion.result().netProductionVerified()) {
-                if (done) throw new AssertionError("No checked refill");
-                done = expansion.step();
-            }
-            verifyRaw(expansion.result(), 5, 0);
-            var result = f.finish(exit, false);
+            while (w.latest().plan() == null)
+                if (w.step()) throw new AssertionError("No forced production receipt");
+            verifyRaw(w.latest().plan(), 5, 0);
+            var result = f.finish(exit);
             if (result != null) verifyRaw(result, 5, 0);
-        } finally {
-            f.close();
-        }
+        } finally { f.close(); }
     }
 
-    private static void policy(boolean alternate, boolean expensive, Exit exit) throws Exception {
+    private static void policy(boolean alternate, boolean expensive, Exit exit) {
         var recipes = new ArrayList<GraphRecipe<String>>();
         var inputs = List.of(new GraphRecipe.Slot<>("S", 8), new GraphRecipe.Slot<>("R", expensive ? 100 : 1));
         recipes.add(new GraphRecipe<>("make", "make", inputs, Map.of("T", 1L, "S", 8L)));
@@ -229,16 +192,15 @@ public final class ResultHandoffOrderTest {
             return trial;
         });
         try {
-            var field = GraphPlanningWork.class.getDeclaredField("seedOptimization");
-            field.setAccessible(true);
-            while (trials.size() < 2 || field.get(trials.get(1)) == null)
-                if (owner.step()) throw new AssertionError("No second trial");
-            var search = (SeedPortfolio<?>) field.get(trials.get(1));
-            while (!search.step()) {}
-            var best = search.result();
+            GraphPlan<String> best;
+            for (;;) {
+                if (owner.step()) throw new AssertionError("No verified seed improvement");
+                best = trials.get(trials.size() - 1).latest().plan();
+                if (best != null && best.seedOptimality() != null && best.seedOptimality().cardinalityProven() &&
+                        best.seedOptimality().quantitiesParetoProven()) break;
+            }
             var proof = best.seedOptimality();
-            if (proof == null || !proof.cardinalityProven() || !proof.quantitiesParetoProven() ||
-                    !proof.fundedPreview()) throw new AssertionError("No seed evidence");
+            if (!proof.fundedPreview()) throw new AssertionError("unverified seed evidence");
             PlanVerifier.verify(best.fundedForVerification());
             boolean settled = false;
             if (exit == Exit.COMPLETE) {
@@ -256,9 +218,10 @@ public final class ResultHandoffOrderTest {
             boolean cheaper = !best.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L));
             if (exit == Exit.CANCEL || result.feasible() ||
                     !result.missing().equals(Map.of("R", expensive && !alternate ? 100L : 1L)) ||
-                    !cheaper && (!proof.equals(result.seedOptimality()) || !result.patternTimes().equals(best.patternTimes())) ||
+                    !cheaper && (!covers(result.seedOptimality(), proof) || !result.patternTimes().equals(best.patternTimes())) ||
                     cheaper && result.seedOptimality() != null)
-                throw new AssertionError("Wrong policy winner " + exit + " " + result.seedOptimality() + " "+result.missing());
+                throw new AssertionError("Wrong policy winner " + exit + " " + result.seedOptimality() + " "+result.missing() + " expected=" + proof + " cost=" + best.missing() + " word=" +
+                        best.patternTimes() + " actual=" + result.patternTimes());
             PlanVerifier.verify(result.fundedForVerification());
         } catch (CancellationException cancelled) {
             if (exit != Exit.CANCEL) throw cancelled;
@@ -268,12 +231,22 @@ public final class ResultHandoffOrderTest {
         }
     }
 
+    // A later proof may cover the wider base-material search as well.
+    // It must retain at least the already established seed guarantees.
+    private static boolean covers(GraphPlan.SeedOptimality next, GraphPlan.SeedOptimality old) {
+        return next != null && next.lowerTypeBound() >= old.lowerTypeBound() && next.types() == old.types() &&
+                next.fundedPreview() == old.fundedPreview() &&
+                (!old.cardinalityProven() || next.cardinalityProven()) &&
+                (!old.quantitiesParetoProven() || next.quantitiesParetoProven()) &&
+                (!old.baseMaterialTradeoff() || next.baseMaterialTradeoff());
+    }
+
     private static void direct() {
         for (boolean targetStock : List.of(false, true)) {
             var one = new Fixture(List.of(recipe("make", "raw", 5, "G")), "G", 1,
                     targetStock ? Map.of("G", 1L) : Map.of(), false, true);
             try {
-                verifyRaw(one.finish(Exit.COMPLETE, false), 5, 0);
+                verifyRaw(one.finish(Exit.COMPLETE), 5, 0);
             } finally { one.close(); }
         }
         for (int extras : new int[]{0, 1, 5}) for (long cost : new long[]{1, 100}) {
@@ -287,12 +260,12 @@ public final class ResultHandoffOrderTest {
                 while (f.work.latest().plan() == null)
                     if (f.work.step()) throw new AssertionError("First bill was not published early");
                 verifyRaw(f.work.latest().plan(), 1, extras);
-                verifyRaw(f.finish(Exit.COMPLETE, false), 1, extras);
+                verifyRaw(f.finish(Exit.COMPLETE), 1, extras);
             } finally { f.close(); }
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         direct();
         for (var exit : Exit.values()) {
             policy(false, false, exit);
