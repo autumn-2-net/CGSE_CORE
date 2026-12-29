@@ -45,6 +45,7 @@ public final class CountCanonicalModelTest {
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("permutation leak");
         }
+        sparseRows();
         scarceMemory();
     }
 
@@ -61,6 +62,42 @@ public final class CountCanonicalModelTest {
         ids.sort(Comparator.<Integer, BigInteger>comparing(rows.get(0).terms()::get).reversed()
                 .thenComparing(i -> features.get(i).toString()));
         return ids.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static void sparseRows() {
+        int n = 601;
+        var lo = new BigInteger[n];
+        var hi = new BigInteger[n];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < 2200; i++) {
+            int j = i % n;
+            rows.add(new ExactLinearProgram.Constraint(
+                    Map.of(j, valueOf(i % 5 - 2), (j + 1) % n, i % 2 == 0 ? ONE : ONE.negate()), valueOf(i % 13)));
+        }
+        var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        try (var model = CountCanonicalModel.create(rows, lo, hi, budget)) {
+            if (model == null) throw new AssertionError("Sparse model refused");
+            int[] order = model.order();
+            int[] inverse = new int[n];
+            for (int i = 0; i < n; i++) inverse[order[i]] = i;
+            var expected = new ArrayList<ExactLinearProgram.Constraint>();
+            for (var row : rows) {
+                var terms = new HashMap<Integer, BigInteger>();
+                row.terms().forEach((key, value) -> terms.put(inverse[key], value));
+                expected.add(new ExactLinearProgram.Constraint(terms, row.upper()));
+            }
+            expected.sort((a, b) -> {
+                for (int i = 0; i < n; i++) {
+                    int cmp = a.terms().getOrDefault(i, ZERO).compareTo(b.terms().getOrDefault(i, ZERO));
+                    if (cmp != 0) return cmp;
+                }
+                return a.upper().compareTo(b.upper());
+            });
+            if (!model.rows().equals(expected)) throw new AssertionError("Sparse order differs from dense order");
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Sparse permutation leaked");
     }
 
     private static void scarceMemory() {

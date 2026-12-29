@@ -150,11 +150,16 @@ public final class CountRowTemplateConcurrencyTest {
                     var elapsed = new long[100];
                     var budget = budget(() -> false);
                     try (var model = model(budget, stock)) {
+                        var expected = new HashSet<ExactLinearProgram.Constraint>();
+                        for (int weight = 1; weight <= 32; weight++) expected.add(cut(model, weight).row());
                         start.await();
                         for (int i = 0; i < elapsed.length; i++) {
                             long began = System.nanoTime();
-                            check(cache.reuse(model, budget).size() == 16, "Concurrent replay failed");
+                            var replayed = cache.reuse(model, budget);
                             elapsed[i] = System.nanoTime() - began;
+                            var actual = new HashSet<ExactLinearProgram.Constraint>();
+                            for (var consequence : replayed) actual.add(consequence.row());
+                            check(expected.equals(actual), "Replayed terms or inventory bounds changed");
                         }
                     }
                     check(budget.reservedBytes() == 0, "Benchmark leak");

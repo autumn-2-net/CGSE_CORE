@@ -155,7 +155,10 @@ public final class CountRowSparsifierTest {
                     var witness = new BigInteger[48];
                     for (int i = 0; i < 48; i++) witness[i] = BigInteger.valueOf(i % 2);
                     check(valid(result, witness), "Budget refusal changed model");
-                    check(budget.nodes() <= Math.min(65536, work / 64), "Local work overshoot");
+                    check(budget.nodes() <= work, "Successful work crossed the request limit");
+                } catch (PlanningBudget.Exhausted stop) {
+                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(),
+                            "Unexpected stop during sparse compilation");
                 }
                 check(budget.reservedBytes() == 0, "Refusal leaked memory");
             }
