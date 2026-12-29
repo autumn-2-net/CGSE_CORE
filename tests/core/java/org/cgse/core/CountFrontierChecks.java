@@ -7,6 +7,21 @@ package org.cgse.core;
 final class CountFrontierChecks {
     private CountFrontierChecks() {}
 
+    static boolean visit(PlanningBudget budget, long units, java.util.function.BooleanSupplier frontier) {
+        var queue = new AnytimeQueue(budget);
+        queue.add(frontier, Math.multiplyExact(units, PlanningBudget.WORK_SCALE), 0);
+        try (var turn = queue.select().begin()) {
+            do { if (frontier.getAsBoolean()) return true; } while (!turn.yielded());
+        }
+        return false;
+    }
+
+    static int finish(PlanningBudget budget, long units, java.util.function.BooleanSupplier frontier) {
+        int turns = 0;
+        while (!visit(budget, units, frontier)) turns++;
+        return turns;
+    }
+
     static int finish(CountContinuation.WithProof search, PlanningBudget budget, long initialTicks) {
         if (initialTicks == 0) {
             while (!search.step()) {}
