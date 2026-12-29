@@ -83,7 +83,34 @@ public final class SeriesShipmentTest {
             throw new AssertionError("Used the same ore twice");
     }
 
+    // The plate order consumes all ore. The wire and cover demands then
+    // force the unique split, even when the two initial shares are far off.
+    private static void bulkTransfers() {
+        long lots = (1L << 44) + 7;
+        for (long forWire : new long[] {1, lots / 5, lots - 1}) {
+            var wire = recipe("wire", Map.of("ore", 1L), Map.of("plate", 1L, "wire", 4L));
+            var cover = recipe("cover", Map.of("ore", 1L), Map.of("plate", 1L, "cover", 5L));
+            var finish = recipe("finish", Map.of("plate", lots, "wire", 4 * forWire,
+                    "cover", 5 * (lots - forWire)), Map.of("T", 1L));
+            for (var rules : List.of(List.of(wire, cover, finish), List.of(finish, cover, wire))) {
+                var budget = new PlanningBudget(0, 32_768, 1L << 20, () -> false, System::nanoTime);
+                try (var route = new ShipmentRouting<>(new GraphCompiler<>(rules), budget, Map.of("ore", lots),
+                        Map.of(), finish, BigInteger.ONE, 0)) {
+                    while (!route.step(budget.remainingWork())) {}
+                    if (route.best == null || route.paid() || route.best.length != 2)
+                        throw new AssertionError("Long shipment not covered from stock");
+                    for (int i = 0; i < route.best.length; i++) {
+                        long expected = route.sources.get(i).id().equals("wire") ? forWire : lots - forWire;
+                        if (route.best[i] != expected) throw new AssertionError("Transfer changed stock");
+                    }
+                }
+                if (budget.reservedBytes() != 0) throw new AssertionError("Outstanding routing charge");
+            }
+        }
+    }
+
     public static void main(String[] args) {
+        bulkTransfers();
         for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true)) reserveCover(mode, reverse);
         for (var mode : GraphMode.values()) for (boolean reverse : List.of(false, true))
             for (long scale : new long[]{1, 1000}) {
