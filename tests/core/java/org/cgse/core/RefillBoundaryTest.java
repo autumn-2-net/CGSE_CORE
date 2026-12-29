@@ -26,7 +26,9 @@ public final class RefillBoundaryTest {
         var b = budget();
         try (var work = new CountPayments<>(new GraphCompiler<>(recipes), p, Map.of(), Set.of(), excluded, true, false, b)) {
             while (!work.step()) {}
-            var result = work.result(); MissingMaterialExpansionTest.verify(result, Map.of()); return result;
+            var result = work.result();
+            if (result != null) MissingMaterialExpansionTest.verify(result, Map.of());
+            return result;
         } finally { check(b.reservedBytes() == 0, "Expansion workspace"); }
     }
     public static void main(String[] args) throws Exception {
@@ -49,7 +51,7 @@ public final class RefillBoundaryTest {
         source(expand(List.of(finish, returnTool), p, Set.of()), "A", GraphPlan.MissingSource.UNEXPANDED_SOURCE, false);
         // A physical binding conflict is not evidence that no producer exists.
         var conflicting = r("finish", Map.of("ore", 1L), Map.of("A", 1L));
-        source(expand(List.of(conflicting), p, Set.of()), "A", GraphPlan.MissingSource.UNEXPANDED_SOURCE, false);
+        check(expand(List.of(conflicting), p, Set.of()) == null, "Retained a word with a rebound recipe id");
         var seed = new GraphPlan<>("G", 1, false, p.steps(), p.recipes(), Map.of("A", 3L), Map.of("A", 1L),
                 Map.of("A", 3L), p.result(), 0, 0);
         source(expand(List.of(finish, a, b), seed, Set.of()), "A", GraphPlan.MissingSource.CYCLE_BOUNDARY, true);
@@ -181,36 +183,41 @@ public final class RefillBoundaryTest {
     }
     private static void parentLimits() throws Exception {
         var recipes = List.of(r("grow", Map.of("A", 1000L, "raw", 1L), Map.of("A", 1001L)), r("finish", Map.of("A", 1001L), Map.of("G", 1L)));
-        var field = GraphPlanningWork.class.getDeclaredField("missingExpansion"); field.setAccessible(true);
         for (String mode : List.of("work", "time", "memory", "cancel", "handoff")) {
             var clock = new AtomicLong(); var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(1, 4_000_000, 64L << 20, cancelled::get, clock::get); long held = 0;
             var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "G", 1, Map.of(), false, false, b);
             try {
-                CountPayments<?> child;
-                for (int i = 0; ; i++) {
-                    child = (CountPayments<?>) field.get(work);
-                    if (child != null && child.diagnosing()) break;
-                    check(i < 100_000 && !work.step(), "Never reached optional diagnostics");
-                }
-                var retained = child.result(); String detail = b.failureDetail();
-                switch (mode) {
-                    case "work" -> b.charge(b.remainingWork());
-                    case "time" -> clock.set(2_000_000);
-                    case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                    case "cancel" -> cancelled.set(true);
-                    case "handoff" -> check(work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) == retained,
-                            "Parent publication discarded incumbent during annotation");
-                }
+                while (work.latest().plan() == null)
+                    check(!work.step(), "Never published a paid preview during solving");
+                var retained = work.latest().plan();
+                MissingMaterialExpansionTest.verify(retained, Map.of());
+                GraphPlan<String> actual;
                 try {
-                    if (!mode.equals("handoff")) while (!work.step()) {}
-                    check(!mode.equals("cancel"), "Parent ignored cancellation");
-                    var actual = work.result();
-                    check(actual.steps() == retained.steps() && actual.missingExact() == retained.missingExact() &&
-                            actual.result() == retained.result() && b.failureDetail().equals(detail), "Metadata limit changed proof/bill");
-                    MissingMaterialExpansionTest.verify(actual, Map.of());
+                    switch (mode) {
+                        case "work" -> b.charge(b.remainingWork());
+                        case "time" -> clock.set(2_000_000);
+                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
+                        case "cancel" -> cancelled.set(true);
+                    }
+                    if (mode.equals("handoff"))
+                        actual = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    else {
+                        while (!work.step()) {}
+                        actual = work.result();
+                    }
+                } catch (PlanningBudget.Exhausted stopped) {
+                    actual = work.limited(stopped);
+                }
+                check(!mode.equals("cancel"), "Parent ignored cancellation");
+                check(PlanRetention.preview(actual) && (!actual.conditionalPreview() || retained.conditionalPreview()),
+                        "Published bill or proof dropped " + mode);
+                var rows = new ArrayList<>(actual.alternatives());
+                rows.add(actual);
+                check(rows.stream().anyMatch(p -> SeedPortfolio.dominates(p, retained)), "Published bill dropped " + mode);
+                MissingMaterialExpansionTest.verify(actual, Map.of());
                 } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected parent cancellation"); }
-            } finally { work.close(); b.release(held); }
+            finally { work.close(); b.release(held); }
             check(b.reservedBytes() == 0, "Parent diagnostics leaked");
         }
     }

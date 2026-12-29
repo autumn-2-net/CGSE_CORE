@@ -363,6 +363,10 @@ final class CountFunding<K> implements AutoCloseable {
                 boolean done = counts.step();
                 word = counts.confirmedPlan();
                 if (word == null && !done) return false;
+                // Both lanes solve the same delivery from stock + caps with
+                // identical reserves and exclusions. A closed count partition
+                // ends only this box. An exhausted search has no such effect.
+                if (word == null && counts.confirmedInfeasible()) return true;
                 if (word == null) { counts.close(); counts = null; }
             }
             lane.finish();
