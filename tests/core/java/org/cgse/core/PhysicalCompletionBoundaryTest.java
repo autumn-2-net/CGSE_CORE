@@ -39,7 +39,7 @@ public final class PhysicalCompletionBoundaryTest {
         var stock = Map.of("T", 2L, "X0", 1L, "Y", 1L);
         boolean cancel = test.endsWith("Cancel"), deadline = test.endsWith("Deadline");
         try (var assembly = new PlanAssembly<>("T",5,false,word,recipes,Map.of(),stock,Set.of(),null,b,
-                System.nanoTime(),CatalystPolicy.MINIMAL,GraphMode.FULL,true)) {
+                System.nanoTime(),CatalystPolicy.MINIMAL,GraphMode.FULL)) {
             while (!assembly.step()) {}
             var plan = assembly.result();
             PlanVerifier.verify(plan);
