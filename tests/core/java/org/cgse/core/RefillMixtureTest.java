@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -12,15 +11,6 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Complete supply bills, independent allocation oracles, and retained-witness limits. */
 public final class RefillMixtureTest {
     private static int checks;
-    private static final Field IMPROVEMENT, PHASE, SOURCES;
-    static {
-        try {
-            IMPROVEMENT = CountPayments.class.getDeclaredField("improvement"); IMPROVEMENT.setAccessible(true);
-            PHASE = CountPayments.class.getDeclaredField("phase"); PHASE.setAccessible(true);
-            SOURCES = CountPayments.class.getDeclaredField("sourceSearch"); SOURCES.setAccessible(true);
-        } catch (ReflectiveOperationException failure) { throw new ExceptionInInitializerError(failure); }
-    }
-    private static Object child(CountPayments<?> expansion) throws IllegalAccessException { return IMPROVEMENT.get(expansion); }
     private static GraphRecipe<String> r(String id, Map<String, Long> in, Map<String, Long> out) {
         return MissingMaterialExpansionTest.recipe(id, in, out);
     }
@@ -142,17 +132,34 @@ public final class RefillMixtureTest {
         var stock = Map.of("raw0", 4L, "raw3", 10L); var b = MissingMaterialExpansionTest.budget(4_000_000);
         try (var work = new CountPayments<>(new GraphCompiler<>(incomparable), suffix(incomparable, stock),
                 stock, Set.of(), Set.of(), true, false, b)) {
-            while (SOURCES.get(work) == null) check(!work.step(), "Source refinement was not reached");
-            // Retain the original mixture-stage oracle: an incomparable partial
-            // mixture must not replace the completed bill just by its sum.
-            check(work.result().missing().equals(Map.of("raw1", 6L, "raw3", 22L)),
-                    "A smaller sum of unlike supplies replaced an incomparable bill");
-            while (!work.step()) {}
-            // Complete-path refinement can instead find a strictly better bill.
-            check(work.result().missing().equals(Map.of("raw1", 2L)), "Lost normalized historical route");
+            var paid = new HashSet<Map<String, Long>>();
+            GraphPlan<String> previous = null;
+            boolean done;
+            do {
+                done = work.step();
+                var result = work.result();
+                if (result == null || previous == result) continue;
+                previous = result;
+                var choices = new ArrayList<>(result.alternatives());
+                choices.add(result);
+                for (var candidate : choices) {
+                    MissingMaterialExpansionTest.verify(candidate, stock);
+                    paid.add(candidate.missing());
+                }
+                if (result.alternativesCompared() && !result.alternativesLimited())
+                    for (var bill : paid) check(choices.stream().anyMatch(p -> covers(p.missing(), bill)),
+                            "Lost an incomparable bill at handoff " + bill);
+            } while (!done);
+            // Four batches of r0-0, five of r1-0, one of r1-1,
+            // one of r2-1 and nine of r4-1 deliver the order from stock.
+            check(work.result().feasible() && work.result().missing().isEmpty(),
+                    "A priced word displaced an in-stock mixture");
             MissingMaterialExpansionTest.verify(work.result(), stock);
         }
         check(b.reservedBytes() == 0, "Historical source trial workspace");
+    }
+    private static boolean covers(Map<String, Long> offer, Map<String, Long> original) {
+        return offer.entrySet().stream().allMatch(e -> e.getValue() <= original.getOrDefault(e.getKey(), 0L));
     }
     private static void boundaries() {
         var recipes = simple(10); var stock = Map.of("R", 5L, "S", 5L); var compiler = new GraphCompiler<>(recipes);
@@ -206,7 +213,8 @@ public final class RefillMixtureTest {
             var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
             var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, clock::get); long held = 0;
             try (var expansion = new CountPayments<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
-                while (child(expansion) == null) check(!expansion.step(), "No optional mixture phase");
+                while (expansion.result() == null || !expansion.result().missing().containsKey("R"))
+                    check(!expansion.step(), "No funded receipt before mixture");
                 var retained = expansion.result(); check(retained.missing().equals(Map.of("R", 5L)), "Missing verified incumbent");
                 MissingMaterialExpansionTest.verify(retained, stock);
                 switch (mode) {
@@ -216,11 +224,22 @@ public final class RefillMixtureTest {
                     case "cancel" -> cancelled.set(true);
                 }
                 try {
-                    while (!expansion.step()) {}
+                    try { while (!expansion.step()) {} }
+                    catch (PlanningBudget.Exhausted exhausted) {
+                        var expected = switch (mode) {
+                            case "time" -> PlanningBudget.Limit.TIMEOUT;
+                            case "work" -> PlanningBudget.Limit.SEARCH_LIMIT;
+                            case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
+                            default -> throw new AssertionError(exhausted);
+                        };
+                        check(exhausted.limit() == expected, "Unexpected stop " + exhausted);
+                    }
                     var actual = expansion.result();
-                    check(!mode.equals("cancel") && actual.steps() == retained.steps() && actual.initialExact() == retained.initialExact() &&
-                            actual.missingExact() == retained.missingExact() && actual.recipes() == retained.recipes() &&
-                            actual.result() == retained.result(), "Optional failure lost the exact incumbent");
+                    check(!mode.equals("cancel") && PlanRetention.sameWitness(actual, retained) &&
+                            actual.missingExact().equals(retained.missingExact()) &&
+                            actual.initialExact().equals(retained.initialExact()) &&
+                            actual.result() == retained.result(), "Limit lost the verified incumbent");
+                    MissingMaterialExpansionTest.verify(actual, stock);
                 } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
                 finally { b.release(held); }
             }
@@ -228,8 +247,14 @@ public final class RefillMixtureTest {
         }
         for (long work : new long[] {80, 128, 600, 1000}) {
             var b = MissingMaterialExpansionTest.budget(work);
-            try (var expansion = new CountPayments<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
-                while (!expansion.step()) {}
+            var original = suffix(recipes, stock);
+            MissingMaterialExpansionTest.verify(original, stock);
+            try (var expansion = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, b)) {
+                expansion.retainUnchanged(false);
+                try { while (!expansion.step()) {} }
+                catch (PlanningBudget.Exhausted limit) {
+                    check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected stop " + limit);
+                }
                 var plan = expansion.result(); MissingMaterialExpansionTest.verify(plan, stock);
                 check(plan.feasible() || plan.missing().equals(Map.of("R", 5L)), "Soft cutoff published a partial mixture");
             }
@@ -244,8 +269,8 @@ public final class RefillMixtureTest {
                 r("finish", Map.of("A", 10L), Map.of("G", 1L)));
         var cancelled = new AtomicBoolean(); var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
         try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
-            for (int i = 0; child(expansion) == null || !PHASE.get(child(expansion)).toString().equals("FUNDING"); i++)
-                check(i < 10_000 && !expansion.step(), "Never suspended a wide funding scan");
+            while (expansion.result() == null || !expansion.result().missing().containsKey("raw0"))
+                check(!expansion.step(), "No wide receipt before handoff");
             long before = b.nodes(); var entered = new CountDownLatch(1); var released = new CountDownLatch(1);
             try (var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {

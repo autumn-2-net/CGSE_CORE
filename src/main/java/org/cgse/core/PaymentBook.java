@@ -111,7 +111,9 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         accepted = price != null ? price.provisional(current, candidate, promote, budget) :
                 promote ? RefillPublication.interrupted(candidate, current, budget)
                         : RefillPublication.interrupted(current, candidate, budget);
-        if (!promote && option < 0 && (price == null || price.leftBetter() && price.rightBetter()))
+        // Equal bills can still differ in their productive support. Only
+        // strict dominance makes a comparison of representatives redundant.
+        if (!promote && option < 0 && (price == null || price.leftBetter() == price.rightBetter()))
             ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock);
         else sweep(promote);
     }

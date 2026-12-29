@@ -251,7 +251,23 @@ public final class RefillWordPruningTest {
                         check(mode.equals("cancel"), "Unexpected cancellation");
                     } finally { b.release(pressure); }
                     literalVerify(work.result(), stock, Set.of());
-                    if (!mode.equals("transfer")) check(work.result() == accepted, "Lost accepted bill");
+                    if (mode.equals("memory") && work.result() != accepted) {
+                        // Pressure can prevent new allocations while a fully
+                        // funded verifier still commits its tighter word.
+                        var better = work.result();
+                        check(better.netProductionVerified(), "Replaced a bill without a physical proof");
+                        check(better.seeds().equals(accepted.seeds()), "Changed return obligations");
+                        check(!better.missingExact().equals(accepted.missingExact())
+                                || !better.initialExact().equals(accepted.initialExact())
+                                || better.patternTimesExact().equals(expected.patternTimesExact()),
+                                "No completed improvement");
+                        for (var e : better.initialExact().entrySet())
+                            check(e.getValue().compareTo(accepted.initialExact().getOrDefault(e.getKey(), ZERO)) <= 0,
+                                    "Higher opening after pressure");
+                        for (var e : better.missingExact().entrySet())
+                            check(e.getValue().compareTo(accepted.missingExact().getOrDefault(e.getKey(), ZERO)) <= 0,
+                                    "Higher bill after pressure");
+                    } else if (!mode.equals("transfer")) check(work.result() == accepted, "Lost accepted bill");
                 }
                 check(b.reservedBytes() == held, "Borrowed lease changed on " + mode);
             }
