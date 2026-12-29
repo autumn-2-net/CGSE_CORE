@@ -79,6 +79,8 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     void priceAgainst(Map<K, Long> actual) { physicalStock = actual; }
 
+    boolean paymentPending() { return flow.paymentPending() || paired != null && !paired.gaps().isEmpty(); }
+
     boolean preferCounts() { return flow.preferCounts(); }
 
     boolean needsExchange() { return flow.needsExchange(); }

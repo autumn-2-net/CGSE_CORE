@@ -247,6 +247,13 @@ final class BalancedFlow<K> implements AutoCloseable {
     private int visited;
     private boolean jointInputs;
     boolean jointBill() { return unpaid != null; }
+
+    // Scheduling evidence only. A separated opening or a positive price
+    // warrants a concurrent payment search, never a stock refutation.
+    boolean paymentPending() {
+        return cuts != 0 || !gaps.isEmpty() || unpaid != null && unpaid.signum() > 0 ||
+                purchases > 0 && tableau != null && !tableau.zeroCreditPrice();
+    }
     private BigInteger unpaid;
     private CountBillDescent<K> descent;
     private GraphPlan<K> incumbent;
