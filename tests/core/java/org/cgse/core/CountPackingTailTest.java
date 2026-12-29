@@ -14,7 +14,7 @@ public final class CountPackingTailTest {
         int checked = 0;
         var worker = Executors.newSingleThreadExecutor();
         try {
-            for (int trial = 0; trial < 96; trial++) {
+            for (int trial = 0; trial < 192; trial++) {
                 var random = new Random(714403L + trial);
                 int width = 4 + trial % 7, n = trial % 3 == 0 ? 64 : width + 8;
                 int offset = n - width, m = 1 + trial % 13;
@@ -22,11 +22,21 @@ public final class CountPackingTailTest {
                 var a = new long[m][n];
                 for (int r = 0; r < m; r++) for (int i = 0; i < n; i++)
                     a[r][i] = (random.nextInt(17) - 8) * scale;
+                if (trial >= 96) {
+                    // Only the suffix is collinear. The unrelated prefix
+                    // can move any row independently. Include coincident
+                    // sums, signed factors, zero rows and a zero last column.
+                    for (int j = offset; j < n; j++) {
+                        long item = (j + 1 == n && (trial & 1) == 0 ? 0 : random.nextInt(9) - 4) * scale;
+                        for (int r = 0; r < m; r++) a[r][j] = (r % 7 - 3L) * item;
+                    }
+                }
                 var budget = budget(64L << 20, () -> false);
                 try (var tail = CountPackingTail.create(a, offset, budget)) {
                     check(tail != null, "Table admission");
                     int turns = 0;
-                    while (!(trial < 4 ? worker.submit(tail::prepare).get() : tail.prepare()))
+                    boolean transfer = trial % 96 < 4;
+                    while (!(transfer ? worker.submit(tail::prepare).get() : tail.prepare()))
                         check(++turns < 20000, "Build did not resume");
                     long tableMemory = budget.reservedBytes();
                     for (int query = 0; query < 32; query++) {
@@ -37,6 +47,7 @@ public final class CountPackingTailTest {
                         var bounds = new long[m]; var slacks = new long[m];
                         for (int r = 0; r < m; r++) {
                             bounds[r] = (query % 3 == 0 ? -1 : random.nextInt(9) - 4) * scale;
+                            if (trial >= 96 && query % 4 == 1) bounds[r] = r + 1L;
                             for (int i = 0; i < n; i++) if ((planted & 1L << i) != 0) bounds[r] += a[r][i];
                             slacks[r] = bounds[r];
                             for (int i = 0; i < n; i++) {
@@ -53,7 +64,7 @@ public final class CountPackingTailTest {
                         }
                         tail.begin(undecided, selected, slacks);
                         turns = 0;
-                        while (!(trial < 4 ? worker.submit(tail::step).get() : tail.step()))
+                        while (!(transfer ? worker.submit(tail::step).get() : tail.step()))
                             check(++turns < 20000, "Query did not resume");
                         check(tail.feasible() == expected, "Oracle mismatch " + trial + "/" + query);
                         if (expected) {
@@ -79,7 +90,7 @@ public final class CountPackingTailTest {
     private static void exactJoin() {
         // A sampled axis may miss a rare extreme. Exact bottom-up boxes must
         // retain every uniquely determined assignment, including bit 64.
-        for (int width = 1; width <= 12; width++) {
+        for (int width = 1; width <= 14; width++) {
             int offset = 64 - width;
             long mask = (1L << width) - 1;
             var rows = new long[2][64];
@@ -89,7 +100,7 @@ public final class CountPackingTailTest {
                 try { tail.begin(mask << offset, 0, new long[2]); throw new AssertionError("Queried an unfinished index"); }
                 catch (IllegalStateException expected) {}
                 while (!tail.prepare()) {}
-                for (long value : new long[] {0, 1, 7, 8, 63, 64, 511, 512, 1023, 1024, 1387, 2048, 4095}) {
+                for (long value : new long[] {0, 1, 7, 8, 63, 64, 511, 512, 1023, 1024, 1387, 2048, 4095, mask, mask / 3}) {
                     long wanted = value & mask;
                     for (long fixed : new long[] {0, mask, 0x555 & mask, 0xaaa & mask}) {
                         long selected = (wanted & fixed) << offset, undecided = (mask ^ fixed) << offset;
@@ -116,13 +127,14 @@ public final class CountPackingTailTest {
         long sum = 0;
         for (int i = 0; i < 24; i++) { a[0][i] = 2L * (1 + random.nextInt(50)); a[1][i] = -a[0][i]; sum += a[0][i]; }
         long goal = (sum / 2) | 1;
-        for (long bytes : new long[] {1, 64L << 20}) {
+        for (long bytes : new long[] {1, 64L << 10, 64L << 20}) {
             var budget = budget(bytes, () -> false);
             try (var search = new CountPackingSearch(a, new long[] {goal, -goal}, 0, budget)) {
+                long rootBytes = budget.reservedBytes();
                 int turns = 0;
                 while (!search.step()) check(++turns < 10000000, "Retained tail did not finish");
                 check(!search.feasible(), "Odd sum of even coefficients");
-                if (bytes > 1) check(budget.peakBytes() > 0, "Did not exercise lazy suffix admission");
+                if (bytes > 1) check(budget.peakBytes() > rootBytes && budget.peakBytes() <= bytes, "Suffix table missing or over budget");
             }
             check(budget.reservedBytes() == 0, "Neighborhood owner failed to close suffix");
         }
@@ -132,6 +144,12 @@ public final class CountPackingTailTest {
         var a = new long[35][64]; a[34][63] = -1;
         var tiny = budget(1, () -> false);
         check(CountPackingTail.create(a, 52, tiny) == null && tiny.reservedBytes() == 0, "Memory refusal");
+        var partial = budget(16L << 10, () -> false);
+        check(CountPackingTail.create(a, 50, partial) == null && partial.reservedBytes() == 0,
+                "Header admission followed by a refused table leaked");
+        var unsupported = budget(1L << 20, () -> false);
+        check(CountPackingTail.create(a, 32, unsupported) == null && unsupported.reservedBytes() == 0,
+                "A 32-bit subset mask cannot be an array index");
         var stop = new AtomicBoolean();
         var budget = budget(64L << 20, stop::get);
         try (var tail = CountPackingTail.create(a, 52, budget)) {
@@ -155,7 +173,7 @@ public final class CountPackingTailTest {
     private static void denseSuffixAdmission() throws Exception {
         // Equivalent scaled rows make repeated propagation costly without
         // changing the independent parity oracle: even terms cannot sum to
-        // an odd target. This must close inside the existing local allowance,
+        // an odd target. This must close inside the original global budget,
         // including all index construction, across retained worker handoffs.
         var a = new long[12][26]; var b = new long[12];
         var random = new Random(4331); var base = new long[26]; long sum = 0;

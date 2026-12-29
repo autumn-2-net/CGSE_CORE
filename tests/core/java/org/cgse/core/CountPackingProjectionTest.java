@@ -69,8 +69,9 @@ public final class CountPackingProjectionTest {
 
     private static void integration(ExecutorService worker) throws Exception {
         int offset = 52;
-        var a = new long[2][64];
+        var a = new long[3][64];
         for (int i = offset; i < 64; i++) { a[0][i] = 2 * (i - offset + 1L); a[1][i] = -a[0][i]; }
+        a[2][63] = 1; // Independent capacity requires the multi-axis index.
         var budget = budget(64L << 20, () -> false);
         try (var tail = CountPackingTail.create(a, offset, budget)) {
             while (!tail.prepare()) {}
@@ -78,7 +79,7 @@ public final class CountPackingProjectionTest {
             // An odd equality over even coefficients has no assignment. Force
             // enough repeated traversals to exercise deferred index construction.
             for (int q = 0; q < 10000 && budget.reservedBytes() == initial; q++) {
-                tail.begin(-1L << offset, 0, slacks(a, new long[] {77, -77}, -1L << offset, 0));
+                tail.begin(-1L << offset, 0, slacks(a, new long[] {77, -77, 1}, -1L << offset, 0));
                 while (!tail.step()) {}
                 check(!tail.feasible(), "Odd sum of even coefficients");
             }
@@ -89,7 +90,7 @@ public final class CountPackingProjectionTest {
                 long undecided = random.nextLong() & (-1L << offset);
                 long selected = random.nextLong() & (-1L << offset) & ~undecided;
                 long goal = q % 2 == 0 ? random.nextInt(157) : 78;
-                var bounds = new long[] {goal + (q % 3), -goal};
+                var bounds = new long[] {goal + (q % 3), -goal, q % 2};
                 boolean expected = false;
                 for (long id = 0; id < 4096; id++) {
                     long candidate = id << offset;

@@ -11,6 +11,9 @@ public final class CountPackingQueryTest {
         var rows = new long[64][64];
         for (int r = 0; r < rows.length; r++)
             for (int i = 52; i < 64; i++) rows[r][i] = (r + 1L) * (i - 51);
+        // Keep a genuinely multi-axis box to exercise the remembered
+        // separating-row path rather than the exact scalar index.
+        rows[0][52]++;
         var budget = new PlanningBudget(0, 100_000_000, 8L << 20, () -> false, System::nanoTime);
         var worker = Executors.newSingleThreadExecutor();
         long mask = -1L << 52;
