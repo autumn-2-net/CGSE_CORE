@@ -347,9 +347,10 @@ public final class GraphPlan<K> {
         this.preserveSeeds = preserveSeeds;
         this.steps = steps;
         this.recipes = Collections.unmodifiableMap(new LinkedHashMap<>(recipes));
-        this.initial = ExactAmounts.copy(initial);
-        this.seeds = GraphRecipe.amounts(seeds);
-        this.missing = ExactAmounts.copy(missing);
+        boolean receipt = !missing.isEmpty();
+        this.initial = ExactAmounts.copy(initial, receipt);
+        this.seeds = GraphRecipe.amounts(seeds, receipt);
+        this.missing = ExactAmounts.copy(missing, receipt);
         this.result = result;
         this.seedOptimality = null;
         this.refillOptimality = null;
@@ -406,9 +407,9 @@ public final class GraphPlan<K> {
         this.preserveSeeds = original.preserveSeeds;
         this.steps = steps;
         this.recipes = recipes == original.recipes ? recipes : Collections.unmodifiableMap(recipes);
-        this.initial = initial == original.initial ? initial : Collections.unmodifiableMap(initial);
+        this.initial = initial == original.initial ? initial : ReceiptAmounts.freeze(initial);
         this.seeds = original.seeds;
-        this.missing = missing == original.missing ? missing : Collections.unmodifiableMap(missing);
+        this.missing = missing == original.missing ? missing : ReceiptAmounts.freeze(missing);
         this.result = result;
         this.seedOptimality = null;
         this.refillOptimality = null;

@@ -38,18 +38,9 @@ final class RefillPublication<K> implements AutoCloseable {
     static <K> RefillPublication<K> merge(GraphPlan<K> previous, GraphPlan<K> offer,
                                           GraphPlan<K> winner, PlanningBudget budget) {
         if (winner != previous && winner != offer) throw new IllegalArgumentException("Unknown leader");
-        var join = new RefillPublication<>(winner, winner == previous ? offer : previous, budget);
-        join.committed = previous;
-        try {
-            var options = new ArrayList<GraphPlan<K>>(RefillFrontier.MAX_OPTIONS);
-            for (var option : join.pending) {
-                if (!addDistinct(options, winner, option)) return join;
-                if (options.size() == RefillFrontier.MAX_OPTIONS) break;
-            }
-            join.committed = options.isEmpty() ? winner : winner.withAlternatives(options);
-        } catch (RuntimeException fault) {
-            PlanRetention.secondaryFailure(budget, "refill_union", fault);
-        }
+        var other = winner == previous ? offer : previous;
+        var join = new RefillPublication<>(winner, other, budget);
+        join.committed = interrupted(winner, other, budget);
         return join;
     }
 
@@ -73,35 +64,22 @@ final class RefillPublication<K> implements AutoCloseable {
         }
     }
 
-    // False means the caller needs a charged comparison. Exact witness
-    // copies are duplicates even when they carry different annotations.
-    private static <K> boolean addDistinct(List<GraphPlan<K>> options, GraphPlan<K> preferred, GraphPlan<K> other) {
-        if (PlanRetention.sameWitness(preferred, other)) return true;
-        if (mayCoincide(preferred, other)) return false;
+    // An undecided match needs a metered comparison. Do not abandon
+    // unrelated paid alternatives just because this pair is unresolved.
+    private static <K> void addDistinct(List<GraphPlan<K>> options, GraphPlan<K> preferred, GraphPlan<K> other) {
+        if (PlanRetention.sameWitness(preferred, other) || mayCoincide(preferred, other)) return;
         for (var old : options) {
-            if (PlanRetention.sameWitness(old, other)) return true;
-            if (mayCoincide(old, other)) return false;
+            if (PlanRetention.sameWitness(old, other) || mayCoincide(old, other)) return;
         }
         options.add(flat(other));
-        return true;
     }
 
     private static <K> boolean mayCoincide(GraphPlan<K> a, GraphPlan<K> b) {
-        if (different(a.missingExact(), b.missingExact()) ||
-                different(a.initialExact(), b.initialExact())) return false;
+        if (ReceiptAmounts.distinct(a.missingExact(), b.missingExact()) ||
+                ReceiptAmounts.distinct(a.initialExact(), b.initialExact())) return false;
         // Unannotated early copies can name no seeds at all. Two actual
         // return obligations, however, can describe different choices.
-        return a.seeds().isEmpty() || b.seeds().isEmpty() || !different(a.seeds(), b.seeds());
-    }
-
-    // A single mismatch is conclusive. A match is only a reason to defer
-    // deduplication to the metered comparison. No post-limit map scans.
-    private static <K> boolean different(Map<K, ?> a, Map<K, ?> b) {
-        if (a == b) return false;
-        if (a.size() != b.size()) return true;
-        if (a.isEmpty()) return false;
-        var first = a.entrySet().iterator().next();
-        return !Objects.equals(first.getValue(), b.get(first.getKey()));
+        return a.seeds().isEmpty() || b.seeds().isEmpty() || !ReceiptAmounts.distinct(a.seeds(), b.seeds());
     }
 
     private static <K> GraphPlan<K> flat(GraphPlan<K> plan) {
@@ -148,6 +126,17 @@ final class RefillPublication<K> implements AutoCloseable {
         return this;
     }
 
+    /** Spend up to one comparison slice across an already paid union.
+     * Keep the original decision visible on every intervening limit. */
+    boolean rankPaid() {
+        if (check != null || committed == null) throw new IllegalStateException("Pending verification");
+        long mark = budget.serviceTicks();
+        do {
+            if (step()) return true;
+        } while (budget.serviceSince(mark) < RefillComparison.SLICE);
+        return false;
+    }
+
     boolean step() {
         if (direct != null && !directDone) {
             if (!direct.step()) return false;
@@ -171,6 +160,7 @@ final class RefillPublication<K> implements AutoCloseable {
         if (comparing) {
             if (!frontier.step()) return false;
             comparing = false;
+            if (check != null) committed = null;
             if (priorFirst && pending.isEmpty()) return false;
             return finishIfEmpty();
         }
@@ -183,6 +173,7 @@ final class RefillPublication<K> implements AutoCloseable {
             return false;
         }
         if (check != null) {
+            check.compareOpening(frontier.primary());
             if (!check.step(next, terminalTrade)) return false;
             if (!check.accepted()) {
                 check.reset();
@@ -198,11 +189,14 @@ final class RefillPublication<K> implements AutoCloseable {
             return true;
         }
         if (check != null) {
+            boolean reduction = check.reducesBill(frontier.primary());
             check.reset();
             if (!terminalTrade && retained.missingExact().size() == 1 && !next.feasible() &&
                     !next.missingExact().containsKey(retained.missingExact().keySet().iterator().next()))
                 distinctBill = true;
             if (terminalTrade) next = MissingMaterialExpansion.terminalResult(next);
+            var paid = frontier.result();
+            committed = reduction ? interrupted(next, paid, budget) : interrupted(paid, next, budget);
         }
         pending.removeFirst();
         frontier.offer(next, next == preferred, terminalSources);

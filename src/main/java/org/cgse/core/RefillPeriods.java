@@ -50,6 +50,7 @@ final class RefillPeriods<K> implements AutoCloseable {
             if (!assembly.step()) return false;
             if (assembly.plan == null) return true;
             check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
+            check.compareOpening(original);
             check.fromAssembly(assembly);
         }
         var offer = assembly.plan;
@@ -61,7 +62,8 @@ final class RefillPeriods<K> implements AutoCloseable {
             // No price or seed optimum follows a change of opening form.
             offer = offer.reportedInDomain(original.result(), budget.nodes(), offer.planningNanos());
             // A checked improvement must survive a yield in the full archive comparison.
-            result = PlanRetention.interruptedRefill(original, offer, budget);
+            result = check.reducesBill(original) ? RefillPublication.interrupted(offer, original, budget)
+                    : RefillPublication.interrupted(original, offer, budget);
             if (returnedOpening(offer)) {
                 // An existing one-unit bill already attains the discrete
                 // lower bound on its support. Only a form already stocked

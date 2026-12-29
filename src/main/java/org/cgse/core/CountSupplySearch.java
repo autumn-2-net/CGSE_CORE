@@ -581,7 +581,8 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         boolean compare = checked != null && !replaces;
         if (compare) {
             publication = new RefillPublication<>(checked, candidate, budget);
-            checked = archive = replay.differentOpening(checked) ?
+            checked = archive = replay.reducesBill(checked) ? RefillPublication.interrupted(candidate, checked, budget) :
+                    replay.differentOpening(checked) ?
                     checked.withAlternatives(List.of(candidate)) :
                     RefillPublication.interrupted(checked, candidate, budget);
         } else {

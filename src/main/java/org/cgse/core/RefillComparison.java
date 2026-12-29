@@ -9,6 +9,7 @@ import java.util.Map;
 /** Pay once per visited entry. Empty sides, dimension changes and the
  * final decision run in the same slice as the evidence that enables them. */
 abstract class RefillComparison<K> {
+    static final int SLICE = 64;
     private final PlanningBudget budget;
     private Map<K, ? extends Number> left, right;
     private Iterator<? extends Map.Entry<K, ? extends Number>> entries;
@@ -39,7 +40,7 @@ abstract class RefillComparison<K> {
                 } else if (!nextDimension()) return true;
                 continue;
             }
-            if (visited++ == 64) return false;
+            if (visited++ == SLICE) return false;
             if (publication) budget.dispatch();
             else budget.check();
             if (pending == null) pending = entries.next();

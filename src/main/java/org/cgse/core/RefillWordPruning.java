@@ -28,7 +28,7 @@ final class RefillWordPruning<K> implements AutoCloseable {
     private final long allowance;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final String retainedFailure;
-    private final Map<K, BigInteger> inventory = new LinkedHashMap<>(), required = new LinkedHashMap<>(), missing = new LinkedHashMap<>();
+    private final Map<K, BigInteger> inventory = new LinkedHashMap<>(), required = new ReceiptAmounts<>(), missing = new ReceiptAmounts<>();
     private final List<PlanStep> reversed = new ArrayList<>(), steps = new ArrayList<>();
     private final Deque<Cursor> stack = new ArrayDeque<>();
     private Iterator<GraphRecipe<K>> recipes;

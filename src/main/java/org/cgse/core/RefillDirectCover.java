@@ -22,7 +22,7 @@ final class RefillDirectCover<K> implements AutoCloseable {
     private final BigInteger demand, credit, incumbent;
     private final Iterator<GraphRecipe<K>> producers;
     private final Map<K, BigInteger> capacities = new HashMap<>();
-    private final Map<K, BigInteger> goals = new LinkedHashMap<>(), gaps = new LinkedHashMap<>();
+    private final Map<K, BigInteger> goals = new ReceiptAmounts<>(), gaps = new ReceiptAmounts<>();
     private final long allowance;
     private final String failure;
     private Iterator<Map.Entry<K, Long>> seeds;

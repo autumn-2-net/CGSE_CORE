@@ -99,7 +99,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
             budget.checkpoint();
             if (replacement != null) {
                 if (!terminalTried && service.work() >= allowance) return finish();
-                if (!replacement.step()) return false;
+                if (!replacement.rankPaid()) return false;
                 result = replacement.result();
                 closeReplacement();
                 if (terminalTried) return finish();
@@ -217,7 +217,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 // Its external inputs are only a proposal: restore every finite
                 // purchase against the original stock before publication.
                 reserve(512L + 128L * (proposal.initialExact().size() + proposal.recipes().size()));
-                deficits = new LinkedHashMap<>(); funding = proposal.initialExact().entrySet().iterator();
+                deficits = new ReceiptAmounts<>(); funding = proposal.initialExact().entrySet().iterator();
                 proposedProduced = 0; increasesSeedDeficit = false; phase = 4;
                 if (work != null) { work.close(); work = null; }
             }
@@ -582,6 +582,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         result = replacement.result();
         approved = null;
         reserve(128L + 32L * (1L + previous.alternatives().size() + offer.alternatives().size()));
+        if (service.work() < allowance && replacement.rankPaid()) result = replacement.result();
     }
 
     private void closeReplacement() {

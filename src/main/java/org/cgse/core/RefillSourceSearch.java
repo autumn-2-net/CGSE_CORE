@@ -360,8 +360,8 @@ final class RefillSourceSearch<K> implements AutoCloseable {
 
     private void prepareGoals() {
         credit = force ? BigInteger.valueOf(original.amount()) : BigInteger.ZERO;
-        initial = new LinkedHashMap<>();
-        missing = new LinkedHashMap<>();
+        initial = new ReceiptAmounts<>();
+        missing = new ReceiptAmounts<>();
         entries = original.seeds().entrySet().iterator();
         phase = Phase.GOALS;
     }

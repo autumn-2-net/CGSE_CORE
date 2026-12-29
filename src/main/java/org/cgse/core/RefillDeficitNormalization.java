@@ -50,7 +50,7 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
         if (option == original.alternatives().size()) return finishArchive();
         if (entries == null) {
             reserve(640);
-            missing = new LinkedHashMap<>();
+            missing = new ReceiptAmounts<>();
             sources = new LinkedHashMap<>();
             entries = current.initialExact().entrySet().iterator();
         }

@@ -153,7 +153,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
 
     /** Recompute deficits against the original inventory after physical replay. */
     GraphPlan<K> bill(GraphPlan<K> plan, Map<K, Long> stock, Set<K> external, Map<K, BigInteger> loans) {
-        var gaps = new LinkedHashMap<K, BigInteger>();
+        var gaps = new ReceiptAmounts<K, BigInteger>();
         for (var use : plan.initialExact().entrySet()) {
             budget.check();
             var key = use.getKey();

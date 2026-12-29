@@ -27,7 +27,7 @@ final class RefillWitnessCheck<K> {
     private int deficits;
     private GraphRecipe<K> indexed;
     private GraphPlan<K> subject, reference;
-    private boolean differentOpening;
+    private boolean differentOpening, cheaper, costlier;
     private boolean terminal, repriced, done, retired, accepted;
 
     RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
@@ -79,6 +79,7 @@ final class RefillWitnessCheck<K> {
     // Piggyback on the complete, charged stock check. A difference can
     // occur arbitrarily late after a shared prefix of material entries.
     void compareOpening(GraphPlan<K> paid) {
+        if (reference == paid) return;
         if (subject != null) throw new IllegalStateException("Replay already started");
         reference = paid;
     }
@@ -86,6 +87,14 @@ final class RefillWitnessCheck<K> {
     boolean differentOpening(GraphPlan<K> paid) {
         return accepted() && reference == paid && paid != null &&
                 (differentOpening || subject.initialExact().size() != paid.initialExact().size());
+    }
+
+    /** Every positive gap was visited during replay. With no increases,
+     * fewer keys mean at least one former gap has disappeared. This says
+     * nothing about reserve dominance or optimality of the count vector. */
+    boolean reducesBill(GraphPlan<K> paid) {
+        return accepted() && reference == paid && paid != null && !costlier &&
+                (cheaper || deficits < paid.missingExact().size());
     }
 
     boolean reprice(GraphPlan<K> plan) {
@@ -133,6 +142,11 @@ final class RefillWitnessCheck<K> {
                         entry.getValue().subtract(PlanningInventory.exactAmount(stock, key)).max(BigInteger.ZERO);
                 if (!gap.equals(plan.missingExact().getOrDefault(key, BigInteger.ZERO))) return true;
                 if (gap.signum() > 0) {
+                    if (reference != null && !costlier) {
+                        int relation = gap.compareTo(reference.missingExact().getOrDefault(key, BigInteger.ZERO));
+                        cheaper |= relation < 0;
+                        costlier = relation > 0;
+                    }
                     if (terminalOnly && !compiler.producers(key).isEmpty()) return true;
                     deficits++;
                 }
@@ -245,7 +259,7 @@ final class RefillWitnessCheck<K> {
         recipe = indexed = null;
         deficits = 0;
         reference = subject = null;
-        differentOpening = false;
+        differentOpening = cheaper = costlier = false;
         done = retired = accepted = false;
     }
 }

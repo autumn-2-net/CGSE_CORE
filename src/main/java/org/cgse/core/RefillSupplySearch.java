@@ -152,7 +152,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 // The suffix's production credit is unchanged only if the
                 // added prefix consumes no net finished target, even externally.
                 if (force && summary.delta(base.target()).signum() < 0) { endTrial(); return false; }
-                initial = new LinkedHashMap<>(); deficits = new LinkedHashMap<>(); bindings = new LinkedHashMap<>();
+                initial = new ReceiptAmounts<>(); deficits = new ReceiptAmounts<>(); bindings = new LinkedHashMap<>();
                 inspectReturns = !summary.required().isEmpty();
                 mergingBindings = false;
                 entries = base.initialExact().entrySet().iterator(); phase = Phase.COPY; return false;

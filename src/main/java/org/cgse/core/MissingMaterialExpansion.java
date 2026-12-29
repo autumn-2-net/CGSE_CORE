@@ -25,7 +25,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     private final boolean allowMixed, borrowedOrder;
     private final BigInteger targetProduction;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private final Map<K, BigInteger> required = new LinkedHashMap<>();
+    private final Map<K, BigInteger> required = new ReceiptAmounts<>();
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final List<PlanStep> prefix = new ArrayList<>();
     private final Set<K> queued = new HashSet<>();
@@ -845,7 +845,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
             case STEPS -> {
                 if (prefixIndex > 0) steps.add(prefix.get(--prefixIndex));
                 else {
-                    steps.add(original.steps()); deficits = new LinkedHashMap<>();
+                    steps.add(original.steps()); deficits = new ReceiptAmounts<>();
                     // The suffix may have needed a cycle seed that the new
                     // prefix now manufactures entirely from ordinary inputs.
                     terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&

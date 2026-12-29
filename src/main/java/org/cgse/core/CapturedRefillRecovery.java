@@ -324,7 +324,7 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
 
     private void accept(GraphPlan<K> plan) {
         if (!plan.feasible()) return;
-        Map<K, BigInteger> deficits = new LinkedHashMap<>();
+        Map<K, BigInteger> deficits = new ReceiptAmounts<>();
         for (var value : plan.initialExact().entrySet()) {
             budget.compilationCheck();
             if (external.contains(value.getKey())) continue;
