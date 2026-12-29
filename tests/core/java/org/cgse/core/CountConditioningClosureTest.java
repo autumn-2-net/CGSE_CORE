@@ -14,13 +14,11 @@ public final class CountConditioningClosureTest {
         return new GraphRecipe<>(name, name, List.of(new GraphRecipe.Slot<>(input, amount)), Map.of(output, produced));
     }
 
-    public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"partial", "positive", "guard", "root",
-                "partialold", "positiveold", "guardold", "rootold"} : args) run(mode);
+    public static void main(String[] args) {
+        for (String mode : List.of("partial", "positive", "guard", "root")) run(mode);
     }
 
-    private static void run(String arg) throws Exception {
-        String mode = arg.replace("old", "");
+    private static void run(String mode) {
         boolean guard = mode.equals("guard"), partial = mode.equals("partial"), positive = mode.equals("positive");
         var list = new ArrayList<>(List.of(recipe("x", "A", 2, "P", 1), recipe("y", "A", 1, "P", 1),
                 recipe("z", "C", 1, "R", 1)));
@@ -30,8 +28,7 @@ public final class CountConditioningClosureTest {
         var compiler = new GraphCompiler<>(list);
         var stock = Map.of("A", 2L, "C", 1L, "D", d);
         var seeds = Map.of("R", 1L);
-        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false,
-                System::nanoTime, !arg.endsWith("old"));
+        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var model = RecipeCountModel.create(compiler, "P", goal, stock, seeds, Set.of(), Set.of(), false, b);
              var execution = CountExecution.deferred(model, b)) {
             int n = model.recipes.size(), w = -1;
@@ -53,31 +50,20 @@ public final class CountConditioningClosureTest {
             if (guard) high[w] = Z;
             var restriction = partial ? new BigInteger[n] : null;
             if (partial) restriction[w] = Z;
+            var rows = new ArrayList<>(model.constraints);
+            rows.addAll(guards);
+            try (var projected = new CountConditioning(rows, low, high, restriction, b)) {
+                while (!projected.step()) {}
+                if (projected.infeasible() != !(partial || positive) || projected.counts() != null)
+                    throw new AssertionError("incorrect projection scope " + mode);
+            }
+            // y=2 and w=d are a valid full solution in both guessed cases.
+            // With no w or a genuine guard w=0 even x=0,y=2 falls short.
             try (var branch = new IntegerCountBranch<>(model, execution, "P", goal, stock, seeds,
                     Set.of(), false, false, b, System.nanoTime(), guards)) {
-                branch.linearConstraints = new ArrayList<>(model.constraints);
-                branch.linearConstraints.addAll(guards);
-                branch.lower = low;
-                branch.upper = high;
-                long hold = b.availableBytes();
-                b.reserve(hold);
-                try { branch.reduction = new CountReduction(branch.linearConstraints, low, high, b); }
-                finally { b.release(hold); }
-                if (!branch.reduction.step() || branch.reduction.variables() != n)
-                    throw new AssertionError("expected identity");
-                branch.initialized = branch.compiled = true;
-                branch.conditioning = new CountConditioning(branch.reduction.rows(), low, high, restriction, b);
-                var child = CountConditioning.class.getDeclaredField("solving");
-                child.setAccessible(true);
-                boolean proved = false;
-                for (int i = 0; i < 10000 && branch.conditioning != null; i++) {
-                    var inner = (CountQuickSolve) child.get(branch.conditioning);
-                    branch.run(List.of(), List.of(), List.of(), null, () -> false);
-                    if (inner != null && inner.infeasible()) proved = true;
-                }
-                if (!proved || branch.conditioning != null) throw new AssertionError("child did not close");
+                BranchTurns.drive(branch);
                 if (positive || partial) {
-                    if (branch.assumptionsClosed || branch.proofContradiction)
+                    if (branch.state != IntegerCountBranch.State.FOUND || branch.assumptionsClosed || branch.proofContradiction)
                         throw new AssertionError("conditioning restriction escaped");
                 } else if (branch.state != IntegerCountBranch.State.DEAD || !branch.assumptionsClosed
                         || branch.proofContradiction == guard)

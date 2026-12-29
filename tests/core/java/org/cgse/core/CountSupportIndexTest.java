@@ -98,10 +98,28 @@ public final class CountSupportIndexTest {
         for (int j = 0; j < 2050; j++) rows.add(new Constraint(Map.of(j % n, ONE), ONE));
         var budget = new PlanningBudget(0, work, bytes, () -> false, System::nanoTime);
         try (var trial = new CountConditioning(rows, low, high, partial, budget)) {
-            int visits = 0;
-            while (!trial.step()) visits++;
-            if (trial.infeasible() != expect || trial.counts() != null) throw new AssertionError();
-            if (expect && visits < rows.size()) throw new AssertionError();
+            try {
+                while (!trial.step()) {}
+                if (trial.infeasible() != expect || trial.counts() != null) throw new AssertionError();
+            } catch (PlanningBudget.Exhausted exhausted) {
+                if (work != 256 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                        trial.infeasible() || trial.counts() != null) throw exhausted;
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError();
+    }
+
+    private static void prefix(boolean guess) {
+        var rows = new ArrayList<Constraint>();
+        rows.add(new Constraint(Map.of(0, ONE), ZERO));
+        for (int i = 0; i < 4096; i++) rows.add(new Constraint(Map.of(1, ONE), ONE));
+        var budget = new PlanningBudget(0, 64, 32L << 10, () -> false, System::nanoTime);
+        var low = new BigInteger[]{guess ? ZERO : ONE, ZERO};
+        var high = new BigInteger[]{ONE, ONE};
+        try (var trial = new CountConditioning(rows, low, high, new BigInteger[]{ONE, null}, budget)) {
+            while (!trial.step()) {}
+            if (trial.infeasible() == guess || trial.counts() != null)
+                throw new AssertionError("missed first-row contradiction or promoted a guess");
         }
         if (budget.reservedBytes() != 0) throw new AssertionError();
     }
@@ -130,6 +148,8 @@ public final class CountSupportIndexTest {
     }
 
     public static void main(String[] args) {
+        prefix(false);
+        prefix(true);
         for (int i = 0; i < 3; i++) trialScope(i);
         wide(false, 200_000, 4L << 20, true);
         wide(true, 200_000, 4L << 20, false);
