@@ -12,15 +12,14 @@ public final class CapturedBuildClockTest {
     }
 
     public static void main(String[] args) {
-        for (boolean next : new boolean[]{false, true})
-            for (String mode : List.of("before","parked","split","search")) check(mode, next);
+        for (String mode : List.of("before","parked","split","search")) check(mode);
     }
 
-    private static void check(String mode, boolean next) {
+    private static void check(String mode) {
         boolean before = mode.equals("before");
         boolean search = mode.equals("search");
         boolean split = mode.equals("split");
-        var b = new PlanningBudget(0, 65_536, 262_144, 8192, 64L << 20, () -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 65_536, 262_144, 8192, 64L << 20, () -> false, System::nanoTime);
         var input = new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("ore", 1), null, false);
         var recipe = new CapturedRecipe<>(List.of(new CapturedRecipe.Input<>(1, List.of(input))),
                 List.of(new CapturedRecipe.Amount<>("T", 1), new CapturedRecipe.Amount<>("U", 1)), false, false);
@@ -36,7 +35,7 @@ public final class CapturedBuildClockTest {
             long compile = b.compilationWork(), work = b.searchWork();
             while (!flow.step()) {}
             var result = flow.results();
-            System.out.println(mode + " next=" + next + " firstCompile=" + compile + " firstWork=" + work +
+            System.out.println(mode + " firstCompile=" + compile + " firstWork=" + work +
                     " buildDelta=" + (b.compilationWork() - compile) + " variants=" + result);
             check(result.size() == 1 && result.get(0).entry() == 0 &&
                     result.get(0).ordinal().equals(BigInteger.ZERO) && result.get(0).firings().equals(BigInteger.ONE),

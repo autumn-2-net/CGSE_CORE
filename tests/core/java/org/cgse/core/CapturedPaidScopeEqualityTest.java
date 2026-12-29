@@ -19,7 +19,7 @@ public final class CapturedPaidScopeEqualityTest {
     @SuppressWarnings("unchecked")
     static void check(String name) throws Exception {
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, name.endsWith("Next"));
+                () -> false, System::nanoTime);
         var make = new CapturedRecipe<>(List.of(input("S", 8), input("R", 1)), List.of(
                 new CapturedRecipe.Amount<>("T", 1), new CapturedRecipe.Amount<>("S", 8)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", make)), true);
@@ -47,7 +47,7 @@ public final class CapturedPaidScopeEqualityTest {
         }
     }
     public static void main(String[] args) throws Exception {
-        for (var mode : args.length == 0 ? new String[]{"control", "controlNext", "search", "searchNext",
-                "timeout", "timeoutNext", "memory", "memoryNext"} : args) check(mode);
+        for (var mode : args.length == 0 ? new String[]{"control", "search",
+                "timeout", "memory"} : args) check(mode);
     }
 }

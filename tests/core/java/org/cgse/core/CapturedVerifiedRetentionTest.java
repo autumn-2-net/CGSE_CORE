@@ -21,9 +21,9 @@ public final class CapturedVerifiedRetentionTest {
         }
     }
 
-    private static PlanningBudget account(Clock clock, boolean next) {
+    private static PlanningBudget account(Clock clock) {
         var b = new PlanningBudget(clock.event == null ? 0 : 1, 4_000_000, 4_000_000, 8192, 64L << 20,
-                () -> false, clock, next);
+                () -> false, clock);
         clock.budget = b;
         return b;
     }
@@ -51,7 +51,7 @@ public final class CapturedVerifiedRetentionTest {
         public String nominalAfterOne(String key) { return "tool:" + ((Integer.parseInt(key.substring(5)) + 1) % 4); }
     }
 
-    private static void retention(boolean next, boolean preserve) {
+    private static void retention(boolean preserve) {
         var entries = new ArrayList<>(List.of(
                 entry("even", List.of(tool("tool:0", new Parity(true)), ordinary("raw", 1)), "part"),
                 entry("odd", List.of(tool("tool:3", new Parity(false)), ordinary("part", 1)), "product")));
@@ -59,16 +59,16 @@ public final class CapturedVerifiedRetentionTest {
             entries.add(entry("noise:" + i, List.of(ordinary("noise-input:" + i, 1)), "noise-output:" + i));
         var catalog = new CapturedCatalog<>(entries);
         var stock = Map.of("tool:0", 1L, "raw", 7L);
-        var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null), next));
+        var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null)));
         if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         // The two-state-rule fixture is solved by physical boundary expansion.
         // Its first "candidate_reachable" is a proposal for this parent.
         var clock = new Clock("verified; states=");
-        var b = account(clock, next);
+        var b = account(clock);
         var answer = catalog.plan("product", 7, stock, preserve, false, b);
         var plan = answer.plan();
-        System.out.println("next=" + next + " preserve=" + preserve + " fired=" + clock.fired +
+        System.out.println("preserve=" + preserve + " fired=" + clock.fired +
                 " result=" + plan.result() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
         if (b.reservedBytes() != 0 || answer.coverage().complete()) throw new AssertionError("state workspace or scope");
         if (!b.diagnostics().contains(clock.event)) throw new AssertionError("no verified state candidate: " + b.diagnostics());
@@ -87,12 +87,12 @@ public final class CapturedVerifiedRetentionTest {
         public String nominalAfterOne(String key) { return capacity(key) <= 1 ? null : "tool:" + (capacity(key) - 1); }
     }
 
-    private static void refill(boolean next, boolean cancel, boolean preserve, boolean cut) {
+    private static void refill(boolean cancel, boolean preserve, boolean cut) {
         var ring = entry("ring", List.of(ordinary("raw", 2), tool("tool:3", new Worn())), "ring");
         var bundle = entry("bundle", List.of(ordinary("ring", 3), ordinary("other", 4)), "book");
         var stock = Map.of("raw", 4L, "other", 3L, "tool:3", 1L);
         var catalog = new CapturedCatalog<>(List.of(ring, bundle));
-        var b = account(new Clock(null), next);
+        var b = account(new Clock(null));
         try (var work = catalog.begin("book", 1, stock, preserve, true, b).conditionalPreviews(true)) {
             boolean reached = false;
             while (!work.step()) {
@@ -106,7 +106,7 @@ public final class CapturedVerifiedRetentionTest {
             var answer = cut ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) : work.result();
             if (cancel) throw new AssertionError("request cancellation suppressed");
             var plan = answer.plan();
-            System.out.println("next=" + next + " preserve=" + preserve + " cut=" + cut + " result=" + plan.result() +
+            System.out.println("preserve=" + preserve + " cut=" + cut + " result=" + plan.result() +
                     " missing=" + plan.missingExact());
             if (answer.coverage().complete() || plan.feasible()) throw new AssertionError("conditional scope");
             if (preserve && cut) {
@@ -119,6 +119,8 @@ public final class CapturedVerifiedRetentionTest {
             if (!plan.conditionalPreview() || !plan.missingExact().equals(expected))
                 throw new AssertionError("verified physical refill displaced by the old bill: " + b.diagnostics());
             PlanVerifier.verify(plan.fundedForVerification());
+            if (!plan.netProductionVerified() || plan.seedOptimality() != null || !plan.alternatives().isEmpty())
+                throw new AssertionError("Physical net receipt lost or broader claims retained");
         } catch (CancellationException cancelled) {
             if (!cancel) throw cancelled;
         } finally {
@@ -126,19 +128,46 @@ public final class CapturedVerifiedRetentionTest {
         }
     }
 
+    private static long counts(boolean warm, boolean wide) {
+        var rows = new ArrayList<CapturedCatalog.Entry<String>>();
+        rows.add(entry("p", List.of(ordinary("r",1)), "t"));
+        if (wide) for (int n=0;n<160;n++) rows.add(entry("unused"+n,List.of(ordinary("r",1)),"unused"+n));
+        var batch = new PlanStep.Batch("p",1);
+        var pattern = new GraphRecipe<>("p","p",List.of(new GraphRecipe.Slot<>("r",1)), Map.of("t",1L));
+        var preview = new GraphPlan<>("t",1,false,batch,Map.of("p",pattern),Map.of("r",1L),Map.of(),
+                Map.of("r",1L),GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+        PlanVerifier.verify(preview.fundedForVerification());
+        if (warm) preview.patternTimesExact();
+        var b = account(new Clock(null));
+        try (var recovery = new CapturedRefillRecovery<>(new CapturedCatalog<>(rows),rows,preview,Map.of(),Set.of(),
+                Map.of(),true,CatalystPolicy.MINIMAL,b)) {
+            recovery.step();
+            long retained = b.reservedBytes();
+            if (warm && wide && b.reservedBytes() == 0)
+                throw new AssertionError("uncounted support workspace");
+            while (!recovery.step()) {}
+            if (recovery.result()!=null) throw new AssertionError("no state family available");
+            return retained;
+        } finally {
+            if (b.reservedBytes()!=0) throw new AssertionError("leaked workspace");
+        }
+    }
+
     public static void main(String[] args) {
-        if (args.length == 0) args = new String[]{"cache", "cacheNext", "retentionGuard", "bill", "billNext",
-                "billControl", "billNextControl", "billGuard", "cancel"};
+        if (args.length == 0) args = new String[]{"cache", "retentionGuard", "bill", "billControl", "billGuard",
+                "cancel", "narrowCounts", "wideCounts"};
         for (String test : args) switch (test) {
-            case "cache" -> retention(false, false);
-            case "cacheNext" -> retention(true, false);
-            case "retentionGuard" -> retention(true, true);
-            case "bill" -> refill(false, false, false, true);
-            case "billNext" -> refill(true, false, false, true);
-            case "billControl" -> refill(false, false, false, false);
-            case "billNextControl" -> refill(true, false, false, false);
-            case "billGuard" -> refill(true, false, true, true);
-            case "cancel" -> refill(true, true, false, true);
+            case "cache" -> retention(false);
+            case "retentionGuard" -> retention(true);
+            case "bill" -> refill(false, false, true);
+            case "billControl" -> refill(false, false, false);
+            case "billGuard" -> refill(false, true, true);
+            case "cancel" -> refill(true, false, true);
+            case "narrowCounts", "wideCounts" -> {
+                boolean wide = test.equals("wideCounts");
+                if (counts(true, wide) >= counts(false, wide))
+                    throw new AssertionError("Already-paid counts did not save traversal storage");
+            }
             default -> throw new IllegalArgumentException(test);
         }
     }

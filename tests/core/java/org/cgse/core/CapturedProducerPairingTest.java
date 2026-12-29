@@ -12,11 +12,11 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedProducerPairingTest {
     private record Result(int retries, Map<BigInteger, BigInteger> batches) {}
 
-    private static Result recover(int width, boolean mixed, boolean ambiguous, int retry, boolean legacy) {
-        return recover(width, mixed, ambiguous, retry, legacy, false);
+    private static Result recover(int width, boolean mixed, boolean ambiguous, int retry, boolean withoutIndex) {
+        return recover(width, mixed, ambiguous, retry, withoutIndex, false);
     }
 
-    private static Result recover(int width, boolean mixed, boolean ambiguous, int retry, boolean legacy, boolean first) {
+    private static Result recover(int width, boolean mixed, boolean ambiguous, int retry, boolean withoutIndex, boolean first) {
         var inputs = new ArrayList<Input<String>>();
         var stock = new LinkedHashMap<String, Long>();
         var producers = new HashMap<String, List<Integer>>();
@@ -40,14 +40,14 @@ public final class CapturedProducerPairingTest {
         if (ambiguous) producers.put("b1", List.of(0, 1));
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>("T", 1)), false, false);
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         try (var domain = recipe.domain(budget);
              var recovery = new CapturedAllocationRecovery<>(recipe, domain, n.add(TWO), allocation, budget)) {
-            int retries = legacy ? recovery.prioritize(stock, Set.of(), Map.of(), retry) :
-                    recovery.prioritize(stock, Set.of(), Map.of(), retry, producers, first);
+            int retries = recovery.prioritize(stock, Set.of(), Map.of(), retry,
+                    withoutIndex ? Map.of() : producers, first);
             while (!recovery.step()) {}
             if (!recovery.complete()) throw new AssertionError("partial recovery");
-            if (!legacy && !ambiguous && retry == (first ? 0 : 1)) {
+            if (!withoutIndex && !ambiguous && retry == (first ? 0 : 1)) {
                 if (recovery.results().size() != 3 || !recovery.results().get(0).equals(ZERO))
                     throw new AssertionError(recovery.results());
                 for (var e : recovery.batches().entrySet()) {
@@ -69,12 +69,12 @@ public final class CapturedProducerPairingTest {
             if (!recover(64, mixed, false, 1, false).equals(recover(64, mixed, false, 0, false, true)))
                 throw new AssertionError("promoted source pairing changed the batches");
             for (int retry = 0; retry <= 4; retry++) {
-                var old = recover(3, mixed, false, retry, true);
-                var next = recover(3, mixed, false, retry == 0 ? 0 : retry + 1, false);
-                if (old.retries() != 4 || next.retries() != 5 || !old.batches().equals(next.batches()) ||
-                        !old.equals(recover(3, mixed, true, retry, false)) ||
-                        !old.equals(recover(3, mixed, true, retry, false, true)) ||
-                        !next.equals(recover(3, mixed, false, retry + 1, false, true)))
+                var plain = recover(3, mixed, false, retry, true);
+                var indexed = recover(3, mixed, false, retry == 0 ? 0 : retry + 1, false);
+                if (plain.retries() != 4 || indexed.retries() != 5 || !plain.batches().equals(indexed.batches()) ||
+                        !plain.equals(recover(3, mixed, true, retry, false)) ||
+                        !plain.equals(recover(3, mixed, true, retry, false, true)) ||
+                        !indexed.equals(recover(3, mixed, false, retry + 1, false, true)))
                     throw new AssertionError("lost rotation " + retry);
             }
         }

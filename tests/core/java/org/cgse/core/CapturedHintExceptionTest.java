@@ -57,9 +57,9 @@ public final class CapturedHintExceptionTest {
         }
     }
 
-    private static PlanningBudget account(Clock clock, boolean next) {
+    private static PlanningBudget account(Clock clock) {
         var b = new PlanningBudget(clock.event == null ? 0 : 1, 4_000_000, 4_000_000, 8192, 64L << 20,
-                () -> false, clock, next);
+                () -> false, clock);
         clock.budget = b;
         return b;
     }
@@ -87,7 +87,7 @@ public final class CapturedHintExceptionTest {
         public String nominalAfterOne(String key) { return "tool:" + ((Integer.parseInt(key.substring(5)) + 1) % 4); }
     }
 
-    private static void retention(boolean next, boolean preserve) {
+    private static void retention(boolean preserve) {
         var entries = new ArrayList<>(List.of(
                 entry("even", List.of(tool("tool:0", new Parity(true)), ordinary("raw", 1)), "part"),
                 entry("odd", List.of(tool("tool:3", new Parity(false)), ordinary("part", 1)), "product")));
@@ -98,13 +98,13 @@ public final class CapturedHintExceptionTest {
         // under preservation. Eight return it and must survive a cache failure.
         int amount = mode.equals("preserve") ? 8 : 7;
         var stock = Map.of("tool:0", 1L, "raw", (long) amount);
-        var control = catalog.plan("product", amount, stock, false, false, account(new Clock(null), next));
+        var control = catalog.plan("product", amount, stock, false, false, account(new Clock(null)));
         if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         // The two-state-rule fixture is solved by physical boundary expansion.
         // Its first "candidate_reachable" is a proposal for this parent.
         var clock = new Clock("verified; states=");
-        var b = account(clock, next);
+        var b = account(clock);
         var answer = catalog.plan("product", amount, stock, preserve, false, b);
         if (mode.equals("reject")) {
             if (!clock.startup || clock.fired || answer.plan().feasible() || !answer.plan().missingExact().isEmpty() ||
@@ -128,12 +128,11 @@ public final class CapturedHintExceptionTest {
     }
 
     public static void main(String[] args) {
-        if (args.length == 0) args = "control clock clockNext wrapped wrappedNext memory memoryNext search searchNext wrappedMemory wrappedMemoryNext guard guardNext deadline cancel fatal preserve preserveNext reject rejectNext".split(" ");
+        if (args.length == 0) args = "control clock wrapped memory search wrappedMemory guard deadline cancel fatal preserve reject".split(" ");
         for (String id : args) {
-            boolean next=id.endsWith("Next");
-            mode=next?id.substring(0,id.length()-4):id;
+            mode = id;
             try {
-                retention(next, mode.equals("guard") || mode.equals("preserve") || mode.equals("reject"));
+                retention(mode.equals("guard") || mode.equals("preserve") || mode.equals("reject"));
                 if (mode.equals("cancel") || mode.equals("fatal")) throw new AssertionError("suppressed "+mode);
             } catch (RuntimeException | AssertionError fault) {
                 Throwable cause=fault;

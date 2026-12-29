@@ -22,25 +22,22 @@ public final class CapturedWearPublicationTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (boolean next : List.of(false, true)) {
-            run(2, next, false, false);
-            run(5, next, false, false);
-            run(100, next, false, true);
-            run(100, next, true, false);
-        }
+        run(2, false, false);
+        run(5, false, false);
+        run(100, false, true);
+        run(100, true, false);
         closure();
         resume(false);
         resume(true);
         for (boolean reverse : List.of(false, true)) {
-            preferEquivalentTools(reverse, CatalystPolicy.STOCK, false, true);
-            preferEquivalentTools(reverse, CatalystPolicy.MINIMAL, false, true);
-            preferEquivalentTools(reverse, CatalystPolicy.STOCK, true, true);
-            preferEquivalentTools(reverse, CatalystPolicy.STOCK, false, false);
+            preferEquivalentTools(reverse, CatalystPolicy.STOCK, false);
+            preferEquivalentTools(reverse, CatalystPolicy.MINIMAL, false);
+            preferEquivalentTools(reverse, CatalystPolicy.STOCK, true);
         }
         System.out.println("CapturedWearPublicationTest PASS");
     }
 
-    private static void run(int count, boolean next, boolean fixed, boolean reverse) throws Exception {
+    private static void run(int count, boolean fixed, boolean reverse) throws Exception {
         var choices = new ArrayList<CapturedRecipe.Candidate<String>>();
         for (int i = 0; i < 94; i++) {
             var family = new Tool("tool" + i + "/", i == 93);
@@ -71,7 +68,7 @@ public final class CapturedWearPublicationTest {
         String held = fixed ? "tool93/2147483648" : "tool0/246";
         var stock = adjacent ? Map.of("tool0/2", 1L, "tool0/3", 1L, "part", 10L, "part0", 5L) :
                 Map.of(held, 1L, "part", 2L * count);
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         var request = new RequestPlanningWork<>(null, catalog, "machine", count, stock, Set.of(), null, true, false,
                 "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {
@@ -139,7 +136,7 @@ public final class CapturedWearPublicationTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked state recovery workspace");
     }
 
-    private static void preferEquivalentTools(boolean reverse, CatalystPolicy policy, boolean craftLess, boolean next) throws Exception {
+    private static void preferEquivalentTools(boolean reverse, CatalystPolicy policy, boolean craftLess) throws Exception {
         var stock = new LinkedHashMap<String, Long>();
         var candidates = new ArrayList<CapturedRecipe.Candidate<String>>();
         var order = new ArrayList<>(List.of("single/", "other/", "pair/"));
@@ -154,7 +151,7 @@ public final class CapturedWearPublicationTest {
         var input = new CapturedRecipe.Input<>(1, candidates, CapturedRecipe.InputMode.INDIVISIBLE);
         var recipe = new CapturedRecipe<>(List.of(input), List.of(new CapturedRecipe.Amount<>("unit", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("run", "run", recipe)), true);
-        var budget = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 128L << 20, () -> false, System::nanoTime, next);
+        var budget = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         var request = new RequestPlanningWork<>(null, catalog, "unit", 40, stock, Set.of(), null, true, craftLess,
                 craftLess ? "CRAFT_LESS" : "REPORT_MISSING_ITEMS", policy, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {

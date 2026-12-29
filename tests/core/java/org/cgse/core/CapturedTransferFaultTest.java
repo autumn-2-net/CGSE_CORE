@@ -40,7 +40,7 @@ public final class CapturedTransferFaultTest {
 
     @SuppressWarnings("unchecked")
     private static void test(String mode) throws ReflectiveOperationException {
-        boolean next=mode.endsWith("Next"),whole=mode.startsWith("whole"),early=mode.startsWith("early");
+        boolean whole=mode.startsWith("whole"),early=mode.startsWith("early");
         boolean cancel=mode.startsWith("cancel"),preserve=mode.startsWith("guard");
         var ring=entry("ring",List.of(ordinary("raw",2),tool("tool:3",new Worn())),"ring");
         var inputs=new ArrayList<CapturedRecipe.Input<String>>();
@@ -74,7 +74,7 @@ public final class CapturedTransferFaultTest {
             }
         }
         var clock=new Clock();
-        var b=new PlanningBudget(1,4_000_000,4_000_000,8192,64L<<20,()->false,clock,next);
+        var b=new PlanningBudget(1,4_000_000,4_000_000,8192,64L<<20,()->false,clock);
         try (var work=catalog.begin("book",1,stock,preserve,true,b).conditionalPreviews(true)) {
             boolean reached=false;
             Map<String,GraphPlan.MissingSource> paid=Map.of();
@@ -142,7 +142,7 @@ public final class CapturedTransferFaultTest {
     }
 
     public static void main(String[] args) throws ReflectiveOperationException {
-        if (args.length == 0) args = ("fault faultNext wrapped wrappedNext handoff handoffNext guard guardFail guardFailNext cancel fatal wrappedCancel").split(" ");
+        if (args.length == 0) args = ("fault wrapped handoff guard guardFail cancel fatal wrappedCancel").split(" ");
         for (String mode:args) {
             try { test(mode); }
             catch (RuntimeException | AssertionError fault) {

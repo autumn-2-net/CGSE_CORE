@@ -10,8 +10,8 @@ public final class CapturedProducerRetryTest {
     private static final long MEMORY = 32L << 20;
     private static final Map<String, Long> STOCK = Map.of("A", 1L);
 
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, MEMORY, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, MEMORY, () -> false, System::nanoTime);
     }
 
     private static CapturedCatalog.Entry<String> row(String name, String in, String out, String returned) {
@@ -25,8 +25,8 @@ public final class CapturedProducerRetryTest {
         if (!condition) throw new AssertionError(detail);
     }
 
-    private static void control(CapturedCatalog<String> catalog, boolean next, String label) {
-        var b = budget(next);
+    private static void control(CapturedCatalog<String> catalog, String label) {
+        var b = budget();
         var r = catalog.plan("T", 1L, STOCK, false, true, b);
         System.out.println(label + " result=" + r.plan().result() + " missing=" + r.plan().missingExact()
                 + " scope=" + r.coverage() + " cache=" + catalog.producerIndexMetrics());
@@ -35,18 +35,18 @@ public final class CapturedProducerRetryTest {
         PlanVerifier.verify(r.plan());
     }
 
-    private static void scenario(String mode, boolean next) {
+    private static void scenario(String mode) {
         boolean returned = mode.startsWith("return");
         boolean limited = mode.equals("limited");
         boolean retry = !limited && !mode.equals("close");
         boolean ref = mode.endsWith("Ref");
-        String label = mode + " next=" + next;
+        String label = mode;
         var entries = List.of(row("good", "A", returned ? "Y" : "T", returned ? "T" : null),
                 row("other", "Q", "Z", null));
         var catalog = new CapturedCatalog<>(entries);
-        control(catalog, next, label + " cold");
+        control(catalog, label + " cold");
         require(catalog.producerIndexMetrics().keys() == 0, "expected first request without retained index");
-        var b = budget(next);
+        var b = budget();
         try (var w = catalog.begin("T", 1, STOCK, false, true, b)) {
             // On the return path publish Y locally, then test the T return slot's own debit.
             if (returned) require(!w.step(), "unexpected terminal state");
@@ -71,17 +71,15 @@ public final class CapturedProducerRetryTest {
             }
         }
         require(b.reservedBytes() == 0, label + " partial index leaked memory");
-        control(new CapturedCatalog<>(entries), next, label + " independent");
-        control(catalog, next, label + " later");
+        control(new CapturedCatalog<>(entries), label + " independent");
+        control(catalog, label + " later");
     }
 
     public static void main(String[] args) {
         int bad = 0;
         for (String mode : args.length == 0 ? List.of("close", "limited", "output", "outputRef", "return", "returnRef") : List.of(args))
-            for (boolean next : new boolean[]{false, true}) {
-                try { scenario(mode, next); }
-                catch (AssertionError e) { System.out.println(e); bad++; }
-            }
+            try { scenario(mode); }
+            catch (AssertionError e) { System.out.println(e); bad++; }
         if (bad != 0) throw new AssertionError("failures=" + bad);
     }
 }

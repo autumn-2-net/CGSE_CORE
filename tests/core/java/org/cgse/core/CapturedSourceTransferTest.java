@@ -40,7 +40,7 @@ public final class CapturedSourceTransferTest {
 
     @SuppressWarnings("unchecked")
     private static void test(String mode) throws ReflectiveOperationException {
-        boolean next=mode.endsWith("Next"),whole=mode.startsWith("whole"),early=mode.startsWith("early");
+        boolean whole=mode.startsWith("whole"),early=mode.startsWith("early");
         boolean cancel=mode.startsWith("cancel"),preserve=mode.startsWith("guard");
         var ring=entry("ring",List.of(ordinary("raw",2),tool("tool:3",new Worn())),"ring");
         var inputs=new ArrayList<CapturedRecipe.Input<String>>();
@@ -58,7 +58,7 @@ public final class CapturedSourceTransferTest {
         var bundle=entry("bundle",inputs,"book");
         var stock=Map.of("raw",4L,"other",3L,"tool:3",1L);
         var catalog=new CapturedCatalog<>(List.of(ring,bundle));
-        var b=new PlanningBudget(0,4_000_000,4_000_000,8192,64L<<20,()->false,System::nanoTime,next);
+        var b=new PlanningBudget(0,4_000_000,4_000_000,8192,64L<<20,()->false,System::nanoTime);
         try (var work=catalog.begin("book",1,stock,preserve,true,b).conditionalPreviews(true)) {
             boolean reached=false;
             Map<String,GraphPlan.MissingSource> paid=Map.of();
@@ -105,6 +105,6 @@ public final class CapturedSourceTransferTest {
     }
 
     public static void main(String[] args) throws ReflectiveOperationException {
-        for (String mode:args.length==0?"whole cut wholeNext cutNext early guard cancel".split(" "):args) test(mode);
+        for (String mode:args.length==0?"whole cut early guard cancel".split(" "):args) test(mode);
     }
 }

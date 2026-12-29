@@ -19,10 +19,10 @@ public final class CapturedSettledStatusTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static boolean trial(boolean next, boolean paid, GraphMode mode,
+    private static boolean trial(boolean paid, GraphMode mode,
                                  PlanningBudget.Limit stop) throws Exception {
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
         var r = new CapturedRecipe<>(List.of(input("raw")), List.of(
                 new CapturedRecipe.Amount<>("goal", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", r)), true);
@@ -69,12 +69,11 @@ public final class CapturedSettledStatusTest {
 
     public static void main(String[] args) throws Exception {
         int changed = 0;
-        for (boolean next : new boolean[]{false, true})
-            for (boolean paid : new boolean[]{true, false})
-                for (var mode : GraphMode.values())
-                    for (var stop : new PlanningBudget.Limit[]{null, PlanningBudget.Limit.SEARCH_LIMIT,
-                            PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT})
-                        if (!trial(next, paid, mode, stop)) changed++;
+        for (boolean paid : new boolean[]{true, false})
+            for (var mode : GraphMode.values())
+                for (var stop : new PlanningBudget.Limit[]{null, PlanningBudget.Limit.SEARCH_LIMIT,
+                        PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT})
+                    if (!trial(paid, mode, stop)) changed++;
         if (changed != 0) throw new AssertionError("paid child strength changed " + changed + " times");
     }
 }

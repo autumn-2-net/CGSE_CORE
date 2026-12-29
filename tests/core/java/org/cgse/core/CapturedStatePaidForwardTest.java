@@ -29,9 +29,9 @@ public final class CapturedStatePaidForwardTest {
         }
     }
 
-    private static PlanningBudget account(Clock clock, boolean next) {
+    private static PlanningBudget account(Clock clock) {
         var b = new PlanningBudget(clock.event == null ? 0 : 1, 4_000_000, 4_000_000, 8192, 64L << 20,
-                () -> false, clock, next);
+                () -> false, clock);
         clock.budget = b;
         return b;
     }
@@ -59,7 +59,7 @@ public final class CapturedStatePaidForwardTest {
         public String nominalAfterOne(String key) { return "tool:" + ((Integer.parseInt(key.substring(5)) + 1) % 4); }
     }
 
-    private static void retention(boolean next, boolean preserve) {
+    private static void retention(boolean preserve) {
         var entries = new ArrayList<>(List.of(
                 entry("even", List.of(tool("tool:0", new Parity(true)), ordinary("raw", 1)), "part"),
                 entry("odd", List.of(tool("tool:3", new Parity(false)), ordinary("part", 1)), "product")));
@@ -67,16 +67,16 @@ public final class CapturedStatePaidForwardTest {
             entries.add(entry("noise:" + i, List.of(ordinary("noise-input:" + i, 1)), "noise-output:" + i));
         var catalog = new CapturedCatalog<>(entries);
         var stock = Map.of("tool:0", 1L, "raw", 7L);
-        var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null), next));
+        var control = catalog.plan("product", 7, stock, false, false, account(new Clock(null)));
         if (!control.plan().feasible()) throw new AssertionError("positive state control failed");
         PlanVerifier.verify(control.plan());
         var clock = new Clock("verified_execution; variants=");
-        var b = account(clock, next);
+        var b = account(clock);
         var answer = catalog.plan("product", 7, stock, preserve, mode.startsWith("force"), b);
         if (mode.equals("cancel")) throw new AssertionError("lost cancellation");
         System.out.println(mode+" work="+b.nodes()+" observed="+clock.fired+" answer="+answer.plan().result()+" "+b.diagnostics());
         var plan = answer.plan();
-        System.out.println("next=" + next + " preserve=" + preserve + " fired=" + clock.fired +
+        System.out.println("preserve=" + preserve + " fired=" + clock.fired +
                 " result=" + plan.result() + " retained=" + catalog.producerIndexMetrics().estimatedBytes());
         if (b.reservedBytes() != 0 || answer.coverage().complete()) throw new AssertionError("state workspace or scope");
         if (!clock.fired || !mode.equals("early") && !b.diagnostics().contains(clock.event)) throw new AssertionError("no verified state candidate: " + b.diagnostics());
@@ -93,12 +93,11 @@ public final class CapturedStatePaidForwardTest {
     }
 
     public static void main(String[] args) {
-        if (args.length == 0) args = ("whole cut wholeNext cutNext force forceNext forceControl forceControlNext guard guardNext " +
+        if (args.length == 0) args = ("whole cut force forceControl guard " +
                 "early cancel").split(" ");
         for (String id : args) {
-            boolean next=id.endsWith("Next");
-            mode=next?id.substring(0,id.length()-4):id;
-            try { retention(next,mode.equals("guard")); }
+            mode = id;
+            try { retention(mode.equals("guard")); }
             catch (CancellationException stop) {
                 if (!mode.equals("cancel") || !"state-paid-cancel".equals(stop.getMessage())) throw stop;
             }

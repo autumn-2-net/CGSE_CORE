@@ -26,7 +26,7 @@ public final class CapturedAttemptStopTest {
             var recipe = new CapturedRecipe<>(List.of(slot), List.of(new CapturedRecipe.Amount<>("part", 1)), true, false);
             var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
             b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                    () -> false, System::nanoTime, !mode.equals("graph"));
+                    () -> false, System::nanoTime);
             if (!stop) b.exhausted(PlanningBudget.Limit.GRAPH_LIMIT, "Recovered optional probe");
             owner = new RequestPlanningWork<>(null, catalog, "part", 1, stop ? Map.of() : Map.of("raw", 1L),
                     Set.of(), null, true, false, "DEFAULT", CatalystPolicy.STOCK,
@@ -51,7 +51,7 @@ public final class CapturedAttemptStopTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"next", "graph", "noise", "omitted"} : args) {
+        for (String mode : args.length == 0 ? new String[]{"interrupted", "noise", "omitted"} : args) {
             var order = new Order(mode);
             GraphPlan.Result result;
             try (var scheduler = new PlanningScheduler(1, 2, 1, 10_000_000)) {

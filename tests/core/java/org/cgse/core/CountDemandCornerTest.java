@@ -19,11 +19,9 @@ public final class CountDemandCornerTest {
     private static final int WORK = 120_000;
 
     public static void main(String[] args) {
-        for (boolean next : new boolean[]{false, true}) {
-            compare(next);
-            for (boolean cancel : new boolean[]{false, true}) repair(cancel, next);
-            physical(next);
-        }
+        compare();
+        for (boolean cancel : new boolean[]{false, true}) repair(cancel);
+        physical();
         System.out.println("CountDemandCornerTest PASS");
     }
 
@@ -58,9 +56,9 @@ public final class CountDemandCornerTest {
         return totals;
     }
 
-    private static void compare(boolean next) {
+    private static void compare() {
         var rows = constraints(MIX, 3, 7, 7, 1, 5);
-        var budget = budget(new AtomicBoolean(), next);
+        var budget = budget(new AtomicBoolean());
         try (var p = new CountDemandProjection(5, rows, budget, 512, true)) {
             while (!p.step()) {}
             var first = p.result();
@@ -77,10 +75,10 @@ public final class CountDemandCornerTest {
         released(budget);
     }
 
-    private static void repair(boolean cancel, boolean next) {
+    private static void repair(boolean cancel) {
         var rows = constraints(TIGHT, 4, 1, 2, 2, 3, 6);
         var stop = new AtomicBoolean();
-        var budget = budget(stop, next);
+        var budget = budget(stop);
         try (var p = new CountDemandProjection(6, rows, budget, 512, true)) {
             while (!budget.diagnostics().contains("retry_floor;"))
                 if (p.step()) throw new AssertionError("Raw shortage did not trigger repair");
@@ -96,13 +94,13 @@ public final class CountDemandCornerTest {
         released(budget);
     }
 
-    private static void physical(boolean next) {
+    private static void physical() {
         var recipes = new ArrayList<GraphRecipe<String>>();
         recipes.add(recipe("finish", "x", 203, "y", 165, Map.of("goal", 1L)));
         for (int i = 0; i < MIX[0].length; i++)
             recipes.add(recipe("pair" + i, "a", MIX[2][i], "b", MIX[3][i],
                     Map.of("x", -(long) MIX[0][i], "y", -(long) MIX[1][i])));
-        var budget = budget(new AtomicBoolean(), next);
+        var budget = budget(new AtomicBoolean());
         try (var search = new CountDemandSearch<>(new GraphCompiler<>(recipes), "goal", 1, Map.of(),
                 Set.of("a", "b"), Map.of(), Set.of(), true, true, budget, System.nanoTime())
                 .terminalBoundary(Set.of())) {
@@ -132,8 +130,8 @@ public final class CountDemandCornerTest {
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
-    private static PlanningBudget budget(AtomicBoolean stop, boolean next) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, stop::get, System::nanoTime, next);
+    private static PlanningBudget budget(AtomicBoolean stop) {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, stop::get, System::nanoTime);
     }
 
     private static void released(PlanningBudget budget) {

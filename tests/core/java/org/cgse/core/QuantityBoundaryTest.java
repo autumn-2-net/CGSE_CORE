@@ -16,12 +16,11 @@ public final class QuantityBoundaryTest {
     public static void main(String[] args) {
         for (String mode : List.of("owner", "direct", "short", "tail", "spare")) {
             run(mode);
-            run(mode + "old");
         }
     }
 
     private static void run(String m) {
-        boolean next=!m.endsWith("old"), spare=m.startsWith("spare");
+        boolean spare=m.startsWith("spare");
         boolean shortByOne=m.startsWith("short"), wide=m.startsWith("tail");
         int extra=wide ? 127 : 0;
         var recipes=new ArrayList<GraphRecipe<String>>();
@@ -34,7 +33,7 @@ public final class QuantityBoundaryTest {
         long cap=3L*recipes.size()+1+3;
         boolean direct=m.startsWith("direct") || wide || spare;
         if(direct) {
-            var b=new PlanningBudget(0,spare?LARGE:cap,LARGE,0,MEMORY,()->false,()->1L,next);
+            var b=new PlanningBudget(0,spare?LARGE:cap,LARGE,0,MEMORY,()->false,()->1L);
             Map<String,Long> stock=spare ? Map.of("dust",1L) : Map.of();
             var q=new QuantityAnalysis<>(c,"T",1,stock,Set.of(),Map.of(),Set.of(),b);
             try {
@@ -46,7 +45,7 @@ public final class QuantityBoundaryTest {
             }
             return;
         }
-        var b=new PlanningBudget(0,LARGE,LARGE,0,MEMORY,()->false,()->1L,next);
+        var b=new PlanningBudget(0,LARGE,LARGE,0,MEMORY,()->false,()->1L);
         var owner=new GraphPlanningWork<>(c,"T",1,Map.<String,Long>of(),false,false,b).missingPreview(false);
         try {
             while(!b.diagnostics().contains("region_solve@")) {
