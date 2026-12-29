@@ -109,6 +109,26 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
 
     @Override public int size() { return count; }
 
+    // A single index descent for a provisional union. A hit is only a
+    // possible equal vector. Collisions and unindexed maps are resolved
+    // by the normal incremental Pareto sweep, never by dropping a word.
+    int similar(GraphPlan<?> plan) {
+        if (!(plan.missingExact() instanceof ReceiptAmounts<?, ?> bill)) return -1;
+        long amount = bill.amountBit(), keys = bill.supportBit();
+        var node = this;
+        int index = 0;
+        while ((node.amountBits & amount) != 0 && (node.supportBits & keys) != 0) {
+            if (node.value != null) return index;
+            if ((node.left.amountBits & amount) != 0 && (node.left.supportBits & keys) != 0) {
+                node = node.left;
+            } else {
+                index += node.left.count;
+                node = node.right;
+            }
+        }
+        return -1;
+    }
+
     /**
      * Jump over one whole subtree of certified trades. Nonnegative vectors
      * ordered componentwise can have the same total only if equal. Positive

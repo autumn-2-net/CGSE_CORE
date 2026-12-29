@@ -57,13 +57,12 @@ final class RefillPublication<K> implements AutoCloseable {
         try {
             var original = ReceiptOptions.copy(preferred.alternatives());
             var options = original;
-            if (!matches(preferred, other, budget) && !boundary(options, other, budget))
+            if (!matches(preferred, other, budget) && indexOf(options, other, budget) < 0)
                 options = options.append(RefillFrontier.flat(other));
             var incoming = ReceiptOptions.copy(other.alternatives());
             if (!incoming.isEmpty() && original != incoming) {
-                if (matches(preferred, incoming.get(0), budget)) incoming = incoming.range(1, incoming.size());
-                else if (matches(preferred, incoming.get(incoming.size() - 1), budget))
-                    incoming = incoming.range(0, incoming.size() - 1);
+                int at = indexOf(incoming, preferred, budget);
+                if (at >= 0) incoming = incoming.range(0, at).concat(incoming.range(at + 1, incoming.size()));
                 options = options.concat(incoming);
             }
             var next = options == original ? preferred : preferred.withAlternatives(options);
@@ -74,9 +73,13 @@ final class RefillPublication<K> implements AutoCloseable {
         }
     }
 
-    private static boolean boundary(List<? extends GraphPlan<?>> options, GraphPlan<?> plan, PlanningBudget budget) {
-        return !options.isEmpty() && (matches(options.get(options.size() - 1), plan, budget)
-                || options.size() > 1 && matches(options.get(0), plan, budget));
+    private static int indexOf(ReceiptOptions<?> options, GraphPlan<?> plan, PlanningBudget budget) {
+        int last = options.size() - 1;
+        if (last < 0) return -1;
+        if (matches(options.get(last), plan, budget)) return last;
+        if (last > 0 && matches(options.get(0), plan, budget)) return 0;
+        int at = last > 1 ? options.similar(plan) : -1;
+        return at > 0 && at < last && matches(options.get(at), plan, budget) ? at : -1;
     }
 
     private static boolean matches(GraphPlan<?> a, GraphPlan<?> b, PlanningBudget budget) {
@@ -91,7 +94,7 @@ final class RefillPublication<K> implements AutoCloseable {
             long checks = ambiguous(a.missingExact(), b.missingExact()) + ambiguous(a.initialExact(), b.initialExact())
                     + ambiguous(a.seeds(), b.seeds());
             if (checks == 0) return true;
-            if (checks > RefillComparison.SLICE || budget.remainingWork() == 0) return false;
+            if (checks > RefillComparison.SLICE) return false;
             budget.dispatch(checks);
             return a.missingExact().equals(b.missingExact()) && a.initialExact().equals(b.initialExact())
                     && a.seeds().equals(b.seeds());

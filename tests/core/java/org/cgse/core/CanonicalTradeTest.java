@@ -35,12 +35,12 @@ public final class CanonicalTradeTest {
         var out=new ArrayList<GraphPlan<String>>();out.add(root);out.addAll(root.alternatives());return out;
     }
 
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0,1_000_000,1_000_000,8192,16L<<20,()->false,System::nanoTime,next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0,1_000_000,16L<<20,()->false,System::nanoTime);
     }
 
-    private static GraphPlan<String> canonical(GraphCompiler<String> compiler, boolean next) {
-        var b=budget(next);
+    private static GraphPlan<String> canonical(GraphCompiler<String> compiler) {
+        var b=budget();
         GraphPlan<String> result;
         try(var fresh=CountPayments.fromRequest(compiler,"G",1,STOCK,
                 Set.of(),Map.of(),Set.of(),false,true,b).deferDiagnostics()) {
@@ -52,22 +52,22 @@ public final class CanonicalTradeTest {
     }
 
     private static void run(String mode) {
-        boolean next=mode.endsWith("Next");
         var shortcut=cheap(mode.startsWith("tie")?5:mode.startsWith("worse")?6:4);
         var catalog=new ArrayList<>(CATALOG);
         if(mode.startsWith("reverse"))catalog.add(0,shortcut);else catalog.add(shortcut);
         var c=new GraphCompiler<>(catalog);
         var incumbent=new GraphPlan<>("G",1,false,new PlanStep.Batch("shortcut",1),Map.of("shortcut",shortcut),
                 shortcut.inputs(),Map.<String,Long>of(),Map.of("B",shortcut.inputs().get("B")),GraphPlan.Result.MISSING_INPUT,0,0);
-        var fresh=canonical(c,next);
+        var fresh=canonical(c);
         var union=rows(fresh); union.add(incumbent);
         for(var p:union) {
             PlanVerifier.verify(p.fundedForVerification());
             if(!check(p,c,Set.of())) throw new AssertionError("invalid reference "+p.missing());
             p.markNetProductionVerified();
         }
-        var b=budget(next); GraphPlan<String> result;
+        var b=budget(); GraphPlan<String> result;
         try(var search=new CountPayments<>(c,incumbent,STOCK,Set.of(),Set.of(),true,false,b)) {
+            search.retainUnchanged(false);
             while (!search.step()) {
                 if (rows(search.result()).stream().noneMatch(p -> SeedPortfolio.dominates(p, incumbent)))
                     throw new AssertionError("Paused merge discarded the incumbent " + mode);
@@ -83,8 +83,102 @@ public final class CanonicalTradeTest {
             throw new AssertionError("lost verified incomparable bill "+p.initial());
     }
 
+    private static void bindings(String mode, boolean reverse) {
+        var shortRoute=cheap(4);
+        var oldRows=new ArrayList<>(CATALOG);oldRows.add(shortRoute);
+        var source=new GraphCompiler<>(oldRows);
+        var destination=new ArrayList<>(CATALOG);
+        boolean alias=mode.startsWith("alias"), gone=mode.startsWith("gone"), denied=mode.startsWith("deny");
+        if(!gone) destination.add(alias?cheap(6):shortRoute);
+        var c=new GraphCompiler<>(destination);
+        Set<String> excluded=denied?Set.of("shortcut"):Set.of();
+        PlanStep finish=new PlanStep.Batch("finish",1);
+        var ring=new PlanStep.Sequence(List.of(new PlanStep.Batch("return",5),finish));
+        var first=new GraphPlan<>("G",1,false,ring,Map.of("return",CATALOG.get(1),"finish",CATALOG.get(2)),
+                B5,Map.of(),B5,GraphPlan.Result.MISSING_SEED,0,0);
+        var other=new GraphPlan<>("G",1,false,new PlanStep.Batch("shortcut",1),Map.of("shortcut",shortRoute),
+                shortRoute.inputs(),Map.of(),Map.of("B",4L),GraphPlan.Result.MISSING_INPUT,0,0);
+        for(var p:List.of(first,other)) {
+            PlanVerifier.verify(p.fundedForVerification());
+            if(!check(p,source,Set.of())) throw new AssertionError("bad source");
+            p.markNetProductionVerified();
+        }
+        if(SeedPortfolio.dominates(other,first) || SeedPortfolio.dominates(first,other))
+            throw new AssertionError("not a real material trade");
+        if(!check(first,c,excluded) || check(other,c,excluded)==(alias||denied||gone))
+            throw new AssertionError("scope control");
+        var archive = reverse ? other.withAlternatives(List.of(first)) : first.withAlternatives(List.of(other));
+
+        var b=budget();
+        try(var search=new CountPayments<>(c,archive,STOCK,Set.of(),excluded,true,false,b)) {
+            while (!search.step()) {
+                var current = search.result();
+                if (current == null) continue;
+                for (var row : rows(current)) if (!check(row, c, excluded)) throw new AssertionError(
+                        "Stale word visible during review " + row.recipes().keySet());
+                if (mode.contains("Cut")) break;
+            }
+            var result=search.result();
+            for(var p:rows(result)) if(!check(p,c,excluded)) throw new AssertionError(
+                    (p==result?"primary":"option")+" reintroduced rejected "+p.recipes().keySet());
+        }
+        if(b.reservedBytes()!=0) throw new AssertionError("charge leak");
+    }
+
+    private static void interrupt(boolean cheap, String mode) {
+        var route = cheap(cheap ? 4 : 6);
+        var catalog = new ArrayList<>(CATALOG);
+        catalog.add(route);
+        var compiler = new GraphCompiler<>(catalog);
+        var incumbent = new GraphPlan<>("G", 1, false, new PlanStep.Batch("shortcut", 1), Map.of("shortcut", route),
+                route.inputs(), Map.<String,Long>of(), Map.of("B", route.inputs().get("B")),
+                GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var direct = new GraphPlan<>("G", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", CATALOG.get(2)),
+                A10, Map.<String,Long>of(), A10, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var original = incumbent.withAlternatives(List.of(direct));
+        var fresh = canonical(compiler);
+        var required = rows(fresh);
+        required.addAll(rows(original));
+        for (var p : required) {
+            PlanVerifier.verify(p.fundedForVerification());
+            if (!check(p, compiler, Set.of())) throw new AssertionError("Invalid input");
+            p.markNetProductionVerified();
+        }
+
+        boolean[] end = {false};
+        var b = new PlanningBudget(1000, 1_000_000, 16L << 20, () -> false, () -> end[0] ? 2_000_000_000L : 0L);
+        try (var work = new CountPayments<>(compiler, original, STOCK, Set.of(), Set.of(), true, false, b)) {
+            work.retainUnchanged(false);
+            work.inherit(fresh);
+            boolean admitted = false;
+            try {
+                while (!work.step()) {
+                    if (!work.incorporated(fresh)) continue;
+                    admitted = true;
+                    if (mode.equals("yield")) break;
+                    if (mode.equals("cut")) end[0] = true;
+                }
+            } catch (PlanningBudget.Exhausted ex) {
+                if (!end[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
+            }
+            var result = work.result();
+            if (!admitted || !work.checkedOptions(result))
+                throw new AssertionError("Incomplete archive handoff");
+            for (var p : rows(result)) {
+                if (!check(p, compiler, Set.of()) || p.feasible()) throw new AssertionError("Invalid import");
+                PlanVerifier.verify(p.fundedForVerification());
+            }
+            for (var p : required) if (rows(result).stream().noneMatch(q -> SeedPortfolio.dominates(q, p)))
+                throw new AssertionError("Lost paid option " + p.initial());
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked transfer");
+    }
+
     public static void main(String[] args) {
-        for(String mode:args.length==0?"better betterNext tie tieNext worse worseNext reverse reverseNext".split(" "):args)
-            run(mode);
+        for (String mode : List.of("better", "tie", "worse", "reverse")) run(mode);
+        for (String mode : List.of("whole", "yield", "cut"))
+            for (boolean cheap : new boolean[]{false, true}) interrupt(cheap, mode);
+        for (String mode : List.of("allowed", "deny", "gone", "alias", "aliasCut", "denyCut"))
+            for (boolean reverse : new boolean[]{false, true}) bindings(mode, reverse);
     }
 }

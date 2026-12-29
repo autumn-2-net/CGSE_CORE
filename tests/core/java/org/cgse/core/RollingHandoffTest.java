@@ -43,8 +43,8 @@ public final class RollingHandoffTest {
     private static void run(String mode) {
         var compiler = new GraphCompiler<>(ALL);
         boolean[] stop = {false};
-        var b = new PlanningBudget(1000,1_000_000,1_000_000,8192,16L<<20,()->false,
-                ()->stop[0]?2_000_000_000L:0L,mode.endsWith("Next"));
+        var b = new PlanningBudget(1000, 1_000_000, 16L << 20, () -> false,
+                () -> stop[0] ? 2_000_000_000L : 0L);
         var first = bill(ALL.get(0)); var other = bill(ALL.get(1));
         checked(first,compiler);
         GraphPlan<String> original;
@@ -60,6 +60,7 @@ public final class RollingHandoffTest {
         boolean cancelled=false;
         try (var search=new CountPayments<>(compiler,original,Map.of(),Set.of(),
                 Set.of(),true,false,b)) {
+            search.retainUnchanged(false);
             try {
                 while (!search.step()) {
                     if (promotion>=0 || !Collections.disjoint(search.result().missing().keySet(),prior)) continue;
@@ -68,6 +69,8 @@ public final class RollingHandoffTest {
                     if (mode.startsWith("cut")) stop[0]=true;
                     if (mode.startsWith("cancel")) b.cancel();
                 }
+            } catch (PlanningBudget.Exhausted ex) {
+                if (!stop[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
             } catch (CancellationException signal) {
                 if(!mode.startsWith("cancel")) throw signal;
                 cancelled=true;
@@ -88,7 +91,7 @@ public final class RollingHandoffTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length==0 ? "whole wholeNext yield yieldNext cut cutNext cancel cancelNext".split(" ") : args)
+        for (String mode : args.length == 0 ? new String[]{"whole", "yield", "cut", "cancel"} : args)
             run(mode);
     }
 }

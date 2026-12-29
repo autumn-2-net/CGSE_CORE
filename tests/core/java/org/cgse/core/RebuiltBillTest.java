@@ -74,13 +74,18 @@ public final class RebuiltBillTest {
                 ? List.of(bill(reverse), split()) : List.of(bill(reverse)));
         var c=new GraphCompiler<>(CATALOG);
         boolean[] expired={false};
-        var b=new PlanningBudget(1000,1_000_000,1_000_000,8192,16L<<20,
-                ()->false,()->expired[0]?2_000_000_000L:0L,mode.endsWith("Next"));
+        var b = new PlanningBudget(1000, 1_000_000, 16L << 20, () -> false,
+                () -> expired[0] ? 2_000_000_000L : 0L);
         try(var search=new CountPayments<>(c,first,Map.of(),Set.of(),Set.of(),true,false,b)) {
-            while (!search.step()) {
-                var now = search.result();
-                if (duplicate(now) || !keeps(first, now)) throw new AssertionError("Non-atomic replacement");
-                if (!mode.contains("whole") && now != first) expired[0] = true;
+            search.retainUnchanged(false);
+            try {
+                while (!search.step()) {
+                    var now = search.result();
+                    if (duplicate(now) || !keeps(first, now)) throw new AssertionError("Non-atomic replacement");
+                    if (!mode.contains("whole") && now != first) expired[0] = true;
+                }
+            } catch (PlanningBudget.Exhausted ex) {
+                if (!expired[0] || ex.limit() != PlanningBudget.Limit.TIMEOUT) throw ex;
             }
             if (!mode.contains("whole") && !expired[0]) throw new AssertionError("Missed replacement");
             var p=search.result();
@@ -92,7 +97,7 @@ public final class RebuiltBillTest {
     }
 
     public static void main(String[] args) {
-        for(String mode:args.length==0?"whole wholeNext widewhole widewholeNext cut cutNext wide wideNext".split(" ") : args) {
+        for (String mode : args.length == 0 ? new String[]{"whole", "widewhole", "cut", "wide"} : args) {
             run(mode, false);
             run(mode, true);
         }
