@@ -22,7 +22,7 @@ import static org.cgse.core.CountStockReachability.Deferral;
  */
 final class BalancedFlow<K> implements AutoCloseable {
     private enum Phase {
-        DISCOVER, INVENTORY, LINKS, ROW, SOLVE, CHECK, PRICE, RECOVER, REACHABLE, PROJECT, FOLD, RETURNS, STOCK, SIMPLEX,
+        DISCOVER, PACKET, INVENTORY, LINKS, ROW, SOLVE, CHECK, PRICE, RECOVER, REACHABLE, PROJECT, FOLD, RETURNS, STOCK, SIMPLEX,
         PAYMENT, SURPLUS, ROUND, POINT, EXPAND, SLOTS, TRAP, MINIMUM, RESCALE, CREDITS, EXCHANGE, CERTIFY, DESCENT, TERMINAL, DONE
     }
 
@@ -163,6 +163,8 @@ final class BalancedFlow<K> implements AutoCloseable {
     private final Map<String, CountLotProjection.Quota> quotas = new HashMap<>();
 
     private Phase phase = Phase.DISCOVER;
+    private BalancedPacket<K> packet;
+    private long packetEnd;
     private long memory, work;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private int at, producer, columns, slot, choice, output;
@@ -275,6 +277,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     // The paired-demand path can reuse these rows after a count scout.
     // Reaching a local exploration limit says nothing about feasibility.
     boolean preferCounts() {
+        if (phase == Phase.SOLVE && balance.preferCounts(activeWork())) return true;
         return restarted || tryPaired && phase == Phase.SIMPLEX && work >= allowance &&
                 tableau.zeroCreditPrice();
     }
@@ -656,6 +659,18 @@ final class BalancedFlow<K> implements AutoCloseable {
                 budget.check();
                 switch (phase) {
                     case DISCOVER -> discover();
+                    case PACKET -> {
+                        if (packet.proposal == null && activeWork() < packetEnd) {
+                            if (!packet.step()) break;
+                            if (packet.proposal != null) {
+                                budget.note("balanced_packet", "proposed; columns=" + columns);
+                                return false;
+                            }
+                        }
+                        packet.close();
+                        packet = null;
+                        beginBalance();
+                    }
                     case INVENTORY -> tryInventory();
                     case ROW -> row();
                     case SOLVE -> {
@@ -1002,6 +1017,33 @@ final class BalancedFlow<K> implements AutoCloseable {
         beginBalance();
     }
 
+    // Offer a repeatable integral word before building a relaxation.
+    // Limit the trial to a logarithmic number of discovery-equivalent
+    // passes or a third of the remaining turn, checked between steps.
+    private boolean beginPacket() {
+        if (compiler == null || !coupled || !alternatives || purchaseDomain != null || incumbent != null ||
+                !external.isEmpty() || stock.containsKey(target) || compiler.producers(target).size() != 1) return false;
+        long lot = compiler.producers(target).get(0).outputs().get(target);
+        long spent = activeWork();
+        long quota = Math.min((allowance - spent) / 3,
+                spent * (1 + Integer.SIZE - Integer.numberOfLeadingZeros(columns)));
+        if (amount.longValue() <= lot || quota < actions.size() + order.size()) return false;
+        packet = new BalancedPacket<>(actions.stream().map(a -> a.recipe).iterator(),
+                stock, target, lot, (amount.longValue() - 1) / lot + 1, budget);
+        packetEnd = spent + quota;
+        phase = Phase.PACKET;
+        return true;
+    }
+
+    BalancedPacket<K> offeredPacket() {
+        return packet != null && packet.proposal != null ? packet : null;
+    }
+
+    void declinePacket() {
+        packet.proposal = null;
+        packetEnd = 0;
+    }
+
     private void discover() {
         if (resolveGrants) { resolveGrant(); return; }
         if (action != null) {
@@ -1040,7 +1082,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                     return;
                 }
             }
-            beginBalance();
+            if (!beginPacket()) beginBalance();
             return;
         }
         var m = order.get(at);
@@ -2095,6 +2137,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (packet != null) { packet.close(); packet = null; }
         closeStock();
         if (links != null) links.close();
         if (projection != null) { projection.close(); projection = null; }

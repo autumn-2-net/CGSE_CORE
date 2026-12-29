@@ -221,7 +221,87 @@ public final class BalancedFlowTest {
         }
     }
 
+    private static void paymentHandoff() {
+        // Between four maximum and six minimum lots, an exact payment
+        // must use five lots. Base-seven digits force each source once.
+        var b = budget();
+        var service = new PlanningBudget.Meter();
+        int[] lots = {8193, 8199, 8241, 8535, 10593};
+        try (var balance = new CountBalance(lots.length, b)) {
+            balance.begin(false, valueOf(Arrays.stream(lots).sum()));
+            for (int i = 0; i < lots.length; i++) balance.add(i, valueOf(lots[i]));
+            balance.end();
+            boolean handedOff = false;
+            while (true) {
+                try (var visit = service.enter(b)) {
+                    if (balance.step(1)) break;
+                }
+                if (!handedOff && balance.preferCounts(service.search())) {
+                    handedOff = true;
+                    b.charge(2048);
+                }
+            }
+            if (!handedOff || balance.point() == null ||
+                    !Arrays.stream(balance.point()).allMatch(ONE::equals))
+                throw new AssertionError("Lost the pending payment");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Leaked payment state");
+    }
+
+    private static void repeatedJoins() {
+        // Two working tokens cover one round. Neither raw supplier alone
+        // covers the mixed order, and no first split can start without C.
+        var recipes = new ArrayList<>(List.of(
+                rule("left", Map.of("A", 1L, "C", 1L), Map.of("X", 2L, "Y", 3L)),
+                rule("other", Map.of("D", 1L, "C", 1L), Map.of("X", 2L, "Y", 3L)),
+                rule("right", Map.of("B", 1L, "C", 1L), Map.of("U", 5L, "V", 7L)),
+                rule("first", Map.of("X", 2L, "V", 7L), Map.of("P", 1L, "C", 1L)),
+                rule("second", Map.of("Y", 3L, "U", 5L), Map.of("Q", 1L, "C", 1L)),
+                rule("finish", Map.of("P", 1L, "Q", 1L), Map.of("T", 2L))));
+        var stocked = Map.of("A", 6L, "B", 6L, "C", 2L);
+        for (boolean reversed : new boolean[]{false, true}) {
+            if (reversed) Collections.reverse(recipes);
+            var b = budget();
+            try (var trial = new BalanceTrial<>(new GraphCompiler<>(recipes), "T", 11L, stocked,
+                    Set.of(), false, true, b, System.nanoTime())) {
+                while (!trial.step()) {}
+                verify(trial.result(), stocked, Map.of());
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked balance");
+        }
+        var mixed = Map.of("A", 3L, "D", 3L, "B", 6L, "C", 2L);
+        for (var stock : List.of(stocked, mixed, Map.of("A", 6L, "B", 6L))) {
+            var b = budget();
+            try (var packet = new BalancedPacket<>(recipes.iterator(), stock, "T", 2L, 6L, b)) {
+                while (!packet.step()) {}
+                if ((packet.proposal != null) != stock.equals(stocked)) throw new AssertionError(stock);
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked packet");
+        }
+        var mixedBudget = budget();
+        var plan = new GraphPlanner<>(new GraphCompiler<>(recipes)).plan("T", 11L, mixed, false, true, mixedBudget);
+        verify(plan, mixed, Map.of());
+        if (mixedBudget.reservedBytes() != 0) throw new AssertionError("leaked mixed allocation");
+        var b = budget();
+        long occupied = b.availableBytes() - 64;
+        b.reserve(occupied);
+        try (var packet = new BalancedPacket<>(recipes.iterator(), stocked, "T", 2L, 6L, b)) {
+            if (!packet.step() || packet.proposal != null) throw new AssertionError("packet admission");
+        }
+        b.release(occupied);
+        try (var packet = new BalancedPacket<>(recipes.iterator(), stocked, "T", 2L, 6L, b)) {
+            if (packet.step()) throw new AssertionError();
+            b.cancel();
+            packet.step();
+            throw new AssertionError("missed packet cancellation");
+        } catch (CancellationException expected) {
+            if (b.reservedBytes() != 0) throw new AssertionError("leaked cancelled packet");
+        }
+    }
+
     public static void main(String[] args) {
+        repeatedJoins();
+        paymentHandoff();
         stockedPorts();
         turns();
         internalLots();

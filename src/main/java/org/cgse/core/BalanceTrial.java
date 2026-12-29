@@ -25,6 +25,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     private CountScheduleInput<K> model;
     private CountSchedule<K> schedule;
     private AllocationSearch.Candidate<K> assembly;
+    private PlanVerification<K> packetReplay;
     private GraphPlan<K> proposal;
     private Map<K, BigInteger> incumbent;
     private Map<K, Long> required = Map.of();
@@ -49,6 +50,7 @@ final class BalanceTrial<K> implements AutoCloseable {
      * Long-running order recovery can yield once it has spent half as much
      * work as finding these counts. Its exact continuation stays live. */
     boolean checking() {
+        if (flow.offeredPacket() != null) return true;
         if (paired != null) return assembly != null;
         return values != null && (schedule == null || assembly != null || schedule.checkingOrder() ||
                 service.search() - scheduleStart < scheduleStart / 2);
@@ -137,6 +139,39 @@ final class BalanceTrial<K> implements AutoCloseable {
     }
 
     private boolean advance() {
+        var packet = flow.offeredPacket();
+        if (packet != null) {
+            String before = budget.failureDetail();
+            try {
+                if (assembly == null) {
+                    assembly = new AllocationSearch.Candidate<>(packet.proposal, packet.bindings, target, amount,
+                            physicalStock == null ? stock : physicalStock, required, external,
+                            preserve, true, false, budget, started, GraphMode.FULL)
+                            .startupCatalog(compiler.verificationCatalog(), Set.of());
+                }
+                // A balanced binary assignment is a proposal only. A stop
+                // before completion of the first replay must not expose it
+                // through result(), including during a portfolio handoff.
+                if (packetReplay == null) {
+                    if (!assembly.step()) return false;
+                    if (assembly.plan != null) packetReplay = assembly.pendingReplay();
+                }
+                if (assembly.plan != null) {
+                    if (packetReplay != null && !packetReplay.step()) return false;
+                    proposal = assembly.plan;
+                    return true;
+                }
+            } catch (PlanningBudget.Exhausted limit) {
+                if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+                budget.failureDetail(before);
+            }
+            if (packetReplay != null) { packetReplay.close(); packetReplay = null; }
+            if (assembly != null) assembly.close();
+            assembly = null;
+            flow.declinePacket();
+            // Fall through. The next flow step retires the optional
+            // word and continues with the original inventory.
+        }
         if (reverse != null) {
             if (!reverse.step()) return false;
             var fold = reverse.fold();
@@ -243,6 +278,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (packetReplay != null) packetReplay.close();
         if (paired != null) paired.close();
         if (reverse != null) reverse.close();
         if (assembly != null) assembly.close();
