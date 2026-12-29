@@ -8,7 +8,7 @@ import java.util.*;
 
 /** Exact promotion, immutable prefix snapshots and inventory-independent local scheduling. */
 public final class ExecutionArithmeticTest {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         summaries();
         ordinaryPrefixes();
         dotProducts();
@@ -61,9 +61,7 @@ public final class ExecutionArithmeticTest {
         catch (UnsupportedOperationException expected) {}
     }
 
-    private static void dotProducts() throws Exception {
-        var satisfies = CountLcg.class.getDeclaredMethod("satisfies", BigInteger[].class);
-        satisfies.setAccessible(true);
+    private static void dotProducts() {
         BigInteger[] endpoints = {BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE.negate(), BigInteger.TWO,
                 BigInteger.valueOf(Long.MIN_VALUE), BigInteger.valueOf(Long.MAX_VALUE),
                 BigInteger.ONE.shiftLeft(63), BigInteger.ONE.shiftLeft(129).negate()};
@@ -80,7 +78,7 @@ public final class ExecutionArithmeticTest {
                 check(new ArrayList<>(row.terms().keySet()).equals(List.of(0, 1, 2)), "row order is unstable");
                 var budget = budget();
                 try (var search = new CountLcg(List.of(row), point, point, budget)) {
-                    check((boolean) satisfies.invoke(search, (Object) point) == (offset >= 0), "dot product overflow changed truth");
+                    check(search.offerCandidate(point) == (offset >= 0), "dot product overflow changed truth");
                 }
                 check(budget.reservedBytes() == 0, "dot product memory leaked");
             }

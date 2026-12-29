@@ -5,71 +5,144 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.lang.reflect.*;
 
+/** A sibling may reuse only exact root consequences. Compare every sparse
+ * update with the full published box and the original integer problem. */
 public class HistoricalCacheStateTest {
-    static long assertions, assignments, states;
-    static final Field lowField=field(CountLcg.class,"low"), highField=field(CountLcg.class,"high"), rootLowField=field(CountLcg.class,"rootLow"), rootHighField=field(CountLcg.class,"rootHigh"), rowsField=field(CountLcg.class,"rows"), activityField=field(CountLcg.class,"rowActivity");
-    static Field field(Class<?> owner,String name){try{Field f=owner.getDeclaredField(name);f.setAccessible(true);return f;}catch(Exception e){throw new RuntimeException(e);}}
-    static Object minimum(Object cache)throws Exception{var m=cache.getClass().getDeclaredMethod("minimum");m.setAccessible(true);return m.invoke(cache);}
-    static void expect(boolean b,String message){assertions++;if(!b)throw new AssertionError(message);}
-    static void state(CountLcg search)throws Exception{
-        BigInteger[] lo=(BigInteger[])lowField.get(search),hi=(BigInteger[])highField.get(search),rlo=(BigInteger[])rootLowField.get(search),rhi=(BigInteger[])rootHighField.get(search);
-        @SuppressWarnings("unchecked") var rows=(List<ExactLinearProgram.Constraint>)rowsField.get(search);
-        Object[] activities=(Object[])activityField.get(search);
-        for(int r=0;r<Math.min(rows.size(),activities.length);r++){
-            Object cache=activities[r];if(cache==null||!field(cache.getClass(),"valid").getBoolean(cache))continue;
-            BigInteger sum=BigInteger.ZERO,max=BigInteger.ZERO;int inf=0,xor=0;
-            for(var term:rows.get(r).terms().entrySet()){
-                int id=term.getKey();BigInteger a=term.getValue();if(a.signum()==0)continue;
-                BigInteger endpoint=a.signum()>0?lo[id]:hi[id];
-                if(endpoint==null){inf++;xor^=id;}else sum=sum.add(a.multiply(endpoint));
-                if(rhi[id]==null)max=null;else if(max!=null)max=max.max(a.abs().multiply(rhi[id].subtract(rlo[id])));
-            }
-            expect(sum.equals(minimum(cache)),"stale minimum row"+r);
-            expect(inf==field(cache.getClass(),"infinities").getInt(cache),"bad infinite count");
-            expect(xor==field(cache.getClass(),"infiniteXor").getInt(cache),"bad infinite xor");
-            expect(Objects.equals(max,field(cache.getClass(),"maximumChange").get(cache)),"bad immutable maximum");
+    static long assertions, assignments, states, updates;
+
+    private static void expect(boolean ok, String message) {
+        assertions++;
+        if (!ok) throw new AssertionError(message);
+    }
+
+    private static final class Oracle {
+        final BigInteger[] min, max;
+        Oracle(int n) {
+            min = new BigInteger[n];
+            max = new BigInteger[n];
         }
-        states++;
+
+        void accept(BigInteger[] point) {
+            for (int i = 0; i < min.length; i++) {
+                min[i] = min[i] == null ? point[i] : min[i].min(point[i]);
+                max[i] = max[i] == null ? point[i] : max[i].max(point[i]);
+            }
+        }
+
+        boolean feasible() { return min[0] != null; }
+
+        CountModelViews.Domains state(CountLcg search, CountModelViews.Domains previous) {
+            var next = search.rootBox();
+            expect(next.version() >= previous.version() && next.version() == search.rootVersion(), "stale cursor");
+            var changes = new BitSet(next.size());
+            for (int event = Math.toIntExact(previous.version()); event < next.version(); event++) {
+                int column = search.rootColumn(event);
+                expect(column >= 0 && column < next.size(), "invalid event");
+                changes.set(column);
+                updates++;
+            }
+            for (int i = 0; i < next.size(); i++) {
+                var lo = next.lower(i);
+                var hi = next.upper(i);
+                expect(lo.compareTo(previous.lower(i)) >= 0, "lost lower bound");
+                expect(previous.upper(i) == null || hi != null && hi.compareTo(previous.upper(i)) <= 0, "lost upper bound");
+                if (!changes.get(i))
+                    expect(lo.equals(previous.lower(i)) && Objects.equals(hi, previous.upper(i)), "undelivered bound");
+                if (feasible())
+                    expect(lo.compareTo(min[i]) <= 0 && (hi == null || hi.compareTo(max[i]) >= 0),
+                            "shared bound removed feasible value " + i);
+            }
+            states++;
+            return next;
+        }
     }
-    static boolean satisfies(List<ExactLinearProgram.Constraint> rows,BigInteger[] x){
-        for(var row:rows){BigInteger sum=BigInteger.ZERO;for(var t:row.terms().entrySet())sum=sum.add(t.getValue().multiply(x[t.getKey()]));if(sum.compareTo(row.upper())>0)return false;}return true;
+
+    private static boolean satisfies(List<ExactLinearProgram.Constraint> rows, BigInteger[] x) {
+        for (var row : rows) {
+            var sum = BigInteger.ZERO;
+            for (var term : row.terms().entrySet())
+                sum = sum.add(term.getValue().multiply(x[term.getKey()]));
+            if (sum.compareTo(row.upper()) > 0) return false;
+        }
+        return true;
     }
-    static boolean enumerate(int at,int[] lo,int[] hi,BigInteger[] values,List<ExactLinearProgram.Constraint> rows){
-        if(at==lo.length){assignments++;return satisfies(rows,values);}
-        boolean sat=false;for(int value=lo[at];value<=hi[at];value++){values[at]=BigInteger.valueOf(value);sat|=enumerate(at+1,lo,hi,values,rows);}return sat;
+
+    private static void enumerate(int at, int[] lo, int[] hi, BigInteger[] values,
+                                  List<ExactLinearProgram.Constraint> rows, Oracle oracle) {
+        if (at == lo.length) {
+            assignments++;
+            if (satisfies(rows, values)) oracle.accept(values);
+            return;
+        }
+        for (int value = lo[at]; value <= hi[at]; value++) {
+            values[at] = BigInteger.valueOf(value);
+            enumerate(at + 1, lo, hi, values, rows, oracle);
+        }
     }
-    public static void main(String[] args)throws Exception{
-        Random random=new Random(9193011);int models=0,sat=0,unsat=0,proofs=0;
-        for(int test=0;test<4000;test++){
-            int n=2+random.nextInt(5);int[] lower=new int[n],upper=new int[n];BigInteger[] lo=new BigInteger[n],hi=new BigInteger[n];int[] planted=new int[n];
-            boolean binary=test%4==0;
-            for(int i=0;i<n;i++){lower[i]=binary?0:random.nextInt(3);upper[i]=lower[i]+(binary?1:random.nextInt(4));lo[i]=BigInteger.valueOf(lower[i]);hi[i]=BigInteger.valueOf(upper[i]);planted[i]=lower[i]+random.nextInt(upper[i]-lower[i]+1);}
-            var rows=new ArrayList<ExactLinearProgram.Constraint>();BigInteger scale=test%17==0?BigInteger.TEN.pow(70):BigInteger.ONE;
-            for(int r=0,count=n+random.nextInt(7);r<count;r++){
-                var terms=new LinkedHashMap<Integer,BigInteger>();long b=0;
-                for(int i=0;i<n;i++){int a=random.nextInt(19)-9;if(a!=0){terms.put(i,BigInteger.valueOf(a).multiply(scale));b+=a*planted[i];}}
-                b+=test%3==0?random.nextInt(7):random.nextInt(11)-6;
-                rows.add(new ExactLinearProgram.Constraint(terms,BigInteger.valueOf(b).multiply(scale)));
+
+    public static void main(String[] args) {
+        Random random = new Random(9193011);
+        int models = 0, sat = 0, unsat = 0;
+        for (int test = 0; test < 4000; test++) {
+            int n = 2 + random.nextInt(5);
+            int[] lower = new int[n], upper = new int[n], planted = new int[n];
+            BigInteger[] lo = new BigInteger[n], hi = new BigInteger[n];
+            boolean binary = test % 4 == 0;
+            for (int i = 0; i < n; i++) {
+                lower[i] = binary ? 0 : random.nextInt(3);
+                upper[i] = lower[i] + (binary ? 1 : random.nextInt(4));
+                lo[i] = BigInteger.valueOf(lower[i]);
+                hi[i] = BigInteger.valueOf(upper[i]);
+                planted[i] = lower[i] + random.nextInt(upper[i] - lower[i] + 1);
+            }
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            BigInteger scale = test % 17 == 0 ? BigInteger.TEN.pow(70) : BigInteger.ONE;
+            for (int r = 0, count = n + random.nextInt(7); r < count; r++) {
+                var terms = new LinkedHashMap<Integer, BigInteger>();
+                long b = 0;
+                for (int i = 0; i < n; i++) {
+                    int a = random.nextInt(19) - 9;
+                    if (a != 0) {
+                        terms.put(i, BigInteger.valueOf(a).multiply(scale));
+                        b += a * planted[i];
+                    }
+                }
+                b += test % 3 == 0 ? random.nextInt(7) : random.nextInt(11) - 6;
+                rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(b).multiply(scale)));
             }
             // Infinite original endpoints become finite through actual row propagation.
-            if(test%7==0)for(int i=0;i<n;i++){rows.add(new ExactLinearProgram.Constraint(Map.of(i,BigInteger.ONE),hi[i]));hi[i]=null;}
-            boolean oracle=enumerate(0,lower,upper,new BigInteger[n],rows);
-            var budget=new PlanningBudget(0,1000000,64L<<20,()->false,System::nanoTime);
-            try(var search=new CountLcg(rows,lo,hi,budget,true)){
-                if(binary)search.learnedRelaxation();
-                for(int round=0;round<100000;round++){
-                    boolean done=search.step();state(search);
-                    if(!done)continue;
-                    break;
-                }
-                var point=HistoricalCountAssertions.retained(rows,lo,hi,search);expect(oracle==(point!=null),"oracle mismatch test="+test);
-                if(point!=null)sat++;
-                else{expect(search.infeasible(),"tiny unknown");expect(CountProof.verify(search.certificate(),2_000_000)==CountProof.Verdict.VERIFIED,"proof failure");unsat++;proofs++;}
+            if (test % 7 == 0) for (int i = 0; i < n; i++) {
+                rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), hi[i]));
+                hi[i] = null;
             }
-            expect(budget.reservedBytes()==0,"leak");models++;
+            var oracle = new Oracle(n);
+            enumerate(0, lower, upper, new BigInteger[n], rows, oracle);
+            var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
+            try (var search = new CountLcg(rows, lo, hi, budget, true)) {
+                if (binary) search.learnedRelaxation();
+                var box = new CountModelViews.Domains(lo.clone(), hi.clone(), 0);
+                boolean done;
+                do {
+                    done = search.step();
+                    box = oracle.state(search, box);
+                } while (!done);
+                var point = HistoricalCountAssertions.retained(rows, lo, hi, search);
+                expect(oracle.feasible() == (point != null), "oracle mismatch test=" + test);
+                if (point != null) sat++;
+                else {
+                    expect(search.infeasible(), "tiny unknown");
+                    expect(HistoricalCountAssertions.replay(rows, lo, hi, search.certificate(), 2_000_000)
+                            == CountProof.Verdict.VERIFIED, "proof failure");
+                    unsat++;
+                }
+            }
+            expect(budget.reservedBytes() == 0, "leak");
+            models++;
         }
-        System.out.println("CACHE_STATE models="+models+" assignments="+assignments+" states="+states+" assertions="+assertions+" sat="+sat+" unsat="+unsat+" proofs="+proofs+" leaks=0");
+        expect(updates > 0, "no bound changes");
+        System.out.println("CACHE_STATE models=" + models + " assignments=" + assignments + " states=" + states
+                + " updates=" + updates + " assertions=" + assertions + " sat=" + sat + " unsat=" + unsat
+                + " proofs=" + unsat + " leaks=0");
     }
 }
