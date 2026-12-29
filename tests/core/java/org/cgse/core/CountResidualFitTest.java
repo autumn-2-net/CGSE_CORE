@@ -69,17 +69,7 @@ public final class CountResidualFitTest {
 
     private static BigInteger[] solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, int work) {
         var budget = budget(new AtomicBoolean());
-        try (var search = new CountStructureSearch(rows, low, high, budget, work).retained()) {
-            while (true) {
-                while (!search.step()) {}
-                check(!search.infeasible(), "a fit cannot prove infeasibility");
-                if (!search.paused()) return search.counts();
-                check(search.counts() == null, "partial candidate");
-                search.resume(97);
-            }
-        } finally {
-            check(budget.reservedBytes() == 0, "workspace leak");
-        }
+        return ContinuationAdmissionTest.solve(rows, low, high, budget, work);
     }
 
     private static PlanningBudget budget(AtomicBoolean stop) {

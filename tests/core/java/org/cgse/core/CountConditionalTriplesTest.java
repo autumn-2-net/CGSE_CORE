@@ -34,7 +34,7 @@ public final class CountConditionalTriplesTest {
             Collections.shuffle(rows, random);
             boolean expected = exhaustive(model, n);
             if (expected) possible++; else impossible++;
-            check(search(model, 1024, 79) == expected, "incorrect result on " + iteration);
+            check(search(model) == expected, "incorrect result on " + iteration);
         }
         check(possible > 0 && impossible > 0, "missing polarity coverage");
         // Four disjoint blocks, capacity two per block, plus one free
@@ -45,7 +45,7 @@ public final class CountConditionalTriplesTest {
         for (int offset = 0; offset < 20; offset += 5)
             for (int bits = 0; bits < 32; bits++) if (Integer.bitCount(bits) == 3)
                 add(grouped, (long) bits << offset, 1, 2, 0, 0);
-        check(!search(grouped, 1024, 113), "group upper bound");
+        check(!search(grouped), "group upper bound");
         System.out.println("Conditional triples: " + possible + " feasible, " + impossible +
                 " impossible by enumeration, grouped conflict verified");
     }
@@ -89,14 +89,11 @@ public final class CountConditionalTriplesTest {
         return true;
     }
 
-    private static boolean search(Model model, long grant, long slice) {
+    private static boolean search(Model model) {
         var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 8L << 20, () -> false, () -> 0L, true);
-        try (var search = new CountCardinalitySearch(model.rows, model.low, model.high, budget, grant).retained()) {
-            while (true) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                check(!search.infeasible() && search.counts() == null, "pause published a result");
-                search.resume(slice);
+        try (var search = new CountCardinalitySearch(model.rows, model.low, model.high, budget)) {
+            while (!search.step()) {
+                check(!search.infeasible() && search.counts() == null, "unfinished search published a result");
             }
             if (search.infeasible()) return false;
             var x = search.counts();

@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static java.math.BigInteger.*;
 
-/** Declining a turn does not execute a check or manufacture a zero child grant. */
+/** Move an unfinished search to a worker without resetting or double billing its request. */
 public final class ContinuationAdmissionTest {
     private static void refused(Runnable action) {
         try {
@@ -21,13 +21,11 @@ public final class ContinuationAdmissionTest {
     }
 
     private static CountStructureSearch parked(PlanningBudget b) {
-        // Free y keeps the frontier open after enforcing x=0. The repeated
-        // restrictions put the first propagation over the 1024-unit turn.
+        // Free y keeps the frontier open after enforcing x=0.
         var rows = Collections.nCopies(300, new ExactLinearProgram.Constraint(Map.of(0, ONE), ZERO));
-        var s = new CountStructureSearch(rows, new BigInteger[]{ZERO, ZERO}, new BigInteger[]{ONE, ONE}, b, 1024).retained();
+        var s = new CountStructureSearch(rows, new BigInteger[]{ZERO, ZERO}, new BigInteger[]{ONE, ONE}, b);
         try {
-            while (!s.step()) {}
-            if (!s.paused() || s.counts() != null || s.infeasible()) throw new AssertionError("Expected open frontier");
+            if (s.step() || s.counts() != null || s.infeasible()) throw new AssertionError("Expected open frontier");
             return s;
         } catch (RuntimeException | Error failure) {
             s.close();
@@ -42,34 +40,51 @@ public final class ContinuationAdmissionTest {
             long ticks = b.searchTicks();
             var meter = new PlanningBudget.Meter();
             var work = new PlanningScheduler.Work<Boolean>() {
-                boolean resumed;
                 public boolean advance(PlanningScheduler.Slice slice) {
                     try (var visit = meter.enter(b)) {
-                        if (!resumed) {
-                            search.resume(4096);
-                            resumed = true;
-                        }
                         return search.step();
                     }
                 }
                 public Boolean result() {
                     var point = search.counts();
                     if (point == null || !ZERO.equals(point[0]) || !Set.of(ZERO, ONE).contains(point[1]) ||
-                            search.paused() || search.infeasible()) throw new AssertionError("Invalid point");
+                            search.infeasible()) throw new AssertionError("Invalid point");
                     return true;
                 }
                 public Boolean limited(PlanningBudget.Exhausted stop) {
-                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || resumed || !search.paused() ||
+                    if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
                             search.counts() != null || search.infeasible()) throw new AssertionError("Wrong handoff", stop);
                     return false;
                 }
             };
             if (scheduler.submit(work, b).get(5, TimeUnit.SECONDS) == empty ||
                     meter.search() != PlanningBudget.units(b.searchTicks() - ticks) ||
-                    (meter.search() == 0) != empty)
-                throw new AssertionError("No-work refusal or worker debit mismatch");
+                    (empty ? meter.search() != 1 : meter.search() <= 0))
+                throw new AssertionError("Attempted operation or worker debit mismatch");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Structural workspace retained");
+    }
+
+    static BigInteger[] solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
+                              PlanningBudget budget, long slice) {
+        var queue = new AnytimeQueue(budget);
+        queue.add(rows, slice * PlanningBudget.WORK_SCALE, 0);
+        try (var search = CountStructureSearch.full(rows, low, high, budget)) {
+            while (true) {
+                try (var turn = queue.select().begin()) {
+                    do {
+                        if (search.step()) {
+                            if (search.infeasible()) throw new AssertionError("Repair proved an unsupported conflict");
+                            return search.counts();
+                        }
+                        if (search.counts() != null || search.infeasible())
+                            throw new AssertionError("Candidate on pause");
+                    } while (!turn.yielded());
+                }
+            }
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Leaked repair workspace");
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -79,12 +94,12 @@ public final class ContinuationAdmissionTest {
         var b = new PlanningBudget(0, 1, 16L << 20, stop::get, System::nanoTime);
         b.operation(PlanningBudget.Operation.SCAN, 0);
         if (b.remainingWork() != 0) throw new AssertionError("Only a partial unit remains");
-        refused(() -> CountContinuation.deadline(0, 1, b));
-        if (b.searchTicks() != 4) throw new AssertionError("A rejected grant spent the partial remainder");
+        b.checkpoint();
+        if (b.searchTicks() != 4) throw new AssertionError("A checkpoint spent the partial remainder");
         b.operations(PlanningBudget.Operation.SCAN, 0, 3);
         stop.set(true);
         try {
-            CountContinuation.deadline(0, 1, b);
+            b.checkpoint();
             throw new AssertionError("Cancellation lost");
         } catch (CancellationException expected) {}
         stop.set(false);

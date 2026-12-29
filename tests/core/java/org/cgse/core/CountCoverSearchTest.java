@@ -158,23 +158,7 @@ public final class CountCoverSearchTest {
 
     private static BigInteger[] solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, int work) {
         var budget = budget(new AtomicBoolean(), 2_000_000);
-        boolean paused = false;
-        try (var search = new CountStructureSearch(rows, low, high, budget, work).retained()) {
-            while (true) {
-                while (!search.step()) {}
-                check(!search.infeasible(), "false negative");
-                if (!search.paused()) {
-                    check(work > 1024 || paused, "no split");
-                    check(budget.diagnostics().contains("count_cover_search"), "not using cover search");
-                    return search.counts();
-                }
-                check(search.counts() == null, "candidate on pause");
-                paused = true;
-                search.resume(67);
-            }
-        } finally {
-            check(budget.reservedBytes() == 0, "resume leak");
-        }
+        return ContinuationAdmissionTest.solve(rows, low, high, budget, work);
     }
 
     private static ExactLinearProgram.Constraint shifted(int[] weights, int bound, BigInteger[] low) {

@@ -4,8 +4,10 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -18,11 +20,11 @@ public final class CountStructureAdmissionPressureTest {
 
     private static void decline(boolean packing, BigInteger[] lo, BigInteger[] hi, PlanningBudget budget) {
         if (packing) {
-            try (var search = new CountBinPackingSearch(ROWS, lo, hi, budget, 100_000)) {
+            try (var search = new CountBinPackingSearch(ROWS, lo, hi, budget)) {
                 if (!search.step() || search.counts() != null || search.infeasible()) throw new AssertionError("packing");
             }
         } else {
-            try (var search = new CountCardinalitySearch(ROWS, lo, hi, budget, 100_000)) {
+            try (var search = new CountCardinalitySearch(ROWS, lo, hi, budget)) {
                 if (!search.step() || search.counts() != null || search.infeasible()) throw new AssertionError("cardinality");
             }
         }
@@ -76,11 +78,63 @@ public final class CountStructureAdmissionPressureTest {
         var hi = new BigInteger[]{valueOf(6), valueOf(3)};
         decline(true, lo, hi, budget);
         var row = new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), valueOf(-6));
-        try (var search = new CountCardinalitySearch(List.of(row), lo, hi, budget, 200_000)) {
+        try (var search = new CountCardinalitySearch(List.of(row), lo, hi, budget)) {
             while (!search.step()) {}
             if (!Arrays.equals(search.counts(), hi) || search.infeasible()) throw new AssertionError("shifted unit interval");
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("witness leak");
+    }
+
+    private static void widePacking() {
+        // Twenty bins and 520 binary variables. Every item fits alone,
+        // even the lightest pair cannot fit together. Thus the optimum is 20.
+        int bins = 20, items = bins + 6, size = bins * items;
+        var lo = new BigInteger[size];
+        var hi = new BigInteger[size];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var goal = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < items; i++) {
+            var group = new LinkedHashMap<Integer, BigInteger>();
+            for (int j = 0; j < bins; j++) {
+                group.put(i * bins + j, ONE);
+                goal.put(i * bins + j, ONE.negate());
+            }
+            rows.add(new ExactLinearProgram.Constraint(group, ONE));
+        }
+        for (int j = 0; j < bins; j++) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            for (int i = 0; i < items; i++) terms.put(i * bins + j, valueOf((1L << 27) + i));
+            rows.add(new ExactLinearProgram.Constraint(terms, valueOf((1L << 27) + items)));
+        }
+        rows.add(new ExactLinearProgram.Constraint(goal, valueOf(-bins)));
+        var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        try (var search = new CountBinPackingSearch(rows, lo, hi, budget)) {
+            if (search.step()) throw new AssertionError("Lost bin frontier");
+            long held = budget.reservedBytes();
+            search.trim(budget.availableBytes() + 1, PlanningBudget.Pressure.CACHE);
+            if (budget.reservedBytes() >= held) throw new AssertionError("Unreclaimable dominance table");
+            long spare = budget.availableBytes();
+            if (!budget.tryReserve(spare)) throw new AssertionError("Pressure setup");
+            try {
+                while (!search.step()) {}
+                var x = search.counts();
+                if (x == null || search.infeasible()) throw new AssertionError("Lost stack under pressure");
+                for (var row : rows) {
+                    var sum = ZERO;
+                    for (var term : row.terms().entrySet()) {
+                        var v = x[term.getKey()];
+                        if (!v.equals(ZERO) && !v.equals(ONE)) throw new AssertionError("Invalid choice");
+                        sum = sum.add(term.getValue().multiply(v));
+                    }
+                    if (sum.compareTo(row.upper()) > 0) throw new AssertionError("Unfunded choice");
+                }
+            } finally {
+                budget.release(spare);
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked bin stack");
     }
 
     public static void main(String[] args) {
@@ -93,5 +147,6 @@ public final class CountStructureAdmissionPressureTest {
             interruption(packing);
         }
         shifted();
+        widePacking();
     }
 }

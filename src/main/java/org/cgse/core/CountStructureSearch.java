@@ -19,6 +19,7 @@ final class CountStructureSearch implements AutoCloseable {
     private CountCoverSearch cover;
     private CountResidualFit fit;
     private long work;
+    private final AnytimeQueue structural;
     private int stage;
     private boolean complete, infeasible;
     private boolean retaining, paused;
@@ -26,12 +27,29 @@ final class CountStructureSearch implements AutoCloseable {
 
     CountStructureSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                          PlanningBudget budget, long maximumWork) {
+        this(rows, lower, upper, budget);
+        allowance = maximumWork;
+    }
+
+    CountStructureSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                         PlanningBudget budget) {
         this.rows = rows;
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 3);
-        complete = allowance < 1024;
+        structural = new AnytimeQueue(budget);
+        structural.add(CountCardinalitySearch.class);
+        structural.add(CountBinPackingSearch.class);
+    }
+
+    /** The outer model may also use repairs which themselves solve submodels. */
+    static CountStructureSearch full(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                                     BigInteger[] upper, PlanningBudget budget) {
+        return new CountStructureSearch(rows, lower, upper, budget).retained();
+    }
+
+    void trim(long request, PlanningBudget.Pressure level) {
+        if (packing != null) packing.trim(request, level);
     }
 
     boolean step() {
@@ -39,35 +57,38 @@ final class CountStructureSearch implements AutoCloseable {
         long before = budget.threadTicks();
         try {
             budget.check();
-            if (work >= allowance) {
+            if (allowance > 0 && work >= allowance) {
                 if (retaining) return paused = true;
                 return complete = true;
             }
             if (stage == 0) {
-                if (cardinality == null) {
-                    cardinality = new CountCardinalitySearch(rows, lower, upper, budget, allowance - work);
-                    if (retaining) cardinality.retained();
+                var ticket = structural.select();
+                if (ticket == null) {
+                    if (!retaining) return complete = true;
+                    stage++;
+                } else {
+                    try (var turn = ticket.begin()) {
+                        if (ticket.key() == CountCardinalitySearch.class) {
+                            if (cardinality == null) cardinality = new CountCardinalitySearch(rows, lower, upper, budget);
+                            if (!cardinality.step()) return false;
+                            counts = cardinality.counts();
+                            infeasible = cardinality.infeasible();
+                            cardinality.close();
+                            cardinality = null;
+                        } else {
+                            if (packing == null) packing = new CountBinPackingSearch(rows, lower, upper, budget);
+                            if (!packing.step()) return false;
+                            counts = packing.counts();
+                            infeasible = packing.infeasible();
+                            packing.close();
+                            packing = null;
+                        }
+                    }
+                    ticket.finish();
+                    return complete = counts != null || infeasible;
                 }
-                if (!cardinality.step()) return false;
-                if (cardinality.paused()) return paused = true;
-                counts = cardinality.counts();
-                infeasible = cardinality.infeasible();
-                cardinality.close();
-                cardinality = null;
-                stage++;
-            } else if (stage == 1) {
-                if (packing == null) {
-                    packing = new CountBinPackingSearch(rows, lower, upper, budget, allowance - work);
-                    if (retaining) packing.retained();
-                }
-                if (!packing.step()) return false;
-                if (packing.paused()) return paused = true;
-                counts = packing.counts();
-                infeasible = packing.infeasible();
-                packing.close();
-                packing = null;
-                stage++;
-            } else if (stage == 2) {
+            }
+            if (stage == 1) {
                 if (cover == null) cover = CountCoverSearch.create(rows, lower, upper, budget);
                 if (cover != null) {
                     if (!cover.step()) return false;
@@ -87,7 +108,7 @@ final class CountStructureSearch implements AutoCloseable {
                 fit = null;
                 return complete = true;
             }
-            return complete = counts != null || infeasible || stage == 2 && !retaining;
+            return false;
         } finally {
             work += charges.add(budget, before);
         }
@@ -113,8 +134,6 @@ final class CountStructureSearch implements AutoCloseable {
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Structural search is not paused");
         long next = Math.min(quantum, budget.requireSearchRoom());
-        if (cardinality != null) cardinality.resume(next);
-        if (packing != null) packing.resume(next);
         allowance = work + next;
         paused = false;
     }
