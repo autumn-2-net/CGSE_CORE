@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** A dynamic tool must not discard a verified ordinary-material refill plan. */
 public final class CapturedRefillPreviewTest {
@@ -74,10 +75,11 @@ public final class CapturedRefillPreviewTest {
                 var references = view.rows().stream().filter(r -> r.kind() == PlanRingView.Kind.RECIPE &&
                         r.count().signum() == 0).map(PlanRingView.Row::id).toList();
                 if (mode == GraphMode.ACYCLIC) {
-                    check(references.isEmpty() && !b.diagnostics().contains("state_refill_verified"), "Restored ACYCLIC sources");
+                    check(references.isEmpty() && p.refillCycles().isEmpty() && !work.latest().originalInfeasible(), "Restored ACYCLIC sources");
                     continue;
                 }
-                check(b.diagnostics().contains("state_refill_verified") && p.conditionalPreview(), "Missed the physical retry");
+                check(p.conditionalPreview(), "Lost the supported physical preview");
+                verifyFunded(p, Map.of("tool:3", 1L));
                 check(p.missingExact().equals(Map.of("B", BigInteger.valueOf(amount).multiply(BigInteger.TWO))) &&
                         p.missingBoundary("B").source() == GraphPlan.MissingSource.CYCLE_BOUNDARY, "Lost physical refill boundary");
                 check(references.equals(List.of("back#0")) && p.refillCycles().size() == 1,
@@ -126,24 +128,36 @@ public final class CapturedRefillPreviewTest {
         check(b.reservedBytes() == 0, "Later candidate leaked");
     }
 
-    private static void limitHandoff() throws Exception {
-        var catalog = new CapturedCatalog<>(entries());
+    private static void limitHandoff() {
         var b = budget();
-        try (var work = catalog.begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
-            var f = work.getClass().getDeclaredField("solving"); f.setAccessible(true);
-            GraphPlanningWork<?> child = null;
-            for (int i = 0; i < 1_000_000 && child == null; i++) {
-                check(!work.step(), "Completed before refill publication boundary");
-                child = (GraphPlanningWork<?>) f.get(work);
-            }
-            check(child != null, "Did not reach concrete planning");
-            while (!child.step()) {}
-            check(!child.result().missingExact().isEmpty(), "Child did not verify a refill");
-            var result = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            verify(result.plan(), stock(false));
-            check(!result.coverage().complete(), "Limit promoted a local proof");
+        long first;
+        try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
+            while (work.latest().plan() == null) check(!work.step(), "Preview never published");
+            verify(work.latest().plan(), stock(false));
+            first = b.searchWork();
         }
-        check(b.reservedBytes() == 0, "Handoff leaked");
+        check(b.reservedBytes() == 0 && first > 1, "Calibration did not cover a live delivery");
+        for (long cap : new long[]{first - 1, first, first + 1}) {
+            var limited = new PlanningBudget(0, cap, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+            try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, limited)
+                    .conditionalPreviews(true)) {
+                CapturedCatalog.Result<String> answer;
+                try {
+                    while (!work.step()) {}
+                    answer = work.result();
+                } catch (PlanningBudget.Exhausted stop) {
+                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource limit");
+                    answer = work.limited(stop);
+                }
+                check(!answer.coverage().complete() && !work.latest().originalInfeasible(), "Limit promoted a partial proof");
+                var plan = answer.plan();
+                if (cap >= first || plan.conditionalPreview()) verify(plan, stock(false));
+                else check(!plan.feasible() && plan.missingExact().isEmpty() && plan.result() != GraphPlan.Result.INFEASIBLE,
+                        "Unpaid preview escaped before the handoff");
+                check(limited.workRejected() && limited.remainingWork() == 0, "Missed the hard search boundary");
+            }
+            check(limited.reservedBytes() == 0, "Handoff leaked");
+        }
     }
 
     private static RequestPlanningWork<String> request(CapturedCatalog<String> catalog, Map<String, Long> stock, boolean craftLess, PlanningBudget b) {
@@ -175,7 +189,10 @@ public final class CapturedRefillPreviewTest {
         var funded = new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(),
                 p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, p.searchNodes(), p.planningNanos());
         PlanVerifier.verify(funded);
-        PlanVerifier.verifyRuntimeInventory(funded);
+        if (funded.initialExact().values().stream().anyMatch(n -> n.bitLength() > 63)) {
+            try { PlanVerifier.verifyRuntimeInventory(funded); throw new AssertionError("Truncated wide first payment"); }
+            catch (ArithmeticException expected) { checks++; }
+        } else PlanVerifier.verifyRuntimeInventory(funded);
     }
 
     private record Worn() implements StateFamily<String> {
@@ -269,11 +286,15 @@ public final class CapturedRefillPreviewTest {
 
     private static void interruptedRecovery() {
         for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
-            var b = budget();
+            var clock = new AtomicLong();
+            var b = new PlanningBudget(1, 4_000_000, 64L << 20, () -> false, clock::get);
             try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
                 while (work.latest().plan() == null || !work.latest().plan().conditionalPreview())
                     check(!work.step(), "No published preview before completion");
-                var result = work.limited(new PlanningBudget.Exhausted(limit));
+                var stop = SupportRetentionTest.exhaust(b, clock, limit);
+                long spent = b.nodes();
+                var result = work.limited(stop);
+                check(b.nodes() == spent, "Recovery restarted after receipt publication");
                 verify(result.plan(), stock(false));
                 check(!result.coverage().complete(), "Interrupted recovery gained a global proof");
             }

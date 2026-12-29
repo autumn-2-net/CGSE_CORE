@@ -3,87 +3,106 @@
 
 package org.cgse.core;
 
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
-/** The positive-only support search can finish physical replay inside an improvement slice. */
+/** No source can cover the whole order. Exercise both stock-view delivery and the request boundary. */
 public final class SupportRetentionTest {
-    private static void set(Object owner, String name, Object value) throws ReflectiveOperationException {
-        var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); f.set(owner, value);
+    private static final Map<String, Long> STOCK = Map.of("A", 1L, "B", 1L);
+
+    private static GraphCompiler<String> compiler() {
+        return new GraphCompiler<>(List.of(
+                new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("A", 1)), Map.of("T", 1L)),
+                new GraphRecipe<>("b", "b", List.of(new GraphRecipe.Slot<>("B", 1)), Map.of("T", 1L))));
     }
 
-    private static Object get(Object owner, String name) throws ReflectiveOperationException {
-        var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner);
+    private static void verify(GraphPlan<String> plan) {
+        if (plan == null || !plan.feasible() || !plan.initial().equals(STOCK) ||
+                !plan.patternTimes().equals(Map.of("a", 1L, "b", 1L)))
+            throw new AssertionError("Lost combined support");
+        PlanVerifier.verify(plan);
+        PlanVerifier.verifyRuntimeInventory(plan);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(String mode) throws Exception {
+    private static void portfolio(boolean reject) {
         var b = new PlanningBudget(0, 10_000_000, 128L << 20, () -> false, System::nanoTime);
-        var a = new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("A",1)), Map.of("T",1L));
-        var z = new GraphRecipe<>("b", "b", List.of(new GraphRecipe.Slot<>("B",1)), Map.of("T",1L));
-        var recipes = List.of(a,z);
-        var c = new GraphCompiler<>(recipes);
-        var stock = Map.of("A",1L,"B",1L);
-        var views = new GraphStockViewPortfolio<>(c,"T",2,stock,Set.of(),Map.of(),Set.of(),false,true,
-                CatalystPolicy.MINIMAL,b,System.nanoTime());
-        var pool = (GraphSupportNeighborhood<String>) get(views, "neighborhood");
-        var owner = new GraphPlanningWork<>(c, "T", 2, stock, false, true, b);
-        try {
-            set(owner, "stockView", views);
-            set(owner, "phase",19);
-            for (int i=0; i<2; i++) {
-                try (var compiling = c.beginStockView("T", Set.of(), Map.of("T",i), Set.of(), stock.keySet(), b)) {
-                    while (!compiling.step()) {}
-                    var g = compiling.result();
-                    try (var solve = new GraphSolve<>(g, "T", 2, stock, Set.of(), Map.of(), false, true,
-                            b, System.nanoTime(), CatalystPolicy.MINIMAL, stock)) {
-                        while (!solve.step()) {}
-                        if (solve.result().feasible()) throw new AssertionError("single route cannot pay for two");
-                        pool.offer(g,solve.result());
-                    }
-                }
-            }
-            if (!pool.ready()) throw new AssertionError("missed neighborhood");
-            boolean rejected = mode.equals("rejected");
-            boolean early = mode.equals("early");
-            boolean deliver = mode.equals("delivery") || rejected || mode.equals("control");
-            GraphPlan<String> actual;
-            if (!early) {
-                boolean done;
-                do {
-                    done = views.step();
-                    if (views.verifiedSupport() != null) break;
-                } while (!done);
+        var channel = new PlanChannel<String>(2);
+        try (var views = new GraphStockViewPortfolio<>(compiler(), "T", 2, STOCK, Set.of(), Map.of(), Set.of(),
+                false, true, CatalystPolicy.MINIMAL, b, System.nanoTime())) {
+            if (!reject) views.forward(channel, PlanChannel.Scope.EXACT);
+            if (views.verifiedSupport() != null || views.result() != null) throw new AssertionError("Premature witness");
+            boolean done;
+            do {
+                done = views.step();
                 var paid = views.verifiedSupport();
-                if (paid == null || !paid.feasible()) throw new AssertionError("no inner witness " + b.diagnostics());
-                PlanVerifier.verify(paid);
-                PlanVerifier.verifyRuntimeInventory(paid);
-                if (deliver) while (!done) done = views.step();
-                if (rejected) views.feedback(CandidateFeedback.REJECTED);
-            }
-            if (mode.equals("control")) actual = views.result();
-            else {
-                var limit = switch(mode) {
-                    case "timeout" -> PlanningBudget.Limit.TIMEOUT;
-                    case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
-                    default -> PlanningBudget.Limit.SEARCH_LIMIT;
-                };
-                actual = owner.limited(new PlanningBudget.Exhausted(limit));
-            }
-            System.out.println(mode + " spent=" + b.nodes() + " result=" + (actual == null ? "-" : actual.result()));
-            if (early || rejected) {
-                if (actual != null && actual.feasible()) throw new AssertionError("unaccepted source escaped");
-            } else {
-                if (actual == null || !actual.feasible() || !actual.initial().equals(stock) || actual.patternTimesExact().size() != 2)
-                    throw new AssertionError("lost combined support");
-                PlanVerifier.verify(actual);
-                PlanVerifier.verifyRuntimeInventory(actual);
-            }
-        } finally { owner.close(); }
-        if (b.reservedBytes()!=0) throw new AssertionError("support leak " + b.reservedBytes());
+                if (paid != null) {
+                    verify(paid);
+                    if (!reject) verify(channel.latest().plan());
+                }
+                if (channel.latest().originalInfeasible() || views.confirmedInfeasible())
+                    throw new AssertionError("Single-source failure became a global proof");
+            } while (!done);
+            verify(views.result());
+            verify(views.verifiedSupport());
+            views.feedback(reject ? CandidateFeedback.REJECTED : CandidateFeedback.ACCEPTED);
+            if (reject && (views.verifiedSupport() != null || views.result() != null))
+                throw new AssertionError("Rejected witness remained deliverable");
+        }
+        if (!reject) verify(channel.latest().plan());
+        if (b.reservedBytes() != 0) throw new AssertionError("Portfolio leaked " + b.reservedBytes());
     }
 
-    public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"control", "early", "rejected", "outer", "memory", "timeout", "delivery"} : args)
-            run(mode);
+    static PlanningBudget.Exhausted exhaust(PlanningBudget b, AtomicLong clock, PlanningBudget.Limit cause) {
+        try {
+            switch (cause) {
+                case TIMEOUT -> { clock.set(2_000_000L); b.checkpoint(); }
+                case MEMORY_LIMIT -> b.reserve(Long.MAX_VALUE);
+                case SEARCH_LIMIT -> b.charge(b.remainingWork() + 1);
+                default -> throw new AssertionError("Unexpected limit " + cause);
+            }
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() == cause) return stop;
+            throw stop;
+        }
+        throw new AssertionError("No limit at " + cause);
+    }
+
+    private static void request(boolean early, PlanningBudget.Limit cause) {
+        var clock = new AtomicLong();
+        var b = new PlanningBudget(1, 10_000_000, 128L << 20, () -> false, clock::get);
+        var owner = new GraphPlanningWork<>(compiler(), "T", 2, STOCK, false, true, b);
+        long hold = 0;
+        try {
+            b.checkpoint();
+            if (!early) {
+                while (owner.latest().plan() == null || !owner.latest().plan().feasible()) if (owner.step()) break;
+                verify(owner.latest().plan());
+            }
+            if (cause == PlanningBudget.Limit.MEMORY_LIMIT) {
+                hold = b.availableBytes();
+                b.reserve(hold);
+            }
+            var stop = exhaust(b, clock, cause);
+            long mark = b.nodes();
+            var result = owner.limited(stop);
+            if (b.nodes() != mark || owner.originalProofComplete()) throw new AssertionError("Limit changed search");
+            if (!early) verify(result);
+            else if (result.feasible() || !result.patternTimes().isEmpty()) throw new AssertionError("Invented a witness");
+        } finally {
+            owner.close();
+            b.release(hold);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Support leak " + b.reservedBytes());
+    }
+
+    public static void main(String[] args) {
+        portfolio(true);
+        portfolio(false);
+        for (var cause : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.TIMEOUT, PlanningBudget.Limit.MEMORY_LIMIT)) {
+            request(true, cause);
+            request(false, cause);
+        }
     }
 }

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,24 +14,10 @@ public final class PrimaryProductionRetentionTest {
         catch (PlanningBudget.Exhausted limit) { return limit; }
         throw new AssertionError("budget not exhausted");
     }
-    private static GraphCompiler<String> compiler() {
-        return new GraphCompiler<>(List.of(new GraphRecipe<>("make", "make",
-                List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("T", 1L))), GraphMode.ACYCLIC, null);
+    private static GraphRecipe<String> route(String key) {
+        return new GraphRecipe<>(key, key, List.of(new GraphRecipe.Slot<>(key, 1)), Map.of("T", 1L));
     }
-    // A hostile, unverified archive cannot be produced through the public API.
-    // Inject only the payload. Its verification and each release use the real coordinator.
-    private static void inject(GraphPlanningWork<String> owner, GraphPlan<String> proposal) throws Exception {
-        Field field = GraphPlanningWork.class.getDeclaredField("result");
-        field.setAccessible(true);
-        field.set(owner, proposal);
-    }
-    private static void verify(GraphPlan<String> plan, GraphMode mode) {
-        check(plan.feasible(), "verified manufacturing incumbent was discarded");
-        check(plan.patternTimes().equals(Map.of("make", 1L)), "producer word changed");
-        check(mode != GraphMode.ACYCLIC || plan.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
-                "restricted incumbent retained full proof scope");
-        PlanVerifier.verify(plan);
-    }
+
     private static void incumbentBoundary(GraphMode mode, boolean preserve) {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
         var compiler = new GraphCompiler<>(List.of(
@@ -53,7 +38,7 @@ public final class PrimaryProductionRetentionTest {
                 var retained = work.limited(limit);
                 check(retained.feasible() && retained.missingExact().isEmpty(), "verified incumbent lost at limit");
                 check(retained.patternTimes().equals(Map.of("craft", 1L, "alt", 1L)) &&
-                        retained.steps() == receipt.steps(), "two-source witness changed");
+                        retained.steps().equals(receipt.steps()) && retained.recipes().equals(receipt.recipes()), "two-source witness changed");
                 check(retained.preserveSeeds() == preserve && retained.seeds().equals(seeds), "seed scope lost");
                 check(mode == GraphMode.FULL || retained.result() == GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
                         "restricted incumbent retained full proof scope");
@@ -64,82 +49,123 @@ public final class PrimaryProductionRetentionTest {
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "incumbent boundary leaked workspace");
     }
-    private static void alternativeBoundary(boolean stopAfterMain) throws Exception {
+    private static final Map<String, Long> SEEDS = Map.of("seed", 1L);
+
+    private static void verifyBill(GraphPlan<String> plan, int alternatives) {
+        check(plan != null && plan.alternatives().size() == alternatives, "Lost accepted prefix");
+        var bills = new java.util.HashSet<String>();
+        var payments = new java.util.ArrayList<>(plan.alternatives());
+        payments.add(plan);
+        for (var payment : payments) {
+            check(payment.conditionalPreview() && payment.preserveSeeds() && payment.seeds().equals(SEEDS),
+                    "Invalid domain or seed evidence");
+            String input = payment.missing().keySet().iterator().next();
+            check(Set.of("raw", "other").contains(input) && bills.add(input), "Repeated or invalid payment");
+            check(payment.initial().equals(Map.of("seed", 1L, input, 1L)) && payment.missing().equals(Map.of(input, 1L))
+                    && payment.patternTimes().equals(Map.of(input, 1L)), "Invalid recipe or funding");
+            PlanVerifier.verify(payment.fundedForVerification());
+            PlanVerifier.verifyRuntimeInventory(payment.fundedForVerification());
+        }
+    }
+
+    private static void alternativeBoundary(int stopAfter) {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
-        var compiler = compiler();
-        var stock = Map.of("raw", 1L, "seed", 1L);
-        var seeds = Map.of("seed", 1L);
-        var work = new GraphPlanningWork<>(compiler, "T", 1, stock, Set.of(), seeds,
-                true, true, budget, GraphMode.ACYCLIC);
-        var allocation = new AllocationSearch<>(compiler, "T", 1, stock, Set.of(), seeds,
-                true, true, Set.of(), budget, System.nanoTime());
+        var compiler = new GraphCompiler<>(List.of(route("raw"), route("other")), GraphMode.ACYCLIC, null);
+        var work = new GraphPlanningWork<>(compiler, "T", 1, SEEDS, Set.of(), SEEDS, true, true, budget);
         try {
-            while (!allocation.step()) {}
-            var main = allocation.result(); verify(main, GraphMode.FULL);
-            var targetSupply = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
-                    Map.of("T", 1L, "seed", 1L), seeds, Map.of("T", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
-            var wrongPreserve = new GraphPlan<>("T", 1, false, main.steps(), main.recipes(), main.initialExact(), seeds,
-                    Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-            var missingSeed = new GraphPlan<>("T", 1, true, main.steps(), main.recipes(), main.initialExact(), Map.of(),
-                    Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-            var unfunded = new GraphPlan<>("T", 1, true, main.steps(), main.recipes(), Map.of("seed", 1L), seeds,
-                    Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-            var valid = new GraphPlan<>("T", 1, true, main.steps(), main.recipes(), main.initialExact(), seeds,
-                    Map.of(), GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL, 0, 0);
-            var proposed = main.withAlternatives(List.of(targetSupply, wrongPreserve, missingSeed, unfunded, valid));
-            inject(work, proposed);
-            while (work.latest().plan() == null) check(!work.step(), "optional validation was not resumed");
-            check(work.latest().plan().alternatives().isEmpty(), "unchecked alternatives escaped the live channel");
-            try { work.result(); throw new AssertionError("unfinished alternatives were published"); }
-            catch (IllegalStateException expected) {}
-            if (stopAfterMain) {
-                exhaust(budget);
-                check(work.step(), "limit did not complete retained main handoff");
-                var retained = work.result();
-                verify(retained, GraphMode.ACYCLIC);
-                check(retained.alternatives().isEmpty(), "unverified alternatives escaped through limited");
-            } else {
-                while (!work.step()) {}
-                var result = work.result(); verify(result, GraphMode.ACYCLIC);
-                check(result.alternatives().size() == 1, "invalid request/seed/physical alternative survived");
-                var option = result.alternatives().get(0); verify(option, GraphMode.ACYCLIC);
-                check(option.preserveSeeds() && option.seeds().equals(seeds), "alternative request seed scope changed");
-                var limit = exhaust(budget);
-                for (int export = 0; export < 2; export++) {
-                    var retained = work.limited(limit); verify(retained, GraphMode.ACYCLIC);
-                    check(retained.alternatives().size() == 1, "completed alternative archive lost at limit");
-                    verify(retained.alternatives().get(0), GraphMode.ACYCLIC);
+            boolean done;
+            do {
+                done = work.step();
+                var head = work.latest();
+                check(!head.originalInfeasible(), "Restricted domain exported a proof");
+                if (head.plan() == null) continue;
+                int size = head.plan().alternatives().size();
+                verifyBill(head.plan(), size);
+                if (size == stopAfter) {
+                    if (!done) {
+                        try { work.result(); throw new AssertionError("Unfinished alternative archive was final"); }
+                        catch (IllegalStateException expected) {}
+                    }
+                    var stop = exhaust(budget);
+                    long mark = budget.nodes();
+                    verifyBill(work.limited(stop), size);
+                    verifyBill(work.limited(stop), size);
+                    check(budget.nodes() == mark, "Harvest restarted production verification");
+                    return;
                 }
-            }
-        } finally { allocation.discard(); work.close(); }
-        check(budget.reservedBytes() == 0, "alternative validation retained workspace");
+            } while (!done);
+            verifyBill(work.result(), 1);
+            check(stopAfter < 0, "No handoff at requested review boundary");
+        } finally {
+            work.close();
+            check(budget.reservedBytes() == 0, "Alternative validation retained workspace");
+        }
     }
 
-    private static void primaryProofInterrupted() throws Exception {
+    private static GraphPlan<String> bill(GraphRecipe<String> recipe, String paid, boolean preserve, Map<String, Long> seeds) {
+        var initial = new java.util.HashMap<>(seeds);
+        initial.put(paid, 1L);
+        return new GraphPlan<>("T", 1, preserve, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
+                initial, seeds, Map.of(paid, 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+    }
+
+    private static void invalidOptions() {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
-        var compiler = compiler();
-        var work = new GraphPlanningWork<>(compiler, "T", 1, Map.of("raw", 1L), Set.of(), Map.of(),
-                true, true, budget, GraphMode.ACYCLIC);
-        var proposal = new GraphPlan<>("T", 1, true, new PlanStep.Batch("make", 1),
-                Map.of("make", compiler.catalog().get(0)), Map.of("raw", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-        try {
-            inject(work, proposal);
-            check(!work.step(), "production proof did not retain continuation");
-            exhaust(budget);
-            check(work.step(), "interrupted proof did not finish with restricted failure");
-            var answer = work.result();
-            check(answer.result() == GraphPlan.Result.INCOMPLETE_MODEL && answer.missingExact().isEmpty() &&
-                    answer.patternTimes().isEmpty(), "incomplete production proof published a witness");
-        } finally { work.close(); }
-        check(budget.reservedBytes() == 0, "interrupted proof retained workspace");
+        var main = route("raw"); var other = route("other"); var bad = route("bad");
+        var compiler = new GraphCompiler<>(List.of(main, other, bad), GraphMode.ACYCLIC, null);
+        var retained = bill(main, "raw", true, SEEDS);
+        verifyBill(retained, 0);
+        var targetSupply = new GraphPlan<>("T", 1, true, new PlanStep.Sequence(List.of()), Map.<String, GraphRecipe<String>>of(),
+                Map.of("T", 1L, "seed", 1L), SEEDS, Map.of("T", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+        var proposed = targetSupply.withAlternatives(List.of(
+                bill(bad, "bad", false, SEEDS), bill(bad, "bad", true, Map.of()),
+                bill(bad, "unfunded", true, SEEDS), bill(other, "other", true, SEEDS)));
+        try (var review = new RefillPublication<>(retained, proposed, budget)) {
+            review.review(new RefillWitnessCheck<>(compiler, SEEDS, Set.of(), SEEDS, Set.of(), true, budget), p -> false);
+            do {
+                var paid = review.result();
+                verifyBill(paid, paid.alternatives().size());
+            } while (!review.step());
+            verifyBill(review.result(), 1);
+        }
+        check(budget.reservedBytes() == 0, "Invalid option validation leaked");
     }
 
-    public static void main(String[] args) throws Exception {
+    private static void primaryProofInterrupted() {
+        int visits = 0;
+        for (boolean interrupt : List.of(false, true)) {
+            var compiler = new GraphCompiler<>(List.of(route("raw")), GraphMode.ACYCLIC, null);
+            var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+            var work = new GraphPlanningWork<>(compiler, "T", 1, Map.of("raw", 1L), true, true, budget);
+            try {
+                if (!interrupt) {
+                    while (work.latest().plan() == null) {
+                        if (work.step()) break;
+                        if (work.latest().plan() == null) visits++;
+                    }
+                    check(visits > 0 && work.latest().plan() != null && work.latest().plan().feasible(), "No physical control");
+                    PlanVerifier.verify(work.latest().plan());
+                } else {
+                    for (int i = 0; i < visits; i++) check(!work.step(), "Evidence changed before verification");
+                    check(work.latest().revision() == 0, "Unchecked production published");
+                    var answer = work.limited(exhaust(budget));
+                    check((answer.result() == GraphPlan.Result.INCOMPLETE_MODEL || answer.result() == GraphPlan.Result.SEARCH_LIMIT)
+                            && answer.missingExact().isEmpty()
+                            && answer.patternTimes().isEmpty() && !work.latest().originalInfeasible(), "Interrupted proof became conclusive");
+                }
+            } finally { work.close(); }
+            check(budget.reservedBytes() == 0, "Interrupted production retained workspace");
+        }
+    }
+
+    public static void main(String[] args) {
         for (var mode : GraphMode.values()) {
             incumbentBoundary(mode, true);
             incumbentBoundary(mode, false);
         }
-        alternativeBoundary(false); alternativeBoundary(true); primaryProofInterrupted();
+        for (int stopAfter : new int[]{0, 1, -1}) alternativeBoundary(stopAfter);
+        invalidOptions();
+        primaryProofInterrupted();
         System.out.println("PrimaryProductionRetentionTest passed");
     }
 }

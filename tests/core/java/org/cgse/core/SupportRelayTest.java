@@ -24,16 +24,18 @@ public final class SupportRelayTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static Object get(Object instance, String name) throws ReflectiveOperationException {
-        var field = instance.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(instance);
-    }
-
-    private static void set(Object instance, String name, Object value) throws ReflectiveOperationException {
-        var field = instance.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(instance, value);
+    // Allow two paid columns but not the optional residual-ranking workspace.
+    // Restore all headroom before the actual count search starts.
+    private static void partial(GraphSupportNeighborhood<String> pool, GraphCompiler<String> compiler,
+                                long amount, PlanningBudget budget) {
+        long held = budget.availableBytes() - 1024;
+        budget.reserve(held);
+        try {
+            offer(pool, compiler, A, amount);
+            check(!pool.ready(), "Pressure did not defer expansion of the single source");
+            offer(pool, null, B, amount);
+            check(pool.ready(), "Two paid sources not admitted");
+        } finally { budget.release(held); }
     }
 
     private static void offer(GraphSupportNeighborhood<String> pool, GraphCompiler<String> origin,
@@ -51,8 +53,7 @@ public final class SupportRelayTest {
         return new PlanningBudget(0, 10_000_000, 128L << 20, cancelled::get, System::nanoTime);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(String mode) throws Exception {
+    private static void run(String mode) {
         var cancelled = new AtomicBoolean();
         var budget = budget(cancelled);
         var compiler = switch (mode) {
@@ -79,34 +80,26 @@ public final class SupportRelayTest {
         var excluded = mode.equals("excluded") ? Set.of("c") : Set.<String>of();
         var channel = new PlanChannel<String>(amount);
         var stock = new LinkedHashMap<>(STOCK);
-        try (var views = new GraphStockViewPortfolio<>(compiler, "T", amount, stock, Set.of(), seeds,
-                excluded, false, true, CatalystPolicy.MINIMAL, budget, START)) {
-            views.forward(channel, scope);
-            views.forward(channel, scope);
-            var pool = (GraphSupportNeighborhood<String>) get(views, "neighborhood");
+        try (var pool = new GraphSupportNeighborhood<>(compiler, "T", amount, stock, Set.of(), seeds,
+                excluded, false, true, budget, START)) {
+            pool.forward(channel, scope);
+            pool.forward(channel, scope);
             if (mode.equals("snapshot-positive")) stock.clear();
-            offer(pool, compiler, A, amount);
-            offer(pool, null, B, amount);
-            // Freeze this turn's two proposals. Residual admission has its own tests.
-            ((GraphResidualSources<?>) get(pool, "residual")).close();
+            partial(pool, compiler, amount, budget);
             check(pool.beginTurn(), mode + " declined support");
             boolean observed = false, grew = false;
             int steps = 0;
             do {
                 boolean finished = pool.step();
-                var search = (IntegerCountSearch<String>) get(pool, "search");
-                if (search == null) check(!(boolean) get(pool, "exactSearch"), mode + " stale scope after release");
-                if (search != null && mode.equals("growth") && !grew) {
+                if (!finished && mode.equals("growth") && !grew) {
                     offer(pool, compiler, C, amount);
                     grew = true;
                 }
                 var latest = channel.latest();
                 long work = budget.nodes(), bytes = budget.reservedBytes();
-                if (search != null && search.confirmedPlan() != null)
+                if (pool.verifiedWitness() != null)
                     check(latest.plan() != null, mode + " paid child not visible before completion");
-                if (search != null && search.confirmedInfeasible())
-                    check(latest.originalInfeasible() == proof, mode + " wrong mid-turn scope");
-                check(views.confirmedInfeasible() == latest.originalInfeasible(), mode + " owner disagrees");
+                check(pool.confirmedInfeasible() == latest.originalInfeasible(), mode + " owner disagrees");
                 check(channel.latest() == latest && work == budget.nodes() && bytes == budget.reservedBytes(),
                         mode + " observation changed the continuation");
                 if (latest.revision() != 0) observed = true;
@@ -127,15 +120,24 @@ public final class SupportRelayTest {
                 PlanVerifier.verify(plan);
                 PlanVerifier.verifyRuntimeInventory(plan);
             }
+            if (grew) {
+                check(pool.beginTurn(), "Additional source never scheduled");
+                while (!pool.step()) {}
+                var paid = channel.latest().plan();
+                check(paid != null && paid.feasible() && paid.initial().equals(STOCK)
+                        && !channel.latest().originalInfeasible(), "Expanded support did not deliver");
+                PlanVerifier.verify(paid);
+                PlanVerifier.verifyRuntimeInventory(paid);
+            }
             System.out.println(mode + " proof=" + latest.originalInfeasible() + " paid=" + feasible +
                     " steps=" + steps + " work=" + budget.nodes());
         }
         check(budget.reservedBytes() == 0, mode + " leaked memory");
-        check(channel.latest().originalInfeasible() == proof && (channel.latest().plan() != null) == feasible,
+        check(channel.latest().originalInfeasible() == proof && (channel.latest().plan() != null) == (feasible || mode.equals("growth")),
                 mode + " close revoked a snapshot");
     }
 
-    private static void boundaries() throws Exception {
+    private static void boundaries() {
         var cancelled = new AtomicBoolean();
         var budget = budget(cancelled);
         var compiler = new GraphCompiler<>(List.of(A, B, C));
@@ -153,14 +155,13 @@ public final class SupportRelayTest {
             } catch (IllegalStateException expected) { }
             var impostor = route("a", "C", "T");
             offer(pool, null, impostor, 3);
-            check(((Map<?, ?>) get(pool, "pool")).isEmpty(), "Matching id accepted a foreign binding");
+            check(!pool.ready(), "Matching id accepted a foreign binding");
             try {
                 offer(pool, new GraphCompiler<>(List.of(impostor)), impostor, 3);
                 throw new AssertionError("Foreign scope accepted");
             } catch (IllegalArgumentException expected) { }
             offer(pool, compiler, A, 3);
             offer(pool, compiler, B, 3);
-            ((GraphResidualSources<?>) get(pool, "residual")).close();
             check(pool.beginTurn(), "No resumed turn");
             cancelled.set(true);
             try {
@@ -172,22 +173,20 @@ public final class SupportRelayTest {
         check(budget.reservedBytes() == 0, "Cancelled fixture leaked memory");
     }
 
-    private static void transfer(boolean omitted) throws Exception {
+    private static void transfer(boolean omitted) {
         var budget = budget(new AtomicBoolean());
         var compiler = new GraphCompiler<>(omitted ? List.of(A, B, C) : List.of(A, B));
-        var local = new GraphCompiler<>(List.of(A, B), GraphMode.FULL, compiler.verificationCatalog());
         var channel = new PlanChannel<String>(3);
         var stock = PlanningInventory.withAmount(STOCK, "wide", BigInteger.ONE.shiftLeft(63));
         var changed = PlanningInventory.withAmount(stock, "wide", BigInteger.ONE.shiftLeft(63).add(BigInteger.ONE));
         check(stock.equals(changed) && !PlanningInventory.sameAmounts(stock, changed), "Invalid width fixture");
         try (var proofs = new OrderProofs<String>(null, budget);
              var pool = new GraphSupportNeighborhood<>(compiler, "T", 3, stock, Set.of(), Map.of(), Set.of(),
-                     false, true, budget, START);
-             var child = new IntegerCountSearch<>(local, "T", 3, stock, Map.of(), Set.of(), Set.of(),
                      false, true, budget, START)) {
-            pool.forward(channel, PlanChannel.Scope.EXACT);
-            child.forward(channel, PlanChannel.Scope.DELIVERY_ONLY);
-            set(pool, "search", child);
+            pool.forward(channel, PlanChannel.Scope.DELIVERY_ONLY);
+            partial(pool, compiler, 3, budget);
+            check(pool.beginTurn(), "No child to transfer");
+            check(!pool.step(), "No suspended count search");
             check(pool.takeFullSearch(compiler, "T", 3, changed, Map.of(), Set.of(), Set.of(), false, true,
                     budget, START, proofs) == null, "Changed exact inventory accepted");
             if (omitted) {
@@ -195,27 +194,50 @@ public final class SupportRelayTest {
                         budget, START, proofs) == null, "Changed exclusion made a restricted search look complete");
                 check(pool.takeFullSearch(compiler, "T", 3, stock, Map.of(), Set.of(), Set.of(), false, true,
                         budget, START, proofs) == null, "Truncated support transferred as a full search");
-                while (!child.step()) { }
-                check(child.confirmedInfeasible() && !channel.latest().originalInfeasible(),
+                while (!pool.step()) {}
+                check(pool.result() == null && !pool.confirmedInfeasible() && channel.latest().revision() == 0,
                         "Local proof escaped after refused transfers");
             } else {
-                check(pool.takeFullSearch(compiler, "T", 3, stock, Map.of(), Set.of(), Set.of(), false, true,
-                        budget, START, proofs) == child, "Exact handoff declined");
-                child.forward(channel, PlanChannel.Scope.EXACT);
-                pool.close();
-                while (!child.step()) { }
-                check(channel.latest().originalInfeasible() && !pool.confirmedInfeasible(),
-                        "Transferred proof returned to its former owner");
-                check(!pool.beginTurn(), "Detached owner restarted");
+                try (var child = pool.takeFullSearch(compiler, "T", 3, stock, Map.of(), Set.of(), Set.of(), false,
+                        true, budget, START, proofs)) {
+                    check(child != null, "Exact handoff declined");
+                    child.forward(channel, PlanChannel.Scope.EXACT);
+                    pool.close();
+                    while (!child.step()) {}
+                    check(child.confirmedInfeasible() && channel.latest().originalInfeasible() && !pool.confirmedInfeasible(),
+                            "Transferred proof returned to its former owner");
+                    check(!pool.beginTurn(), "Detached owner restarted");
+                }
             }
         }
         check(budget.reservedBytes() == 0, "Transfer leaked memory");
     }
 
-    public static void main(String[] args) throws Exception {
+    private static void portfolio(PlanChannel.Scope scope) {
+        var b = budget(new AtomicBoolean());
+        var compiler = new GraphCompiler<>(List.of(A, B));
+        var channel = new PlanChannel<String>(3);
+        boolean exact = scope == PlanChannel.Scope.EXACT;
+        try (var views = new GraphStockViewPortfolio<>(compiler, "T", 3, STOCK, Set.of(), Map.of(), Set.of(),
+                false, true, CatalystPolicy.MINIMAL, b, START)) {
+            views.forward(channel, scope);
+            boolean done;
+            do {
+                done = views.step();
+                check(!views.confirmedInfeasible() || exact, "Limited proof escaped");
+                check(views.confirmedInfeasible() == channel.latest().originalInfeasible(), "View lost child verdict");
+            } while (!done);
+            check(channel.latest().originalInfeasible() == exact && channel.latest().plan() == null,
+                    "Portfolio changed proof scope: " + scope);
+        }
+        check(b.reservedBytes() == 0, "Proof relay leaked");
+    }
+
+    public static void main(String[] args) {
         for (String mode : args.length == 0 ? new String[] { "full", "reversed", "unrelated", "same-target",
                 "hidden-input", "hidden-seed", "growth", "excluded", "derived", "acyclic", "nested", "delivery",
                 "full-positive", "partial-positive", "snapshot-positive" } : args) run(mode);
+        for (var scope : PlanChannel.Scope.values()) portfolio(scope);
         boundaries();
         transfer(true);
         transfer(false);
