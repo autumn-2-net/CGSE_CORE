@@ -95,7 +95,7 @@ final class CountPackingNeighborhood implements AutoCloseable {
             }
             var lower = new BigInteger[n]; var upper = new BigInteger[n];
             Arrays.fill(lower, BigInteger.ZERO); Arrays.fill(upper, BigInteger.ONE);
-            learning = new CountCdcl(rows, lower, upper, budget, 262144).retained();
+            learning = new CountCdcl(rows, lower, upper, budget);
             learning.preferPhases(seed);
         } catch (RuntimeException failure) {
             close();
@@ -118,10 +118,6 @@ final class CountPackingNeighborhood implements AutoCloseable {
         if (propagation != null) return complete = propagation.step();
         if (exchange != null) return exchange.step();
         if (!learning.step()) return false;
-        if (learning.paused()) {
-            learning.resume(262144);
-            return false;
-        }
         var values = learning.counts();
         feasible = values != null;
         if (values != null) {

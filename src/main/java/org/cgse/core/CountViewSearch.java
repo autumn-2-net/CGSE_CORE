@@ -143,7 +143,7 @@ final class CountViewSearch implements AutoCloseable {
         }
 
         boolean paused() {
-            return specialist != null ? specialist.paused() : solver != null ? solver.paused() : cdcl != null ? cdcl.paused() : jump != null && jump.paused();
+            return specialist != null ? specialist.paused() : solver != null ? solver.paused() : jump != null && jump.paused();
         }
 
         void resume(long quantum, PlanningBudget budget, CountModelViews models, BigInteger[] initial) {
@@ -170,10 +170,10 @@ final class CountViewSearch implements AutoCloseable {
                 specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget);
             } else if (engine == Engine.PB) {
                 if (cdcl == null) {
-                    cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget, quantum,
-                            CountCdcl.Branching.ACTIVITY, models.source(view)).retained();
+                    cdcl = new CountCdcl(view.rows(), domains.lower(), domains.upper(), budget,
+                            CountCdcl.Branching.ACTIVITY, models.source(view));
                     scope = domains.version() == 0 ? domains : cdcl.conflictScope(domains.version());
-                } else cdcl.resume(quantum);
+                }
                 int imported = models.importConflicts(view, importedConflicts, this, cdcl);
                 if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
             } else if (engine == Engine.JUMP) {

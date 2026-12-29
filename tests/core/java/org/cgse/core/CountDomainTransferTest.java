@@ -5,17 +5,15 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.regex.Pattern;
 
 import static java.math.BigInteger.*;
 
 /** Terminal CDCL verification, domain decoding and optional implication export are separate boundaries. */
 public final class CountDomainTransferTest {
-    private static final Pattern MARK = Pattern.compile("count_cdcl@(\\d+): verified_witness;[^|]*conflicts=(\\d+);");
     private record Case(List<ExactLinearProgram.Constraint> rows, BigInteger[] lo, BigInteger[] hi, int copies) {
         long decode() { return lo.length + rows.stream().mapToLong(r -> r.terms().size()).sum(); }
     }
-    private record Paid(long cdcl, long returned, int lastStep) {}
+    private record Paid(long cdcl, int lastStep) {}
     private static Case fixture(int copies) {
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int k=0; k<copies; k++) {
@@ -39,7 +37,7 @@ public final class CountDomainTransferTest {
                 throw new AssertionError("invalid count vector: "+Arrays.toString(x));
     }
     private static Paid run(Case f, String mode, Paid reference) {
-        var b = new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        var b = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
         long pinned=0;
         try (var s = new CountDomainSearch(f.rows,f.lo,f.hi,b)) {
             int step=0;
@@ -65,10 +63,9 @@ public final class CountDomainTransferTest {
                 try {done=s.step();}
                 catch(PlanningBudget.Exhausted limit) { exhausted=true; break; }
             }
-            var m=MARK.matcher(b.diagnostics());
-            if (!m.find() || Integer.parseInt(m.group(2))<f.copies)
-                throw new AssertionError("missing forced conflict or child witness "+b.diagnostics());
-            var out = new Paid(Long.parseLong(m.group(1)),b.searchWork(),step);
+            // Decoding pays one check per ordered literal and one per
+            // original nonzero. No log text or arbitrary pause is required.
+            var out = new Paid(b.searchWork() - f.decode(), step);
             if(s.infeasible()) throw new AssertionError("positive child status mismatch");
             if(mode.equals("decode") || mode.equals("verify")){
                 if(!exhausted || done || s.counts()!=null) throw new AssertionError("unverified decoded counts exposed");
@@ -90,6 +87,14 @@ public final class CountDomainTransferTest {
 
         String mode=args[0];
         var f=fixture(mode.equals("second")?2:1);
+        var control = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
+        try (var child = new CountCdcl(f.rows, f.lo, f.hi, control)) {
+            while (!child.step()) {}
+            verify(f, child.counts());
+            if (child.learnedConflicts().size() < f.copies)
+                throw new AssertionError("fixture must exercise optional implication transfer");
+        }
+        if (control.reservedBytes() != 0) throw new AssertionError("child leaked");
         var reference=run(f,"control",null);
         if(!mode.equals("control")) run(f,mode,reference);
     }
