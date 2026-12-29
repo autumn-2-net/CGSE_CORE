@@ -75,6 +75,8 @@ final class SeedOptimization<K> implements AutoCloseable {
     boolean unchangedPurchaseDomain() {
         return closureReady && !hasTerminal && PlanRetention.sameWitness(original, best);
     }
+    private final ReceiptOptions.Storage options;
+    private final boolean ownsOptions;
     private final Set<K> purchased = new LinkedHashSet<>();
     private RefillFrontier<K> staging;
 
@@ -85,6 +87,14 @@ final class SeedOptimization<K> implements AutoCloseable {
 
     SeedOptimization(GraphCompiler<K> compiler, GraphPlan<K> plan, Map<K, Long> stock, Map<K, Long> mandatory,
                      Set<K> external, Set<String> excluded, boolean force, PlanningBudget budget, boolean flexibleMaterials) {
+        this(compiler, plan, stock, mandatory, external, excluded, force, budget, flexibleMaterials, null);
+    }
+
+    SeedOptimization(GraphCompiler<K> compiler, GraphPlan<K> plan, Map<K, Long> stock, Map<K, Long> mandatory,
+                     Set<K> external, Set<String> excluded, boolean force, PlanningBudget budget,
+                     boolean flexibleMaterials, ReceiptOptions.Storage options) {
+        ownsOptions = options == null;
+        this.options = ownsOptions ? new ReceiptOptions.Storage(budget) : options;
         this.compiler = compiler;
         this.flexibleMaterials = flexibleMaterials;
         original = best = plan;
@@ -198,7 +208,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                         original.target(), original.amount(), force, budget);
                 combination = new int[0];
                 phase = 2;
-                if (covered && funding.pricesLaunch() && original.seeds().size() > mandatory.size() + 1 &&
+                if (covered && funding.pricesLaunch() && original.seeds().size() > mandatory.size() &&
                         !original.seeds().containsKey(original.target()) && loans.containsKey(original.target()) &&
                         summary.delta(original.target()).signum() > 0) {
                     var trials = new SeedRotation<>(original, stock, external, budget)
@@ -383,12 +393,26 @@ final class SeedOptimization<K> implements AutoCloseable {
                             return false;
                         }
                     }
-                    if (staging != null) candidate = staging.result();
+                    boolean net = verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0;
+                    if (net) candidate.markNetProductionVerified();
+                    var joined = options.retain(best, staging.result());
                     staging = null;
-                    if (verifying.verifiedDelta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
-                        candidate.markNetProductionVerified();
+                    boolean promoted = PlanRetention.sameWitness(joined, candidate);
+                    if (promoted) {
+                        if (net) joined.markNetProductionVerified();
+                        checkedBest = joined;
+                    }
                     closeSearch();
-                    best = checkedBest = candidate;
+                    best = joined;
+                    // A retained alternative proves nothing about the primary.
+                    // Only a selected witness can shrink the quantity interval.
+                    if (!promoted && !proposing) {
+                        improved();
+                        verifying.close();
+                        verifying = null;
+                        rejected();
+                        return false;
+                    }
                     if (quantityKeys != null) {
                         // Decreasing one coordinate can eliminate a DIFFERENT
                         // one. Admitted vectors are componentwise no larger.
@@ -454,15 +478,20 @@ final class SeedOptimization<K> implements AutoCloseable {
                 candidate = assemble(fold, proposedSeeds);
                 proposedSeeds = null;
                 summarizing = null;
-                if (candidate == null || proposing && best == original &&
-                        candidate.seeds().size() >= best.seeds().size()) {
+                if (candidate == null) {
                     rejected();
                 } else {
                     // A well-funded net-production candidate no
                     // longer needs an alternative for a gross check.
                     if (!force || fold.delta(candidate.target()).compareTo(BigInteger.valueOf(candidate.amount())) >= 0)
                         closeSearch();
-                    staging = RefillFrontier.seed(best, candidate, budget);
+                    // Rotating the same counts may exchange one loan for
+                    // another, or spend a different material. Compare such
+                    // alternatives on their own stock and bill coordinates.
+                    boolean improvedSupport = candidate.seeds().size() < original.seeds().size() &&
+                            candidate.seeds().size() <= best.seeds().size();
+                    staging = proposing && !improvedSupport ? RefillFrontier.trade(best, candidate, budget) :
+                            RefillFrontier.seed(best, candidate, budget);
                     verifying = PlanVerification.delivery(candidate.fundedForVerification(), budget, force);
                 }
             }
@@ -542,7 +571,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     // A failed rewrite cannot close a support trial. A checked tail
     // remains in the frontier when the second word changes the bill.
     private boolean anotherProposal() {
-        if (nextProposal != null && !best.feasible() && !best.seeds().isEmpty()) {
+        if (nextProposal != null && !best.feasible()) {
             inspect(nextProposal);
             nextProposal = null;
             return true;
@@ -789,7 +818,7 @@ final class SeedOptimization<K> implements AutoCloseable {
             BigInteger gap = need.subtract(PlanningInventory.exactAmount(stock, key));
             if (!external.contains(key) && gap.signum() > 0) missing.put(key, gap);
         }
-        if (seeds.size() > best.seeds().size() || best.feasible() && !missing.isEmpty()) return null;
+        if (best.feasible() && !missing.isEmpty()) return null;
         return new GraphPlan<>(original.target(), original.amount(), true, program, usedRecipes, initial, seeds, missing,
                 missing.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL : GraphPlan.Result.MISSING_INPUT, budget.nodes(), original.planningNanos());
     }
@@ -815,7 +844,7 @@ final class SeedOptimization<K> implements AutoCloseable {
                 "; lower_bound=" + lowerBound + "; cardinality_proven=" + cardinalityProven + "; amounts_proven=" + amountsProven +
                 "; all_source_recipes=" + recipes.size() + "; trials=" + trials + "; work=" + usedWork());
         budget.note("seed_support", "checked_cuts=" + supportCuts.size() + "; startup_prunes=" + supportPrunes + "; pricing_work=" + supportPricingWork + "; enumerating=" + enumerateSupports);
-        close();
+        releaseSearch();
         return true;
     }
 
@@ -857,6 +886,11 @@ final class SeedOptimization<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        releaseSearch();
+        if (ownsOptions) options.close();
+    }
+
+    private void releaseSearch() {
         releaseLoops();
         if (startup != null) startup.close();
         startup = null;

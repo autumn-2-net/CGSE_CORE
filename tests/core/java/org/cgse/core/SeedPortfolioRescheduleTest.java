@@ -55,40 +55,72 @@ public final class SeedPortfolioRescheduleTest {
         System.out.println("SeedPortfolioRescheduleTest PASS: finite supply, mandatory seeds, support-only stock, cancellation and limits");
     }
 
-    private static void nestedTerminalProbe() throws Exception {
-        var input = HistoricalSourceBoundaryTest.nested(4);
-        var stock = new HashMap<>(input.stock()); stock.compute("R", (k, v) -> v - 1);
-        var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
-        input.recipes().forEach(r -> bindings.put(r.id(), r));
-        var plan = new GraphPlan<>("Q0", 1, true, new PlanStep.Batch("close0", 1), bindings,
-                Map.of("C1", 2L, "Q1", 2L), Map.of("C0", 1L, "C1", 1L),
-                Map.of("C1", 2L, "Q1", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
-        var field = SeedPortfolio.class.getDeclaredField("probeTried"); field.setAccessible(true);
-        for (String mode : List.of("complete", "cancel", "work", "memory")) {
-            var b = budget(1_000_000, 8L << 20); long occupied = 0;
-            try (var search = new SeedPortfolio<>(new GraphCompiler<>(input.recipes()), plan, stock,
-                    Map.of("C0", 1L), Set.of(), Set.of(), true, b)) {
-                int steps = 0;
-                while (!(boolean) field.get(search)) {
-                    check(++steps < 2000 && !search.step(), "Did not reach finite terminal hypothesis");
+    private static void nestedTerminalProbe() {
+        for (boolean two : new boolean[]{false, true}) {
+            var input = HistoricalSourceBoundaryTest.nested(4);
+            var stock = new HashMap<>(input.stock());
+            int gap = two ? 3 : 1;
+            stock.compute("R", (k, v) -> v - gap);
+            var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
+            input.recipes().forEach(r -> bindings.put(r.id(), HistoricalSourceBoundaryTest.r(r.id(),
+                    new TreeMap<>(r.inputs()), new TreeMap<>(r.outputs()))));
+            if (two) {
+                // Sixteen inner firings spend 32 fuel, of which 15 are in stock.
+                var inner = bindings.get("inner");
+                var inputs = new LinkedHashMap<>(inner.inputs());
+                inputs.put("fuel", 2L);
+                bindings.put("inner", HistoricalSourceBoundaryTest.r("inner", inputs, inner.outputs()));
+                stock.put("fuel", 15L);
+            }
+            var plan = new GraphPlan<>("Q0", 1, true, new PlanStep.Batch("close0", 1), bindings,
+                    Map.of("C1", 2L, "Q1", 2L), Map.of("C0", 1L, "C1", 1L),
+                    Map.of("C1", 2L, "Q1", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+            for (var external : two ? List.of(Set.<String>of(), Set.of("fuel")) : List.of(Set.<String>of())) {
+                var expected = new HashMap<String, Long>();
+                expected.put("R", (long) gap);
+                if (two && external.isEmpty()) expected.put("fuel", 17L);
+                long first = 0;
+                for (String mode : List.of("complete", "cancel", "work", "memory")) {
+                    var b = budget(mode.equals("work") ? first - 1 : 1_000_000, 8L << 20);
+                    long occupied = 0;
+                    var compiler = new GraphCompiler<>(List.copyOf(bindings.values()));
+                    try (var search = new SeedPortfolio<>(compiler, plan, stock, Map.of("C0", 1L), external, Set.of(), true, b)) {
+                        try {
+                            boolean done;
+                            do {
+                                if (first > 0 && b.searchWork() >= first / 2) {
+                                    if (mode.equals("cancel")) b.cancel();
+                                    if (mode.equals("memory") && occupied == 0) {
+                                        occupied = b.availableBytes();
+                                        b.reserve(occupied);
+                                    }
+                                }
+                                done = search.step();
+                                if (!search.result().missingExact().equals(plan.missingExact())) {
+                                    if (first == 0) first = b.searchWork();
+                                    var p = search.result();
+                                    check(p.missing().equals(expected), "Wrong purchase " + p.missing() + " vs " + expected);
+                                    check(p.seeds().equals(Map.of("C0", 1L)), "Nested final seed changed");
+                                    RefillWordPruningTest.literalVerify(p, stock, external);
+                                    check(mode.equals("complete") || mode.equals("memory"), "Incomplete word escaped");
+                                    break;
+                                }
+                            } while (!done);
+                            if (mode.equals("complete")) check(first > 1, "No verified terminal alternative");
+                            else check(mode.equals("memory"), "Missed request interruption");
+                        } catch (CancellationException expectedStop) {
+                            check(mode.equals("cancel"), "Unexpected cancellation");
+                        } catch (PlanningBudget.Exhausted expectedStop) {
+                            check(mode.equals("work") || mode.equals("memory"), "Unexpected limit");
+                        }
+                        if (mode.equals("work") || mode.equals("cancel"))
+                            check(search.result().missingExact().equals(plan.missingExact()), "Interrupted bill changed");
+                    } finally {
+                        b.release(occupied);
+                    }
+                    check(b.reservedBytes() == 0, "Terminal alternative leaked at " + mode);
                 }
-                check(search.result().missingExact().equals(plan.missingExact()), "Published an unverified hypothesis");
-                switch (mode) {
-                    case "cancel" -> b.cancel();
-                    case "work" -> b.charge(b.remainingWork());
-                    case "memory" -> { occupied = b.availableBytes(); b.reserve(occupied); }
-                }
-                try {
-                    while (!search.step()) {}
-                    check(mode.equals("complete"), "Interrupted finite search unexpectedly completed");
-                    var p = search.result();
-                    check(p.missingExact().equals(Map.of("R", BigInteger.ONE)), "Artificial nested seed remained");
-                    check(p.seeds().equals(Map.of("C0", 1L)), "Nested final seed changed");
-                    RefillWordPruningTest.literalVerify(p, stock, Set.of());
-                } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                catch (PlanningBudget.Exhausted expected) { check(mode.equals("work") || mode.equals("memory"), "Unexpected limit"); }
-            } finally { b.release(occupied); }
-            check(b.reservedBytes() == 0, "Finite terminal hypothesis leaked: " + mode);
+            }
         }
     }
 
