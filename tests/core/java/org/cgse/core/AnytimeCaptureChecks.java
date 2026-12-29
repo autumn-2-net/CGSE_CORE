@@ -17,7 +17,11 @@ final class AnytimeCaptureChecks {
     }
 
     static PlanningBudget budget(long search) {
-        return new PlanningBudget(0, search, 4_000_000, 8192, 64 * MIB,
+        return budget(search, 4_000_000);
+    }
+
+    static PlanningBudget budget(long search, long compilation) {
+        return new PlanningBudget(0, search, compilation, 8192, 64 * MIB,
                 () -> false, System::nanoTime);
     }
 

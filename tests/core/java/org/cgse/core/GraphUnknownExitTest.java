@@ -14,7 +14,7 @@ public final class GraphUnknownExitTest {
     private enum Stop { FAULT, LIMIT, CANCEL }
 
     private static void noReceipt(Stop stop) {
-        var b = budget(2_000_000);
+        var b = budget(2_000_000, 2_000_000);
         var make = producer("R", 1);
         var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(make)), "T", 2,
                 Map.of("R", 1L), Set.of(), Map.of("reserve", 1L), true, true, b, GraphMode.FULL);
@@ -42,7 +42,7 @@ public final class GraphUnknownExitTest {
     }
 
     private static void run(GraphMode mode, int sources, Stop stop) {
-        var b = budget(2_000_000);
+        var b = budget(2_000_000, 2_000_000);
         var rows = new ArrayList<>(List.of(producer("R", 1)));
         if (sources == 2) rows.add(new GraphRecipe<>("other", "other",
                 List.of(new GraphRecipe.Slot<>("R", 2)), Map.of("T", 1L)));

@@ -5,40 +5,32 @@ package org.cgse.core;
 
 import java.util.*;
 
-/** An already settled FULL child is authoritative even if the capture owner is interrupted. */
-public final class CapturedSettledStatusTest {
-    private static Object read(Object instance, String member) throws ReflectiveOperationException {
-        var field = instance.getClass().getDeclaredField(member);
-        field.setAccessible(true);
-        return field.get(instance);
-    }
+import static org.cgse.core.AnytimeCaptureChecks.*;
 
-    private static CapturedRecipe.Input<String> input(String key) {
-        return new CapturedRecipe.Input<>(1, List.of(
+/** The first checked answer must survive a resource stop without losing
+ * a certificate or inheriting claims from a restricted model. */
+public final class CapturedSettledStatusTest {
+    private static CapturedRecipe.Input<String> input(String key, long n) {
+        return new CapturedRecipe.Input<>(n, List.of(
                 new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false)));
     }
 
-    @SuppressWarnings("unchecked")
     private static boolean trial(boolean paid, GraphMode mode,
-                                 PlanningBudget.Limit stop) throws Exception {
+                                 PlanningBudget.Limit stop) {
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20,
                 () -> false, System::nanoTime);
-        var r = new CapturedRecipe<>(List.of(input("raw")), List.of(
+        var r = new CapturedRecipe<>(List.of(input("raw", 1)), List.of(
                 new CapturedRecipe.Amount<>("goal", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", r)), true);
         var stock = paid ? Map.of("raw", 2L) : Map.<String, Long>of();
         try (var owner = catalog.begin("goal", 2, stock, false, true, b)
                 .graphMode(mode).catalysts(CatalystPolicy.MINIMAL)) {
-            GraphPlanningWork<String> child;
-            do {
-                if (owner.step()) throw new AssertionError("no canonical graph " + b.diagnostics());
-                child = (GraphPlanningWork<String>) read(owner, "solving");
-            } while (child == null);
-            if (!owner.coverage().complete() || (boolean) read(owner, "allocationView") ||
-                    read(owner, "symbolic") != null) throw new AssertionError("wrong capture");
-            // Let the real child finish on its own account. The parent's next turn has not run.
-            while (!child.step()) { }
-            var original = child.result();
+            while (owner.latest().plan() == null) {
+                if (owner.step() && owner.latest().plan() == null) throw new AssertionError("No paid answer");
+            }
+            var original = owner.latest().plan();
+            replay(original, stock, "goal", 2);
+            require(owner.coverage().complete(), "Missing captured rows");
             long before = b.nodes();
             if (stop == null) while (!owner.step()) { }
             else owner.limited(new PlanningBudget.Exhausted(stop));
@@ -52,7 +44,7 @@ public final class CapturedSettledStatusTest {
                     !answer.patternTimesExact().values().stream().reduce(java.math.BigInteger.ZERO,
                             java.math.BigInteger::add).equals(java.math.BigInteger.TWO))
                 throw new AssertionError("wrong execution or invoice");
-            PlanVerifier.verify(paid ? answer : answer.fundedForVerification());
+            replay(answer, stock, "goal", 2);
             if (!receipt.coverage().complete() || owner.originalProofComplete() != (!paid && mode == GraphMode.FULL))
                 throw new AssertionError("scope mismatch");
             if (mode == GraphMode.ACYCLIC && (answer.seedOptimality() != null ||
@@ -67,7 +59,46 @@ public final class CapturedSettledStatusTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    private static void seedCheck(boolean optimized, PlanningBudget.Limit stop) {
+        var b = budget(2_000_000, 2_000_000);
+        var make = new CapturedRecipe<>(List.of(input("S", 8), input("R", 1)), List.of(
+                new CapturedRecipe.Amount<>("T", 1), new CapturedRecipe.Amount<>("S", 8)), false, false);
+        var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", make)), true);
+        var stock = Map.of("R", 1L, "S", 8L);
+        try (var w = catalog.begin("T", 1, stock, true, true, b)
+                .graphMode(GraphMode.FULL).catalysts(CatalystPolicy.MINIMAL)) {
+            GraphPlan<String> paid;
+            for (;;) {
+                boolean done = w.step();
+                paid = w.latest().plan();
+                if (paid != null && (!optimized || paid.seedOptimality() != null &&
+                        paid.seedOptimality().cardinalityProven())) break;
+                if (done) throw new AssertionError("No checked seed answer");
+            }
+            require(w.coverage().complete(), "Seed model incomplete");
+            replay(paid, stock, "T");
+            long before = b.threadTicks();
+            if (stop == null) while (!w.step()) {}
+            else w.limited(new PlanningBudget.Exhausted(stop));
+            var answer = w.result().plan();
+            replay(answer, stock, "T");
+            require(answer.feasible() && paid.feasible() && PlanRetention.sameWitness(answer, paid),
+                    "Same complete domain lost paid execution");
+            if (stop == null) {
+                require(answer.seedOptimality() != null && answer.seedOptimality().cardinalityProven() &&
+                        answer.seedOptimality().quantitiesParetoProven(), "Unfinished seed control");
+            } else {
+                require(before == b.threadTicks() && answer.result() == paid.result() &&
+                        Objects.equals(answer.seedOptimality(), paid.seedOptimality()), "Interrupted seed claim changed");
+            }
+        } finally { clean(b); }
+    }
+
+    public static void main(String[] args) {
+        seedCheck(false, null);
+        for (boolean optimized : List.of(false, true))
+            for (var stop : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT,
+                    PlanningBudget.Limit.TIMEOUT)) seedCheck(optimized, stop);
         int changed = 0;
         for (boolean paid : new boolean[]{true, false})
             for (var mode : GraphMode.values())

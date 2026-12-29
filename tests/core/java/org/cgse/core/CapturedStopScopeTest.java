@@ -6,11 +6,8 @@ package org.cgse.core;
 import java.util.List;
 import java.util.Map;
 
-/**
- * Drive a real NEXT support with no stock and no new loans. Stop on the first
- * compilation charge of the selected child and compare the owner handoff path.
- * Reflection observes which continuation is active. No search state is injected.
- */
+/** Interrupt a live restricted support before its last compilation debit.
+ * No new loans are allowed. Only a complete FULL request can prove a shortage. */
 public final class CapturedStopScopeTest {
     private static CapturedCatalog<String> capture(boolean complete) {
         var slot = new CapturedRecipe.Input<>(1, List.of(
@@ -20,26 +17,44 @@ public final class CapturedStopScopeTest {
         return new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), complete);
     }
 
-    public static void main(String[] args) throws Exception {
-        for (String name : args.length == 0 ? new String[]{"handoff", "unknown", "inline"} : args) {
-            for (var mode : GraphMode.values()) {
-                run(name, mode, false);
-                run(name, mode, true);
+    public static void main(String[] args) {
+        for (var mode : GraphMode.values()) {
+            long prefix = lastCompilationPrefix(mode);
+            for (String name : args.length == 0 ? new String[]{"handoff", "unknown", "inline"} : args) {
+                run(name, mode, false, prefix);
+                run(name, mode, true, prefix);
             }
         }
     }
 
-    private static void run(String test, GraphMode mode, boolean complete) throws Exception {
+    private static long lastCompilationPrefix(GraphMode mode) {
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        // An incomplete catalog stops after the support, avoiding charges
+        // for a full-domain proof that only the complete catalog may issue.
+        try (var w = capture(false).begin("part", 1, Map.of(), false, true, b)
+                .graphMode(mode).conditionalPreviews(false)) {
+            long last = -1;
+            boolean done;
+            do {
+                long before = b.compilationWork();
+                done = w.step();
+                if (b.compilationWork() > before) last = before;
+            } while (!done);
+            if (last <= 0) throw new AssertionError("No interruptible compilation");
+            return last;
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Reference leaked memory");
+        }
+    }
+
+    private static void run(String test, GraphMode mode, boolean complete, long prefix) {
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var w = capture(complete).begin("part", 1, Map.of(), false, true, b).graphMode(mode).conditionalPreviews(false)) {
-            var child = w.getClass().getDeclaredField("solving");
-            var symbolic = w.getClass().getDeclaredField("symbolic");
-            child.setAccessible(true);
-            symbolic.setAccessible(true);
-            while (child.get(w) == null) {
-                if (w.step()) throw new AssertionError("Support not reached: " + w.result().plan().result());
+            while (b.compilationWork() < prefix) {
+                if (w.step()) throw new AssertionError("No live search interval");
             }
-            if (symbolic.get(w) == null || w.coverage().complete()) throw new AssertionError("Expected symbolic trial");
+            if (w.coverage().complete() || w.originalProofComplete() || w.latest().plan() != null)
+                throw new AssertionError("Unexpected paid or complete support");
             var wanted = GraphPlan.Result.SEARCH_LIMIT;
             switch (test) {
                 case "handoff" -> w.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
