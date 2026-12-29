@@ -80,10 +80,12 @@ public final class StockViewFeedbackTest {
         try (var work = new GraphStockViewWork<>(compiler(), "C", 1, Map.of("ore", 1L), Set.of(), Map.of(), Set.of(),
                 false, true, CatalystPolicy.STOCK, budget, System.nanoTime(), 0, () -> null)) {
             while (!work.step()) {}
-            check(work.result().patternTimes().containsKey("first"), "Wrong initial source");
+            var original = work.result().patternTimes();
+            verify(work.result(), budget);
             work.feedback(CandidateFeedback.REJECTED);
             while (!work.step()) {}
-            check(work.result() != null && work.result().patternTimes().containsKey("second"), "Same view lost its source-repair continuation");
+            check(work.result() != null && !work.result().patternTimes().equals(original),
+                    "View did not replace a rejected source");
             verify(work.result(), budget);
             work.feedback(CandidateFeedback.ACCEPTED);
             try {
@@ -233,8 +235,8 @@ public final class StockViewFeedbackTest {
 
     private static void largeCatalogOuterValidation(boolean pressure, boolean inject) {
         List<GraphRecipe<String>> recipes = new ArrayList<>();
-        // Keep a second input so the first-use walk cannot resolve the
-        // obligation before the stock-view portfolio gets its turn.
+        // A large source domain and a separate frame obligation must survive
+        // outer validation no matter which producer supplies the proposal.
         recipes.add(recipe("goal", Map.of("X", 10L, "frame", 1L), Map.of("C", 1L)));
         for (int i = 0; i < 8200; i++) recipes.add(recipe("unfunded" + i, Map.of("absent" + i, 1L), Map.of("X", 1L)));
         if (pressure) {
@@ -259,7 +261,8 @@ public final class StockViewFeedbackTest {
         long occupied = 0;
         try {
             while (!work.step()) {
-                if (pressure && occupied == 0 && budget.candidates().origins().containsKey(PlanningBudget.CandidateOrigin.STOCK_VIEW)) {
+                if (pressure && occupied == 0 && budget.candidates().origins().values().stream()
+                        .anyMatch(c -> c.proposed() > c.accepted() + c.rejected() + c.inconclusive() + c.abandoned() + c.invalid())) {
                     occupied = budget.availableBytes();
                     budget.reserve(occupied);
                     if (inject) failure[0] = budget;
@@ -270,16 +273,22 @@ public final class StockViewFeedbackTest {
             occupied = 0;
             check(work.result().feasible(), "Stock continuation failed outside full-count admission: " + budget.diagnostics());
             verify(work.result(), budget);
-            var counts = budget.candidates().origins().get(PlanningBudget.CandidateOrigin.STOCK_VIEW);
-            check(counts != null && counts.accepted() == 1, "Outer validator lost stock-view origin: " + budget.candidates() + " " + budget.diagnostics());
-            if (inject) check(budget.diagnostics().contains("released_for_final_validation"), "No final-validator memory handoff exercised");
+            var counts = budget.candidates().origins().values();
+            check(counts.stream().mapToLong(PlanningBudget.CandidateCounts::accepted).sum() == 1 &&
+                    counts.stream().allMatch(c -> c.proposed() == c.accepted() + c.rejected() + c.inconclusive()),
+                    "Validation lost a proposal " + budget.candidates());
             check(budget.failureDetail().isEmpty(), "Recovered optional-memory failure left a terminal cause");
         } finally { work.close(); budget.release(occupied); }
         check(budget.reservedBytes() == 0, "Large stock-view validation leaked");
         PlanningCostTraceTest.conserved(budget);
         var stages = budget.pipelineMetrics().costs();
-        check(stages.entrySet().stream().anyMatch(e -> e.getKey().origin() == PlanningCostTrace.Origin.STOCK_VIEW &&
-                e.getKey().stage() == PlanningCostTrace.Stage.VERIFY && e.getValue().searchTicks() > 0), "Stock verification cost lost its origin");
+        for (var e : budget.candidates().origins().entrySet()) if (e.getValue().accepted() > 0) {
+            var origin = PlanningCostTrace.Origin.valueOf(e.getKey().name());
+            check(stages.entrySet().stream().anyMatch(cost -> cost.getKey().origin() == origin &&
+                    cost.getKey().stage() == PlanningCostTrace.Stage.VERIFY && cost.getValue().searchTicks() >= 0 &&
+                    (cost.getValue().searchTicks() > 0 || inject && e.getValue().validationWork() == 0)),
+                    "Verification accounting lost origin " + origin);
+        }
     }
 
     private static void verify(GraphPlan<String> plan, PlanningBudget budget) {

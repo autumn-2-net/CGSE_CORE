@@ -78,7 +78,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private PlanningBudget.CandidateOrigin stockInterruptedOrigin;
     private boolean validatingStockProposal;
     private boolean stockViewTried, stockViewDelayed;
-    private Boolean cheapCountView;
     private SearchDispatch dispatch;
     private int stockResumePhase = -1;
     private Bootstrap bootstrap;
@@ -448,8 +447,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 phase = 4;
                 return false;
             }
-            finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
+            boolean retained = validationPending && candidate != null && candidate.feasible() &&
+                    productionApproved(candidate) && PlanRetention.sameWitness(candidate, latest().plan());
+            finishObservation(retained ? PlanningBudget.CandidateOutcome.ACCEPTED :
+                    PlanningBudget.CandidateOutcome.INCONCLUSIVE);
             result = limited(limit);
+            // The stop reason stays on the request. Failure detail describes
+            // failure to deliver, not a failed optional summary of a winner.
+            if (retained && result.feasible()) budget.failureDetail(failureBeforeStep);
         } catch (ArithmeticException overflow) {
             finishObservation(PlanningBudget.CandidateOutcome.INCONCLUSIVE);
             budget.failureDetail("arithmetic: " + overflow + " at " + (overflow.getStackTrace().length == 0 ? "unknown" : overflow.getStackTrace()[0]));
@@ -1054,8 +1059,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (graphMode == GraphMode.FULL && nesting == 0 && sourceAttempts == 1 &&
                 !candidate.feasible() && excluded.isEmpty() &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1) &&
-                (earlySupport() || startOpening()))
-            return false;
+                startOpening()) return false;
         if (nesting == 0 && sourceAttempts == 1 && excluded.isEmpty() &&
                 !candidate.feasible() && graph.regions().stream().noneMatch(GraphCompiler.Region::cyclic) &&
                 graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
@@ -1064,9 +1068,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (missingPreview) series.allowBill();
             phase = 29;
             return false;
-        }
-        if (!candidate.feasible() && !stockViewTried && !stock.isEmpty() && !cheapCountView()) {
-            if (startStockView()) return false;
         }
         if (seen.size() >= 2 && !candidate.feasible() && graph.selected().keySet().stream().anyMatch(key -> compiler.producers(key).size() > 1)) {
             ensureProofs();
@@ -1731,7 +1732,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // while another source is already payable from stock.
             if (tryStockFirst) scoutAllocation();
         } else if (balanceBeforeRouting && series != null) phase = 29;
-        else afterSeries();
+        else afterSolve();
     }
 
     // A minimum joint purchase can use more of a particular input.
@@ -1890,12 +1891,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         // The pooled single-output cover has first refusal on a DAG.
         // Unselected suppliers can still hide coupled co-products.
-        if (terminalLots || balanceBeforeRouting || !startBalance(32)) afterSeries();
-    }
-
-    private void afterSeries() {
-        if (!stockViewTried && !stock.isEmpty() && !cheapCountView() && startStockView()) return;
-        afterSolve();
+        if (terminalLots || balanceBeforeRouting || !startBalance(32)) afterSolve();
     }
 
     private void stepFlowReplay() {
@@ -2943,13 +2939,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return;
                 }
             }
-            if (startStockView()) return;
+            requestStockView();
             // Ordinary DAG propagation already accounts for every selected
             // input. Recursively crafting its missing leaves cannot improve
             // that source selection; compile the alternatives instead.
             if (graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) bootstrap = new Bootstrap(candidate);
         }
-        if (!candidate.feasible() && candidate.missingExact().isEmpty() && startStockView()) return;
+        if (!candidate.feasible() && candidate.missingExact().isEmpty()) requestStockView();
         phase = 3;
     }
 
@@ -3033,32 +3029,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
     }
 
-    private static final int COUNT_VIEW_LIMIT = 8192;
-
-    // If even a single key overflows the count model, let a stock view
-    // serve the first turn before expanding all suppliers for allocation.
-    private boolean earlySupport() {
-        int resume = phase;
-        if (stockViewTried || stock.isEmpty() || compiler.catalog().size() <= COUNT_VIEW_LIMIT ||
-                graph.selected().keySet().stream().noneMatch(k -> compiler.producers(k).size() > COUNT_VIEW_LIMIT) ||
-                !startStockView()) return false;
-        stockResumePhase = resume;
-        return true;
-    }
-
-    private boolean cheapCountView() {
-        if (cheapCountView != null) return cheapCountView;
-        // Reuse the bound model's actual supported closure, rather than gate
-        // on the whole catalog's size. If it cannot be built, demand views
-        // keep their early turn; this is no infeasibility conclusion.
-        long workspace = 524_288;
-        if (!budget.tryReserve(workspace)) return cheapCountView = false;
-        try {
-            cheapCountView = compiler.countClosure(target, requiredSeeds.keySet(), excluded, COUNT_VIEW_LIMIT, COUNT_VIEW_LIMIT, budget) != null;
-            return cheapCountView;
-        } finally {
-            budget.release(workspace);
-        }
+    // Stock projection is useful when the selected sources still leave a
+    // live stock question. It should not rescan the count closure, or run
+    // ahead of a cheaper direct cover or material impossibility check.
+    private void requestStockView() {
+        if (!stockViewTried && !stock.isEmpty()) stockViewDelayed = true;
     }
 
     private boolean startStockView() {
@@ -3068,20 +3043,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             stockViewTried = true;
             budget.note("stock_view", "target_requires_multiple_producers");
             return false;
-        }
-        if (Boolean.TRUE.equals(cheapCountView) && sourceAttempts == 1 && !stockViewDelayed) {
-            for (K key : graph.selected().keySet()) {
-                budget.check();
-                int alternatives = 0;
-                for (var source : compiler.producers(key)) {
-                    budget.check();
-                    if (!excluded.contains(source.id()) && ++alternatives >= 2) {
-                        stockViewDelayed = true;
-                        budget.note("stock_view", "deferred_to_frontier");
-                        return false;
-                    }
-                }
-            }
         }
         stockViewDelayed = false;
         stockViewTried = true;
