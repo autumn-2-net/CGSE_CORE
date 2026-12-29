@@ -49,7 +49,51 @@ public final class CountNeighborhoodReceiptTest {
         }
     }
 
+    // Fix exactly one source at a time. Earlier zero-valued sources can
+    // be individually infeasible, or valid but rejected after scheduling.
+    private static void alternatives(int n, int blocked) {
+        var lower = new BigInteger[n];
+        var upper = new BigInteger[n];
+        var point = new ExactRational[n];
+        Arrays.fill(lower, ZERO);
+        Arrays.fill(upper, ONE);
+        Arrays.fill(point, ExactRational.ZERO);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var capacity = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < n; i++) {
+            if (i < blocked) rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), ZERO));
+            capacity.put(i, ONE);
+        }
+        rows.add(new ExactLinearProgram.Constraint(capacity, ONE));
+        var region = new BitSet(n);
+        region.set(0, n);
+        var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        var seen = new BitSet(n);
+        try (var arm = new CountNeighborhood(rows, lower, upper, point, budget).failureRegion(region)) {
+            while (true) {
+                while (!arm.step()) {}
+                var counts = arm.counts();
+                if (counts == null) break;
+                int changed = -1;
+                for (int i = 0; i < n; i++) {
+                    if (counts[i].signum() == 0) continue;
+                    if (i < blocked || changed >= 0 || !ONE.equals(counts[i]))
+                        throw new AssertionError("Invalid repair " + Arrays.toString(counts));
+                    changed = i;
+                }
+                if (changed < 0 || seen.get(changed)) throw new AssertionError("Replayed a rejected repair");
+                seen.set(changed);
+                arm.rejectFailureCandidate();
+            }
+            if (seen.cardinality() != n - blocked) throw new AssertionError("Unvisited alternatives " + seen);
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Failure neighborhood leaked");
+        }
+    }
+
     public static void main(String[] args) {
+        alternatives(25, 0);
+        alternatives(37, 34);
         for (int extras = 8; extras <= 13; extras++) {
             long paid = run(extras, 196_592, true);
             run(extras, paid, true);

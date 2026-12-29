@@ -38,7 +38,7 @@ final class CountNeighborhood implements AutoCloseable {
     private AnytimeQueue.Ticket binaryArm, relaxedArm, pumpArm;
     private BitSet failureRegion;
     private final List<Integer> repairMoves = new ArrayList<>();
-    private int repairMove, repairCandidates;
+    private int repairMove;
     private CountLcg failureSearch;
     private CountRepairDomains repair;
 
@@ -190,7 +190,7 @@ final class CountNeighborhood implements AutoCloseable {
 
     private boolean repairFailure() {
         if (failureSearch == null && repair == null) {
-            if (repairMove >= Math.min(16, repairMoves.size()) || repairCandidates >= 4)
+            if (repairMove >= repairMoves.size())
                 return finish("failure_region_unresolved; moves=" + repairMove);
             BigInteger[] low = lower.clone(), high = upper.clone();
             BitSet fixed = new BitSet(low.length);
@@ -223,7 +223,6 @@ final class CountNeighborhood implements AutoCloseable {
         failureSearch.close();
         failureSearch = null;
         if (counts != null) {
-            repairCandidates++;
             return finish("failure_region_candidate; released=" + failureRegion.cardinality() + "; move=" + repairMove);
         }
         // A restricted UNSAT or cutoff has no negative meaning outside this move.

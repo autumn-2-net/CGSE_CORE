@@ -497,19 +497,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else if (status == CountSchedule.Result.UNKNOWN) unresolved();
             return;
         }
-        if (failureNeighborhood != null && !failureCandidate) {
-            if (!failureNeighborhood.step()) return;
-            counts = failureNeighborhood.counts();
-            if (counts != null) {
-                failureCandidate = true;
-                beginScheduling();
-            } else {
-                failureNeighborhood.close();
-                failureNeighborhood = null;
-                resumeSpeculativeCandidate();
-            }
-            return;
-        }
         if (supportSearch != null) {
             if (!supportSearch.step()) {
                 execution.refine(model);
@@ -1065,7 +1052,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (assembling != null || program != null) return "count_assemble";
         if (startup != null) return "count_startup";
         if (scheduling != null) return "count_schedule";
-        if (failureNeighborhood != null && !failureCandidate) return "count_failure_repair";
         if (supportSearch != null) return "count_support";
         if (rescue) return "count_assemble";
         if (viewStage != AfterView.NONE) return "count_views";
@@ -1166,7 +1152,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (auxiliaryMode != 0) {
-            state = State.UNRESOLVED;
+            domainCandidate = false;
+            afterViewSearch(AfterView.YIELD);
             return;
         }
         if (separatorCandidate) {
@@ -1597,11 +1584,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             BitSet region = scheduling.failureRegion();
             if (!region.isEmpty()) {
                 var point = Arrays.stream(counts).map(ExactRational::of).toArray(ExactRational[]::new);
-                failureNeighborhood = new CountNeighborhood(linearConstraints, lower, upper, point, budget);
-                failureNeighborhood.failureRegion(region);
-                clearCandidate(retainSchedule);
-                counts = null;
-                return;
+                // The failed word is a starting point for an optional search.
+                // Give the originating producer its continuation immediately.
+                failureNeighborhood = new CountNeighborhood(linearConstraints, lower, upper, point, budget)
+                        .failureRegion(region);
+                if (peers == null) peers = new BranchServices();
+                peers.failure = peers.queue.add("count_failure_repair");
             }
         }
         clearCandidate(retainSchedule);
@@ -1908,6 +1896,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (limit == null && hasCompanions()) {
             clearCandidate();
+            if (failureCandidate) {
+                failureNeighborhood.rejectFailureCandidate();
+                failureCandidate = false;
+            }
             neighborhoodCandidate = domainCandidate = separatorCandidate = false;
             viewCandidateStage = AfterView.NONE;
             counts = null;
@@ -1938,13 +1930,18 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean hasCompanions() {
-        return binary != null || partition != null || components != null ||
+        return failureNeighborhood != null || binary != null || partition != null || components != null ||
                 repair != null || diophantine != null || matching != null || structural != null ||
                 lpSearch != null || scaling != null || jumping != null ||
                 viewSearch != null && viewSearch.resumable();
     }
 
     private void closeCompanions() {
+        // The neighborhood borrows this domain's bound arrays, like the
+        // other branch services. Never resume it after a model rebuild.
+        if (failureNeighborhood != null) failureNeighborhood.close();
+        failureNeighborhood = null;
+        failureCandidate = failureNeighborhoodTried = false;
         if (binary != null) binary.close();
         binary = null;
         if (partition != null) partition.close();
@@ -1991,6 +1988,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket booleans = queue.add("count_boolean");
         final AnytimeQueue.Ticket sums = queue.add("count_dp");
         final AnytimeQueue.Ticket parts = queue.add("count_decompose");
+        AnytimeQueue.Ticket failure;
 
         void advance(BooleanSupplier stopped) {
             boolean hasViews = viewSearch != null && viewSearch.resumable();
@@ -2011,6 +2009,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             booleans.ready(binary != null);
             sums.ready(partition != null);
             parts.ready(components != null);
+            if (failure != null) failure.ready(!failureCandidate);
             var choice = queue.select();
             if (choice == null) { state = State.UNRESOLVED; return; }
             try (var turn = choice.begin()) {
@@ -2020,6 +2019,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 }
                 if (budget.metricsEnabled()) measuredStrategy = (String) choice.key();
                 var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
+                if (choice == failure) {
+                    if (!failureNeighborhood.step()) return;
+                    counts = failureNeighborhood.counts();
+                    if (counts == null) {
+                        failureNeighborhood.close();
+                        failureNeighborhood = null;
+                        failure.finish();
+                        failure = null;
+                    } else {
+                        failureCandidate = true;
+                        beginScheduling();
+                    }
+                    return;
+                }
                 if (choice == views) {
                     viewSearch.resume();
                     // A single step can yield its cursor without completing the
@@ -2180,9 +2193,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         zeroHalf = null;
         if (neighborhood != null) neighborhood.close();
         neighborhood = null;
-        if (failureNeighborhood != null) failureNeighborhood.close();
-        failureNeighborhood = null;
-        failureCandidate = false;
         if (branchProbe != null) branchProbe.close();
         branchProbe = null;
         if (cdcl != null) cdcl.close();
@@ -2415,7 +2425,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             case CONGRUENCE -> congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
             case DIAGRAM -> diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(),
                     budget);
-            case YIELD -> state = State.UNRESOLVED;
+            case YIELD -> {
+                if (failureNeighborhood == null) state = State.UNRESOLVED;
+                else companionsOnly = true;
+            }
             case PORTFOLIO -> beginCompiledPortfolio();
             case PREPARE -> prepareDirect();
             case REDUCE -> { } // The owning stack is still on the branch.
