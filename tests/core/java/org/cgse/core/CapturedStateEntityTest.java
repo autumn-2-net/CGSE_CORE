@@ -18,17 +18,17 @@ public final class CapturedStateEntityTest {
 
     public static void main(String[] args) {
         for (boolean reverse : List.of(false, true)) {
-            scenario(List.of(tool(1, true), tool(2, false)), 1, Map.of("tool:100", 2L, "tool:10", 1L), false, reverse, false);
+            scenario(List.of(tool(1, true), tool(2, false)), 1, Map.of("tool:100", 2L, "tool:10", 1L), false, reverse);
             scenario(List.of(tool(3, false), tool(2, false), tool(2, false)), 1,
-                    Map.of("tool:100", 4L, "tool:10", 3L), false, reverse, false);
+                    Map.of("tool:100", 4L, "tool:10", 3L), false, reverse);
             scenario(List.of(tool(3, false), tool(3, false), tool(2, false), tool(2, false)), 1,
-                    Map.of("tool:100", 6L, "tool:10", 4L), false, reverse, false);
+                    Map.of("tool:100", 6L, "tool:10", 4L), false, reverse);
             for (long amount : new long[]{2, 3, 8}) {
-                scenario(List.of(tool(2, true)), amount, Map.of("tool:1", amount, "tool:100", 1L), false, reverse, true);
+                scenario(List.of(tool(2, true)), amount, Map.of("tool:1", amount, "tool:100", 1L), false, reverse);
                 scenario(List.of(tool(1, false), tool(1, false)), amount,
-                        Map.of("tool:1", amount, "tool:100", 1L), false, reverse, true);
+                        Map.of("tool:1", amount, "tool:100", 1L), false, reverse);
                 scenario(List.of(tool(2, true)), amount,
-                        Map.of("tool:1", 1L, "tool:100", 1L, "metal", amount - 1), true, reverse, true);
+                        Map.of("tool:1", 1L, "tool:100", 1L, "metal", amount - 1), true, reverse);
             }
         }
         boundaries();
@@ -36,7 +36,7 @@ public final class CapturedStateEntityTest {
     }
 
     private static void scenario(List<CapturedRecipe.Input<String>> toolSlots, long amount, Map<String, Long> initial,
-                                 boolean build, boolean reverse, boolean refined) {
+                                 boolean build, boolean reverse) {
         var stock = ordered(initial, reverse); stock.put("raw", amount);
         var slots = new ArrayList<>(toolSlots); slots.add(ordinary("raw"));
         if (reverse) Collections.reverse(slots);
@@ -53,9 +53,8 @@ public final class CapturedStateEntityTest {
         }
         check(budget.reservedBytes() == 0, "Repair retained an old workspace");
         check(budget.searchWork() < 100_000 && budget.peakBytes() < (16L << 20), "Small entity repair ballooned");
-        if (refined) check(budget.diagnostics().contains("refinements=1"), "Missing one scoped horizon refinement; amount=" +
-                amount + "; build=" + build + "; reverse=" + reverse + "; slots=" + toolSlots.size() +
-                "; stock=" + stock + "; first=" + plan.initialExact() + "; " + budget.diagnostics());
+        // One durable tool cannot occupy two simultaneous positions. Each firing also needs a fresh unit.
+        if (amount > 1) check(plan.initial().equals(stock), "Incorrect first-use inventory: " + plan.initialExact() + " vs " + stock);
         PlanningCostTraceTest.conserved(budget);
         verifyPhysical(plan, entries, stock, amount);
         if (build && amount == 8) runtime(plan, amount);

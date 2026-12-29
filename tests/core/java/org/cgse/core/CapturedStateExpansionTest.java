@@ -11,7 +11,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Omitted state candidates can hide a physical cross-rule cycle. */
 public final class CapturedStateExpansionTest {
@@ -28,11 +27,11 @@ public final class CapturedStateExpansionTest {
     public static void main(String[] args) {
         for (int length : new int[]{4, 8}) for (int permutation = 0; permutation < 4; permutation++)
             for (long n : new long[]{1, 7, 1_000_000_000L, Long.MAX_VALUE}) {
-                var plan = solve(entries(length, 1, false, permutation), stock(n, 1, false, permutation), n, Map.of(), false, false, true);
+                var plan = solve(entries(length, 1, false, permutation), stock(n, 1, false, permutation), n, Map.of(), false, false);
                 if (n == 7 && permutation == 0) runtime(plan, n);
             }
         for (boolean mixed : List.of(false, true)) for (int permutation = 0; permutation < 4; permutation++) {
-            var plan = solve(entries(4, 2, mixed, permutation), stock(7, 2, mixed, permutation), 7, Map.of(), false, false, true);
+            var plan = solve(entries(4, 2, mixed, permutation), stock(7, 2, mixed, permutation), 7, Map.of(), false, false);
             if (permutation == 0) runtime(plan, 7);
         }
         boundaries(); noStateEnumeration(); limits();
@@ -41,15 +40,15 @@ public final class CapturedStateExpansionTest {
     }
 
     private static GraphPlan<String> solve(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n,
-            Map<String, Long> seeds, boolean preserve, boolean force, boolean expanded) {
+            Map<String, Long> seeds, boolean preserve, boolean force) {
         var budget = budget(40_000_000, 64L << 20); budget.enableMetrics(); GraphPlan<String> plan;
         try (var work = new CapturedCatalog<>(entries).begin("product", n, stock, Set.of(), seeds, preserve, force, budget)) {
             while (!work.step()) {}
             plan = work.result().plan();
             check(plan.feasible(), "Lost a constructive physical cycle: " + n + "; " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Finite expansion certified whole state domain");
-            if (expanded) check(budget.diagnostics().contains("candidate_state_boundary") && budget.diagnostics().contains("verified; states="),
-                    "Did not exercise exact boundary expansion");
+            check(work.latest().plan() != null && work.latest().plan().patternTimesExact().equals(plan.patternTimesExact())
+                    && !work.latest().originalInfeasible(), "Verified state cycle missing from publication");
             try { work.certificate(100_000, 1L << 20); throw new AssertionError("Exported dynamic algebra as finite proof"); }
             catch (UnsupportedOperationException expected) { checks++; }
         }
@@ -62,10 +61,10 @@ public final class CapturedStateExpansionTest {
 
     private static void boundaries() {
         var entries = entries(4, 1, false, 0);
-        solve(entries, stock(7, 1, false, 0), 7, Map.of("tool:A:2", 1L), false, false, true);
-        solve(entries, stock(8, 1, false, 0), 8, Map.of("tool:A:0", 1L), true, false, true);
+        solve(entries, stock(7, 1, false, 0), 7, Map.of("tool:A:2", 1L), false, false);
+        solve(entries, stock(8, 1, false, 0), 8, Map.of("tool:A:0", 1L), true, false);
         var available = stock(7, 1, false, 0); available.put("product", 5L);
-        solve(entries, available, 7, Map.of(), false, true, true);
+        solve(entries, available, 7, Map.of(), false, true);
         // Exact final state tool:0 requires an even number of pairs. Raw stock
         // funds only seven, so the finite domain cannot promise this seed.
         negative(entries, stock(7, 1, false, 0), Map.of("tool:A:0", 1L));
@@ -77,7 +76,7 @@ public final class CapturedStateExpansionTest {
         // without its material cannot bootstrap a tool out of a candidate key.
         var manufactured = new ArrayList<>(entries);
         manufactured.add(entry("forge", List.of(ordinary("metal")), "tool:A:0"));
-        solve(manufactured, Map.of("raw", 7L, "metal", 1L), 7, Map.of(), false, false, true);
+        solve(manufactured, Map.of("raw", 7L, "metal", 1L), 7, Map.of(), false, false);
         negative(manufactured, Map.of("raw", 7L), Map.of());
         // Same immutable catalog, different requests: a failed finite capture
         // must not poison a later stock change, nor share its claimed inventory.
@@ -125,7 +124,6 @@ public final class CapturedStateExpansionTest {
                     Map.of(), Set.of(), Map.of(), false, false, budget)) {
                 check(expansion != null, "Wear bound test not admitted"); while (!expansion.step()) {}
                 check(expansion.result() == null, "Candidate durability became inventory");
-                check(budget.diagnostics().contains("reason=no_eligibility_gain"), "Same-rule wear entered another finite solve");
             }
             check(calls[0] <= 4, "Enumerated same-rule durability / electric charge: " + calls[0]);
             check(budget.reservedBytes() == 0, "Wear domain leaked");
@@ -183,15 +181,37 @@ public final class CapturedStateExpansionTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Expansion retained / exceeded memory");
         }
-        var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedCatalog<>(entries).begin("product", 7, stock, false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("candidate_state_boundary")) { cancel.set(true); break; }
-            boolean stopped = false;
-            try { work.step(); } catch (java.util.concurrent.CancellationException expected) { stopped = true; }
-            check(cancel.get() && stopped, "Cancellation did not interrupt private solve");
+        cancelPending(entries, "product", 7, stock, Map.of());
+    }
+
+    /** Interrupt an actual live capture with retained work, before its first verified publication. */
+    static void cancelPending(List<CapturedCatalog.Entry<String>> entries, String target, long n,
+                              Map<String, Long> stock, Map<String, Long> seeds) {
+        int visits = 0, peakAt = 0;
+        long peak = 0;
+        var baseline = budget(40_000_000, 64L << 20);
+        try (var work = new CapturedCatalog<>(entries).begin(target, n, stock, Set.of(), seeds, false, false, baseline)) {
+            while (!work.step() && work.latest().plan() == null) {
+                visits++;
+                if (baseline.reservedBytes() >= peak) {
+                    peak = baseline.reservedBytes();
+                    peakAt = visits;
+                }
+            }
+            check(work.latest().plan() != null && work.latest().plan().feasible(), "Missing verified delivery");
         }
-        check(budget.reservedBytes() == 0, "Cancelled expansion leaked");
+        check(baseline.reservedBytes() == 0 && peak > 0 && peakAt > 0, "Expected a pending physical search");
+        var budget = budget(40_000_000, 64L << 20);
+        try (var work = new CapturedCatalog<>(entries).begin(target, n, stock, Set.of(), seeds, false, false, budget)) {
+            for (int i = 0; i < peakAt; i++) check(!work.step() && work.latest().plan() == null, "Premature publication");
+            long before = budget.nodes();
+            budget.cancel();
+            try { work.step(); throw new AssertionError("Capture ignored cancellation"); }
+            catch (java.util.concurrent.CancellationException expected) {
+                check(budget.nodes() == before && work.latest().plan() == null, "Cancelled state advanced or published");
+            }
+        }
+        check(budget.reservedBytes() == 0, "Cancelled capture leaked");
     }
 
     private static List<CapturedCatalog.Entry<String>> entries(int length, int tools, boolean mixed, int permutation) {

@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Several wear rules need a compatible order, not repeated move-to-front retries. */
 public final class CapturedStateOrderFeedbackTest {
-    private static int checks, cases, feedback;
+    private static int checks, cases, ordered;
     private static long maxWork, maxBytes;
     private record Fixture(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, int levels, int n, long tools) {}
     private record Wear(int level) implements StateFamily<String> {
@@ -39,9 +38,9 @@ public final class CapturedStateOrderFeedbackTest {
         var stock = new LinkedHashMap<>(f.stock()); stock.put("product", 1L);
         solve(new Fixture(f.entries(), stock, f.levels(), f.n(), f.tools()), true, Map.of("tool:1", 2L), true);
         boundaries(); handoff(); cancelled();
-        check(feedback > 0, "No structural order feedback exercised");
+        check(ordered > 0, "No structural order replayed");
         System.out.println("CapturedStateOrderFeedbackTest: cases=" + cases + "; assertions=" + checks +
-                "; structural_orders=" + feedback + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
+                "; structural_orders=" + ordered + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
     private static GraphPlan<String> solve(Fixture f, boolean publicEntry, Map<String, Long> seeds, boolean force) {
@@ -61,7 +60,6 @@ public final class CapturedStateOrderFeedbackTest {
         check(budget.reservedBytes() == 0, "Structural order retained memory");
         check(budget.searchWork() < 200_000 && budget.peakBytes() < (32L << 20), "Small state structure inflated its costs");
         PlanningCostTraceTest.conserved(budget);
-        if (budget.diagnostics().contains("order_interference")) feedback++;
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
         verify(plan, f, seeds); return plan;
     }
@@ -127,10 +125,15 @@ public final class CapturedStateOrderFeedbackTest {
             source.recipe().outputs().forEach(output -> add(outputs, output.what(), output.amount()));
             check(outputs.equals(exact(recipe.executionOutputs())), "Changed literal state/part return");
         }
-        var cursor = new PlanCursor(plan.steps()); int fired = 0;
+        var cursor = new PlanCursor(plan.steps()); int fired = 0, nextLevel = f.levels();
         while (cursor.current() != null) {
             var batch = cursor.current(); var recipe = plan.recipes().get(batch.recipe());
             for (long run = 0; run < batch.runs(); run++) {
+                // Every heavy use lowers every available tool to the named wear level.
+                if (recipe.binding().startsWith("heavy") && f.entries().stream().noneMatch(e -> e.binding().equals("build"))) {
+                    check(recipe.binding().equals("heavy" + nextLevel--), "Heavy steps must run in descending order");
+                    ordered++;
+                }
                 for (var slot : recipe.slots()) take(inventory, slot.key(), slot.amount());
                 recipe.executionOutputs().forEach((key, count) -> add(inventory, key, count));
                 check(++fired <= f.n() + f.levels() + 3, "Unexpected firing expansion");
@@ -211,15 +214,10 @@ public final class CapturedStateOrderFeedbackTest {
         check(budget.reservedBytes() == 0, "Worker handoff leaked");
     }
     private static void cancelled() {
-        var f = fixture(3, 2, 1, false, 0, false, false); var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", 1, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("order_interference")) { cancel.set(true); break; }
-            check(cancel.get(), "No pending structural continuation to cancel");
-            try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled structural order leaked");
+        var f = fixture(3, 2, 1, false, 0, false, false);
+        CapturedStateTest.cancelLive(f.entries(), "product", 1, f.stock(), Map.of());
     }
+
     private static CapturedRecipe.Input<String> ordinary(String key, long count) { return new CapturedRecipe.Input<>(count, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false))); }
     private static long durability(String key) { return Long.parseLong(key.substring(5)); }
     private static LinkedHashMap<String, BigInteger> exact(Map<String, Long> source) { var out = new LinkedHashMap<String, BigInteger>(); source.forEach((key, amount) -> add(out, key, amount)); return out; }

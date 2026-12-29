@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Earlier wear can exhaust later work without disabling that rule immediately. */
 public final class CapturedStateCapacityOrderTest {
-    private static int cases, checks, feedback;
+    private static int cases, checks, ordered;
     private static long maxWork, maxBytes;
     private record Fixture(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, int n, long tools) {}
     private record Wear(boolean heavy) implements StateFamily<String> {
@@ -38,9 +37,9 @@ public final class CapturedStateCapacityOrderTest {
         var stock = new LinkedHashMap<>(forced.stock()); stock.put("product", 1L);
         solve(new Fixture(forced.entries(), stock, forced.n(), forced.tools()), true, Map.of("tool:1", 2L), true);
         boundaries(); handoff(); cancelled();
-        check(feedback > 0, "No guaranteed-use order feedback exercised");
+        check(ordered > 0, "No guaranteed-use order replayed");
         System.out.println("CapturedStateCapacityOrderTest: cases=" + cases + "; assertions=" + checks +
-                "; capacity_orders=" + feedback + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
+                "; capacity_orders=" + ordered + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
     private static GraphPlan<String> solve(Fixture fixture, boolean publicEntry, Map<String, Long> seeds, boolean force) {
@@ -62,7 +61,6 @@ public final class CapturedStateCapacityOrderTest {
         check(budget.searchWork() < 200_000 && budget.peakBytes() < (16L << 20), "Small ordering inflated its work or memory");
         PlanningCostTraceTest.conserved(budget);
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
-        if (budget.diagnostics().contains("retry_same_counts") && budget.diagnostics().contains("feedback=guaranteed_uses")) feedback++;
         verify(plan, fixture, seeds); return plan;
     }
 
@@ -128,10 +126,16 @@ public final class CapturedStateCapacityOrderTest {
             source.recipe().outputs().forEach(output -> add(outputs, output.what(), output.amount()));
             check(outputs.equals(exact(recipe.executionOutputs())), "Changed literal tool return");
         }
-        var cursor = new PlanCursor(plan.steps()); int firings = 0;
+        var cursor = new PlanCursor(plan.steps()); int firings = 0, lights = 0;
         while (cursor.current() != null) {
             var batch = cursor.current(); var recipe = plan.recipes().get(batch.recipe());
             for (long run = 0; run < batch.runs(); run++) {
+                // With no replacement source, all tools leave the heavy step at wear one.
+                if (recipe.binding().equals("light")) lights++;
+                if (recipe.binding().equals("heavy") && f.entries().stream().noneMatch(e -> e.binding().equals("build"))) {
+                    check(lights >= f.n() - 1, "Light uses no longer possible after the heavy step");
+                    ordered++;
+                }
                 for (var slot : recipe.slots()) take(inventory, slot.key(), slot.amount());
                 recipe.executionOutputs().forEach((key, count) -> add(inventory, key, count));
                 check(++firings <= f.n() + 4, "Unexpected source expansion");
@@ -156,13 +160,10 @@ public final class CapturedStateCapacityOrderTest {
             }
             var budget = budget(40_000_000); budget.enableMetrics();
             try (var work = new CapturedCatalog<>(f.entries()).begin("product", 1, stock, false, false, budget)) {
-                boolean sawOrder = false;
-                while (!work.step()) sawOrder |= budget.diagnostics().contains("feedback=guaranteed_uses");
+                while (!work.step()) {}
                 check(!work.result().plan().feasible() && work.result().plan().result() != GraphPlan.Result.INFEASIBLE,
                         "Forced heavy-first order invented a tool or became a global negative proof");
-                // Diagnostics retain a bounded tail; later failed refinements
-                // may evict the initial admission, so observe it while pending.
-                check(sawOrder, "Gated failure did not exercise order repair");
+                check(!work.latest().originalInfeasible(), "Limited order failure leaked a proof");
             }
             check(budget.reservedBytes() == 0 && budget.searchWork() < 100_000, "Impossible order renewed allowance or leaked");
         }
@@ -225,15 +226,8 @@ public final class CapturedStateCapacityOrderTest {
     }
 
     private static void cancelled() {
-        var f = fixture(7, 1, false, 0, false, false); var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", 1, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("retry_same_counts")) { cancel.set(true); break; }
-            check(cancel.get(), "No pending order recovery to cancel");
-            try { work.step(); throw new AssertionError("Ignored cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled order feedback leaked");
+        var f = fixture(7, 1, false, 0, false, false);
+        CapturedStateTest.cancelLive(f.entries(), "product", 1, f.stock(), Map.of());
     }
 
     private static CapturedRecipe.Input<String> ordinary(String key, long count) { return new CapturedRecipe.Input<>(count, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false))); }

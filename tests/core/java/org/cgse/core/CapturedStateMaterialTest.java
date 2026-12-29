@@ -10,7 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exact returned states can be ordinary ingredients, request targets or seeds. */
 public final class CapturedStateMaterialTest {
@@ -85,8 +84,8 @@ public final class CapturedStateMaterialTest {
             check(!work.result().coverage().complete(), "Finite material view certified full state coverage");
             check(plan.result() != GraphPlan.Result.INFEASIBLE, "Restricted failure became global UNSAT");
             if (feasible) {
-                check(budget.diagnostics().contains("candidate_state_boundary") && budget.diagnostics().contains("verified; states="),
-                        "Missed boundary recovery");
+                check(work.latest().plan() != null && work.latest().plan().patternTimesExact().equals(plan.patternTimesExact())
+                        && !work.latest().originalInfeasible(), "Missing delivered material state");
                 verify(plan, input, amount);
                 try { work.certificate(100_000, 1L << 20); throw new AssertionError("Exported dynamic family as complete proof"); }
                 catch (UnsupportedOperationException expected) { checks++; }
@@ -146,15 +145,7 @@ public final class CapturedStateMaterialTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Recovery exceeded / retained workspace");
         }
-        var cancelled = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedCatalog<>(input.entries()).begin(input.target(), 1, input.stock(), Set.of(), input.seeds(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("expand_boundary")) { cancelled.set(true); break; }
-            boolean stopped = false;
-            try { work.step(); } catch (java.util.concurrent.CancellationException expected) { stopped = true; }
-            check(cancelled.get() && stopped, "Boundary retry ignored cancellation");
-        }
-        check(budget.reservedBytes() == 0, "Cancelled material boundary leaked");
+        CapturedStateExpansionTest.cancelPending(input.entries(), input.target(), 1, input.stock(), input.seeds());
     }
 
     private static void verify(GraphPlan<String> plan, Input input, long amount) {
