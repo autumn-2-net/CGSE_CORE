@@ -16,6 +16,7 @@ public final class CountScheduleTopologyTest {
         Random random = new Random(52718309);
         for (int i = 0; i < 1000; i++) randomGraph(random, i);
         longChain(8192);
+        openingChain(155);
         configurations();
         paidOrdering();
         System.out.println("CountScheduleTopologyTest passed 1000 reachability graphs, deep chain and configuration inputs");
@@ -27,7 +28,7 @@ public final class CountScheduleTopologyTest {
         var external = new HashSet<Integer>();
         for (int k = 0; k < m; k++) if (random.nextInt(7) == 0) external.add(k);
         var counts = new BigInteger[n];
-        boolean[][] path = new boolean[n + m][n + m];
+        boolean[][] path = new boolean[n + m][n + m], net = new boolean[n + m][n + m];
         for (int i = 0; i < n; i++) {
             var slots = new ArrayList<GraphRecipe.Slot<Integer>>();
             var out = new LinkedHashMap<Integer, Long>();
@@ -38,14 +39,17 @@ public final class CountScheduleTopologyTest {
             path[i][i] = true;
             if (counts[i].signum() == 0) continue;
             for (var slot : slots) if (!external.contains(slot.key())) {
-                path[n + slot.key()][i] = path[n + slot.key()][n + slot.key()] = true;
+                path[n + slot.key()][i] = path[n + slot.key()][n + slot.key()] = net[n + slot.key()][i] = true;
             }
             for (int key : out.keySet()) if (!external.contains(key)) {
                 path[i][n + key] = path[n + key][n + key] = true;
+                long spent = slots.stream().filter(s -> s.key() == key).mapToLong(GraphRecipe.Slot::amount).sum();
+                if (out.get(key) > spent) net[i][n + key] = true;
             }
         }
-        for (int k = 0; k < n + m; k++) for (int i = 0; i < n + m; i++) if (path[i][k])
-            for (int j = 0; j < n + m; j++) path[i][j] |= path[k][j];
+        for (var reach : List.of(path, net))
+            for (int k = 0; k < n + m; k++) for (int i = 0; i < n + m; i++) if (reach[i][k])
+                for (int j = 0; j < n + m; j++) reach[i][j] |= reach[k][j];
 
         var budget = budget();
         long bytes = budget.availableBytes();
@@ -61,6 +65,12 @@ public final class CountScheduleTopologyTest {
                     if (path[i][j]) check(groups[i] <= groups[j], "wrong dependency order", sample);
                 }
             }
+        }
+        try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of(), external, budget);
+             var supply = CountScheduleTopology.netSupply(input, counts, budget)) {
+            while (!supply.step()) { }
+            for (int i = 0; i < n; i++) for (int k = 0; k < m; k++)
+                check(supply.connected(i, k) == (net[i][n + k] && net[n + k][i]), "wrong net SCC", sample);
         }
         check(bytes == budget.availableBytes(), "leak", sample);
     }
@@ -83,6 +93,44 @@ public final class CountScheduleTopologyTest {
             }
         }
         check(bytes == budget.availableBytes(), "chain leak", length);
+    }
+
+    private static void openingChain(int length) {
+        // A sink competes for the only start of a long return path.
+        var recipes = new ArrayList<GraphRecipe<Integer>>();
+        recipes.add(new GraphRecipe<>("sink", "sink", List.of(new GraphRecipe.Slot<>(0, 1)), Map.of(length, 1L)));
+        for (int i = 0; i < length; i++)
+            recipes.add(new GraphRecipe<>("r" + i, "r" + i, List.of(new GraphRecipe.Slot<>(i, i == 0 ? 2 : 1)),
+                    i + 1 == length ? Map.of(0, 3L) : Map.of(i + 1, 1L)));
+        var remaining = new BigInteger[recipes.size()];
+        Arrays.fill(remaining, BigInteger.ONE);
+        remaining[0] = BigInteger.valueOf(4);
+        var held = new HashMap<Integer, BigInteger>();
+        held.put(0, remaining[0]);
+        var budget = budget();
+        try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of(0, 4L), Set.of(), budget);
+             var order = new CountScheduleOrder<>(input, recipes.stream().map(SequenceSummary::recipe).toList(), budget)) {
+            while (Arrays.stream(remaining).anyMatch(v -> v.signum() > 0)) {
+                int i;
+                do { i = order.choose(held, remaining, new BitSet()); } while (i == CountScheduleOrder.PENDING);
+                check(i >= 0 && remaining[i].signum() > 0, "opening lost", length);
+                var capacity = remaining[i];
+                for (var debit : recipes.get(i).inputs().entrySet()) {
+                    var current = held.getOrDefault(debit.getKey(), BigInteger.ZERO);
+                    capacity = capacity.min(current.divide(BigInteger.valueOf(debit.getValue())));
+                }
+                var runs = order.batch(i, capacity, held, remaining);
+                check(runs.signum() > 0 && runs.compareTo(remaining[i]) <= 0, "incorrect lot", length);
+                remaining[i] = remaining[i].subtract(runs);
+                for (var debit : recipes.get(i).inputs().entrySet()) {
+                    var balance = held.merge(debit.getKey(), runs.multiply(BigInteger.valueOf(-debit.getValue())), BigInteger::add);
+                    check(balance.signum() >= 0, "borrowed later output", length);
+                }
+                recipes.get(i).outputs().forEach((k, v) -> held.merge(k, runs.multiply(BigInteger.valueOf(v)), BigInteger::add));
+            }
+            check(held.get(length).equals(BigInteger.valueOf(4)) && held.get(0).equals(BigInteger.ONE), "delivery", length);
+        }
+        check(budget.reservedBytes() == 0, "return path leak", length);
     }
 
     private static void configurations() {

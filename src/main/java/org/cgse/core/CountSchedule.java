@@ -653,6 +653,8 @@ final class CountSchedule<K> implements AutoCloseable {
             }
             if (guiding) {
                 recipe = guidedOrder.choose(held, remaining, visited);
+                if (recipe == CountScheduleOrder.PENDING) { cursor--; return false; }
+                if (recipe < 0) { cursor = count; return false; }
                 visited.set(recipe);
             }
             BigInteger runs = readyOrder != null ? readyOrder.availableRuns() :

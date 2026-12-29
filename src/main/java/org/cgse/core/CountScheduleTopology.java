@@ -24,7 +24,19 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     private boolean done;
     private long[] slack, peakReturn;
 
-    private enum Configuration { FIXED, EXTERNAL, ORDER_ONLY }
+    private final boolean netSupply;
+    private enum Configuration { FIXED, EXTERNAL, ORDER_ONLY, NET_SUPPLY }
+
+    /** Only for ranking active firings. A returned input with zero net
+     * production cannot reopen a closed input threshold. */
+    static <K> CountScheduleTopology<K> netSupply(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
+        return new CountScheduleTopology<>(model, counts, budget, Configuration.NET_SUPPLY);
+    }
+
+    boolean connected(int recipe, K key) {
+        var material = keys.get(key);
+        return material != null && available() && component[recipe] == component[material];
+    }
 
     CountScheduleTopology(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
         this(model, counts, budget, Configuration.FIXED);
@@ -44,6 +56,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     private CountScheduleTopology(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget,
                                   Configuration configuration) {
         this.model = model; this.counts = counts; this.budget = budget;
+        netSupply = configuration == Configuration.NET_SUPPLY;
         if (configuration == Configuration.FIXED) {
             if (model.batchSensitive(counts)) { done = true; return; }
         } else if (configuration == Configuration.EXTERNAL) {
@@ -115,6 +128,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
                 }
                 for (K key : rule.outputs().keySet()) {
                     budget.check();
+                    if (netSupply && rule.outputs().get(key) <= rule.inputs().getOrDefault(key, 0L)) continue;
                     if (!model.external.contains(key)) link(id, node(key));
                 }
             } else if (component == null) {
