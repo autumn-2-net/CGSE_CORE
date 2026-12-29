@@ -16,6 +16,9 @@ public final class CountSupplySearchTest {
     private static int checks;
 
     public static void main(String[] args) throws Exception {
+        for (boolean reversed : List.of(false, true)) for (int amount : List.of(1, 7))
+            for (String mode : List.of("required", "upstream", "alias", "external", "returned"))
+                activationDebit(mode, reversed, amount);
         for (int n : new int[]{4, 217}) for (boolean preserve : new boolean[]{false, true}) {
             var recipes = loop(n);
             Collections.shuffle(recipes, new Random(4947 + n));
@@ -164,6 +167,39 @@ public final class CountSupplySearchTest {
         }
         check(budget.reservedBytes() == 0, "Unreleased workspace");
         return plan;
+    }
+
+    // The relaxed raw-material floor excludes per-push configuration.
+    // A second binding can share its entire count column without needing
+    // the same physical debit. A returned token is borrowed only once.
+    private static void activationDebit(String mode, boolean reversed, int amount) {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        boolean upstream = mode.equals("upstream"), returned = mode.equals("returned");
+        boolean external = mode.equals("external"), alias = mode.equals("alias");
+        if (upstream) rows.add(new GraphRecipe<>("prep", "prep", List.of(
+                new GraphRecipe.Slot<>("R", 4)), Map.of("A", 1L)));
+        rows.add(new GraphRecipe<>("press", "press", List.of(
+                new GraphRecipe.Slot<>(upstream ? "A" : "R", upstream ? 1 : 4),
+                new GraphRecipe.Slot<>(external ? "chip" : "R", 1, 1, true, returned)),
+                returned ? Map.of("G", 1L, "R", 1L) : Map.of("G", 1L)));
+        if (alias) rows.add(new GraphRecipe<>("plain", "plain",
+                List.of(new GraphRecipe.Slot<>("R", 4)), Map.of("G", 1L)));
+        if (reversed) Collections.reverse(rows);
+        var stock = Map.of("R", 2L);
+        var emitters = external ? Set.of("chip") : Set.<String>of();
+        var budget = new PlanningBudget(0, 100_000, 8L << 20, () -> false, System::nanoTime);
+        try (var search = new CountSupplySearch<>(new GraphCompiler<>(rows), "G", amount,
+                stock, emitters, true, budget, 0)) {
+            while (!search.step()) {}
+            var plan = search.result();
+            int premium = alias || external ? 0 : returned ? 1 : amount;
+            check(plan != null && plan.missingExact().equals(Map.of("R", valueOf(4L * amount - 2 + premium))),
+                    "Activation bill " + mode + " " + amount + " reversed=" + reversed);
+            check(search.blocked() && search.tight() == (premium == 0), "Activation scope " + mode);
+            verify(plan, stock, emitters);
+            for (var option : plan.alternatives()) verify(option, stock, emitters);
+        }
+        check(budget.reservedBytes() == 0, "Activation trial retained memory");
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock, Set<String> external) {

@@ -14,7 +14,7 @@ import java.util.function.BooleanSupplier;
 final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked {
     private static final long TERMINAL_BYTES = 352;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private enum Phase { LOAD, SEEDS, BOUNDS, DOMAIN, LOTS, PROPOSE, REPLAY, DESCENT, RESIDUAL, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
+    private enum Phase { LOAD, SEEDS, BOUNDS, DOMAIN, CORNER, LOTS, PROPOSE, REPLAY, DESCENT, RESIDUAL, DEBITS, SUPPORT, RESUME, CERTIFY, REFINE, DIRECT, COMPARE, PUBLISH, DONE }
 
     private final GraphCompiler<K> compiler;
     private final K target;
@@ -170,7 +170,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 case PROPOSE -> propose();
                 case REPLAY -> verify();
                 case DESCENT -> descend();
-                case DEBITS -> checkDebits();
+                case CORNER, DEBITS -> checkDebits();
                 case SUPPORT -> support();
                 case RESUME -> resume();
                 case CERTIFY -> certify();
@@ -273,7 +273,15 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         long unused = TERMINAL_BYTES * Math.max(0, model.rowKeys.size() - supplied.size());
         memory -= unused;
         budget.release(unused);
-        openCorner();
+        if (!floorsByKey.isEmpty() && blocked && floors.mayRequireConfiguration()) {
+            phase = Phase.CORNER;
+            return false;
+        }
+        return startTrial(true);
+    }
+
+    private boolean startTrial(boolean tryCorner) {
+        if (tryCorner) openCorner();
         boolean fullTrial = floors.stockDominated() || floors.hasMix();
         // When only part of the raw supply needs replenishing, keep the
         // other stock bounds while repairing the existing vector. This
@@ -725,14 +733,30 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     // be used again after each execution.
     private boolean checkDebits() {
         for (int i = 0; i < 64; i++) {
+            if (i > 0 && budget.yieldRequested()) return false;
             budget.check();
             if (configurations != null && configurations.hasNext()) {
                 K key = configurations.next();
                 if (!supplied.contains(key) || external.contains(key)) continue;
+                var recipe = model.recipes.get(index - 1);
+                var shortfall = BigInteger.valueOf(recipe.inputs().get(key))
+                        .subtract(PlanningInventory.exactAmount(stock, key));
+                if (phase == Phase.CORNER) {
+                    // A terminal cannot borrow from future production. The
+                    // relaxed balance omits per-push configuration cost, so a
+                    // positive raw floor plus one mandatory consumed payment
+                    // cannot fit the exact-floor box. Never add reusable reads.
+                    var cap = floorsByKey.getOrDefault(key, BigInteger.ZERO);
+                    if (shortfall.compareTo(cap) > 0 || cap.signum() > 0 &&
+                            recipe.configurationInputs().get(key) > recipe.reusableInputs().getOrDefault(key, 0L)) {
+                        configurations = null;
+                        index = 0;
+                        return startTrial(false);
+                    }
+                    continue;
+                }
                 var gap = checked.missingExact().get(key);
                 if (gap == null) continue;
-                long debit = model.recipes.get(index - 1).inputs().get(key);
-                var shortfall = BigInteger.valueOf(debit).subtract(PlanningInventory.exactAmount(stock, key));
                 if (shortfall.signum() <= 0) continue;
                 blocked = true;
                 if (shortfall.equals(gap)) paidStarts.add(key);
@@ -742,7 +766,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             } else {
                 configurations = null;
                 index = 0;
-                return assess();
+                return phase == Phase.CORNER ? startTrial(true) : assess();
             }
         }
         return false;

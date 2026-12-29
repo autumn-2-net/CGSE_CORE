@@ -48,7 +48,7 @@ final class CountSupplyBounds implements AutoCloseable {
     private int row, nextClass, variable = -1;
     private Phase phase = Phase.PREFIX;
     private long memory;
-    private boolean indexed, blocked, production;
+    private boolean indexed, blocked, production, mayRequireConfiguration;
     private int outputs, stocked, choices;
     private BigInteger minimumUse;
     // Input/row IDs use one-based indices so zero means no recorded cause.
@@ -323,7 +323,11 @@ final class CountSupplyBounds implements AutoCloseable {
         if (next.compareTo(lower[v]) <= 0) return;
         if (!account(lower[v], next)) { finish(); return; }
         increment = next.subtract(lower[v]);
-        if (lower[v].signum() == 0) activeColumns++;
+        if (lower[v].signum() == 0) {
+            activeColumns++;
+            if (!aliases.get(identity[v]) && (physical == null ||
+                    !physical.recipes.get(v).configurationInputs().isEmpty())) mayRequireConfiguration = true;
+        }
         advancing = v;
         changed[v] = ++serial;
         lower[v] = next;
@@ -1223,6 +1227,8 @@ final class CountSupplyBounds implements AutoCloseable {
     // Borrowed while propagation is suspended. Null marks an exact duplicate
     // of a representative across every row, including production constraints.
     BigInteger[] groupedFloors() { return indexed ? lower : null; }
+
+    boolean mayRequireConfiguration() { return mayRequireConfiguration; }
 
     boolean required(int recipe) {
         return indexed && lower[recipe] != null && lower[recipe].signum() > 0 && !aliases.get(identity[recipe]);
