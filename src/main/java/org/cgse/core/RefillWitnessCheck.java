@@ -172,7 +172,7 @@ final class RefillWitnessCheck<K> {
             recipes = plan.recipes().entrySet().iterator();
             if (plan.feasible() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
         }
-        for (int i = 0; i < 32 && replay == null; i++) {
+        for (boolean first = true; replay == null && (first || budget.continueTurn()); first = false) {
             budget.check();
             if (seeds.hasNext()) {
                 var entry = seeds.next();
@@ -230,6 +230,7 @@ final class RefillWitnessCheck<K> {
                         fold.delta(plan.target()).compareTo(BigInteger.valueOf(plan.amount())) >= 0)
                     replay = PlanVerification.refillFolded(funded, budget, plan.steps(), fold);
                 else replay = PlanVerification.folded(funded, budget, plan.steps(), fold);
+                if (!budget.continueTurn()) return false;
             }
         }
         if (replay == null) return false;

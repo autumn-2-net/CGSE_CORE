@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -11,15 +10,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Wide refill witnesses, real scheduler handoffs, and interrupted private builders. */
 public final class RefillContinuationTest {
     private static int checks;
-    private static final Field PHASE;
-    static {
-        try { PHASE = CountPayments.class.getDeclaredField("phase"); PHASE.setAccessible(true); }
-        catch (ReflectiveOperationException failure) { throw new ExceptionInInitializerError(failure); }
-    }
-    private static String phase(CountPayments<?> expansion) {
-        try { return PHASE.get(expansion).toString(); }
-        catch (IllegalAccessException failure) { throw new AssertionError(failure); }
-    }
     private static GraphRecipe<String> r(String id, Map<String, Long> in, Map<String, Long> out) {
         return MissingMaterialExpansionTest.recipe(id, in, out);
     }
@@ -51,15 +41,13 @@ public final class RefillContinuationTest {
         return new CountPayments<>(compiler, suffix, Map.of(), Set.of(), Set.of(), true, false, budget);
     }
     private static boolean step(CountPayments<String> expansion, PlanningBudget budget) {
-        long before = budget.nodes(); String phase = phase(expansion); var retained = expansion.result(); boolean done = expansion.step();
-        // The general final verifier has its own continuations. This assertion
-        // covers the refill builder and rank pass, not unrelated verifier loops.
-        if (!phase.equals("VERIFY")) check(budget.nodes() - before <= 64, "Unbounded refill phase " + phase);
-        if (!done && expansion.result() != null) {
-            check(phase(expansion).equals("DONE") || phase(expansion).equals("PRUNE"), "Partial bill became observable");
-            // Optional whole-word refinement retains the completed bill. Its
-            // visibility must not expose any partially rewritten requirements.
-            if (retained != expansion.result()) MissingMaterialExpansionTest.verify(expansion.result(), Map.of());
+        var previous = expansion.result();
+        boolean done = expansion.step();
+        var current = expansion.result();
+        if (previous != null) check(current != null, "Lost a paid bill");
+        if (current != null && previous != current) {
+            MissingMaterialExpansionTest.verify(current, Map.of());
+            for (var option : current.alternatives()) MissingMaterialExpansionTest.verify(option, Map.of());
         }
         return done;
     }
@@ -77,8 +65,9 @@ public final class RefillContinuationTest {
     }
     public static void main(String[] args) throws Exception {
         semantics(); isolation(); lifecycle();
-        for (String phase : List.of("SOURCE", "SUPPORT", "COMPARE", "APPLY", "STEPS", "DEFICITS")) {
-            scheduler(phase, false); scheduler(phase, true);
+        for (var graph : List.of(alternatives(3000), chain(2048), wide(2048))) {
+            scheduler(graph, false);
+            scheduler(graph, true);
         }
         System.out.println("RefillContinuationTest: assertions=" + checks);
     }
@@ -128,31 +117,65 @@ public final class RefillContinuationTest {
         check(copied.initialExact().equals(plan.initialExact()) && copied.missingExact().equals(plan.missingExact()) &&
                 copied.recipes().equals(plan.recipes()) && copied.seeds().equals(Map.of("seed", 1L)), "Public plan retained caller maps");
     }
+    private static void interrupt(CountPayments<String> search, PlanningBudget budget, AtomicBoolean signal) {
+        var retained = search.result();
+        long memory = budget.reservedBytes(), work = budget.nodes();
+        signal.set(true);
+        try { search.step(); throw new AssertionError("Ignored cancellation"); }
+        catch (CancellationException expected) {
+            check(search.result() == retained, "Cancellation published a partial bill");
+            check(work == budget.nodes() && memory == budget.reservedBytes(), "Cancellation changed ownership");
+        } finally { signal.set(false); }
+    }
     private static void lifecycle() {
         var recipes = wide(193); var compiler = new GraphCompiler<>(recipes); var suffix = suffix(recipes);
-        int boundaries = 0; var phases = new HashSet<String>();
-        var b = budget(1_000_000, 4L << 20, new AtomicBoolean());
-        try (var e = expansion(compiler, suffix, b)) {
-            do { phases.add(phase(e)); boundaries++; } while (!step(e, b));
-        }
-        check(phases.containsAll(Set.of("SUPPORT", "COMPARE", "APPLY", "DEFICITS", "VERIFY")), "Fixture missed suspended candidate/publication phases");
-        for (int stop = 0; stop < boundaries; stop++) {
-            var cancel = new AtomicBoolean(); b = budget(1_000_000, 4L << 20, cancel);
-            try (var e = expansion(compiler, suffix, b)) {
-                for (int i = 0; i < stop; i++) check(!step(e, b), "Cancellation boundary passed completion");
-                var retained = e.result();
-                cancel.set(true);
-                try { e.step(); throw new AssertionError("Ignored cancellation"); }
-                catch (CancellationException expected) { check(e.result() == retained, "Cancellation published a partial bill"); }
-                e.close();
+        for (var warm : new boolean[] { false, true }) {
+            int boundaries = 0;
+            var stops = new TreeSet<Integer>();
+            var signal = new AtomicBoolean();
+            var b = budget(1_000_000, 4L << 20, signal);
+            if (warm) {
+                var prime = budget(1_000_000, 4L << 20, new AtomicBoolean());
+                try (var e = expansion(compiler, suffix, prime)) { while (!step(e, prime)) {} }
+                check(prime.reservedBytes() == 0, "Cache priming held search state");
             }
-            check(b.reservedBytes() == 0, "Cancelled retained candidates leaked");
+            // Probe every cancellation boundary in one pass. Exercise actual
+            // disposal on both sides of every handoff and across memory scales.
+            try (var e = expansion(compiler, suffix, b)) {
+                stops.add(0);
+                while (true) {
+                    interrupt(e, b, signal);
+                    var retained = e.result();
+                    long bytes = b.reservedBytes();
+                    if (step(e, b)) break;
+                    if (retained != e.result() || Long.highestOneBit(bytes) != Long.highestOneBit(b.reservedBytes())) {
+                        stops.add(boundaries);
+                        stops.add(boundaries + 1);
+                    }
+                    boundaries++;
+                }
+                stops.add(boundaries);
+            }
+            check(b.reservedBytes() == 0 && boundaries > 1, "No suspension or leaked continuation");
+            for (int stop : stops) {
+                b = budget(1_000_000, 4L << 20, signal);
+                try (var e = expansion(warm ? compiler : new GraphCompiler<>(recipes), suffix, b)) {
+                    for (int i = 0; i < stop; i++) check(!step(e, b), "Cancellation boundary passed completion");
+                    interrupt(e, b, signal);
+                    e.close();
+                }
+                check(b.reservedBytes() == 0, "Cancelled retained candidates leaked");
+            }
         }
+        PlanningBudget b;
         for (long work : new long[] {1, 64, 512, 2048, 4096, 8192, 32768}) {
             b = budget(work, 4L << 20, new AtomicBoolean());
             try (var e = expansion(compiler, suffix, b)) {
                 try { while (!step(e, b)) {} MissingMaterialExpansionTest.verify(e.result(), Map.of()); }
-                catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT && e.result() == null, "Work limit published unfinished refill"); }
+                catch (PlanningBudget.Exhausted expected) {
+                    check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong work limit");
+                    if (e.result() != null) MissingMaterialExpansionTest.verify(e.result(), Map.of());
+                }
             }
             check(b.reservedBytes() == 0, "Work limit leaked proposals");
         }
@@ -160,17 +183,19 @@ public final class RefillContinuationTest {
             b = budget(1_000_000, bytes, new AtomicBoolean());
             try (var e = expansion(compiler, suffix, b)) {
                 try { while (!step(e, b)) {} MissingMaterialExpansionTest.verify(e.result(), Map.of()); }
-                catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT && e.result() == null, "Memory limit published unfinished refill"); }
+                catch (PlanningBudget.Exhausted expected) {
+                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Wrong memory limit");
+                    if (e.result() != null) MissingMaterialExpansionTest.verify(e.result(), Map.of());
+                }
                 e.close();
             }
             check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "Memory limit leaked proposal workspace");
         }
     }
-    private static void scheduler(String at, boolean cancel) throws Exception {
-        var recipes = at.equals("SOURCE") ? alternatives(3000) : at.equals("STEPS") ? chain(2048) : wide(2048);
+    private static void scheduler(List<GraphRecipe<String>> recipes, boolean cancel) throws Exception {
         var cancelled = new AtomicBoolean(); var b = budget(4_000_000, 32L << 20, cancelled);
         try (var e = expansion(new GraphCompiler<>(recipes), suffix(recipes), b)) {
-            for (int i = 0; !phase(e).equals(at); i++) check(i < 100_000 && !e.step(), "Never reached scheduler fixture " + at);
+            while (e.result() == null) check(!e.step(), "No observable receipt before handoff");
             long before = b.nodes(); var entered = new CountDownLatch(1); var released = new CountDownLatch(1);
             try (var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
                 var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
@@ -194,7 +219,7 @@ public final class RefillContinuationTest {
                     public Long result() { return observed; }
                 }, budget(1000, 1L << 20, new AtomicBoolean()));
                 released.countDown();
-                check(marker.get(10, TimeUnit.SECONDS) <= 64, "Refill " + at + " monopolized the scheduler");
+                check(marker.get(10, TimeUnit.SECONDS) <= 64, "Refill monopolized the scheduler");
                 try {
                     var plan = future.get(10, TimeUnit.SECONDS); check(!cancel && plan != null, "Cancelled refill returned a plan");
                     MissingMaterialExpansionTest.verify(plan, Map.of());

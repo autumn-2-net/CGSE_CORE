@@ -91,13 +91,10 @@ final class RefillPublication<K> implements AutoCloseable {
                     ReceiptAmounts.distinct(a.seeds(), b.seeds())) return false;
             // Only identical references and scalar pairs are known equal from
             // the indexes above. A hash match never certifies a duplicate.
-            long checks = ambiguous(a.missingExact(), b.missingExact()) + ambiguous(a.initialExact(), b.initialExact())
-                    + ambiguous(a.seeds(), b.seeds());
-            if (checks == 0) return true;
-            if (checks > RefillComparison.SLICE) return false;
-            budget.dispatch(checks);
-            return a.missingExact().equals(b.missingExact()) && a.initialExact().equals(b.initialExact())
-                    && a.seeds().equals(b.seeds());
+            // Deduplication cannot delay a yield or discard a bill based on a checksum.
+            // Leave an interrupted comparison for the regular archive cursor.
+            return equal(a.missingExact(), b.missingExact(), budget)
+                    && equal(a.initialExact(), b.initialExact(), budget) && equal(a.seeds(), b.seeds(), budget);
         } catch (PlanningBudget.Exhausted stopped) {
             return false;
         } catch (RuntimeException fault) {
@@ -106,8 +103,14 @@ final class RefillPublication<K> implements AutoCloseable {
         }
     }
 
-    private static long ambiguous(Map<?, ?> a, Map<?, ?> b) {
-        return a == b || a.size() <= 1 ? 0 : a.size();
+    private static boolean equal(Map<?, ?> a, Map<?, ?> b, PlanningBudget budget) {
+        if (a == b || a.size() <= 1) return true; // distinct() already checked the scalar pair
+        for (var entry : a.entrySet()) {
+            if (budget.yieldRequested()) return false;
+            budget.dispatch();
+            if (!entry.getValue().equals(b.get(entry.getKey()))) return false;
+        }
+        return true;
     }
 
     /** A tie between incomparable bills can use the caller's terminal-source policy. */

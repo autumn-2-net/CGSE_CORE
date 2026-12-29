@@ -16,6 +16,7 @@ final class CountOpeningBounds<K> implements AutoCloseable {
     private RecipeCountModel.Region<K> compile;
     private RecipeCountModel<K> rows;
     private CountSupplyBounds floors;
+    private final Set<ExactLinearProgram.Constraint> reductions = new HashSet<>();
     private long memory;
 
     CountOpeningBounds(Collection<GraphRecipe<K>> recipes, Map<K, BigInteger> goals,
@@ -51,6 +52,21 @@ final class CountOpeningBounds<K> implements AutoCloseable {
     K key(int row) { return rows.rowKeys.get(row); }
     boolean usedUp(int row) { return floors.usedUp(row); }
 
+    // Only for consumed-only, non-goal resources. At any prefix usage
+    // then grows monotonically, so two equal rows at the same funded
+    // opening give identical restrictions when lowered by one. Keep
+    // every physical key in the model, the bill and the verifier.
+    boolean repeatedReduction(int row) {
+        var constraint = rows.constraints.get(row);
+        budget.wordOperations(0, constraint.terms().size());
+        if (reductions.contains(constraint)) return true;
+        if (budget.tryReserveSpare(96)) {
+            memory += 96;
+            reductions.add(constraint);
+        }
+        return false;
+    }
+
     @Override public void close() {
         if (compile != null) compile.close();
         if (floors != null) floors.close();
@@ -58,6 +74,7 @@ final class CountOpeningBounds<K> implements AutoCloseable {
         compile = null;
         floors = null;
         rows = null;
+        reductions.clear();
         budget.release(memory);
         memory = 0;
     }

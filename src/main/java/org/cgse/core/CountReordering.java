@@ -26,7 +26,7 @@ final class CountReordering<K> implements AutoCloseable {
     private Iterator<K> inputs = Collections.emptyIterator();
     private final Iterator<Map.Entry<K, Long>> seeds;
     private final Iterator<Map.Entry<K, BigInteger>> missing;
-    private final Set<K> returned = new HashSet<>(), tight = new HashSet<>();
+    private final Set<K> returned = new HashSet<>(), skipped = new HashSet<>();
     private Iterator<K> outputs = Collections.emptyIterator();
     private CountOpeningBounds<K> bounds;
     private int checked;
@@ -81,10 +81,12 @@ final class CountReordering<K> implements AutoCloseable {
             while (checked < bounds.size()) {
                 budget.check();
                 K key = bounds.key(checked);
-                if (original.missingExact().containsKey(key) && bounds.usedUp(checked)) {
+                if (original.missingExact().containsKey(key) && (bounds.usedUp(checked) ||
+                        !returned.contains(key) && !goals.containsKey(key) && !external.contains(key) &&
+                        !original.seeds().containsKey(key) && bounds.repeatedReduction(checked))) {
                     budget.reserve(64);
                     memory += 64;
-                    tight.add(key);
+                    skipped.add(key);
                 }
                 checked++;
                 if (budget.yieldRequested()) return false;
@@ -135,7 +137,7 @@ final class CountReordering<K> implements AutoCloseable {
                 var gap = missing.next();
                 reduced = gap.getKey();
                 previous = held.get(reduced);
-                if (external.contains(reduced) || previous == null || previous.signum() <= 0 || tight.contains(reduced)) continue;
+                if (external.contains(reduced) || previous == null || previous.signum() <= 0 || skipped.contains(reduced)) continue;
                 // At a reusable opening, try actual stock first. Keep the
                 // adjacent integer opening too: zero stock may not start a cycle.
                 BigInteger adjacent = previous.subtract(BigInteger.ONE);

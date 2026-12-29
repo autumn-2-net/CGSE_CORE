@@ -6,7 +6,6 @@ import java.util.*;
 
 /** Well-founded production ranks over material OR nodes and shared recipe AND nodes. */
 final class RefillProducerOrder<K> implements AutoCloseable {
-    private static final int OPERATIONS_PER_STEP = 64;
 
     abstract class Vertex {
         final int increment;
@@ -117,10 +116,10 @@ final class RefillProducerOrder<K> implements AutoCloseable {
     int rank(K key) { Node node = get(key); return node == null ? 0 : node.rank; }
 
     boolean step() {
-        for (int i = 0; i < OPERATIONS_PER_STEP; i++) {
+        do {
             budget.check();
             if (advance()) return true;
-        }
+        } while (budget.continueTurn());
         return false;
     }
 

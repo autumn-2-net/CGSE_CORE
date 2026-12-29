@@ -30,7 +30,7 @@ final class RefillRepeatSizing<K> {
     boolean step() {
         budget.checkpoint();
         if (done) return true;
-        for (int i = 0; i < 32; i++) {
+        do {
             budget.check();
             if (!keys.hasNext()) {
                 result = ceiling == null ? plateau : plateau.min(ceiling);
@@ -55,7 +55,7 @@ final class RefillRepeatSizing<K> {
                 BigInteger gap = suffix.subtract(required.max(available)).max(BigInteger.ZERO);
                 plateau = plateau.max(CheckedAmounts.ceilDiv(gap, delta));
             }
-        }
+        } while (budget.continueTurn());
         return false;
     }
 
