@@ -42,7 +42,7 @@ public final class CountJumpBoundaryTest {
                 BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO};
                 BigInteger[] high = {mode == 2 ? minimum : null, BigInteger.ZERO};
                 BigInteger[] initial = {sample % 2 == 0 ? BigInteger.ZERO : minimum.divide(BigInteger.TWO), BigInteger.ZERO};
-                try (var jump = new CountJump(rows, low, high, budget, mode == 3 ? 1024 : 1_000_000, initial).retained()) {
+                try (var jump = new CountJump(rows, low, high, budget, initial)) {
                     if (mode != 3) {
                         while ((int) field(jump, "initialized") < rows.size())
                             check(!jump.step(), "initialization stopped");
@@ -61,9 +61,9 @@ public final class CountJumpBoundaryTest {
                         }
                     }
                     while (true) {
-                        while (!jump.step()) {}
+                        CountFrontierChecks.finish(budget, 1024, jump::step);
                         if (!jump.paused()) break;
-                        jump.resume(1024);
+                        jump.resume();
                     }
                     BigInteger[] counts = jump.counts();
                     check(counts != null, "one-coordinate feasible plateau was missed");
@@ -81,7 +81,7 @@ public final class CountJumpBoundaryTest {
             var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), target.negate()));
             var budget = budget();
             try (var jump = new CountJump(rows, new BigInteger[]{BigInteger.ZERO},
-                    new BigInteger[]{target.subtract(BigInteger.ONE)}, budget, 4096)) {
+                    new BigInteger[]{target.subtract(BigInteger.ONE)}, budget, null)) {
                 while (!jump.step()) {}
                 check(jump.counts() == null, "infeasible finite domain accepted");
             }

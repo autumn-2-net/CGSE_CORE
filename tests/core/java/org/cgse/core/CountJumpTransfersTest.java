@@ -56,7 +56,7 @@ public final class CountJumpTransfersTest {
             }
             Collections.shuffle(rows, random);
             var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, () -> 0L);
-            try (var jump = new CountJump(rows, lower, upper, budget, 100000, initial).retained()) {
+            try (var jump = new CountJump(rows, lower, upper, budget, initial)) {
                 while ((int) field(jump, "initialized") < rows.size()) check(!jump.step(), "Initialization stopped");
                 var weights = (double[]) field(jump, "weights");
                 for (int r = 0; r < weights.length; r++) weights[r] = 1 + random.nextInt(4);
@@ -81,30 +81,53 @@ public final class CountJumpTransfersTest {
     }
 
     private static void admission() {
-        var lower = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
-        var upper = new BigInteger[]{BigInteger.TWO, BigInteger.TWO, BigInteger.ZERO};
-        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(1, BigInteger.TWO, 0, BigInteger.TWO), BigInteger.TWO),
-                new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), BigInteger.TWO));
-        var budget = new PlanningBudget(0, 100000, 1L << 20, () -> false, () -> 0L);
-        try (var transfers = CountJumpTransfers.create(rows, lower, upper, budget)) {
-            check(transfers != null && transfers.size() == 1, "Duplicate/ordered groups were not deduplicated");
-            check(transfers.first(0) == 0 && transfers.second(0) == 1, "Wrong exchange coordinates");
+        // A wide group and duplicate rows cannot require a quadratic table of directions.
+        int n = 1100;
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        var initial = new BigInteger[n];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.TWO);
+        Arrays.fill(initial, BigInteger.ZERO);
+        initial[0] = BigInteger.TWO;
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = n - 1; i >= 0; --i) terms.put(i, BigInteger.ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        equality(rows, terms, BigInteger.TWO);
+        rows.add(rows.get(0));
+        equality(rows, Map.of(0, BigInteger.ONE), BigInteger.ONE);
+        equality(rows, Map.of(1, BigInteger.ONE), BigInteger.ONE);
+        var budget = new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, () -> 0L);
+        try (var jump = new CountJump(rows, low, high, budget, initial)) {
+            CountFrontierChecks.finish(budget, 4096, jump::step);
+            var solution = jump.counts();
+            check(solution != null && within(solution, low, high), "Large integer jump rejected");
+            for (var row : rows) check(activity(row.terms(), solution).compareTo(row.upper()) <= 0, "Invalid exchange");
         }
-        check(budget.reservedBytes() == 0, "Admission workspace leaked");
-        long held = budget.availableBytes(); check(budget.tryReserve(held), "Memory guard");
-        check(CountJumpTransfers.create(rows, lower, upper, budget) == null, "Optional memory refusal ignored");
-        budget.release(held);
-        upper[0] = upper[1] = BigInteger.ONE;
-        check(CountJumpTransfers.create(rows, lower, upper, budget) == null, "Existing Boolean pair search was duplicated");
-        upper[0] = null;
-        check(CountJumpTransfers.create(rows, lower, upper, budget) == null, "Unbounded allocation admitted");
+        check(budget.reservedBytes() == 0, "Large jump workspace leaked");
+        long held = budget.availableBytes();
+        check(budget.tryReserve(held), "Memory guard");
+        try (var jump = new CountJump(rows, low, high, budget, initial)) {
+            check(jump.step() && jump.counts() == null, "Optional memory refusal ignored");
+        } finally { budget.release(held); }
         check(budget.reservedBytes() == 0, "Refusal leaked memory");
+
+        // Beyond the old row and nonzero ceilings, even the first exact
+        // check of a valid point was previously skipped.
+        rows.clear();
+        for (int i = 0; i < 64; ++i)
+            rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.TWO));
+        for (int i = 0; i < 4096; ++i)
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i % n, BigInteger.ONE), BigInteger.TWO));
+        var broad = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, () -> 0L);
+        try (var jump = new CountJump(rows, low, high, broad, initial)) {
+            int turns = CountFrontierChecks.finish(broad, 4096, jump::step);
+            check(turns > 1 && Arrays.equals(jump.counts(), initial), "Broad feasible jump skipped");
+        }
+        check(broad.reservedBytes() == 0, "Broad jump workspace leaked");
     }
 
     private static void witnesses() throws Exception {
-        var constructor = CountJump.class.getDeclaredConstructor(List.class, BigInteger[].class, BigInteger[].class,
-                PlanningBudget.class, long.class, BigInteger[].class, boolean.class);
-        constructor.setAccessible(true);
         for (boolean compound : new boolean[]{false, true}) for (int order = 0; order < 4; order++) {
             int size = compound ? 4 : 2;
             var low = new BigInteger[size]; var high = new BigInteger[size]; var initial = new BigInteger[size];
@@ -122,13 +145,12 @@ public final class CountJumpTransfersTest {
             } else equality(rows, Map.of(0, BigInteger.TWO, 1, BigInteger.ONE), shift.multiply(BigInteger.valueOf(3)).add(BigInteger.valueOf(3)));
             Collections.shuffle(rows, new Random(order));
             var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, () -> 0L);
-            try (var jump = ((CountJump) constructor.newInstance(rows, low, high, budget, 16384L, initial, true)).retained()) {
+            try (var jump = new CountJump(rows, low, high, budget, initial)) {
                 while (!jump.step()) {}
                 var counts = jump.counts();
                 check(counts != null && within(counts, low, high), "Exchange witness lost");
                 for (BigInteger value : counts) check(value.equals(shift.add(BigInteger.ONE)), "Wrong original-coordinate witness");
                 for (var row : rows) check(activity(row.terms(), counts).compareTo(row.upper()) <= 0, "Original row violated");
-                check((int) field(jump, compound ? "compoundTransfers" : "transferMoves") > 0, "Exchange route was not exercised");
             }
             check(budget.reservedBytes() == 0, "Witness workspace leaked");
         }
@@ -151,40 +173,47 @@ public final class CountJumpTransfersTest {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, cancelled::get, () -> 0L);
         String snapshot;
         long held = 0, ordinaryBytes = 0;
-        try (var jump = new CountJump(rows, lower, upper, budget, 1024, initial).retained()) {
-            while (true) {
-                if (refuseScout && held == 0 && (int) field(jump, "initialized") == rows.size()) {
-                    ordinaryBytes = budget.reservedBytes();
-                    held = budget.availableBytes() - 4096;
-                    check(budget.tryReserve(held), "Scout memory guard");
+        try (var jump = new CountJump(rows, lower, upper, budget, initial)) {
+            while ((int) field(jump, "initialized") < rows.size()) check(!jump.step(), "Initialization stopped");
+            ordinaryBytes = budget.reservedBytes();
+            if (refuseScout) {
+                held = budget.availableBytes() - 4096;
+                check(budget.tryReserve(held), "Scout memory guard");
+            }
+            long baseline = ordinaryBytes + held;
+            do {
+                CountFrontierChecks.visit(budget, quantum, () -> {
+                    if (jump.step()) {
+                        check(jump.paused(), "Impossible neighborhood ended as a witness");
+                        jump.resume();
+                    }
+                    return budget.reservedBytes() != baseline;
+                });
+            } while (!refuseScout && budget.reservedBytes() == ordinaryBytes);
+            if (refuseScout) check(budget.reservedBytes() == ordinaryBytes + held, "Declined child leaked memory");
+            else {
+                long start = budget.nodes();
+                while (budget.nodes() - start < 300) {
+                    if (jump.step()) {
+                        check(jump.paused(), "Unexpected witness");
+                        jump.resume();
+                    }
                 }
-                if (jump.step()) {
-                    check(jump.paused(), "Impossible neighborhood ended as a witness");
-                    jump.resume(quantum);
-                }
-                CountJump scout = (CountJump) field(jump, "scout");
-                if (refuseScout && (boolean) field(jump, "scoutAttempted")) {
-                    check(scout == null, "Insufficient scratch space admitted a child");
-                    check(budget.reservedBytes() == ordinaryBytes + held, "Declined child leaked directions");
-                    break;
-                }
-                if (scout != null && (boolean) field(scout, "compoundingTransfers") && (int) field(scout, "compoundSeed") >= 2) break;
             }
             check(jump.counts() == null, "Impossible neighborhood accepted");
             check(Arrays.equals(initial, (BigInteger[]) field(jump, "values")), "Failed compound trial changed the point");
-            CountJump scout = (CountJump) field(jump, "scout");
-            snapshot = scout == null ? "refused" : field(jump, "work") + ":" + field(scout, "compoundCursor") + ":" + field(scout, "compoundSeed");
+            snapshot = budget.nodes() + ":" + budget.reservedBytes();
             var worker = Executors.newSingleThreadExecutor();
             try {
                 worker.submit(() -> {
-                    if (jump.step() && jump.paused()) { jump.resume(quantum); jump.step(); }
+                    if (jump.step() && jump.paused()) { jump.resume(); jump.step(); }
                 }).get();
             } finally { worker.shutdownNow(); }
             check(jump.counts() == null, "Worker handoff accepted an impossible candidate");
             cancelled.set(true);
             boolean stopped = false;
             try {
-                for (int i = 0; i < 3; i++) if (jump.step() && jump.paused()) jump.resume(quantum);
+                for (int i = 0; i < 3; i++) if (jump.step() && jump.paused()) jump.resume();
             } catch (CancellationException expected) { stopped = true; }
             check(stopped, "Cancellation did not stop compound scoring");
         } finally { budget.release(held); }

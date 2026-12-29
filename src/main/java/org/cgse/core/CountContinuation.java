@@ -19,11 +19,4 @@ interface CountContinuation extends AutoCloseable {
     long work();
     default long progress() { return 0; }
     @Override void close();
-    /** Never replenish the request budget, and never overflow a cumulative local deadline. */
-    static long deadline(long work, long quantum, PlanningBudget budget) {
-        if (quantum <= 0) throw new IllegalArgumentException("Nonpositive continuation quantum");
-        budget.checkpoint();
-        long next = Math.min(quantum, budget.requireSearchRoom());
-        return next > Long.MAX_VALUE - work ? Long.MAX_VALUE : work + next;
-    }
 }

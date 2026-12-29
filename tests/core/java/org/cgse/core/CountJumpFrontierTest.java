@@ -63,13 +63,13 @@ public final class CountJumpFrontierTest {
         }
         // Include residuals much wider than their coefficients.
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, TWO), ONE.shiftLeft(150).negate()));
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 16L << 20, () -> false, System::nanoTime);
         int checked = 0;
-        try (var jump = new CountJump(rows, low, high, b, 4096, initial).retained()) {
+        try (var jump = new CountJump(rows, low, high, b, initial)) {
             while ((int) read(jump, "initialized") < rows.size()) {
                 if (jump.step()) {
                     if (!jump.paused()) throw new AssertionError("initial coverage");
-                    jump.resume(4096);
+                    jump.resume();
                 }
             }
             var frontier = read(jump, "frontier");
@@ -95,7 +95,7 @@ public final class CountJumpFrontierTest {
                 }
                 if (jump.step()) {
                     if (!jump.paused()) throw new AssertionError("unexpected termination");
-                    jump.resume(4096);
+                    jump.resume();
                 }
             }
         }

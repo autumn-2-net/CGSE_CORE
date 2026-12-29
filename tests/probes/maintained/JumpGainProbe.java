@@ -110,7 +110,7 @@ public final class JumpGainProbe {
         }
         systems++;
         var budget = new PlanningBudget(0, 10_000_000, memory, () -> false, System::nanoTime);
-        try (var jump = new CountJump(rows, lo, hi, budget, 1024).retained()) {
+        try (var jump = new CountJump(rows, lo, hi, budget, null)) {
             for (int k = 0; k < steps; k++) {
                 boolean done = jump.step();
                 caches(jump);
@@ -127,7 +127,7 @@ public final class JumpGainProbe {
                     }
                     if (!jump.paused())
                         break;
-                    jump.resume(1024);
+                    jump.resume();
                 }
             }
         }

@@ -556,7 +556,6 @@ final class CountViewSearch implements AutoCloseable {
                     // A partial LP point is only a starting hint for a future jump.
                     // Its constructor clips this start to the latest shared domains.
                     if (moved && jumpStart == null && view.semantics() == CountModelViews.Semantics.EQUIVALENT &&
-                            CountJump.supportsSize(point.length, view.rows().size(), view.shape().terms()) &&
                             searches.stream().noneMatch(task -> task.engine == Engine.JUMP)) {
                         jumpStart = new JumpStart(view, point, bytes);
                         bytes = 0;
@@ -881,10 +880,9 @@ final class CountViewSearch implements AutoCloseable {
 
     private boolean addIntegerJump() {
         if (mode == CountPortfolioPolicy.Mode.PROOF) return false;
-        // on every equivalent representation.
+        // A single ordinary integer jump suffices across equivalent views.
         if (searches.stream().anyMatch(search -> search.engine == Engine.JUMP)) return false;
-        var view = models.available().stream().filter(candidate -> CountJump.supportsSize(
-                candidate.shape().variables(), candidate.rows().size(), candidate.shape().terms()))
+        var view = models.available().stream()
                 .min(Comparator.comparingLong(candidate -> candidate.shape().cost())).orElse(null);
         if (view == null) return false;
         Search search = new Search(view, Engine.JUMP);

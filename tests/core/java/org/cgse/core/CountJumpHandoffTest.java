@@ -13,12 +13,12 @@ import static java.math.BigInteger.ZERO;
 public final class CountJumpHandoffTest {
     public static void main(String[] args) {
         for (int grant = 13; grant <= 15; grant++) {
-            solve(1, 1, ZERO, grant, false);
-            solve(1, 1, ONE.shiftLeft(82).negate(), grant, false);
+            solve(1, 1, ZERO, grant);
+            solve(1, 1, ONE.shiftLeft(82).negate(), grant);
         }
         // Meeting the last mandatory demand crosses the same handoff in the retained arm.
-        long whole = solve(128, 2272, ZERO, 42000, true);
-        long sliced = solve(128, 2272, ZERO, 113, true);
+        long whole = solve(128, 2272, ZERO, 42000);
+        long sliced = solve(128, 2272, ZERO, 113);
         if (whole != sliced) throw new AssertionError("Extra work after resumption");
         plateau(false);
         plateau(true);
@@ -52,7 +52,7 @@ public final class CountJumpHandoffTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Leaked plateau workspace");
     }
 
-    private static long solve(int n, int m, BigInteger offset, long quantum, boolean retained) {
+    private static long solve(int n, int m, BigInteger offset, long quantum) {
         var lower = new BigInteger[n];
         var upper = new BigInteger[n];
         Arrays.fill(lower, offset);
@@ -64,13 +64,9 @@ public final class CountJumpHandoffTest {
             rows.add(new ExactLinearProgram.Constraint(Map.of(row % n, ONE.negate()), upper[row % n].negate()));
         var budget = new PlanningBudget(0, 42_000, 32L << 20, () -> false, System::nanoTime);
         budget.start();
-        try (var search = new CountJump(rows, lower, upper, budget, quantum)) {
-            if (retained) search.retained();
-            for (;;) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
-            }
+        try (var search = new CountJump(rows, lower, upper, budget, null)) {
+            int turns = CountFrontierChecks.finish(budget, quantum, search::step);
+            if (n > 1 && quantum < n && turns < 2) throw new AssertionError("No actual owner handoff");
             if (!Arrays.equals(search.counts(), upper)) throw new AssertionError("Lost completed assignment");
             long used = budget.searchWork();
             if (!search.step() || budget.searchWork() != used) throw new AssertionError("Repeated verification");

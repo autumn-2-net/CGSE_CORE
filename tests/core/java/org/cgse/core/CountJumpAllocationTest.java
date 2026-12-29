@@ -37,11 +37,14 @@ public final class CountJumpAllocationTest {
             Collections.shuffle(rows, random);
             verify(rows, low, high, planted);
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, () -> 0L);
-            try (var jump = new CountJump(rows, low, high, budget, 4096, initial).retained()) {
+            try (var jump = new CountJump(rows, low, high, budget, initial)) {
                 while (true) {
-                    while (!jump.step()) {}
+                    if (!CountFrontierChecks.visit(budget, 4096, jump::step)) {
+                        if (budget.nodes() >= 262144) break;
+                        continue;
+                    }
                     if (!jump.paused() || budget.nodes() >= 262144) break;
-                    jump.resume(4096);
+                    jump.resume();
                 }
                 var counts = jump.counts();
                 if (counts != null) { verify(rows, low, high, counts); solved++; }
