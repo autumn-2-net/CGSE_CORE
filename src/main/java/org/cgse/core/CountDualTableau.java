@@ -586,6 +586,23 @@ final class CountDualTableau implements AutoCloseable {
 
     record Debit(int variable, BigInteger amount) {}
 
+    /** The physical oracle established that no firing of this action can
+     * open in this stock model. At an integral dictionary with
+     * d*x = b + a*z and x > 0, impose -d*x >= 0. The debit translation
+     * cancels d exactly, so this cuts every positive x, not one basis.
+     * A positive propagated offset already excludes zero in this view. */
+    void excludeUnfunded(int action) {
+        if (!attained || goal >= 0 || action < 0 || action >= variables) throw new IllegalStateException();
+        if (offset[action] != null && offset[action].signum() > 0) {
+            attained = false;
+            phase = Phase.DONE;
+            return;
+        }
+        var source = basis.get(action);
+        if (source == null || source.rhs.signum() <= 0) throw new IllegalStateException();
+        requirePayment(List.of(new Debit(action, source.divisor.negate())), source.rhs, -1, ZERO);
+    }
+
     /**
      * Separate an unpaid prefix in the current integral dictionary. While
      * the protected action count does not decrease, the weighted expression

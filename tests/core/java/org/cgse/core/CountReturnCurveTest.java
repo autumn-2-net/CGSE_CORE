@@ -144,13 +144,82 @@ public final class CountReturnCurveTest {
                     valueOf(5), 0, valueOf(8));
             while (!t.step()) {}
             if (!t.attained() || !TWO.equals(t.count(0)) || !TWO.equals(t.count(1))) throw new AssertionError("guard");
+            t.excludeUnfunded(0);
+            while (!t.step()) {}
+            if (!t.attained() || !ZERO.equals(t.count(0)) || !valueOf(6).equals(t.count(1)))
+                throw new AssertionError("Eliminating x must preserve the y-only route");
+        }
+        try (var t = new CountDualTableau(1, b)) {
+            t.begin(ONE.negate());
+            t.term(0, ONE);
+            t.end();
+            t.minimize(0);
+            while (!t.step()) {}
+            if (!t.attained() || !ONE.equals(t.count(0))) throw new AssertionError("mandatory action");
+            t.excludeUnfunded(0);
+            while (!t.step()) {}
+            if (t.attained()) throw new AssertionError("Unavailable mandatory action retained");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("cut retained");
+    }
+
+    private static void missingOpening() {
+        // Both terminal routes return their own starter. Without an
+        // outside increase, exchanging the two net columns forever
+        // cannot produce a first physical firing.
+        var first = recipe("first", Map.of("a", 2L, "d", 1L, "x", 1L), Map.of("T", 1L, "x", 1L));
+        var second = recipe("second", Map.of("a", 1L, "b", 2L, "y", 1L), Map.of("T", 1L, "y", 1L));
+        for (int mode = 0; mode < 7; mode++) for (boolean reverse : List.of(false, true)) {
+            var recipes = new ArrayList<>(List.of(first, second,
+                    recipe("feed", Map.of("d", 2L), Map.of("a", 1L)),
+                    recipe("return", Map.of("c", 2L, "y", 1L), Map.of("a", 1L, "y", 1L))));
+            var stock = new LinkedHashMap<>(Map.of("a", 9L, "c", 3L, "d", 9L));
+            Set<String> external = Set.of();
+            switch (mode) {
+                case 1 -> stock.put("x", 1L);
+                case 2 -> { stock.put("y", 1L); stock.put("b", 6L); }
+                case 3 -> recipes.add(recipe("open", Map.of("c", 1L), Map.of("x", 1L)));
+                case 4 -> recipes.add(recipe("other", Map.of("c", 1L), Map.of("T", 1L)));
+                case 5 -> {
+                    stock.put("x", 1L);
+                    recipes.set(0, recipe("first", Map.of("a", 2L, "d", 1L, "x", 2L),
+                            Map.of("T", 1L, "x", 2L)));
+                    recipes.add(recipe("grow", Map.of("x", 1L), Map.of("x", 2L)));
+                }
+                case 6 -> external = Set.of("x");
+            }
+            if (reverse) Collections.reverse(recipes);
+            var b = budget();
+            var compiler = new GraphCompiler<>(recipes);
+            try (var run = new BalanceTrial<>(compiler, "T", 3, stock, external, true, true, b, System.nanoTime())) {
+                while (!run.step()) {}
+                var plan = run.result();
+                if (mode == 0) {
+                    if (plan != null && plan.feasible()) throw new AssertionError("Starter appeared from its own return");
+                    if (plan == null) continue; // A declined proposal says nothing about the full graph.
+                } else if (plan == null || !plan.feasible()) {
+                    throw new AssertionError("Lost an independent opening " + mode);
+                }
+                var replay = plan.feasible() ? plan : plan.fundedForVerification();
+                PlanVerifier.verify(replay);
+                PlanVerifier.verifyRuntimeInventory(replay);
+                var debt = new HashMap<String, BigInteger>();
+                plan.initialExact().forEach((key, amount) -> {
+                    var difference = amount.subtract(valueOf(stock.getOrDefault(key, 0L)));
+                    if (difference.signum() > 0) debt.put(key, difference);
+                });
+                external.forEach(debt::remove);
+                if (!debt.equals(plan.missingExact())) throw new AssertionError("Incorrect initial inventory " + debt);
+            } finally {
+                if (b.reservedBytes() != 0) throw new AssertionError("Retained an opening separator");
+            }
+        }
     }
 
     public static void main(String[] args) {
         admission();
         guard();
+        missingOpening();
         words();
         System.out.println("CountReturnCurveTest PASS");
     }
