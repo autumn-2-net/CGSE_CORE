@@ -35,6 +35,7 @@ public final class CountContinuationTest {
             }
         }
         check(pauses > 100 && impossible > 50, "Campaign did not exercise enough pauses and contradictions");
+        shiftedBits();
         booleanFrontiers();
         lazyAndInterface();
         limits();
@@ -50,7 +51,7 @@ public final class CountContinuationTest {
             case SEPARATOR -> new CountSeparator(model.rows, model.low, model.high, budget, quantum).retained();
             case DIAGRAM -> new CountDecisionDiagram(model.rows, model.low, model.high, budget);
             case DOMAIN -> new CountDomainSearch(model.rows, model.low, model.high, budget);
-            case BOOLEAN -> new CountBoolean(model.rows, model.low, model.high, budget).retained();
+            case BOOLEAN -> new CountBoolean(model.rows, model.low, model.high, budget);
         };
     }
 
@@ -152,6 +153,54 @@ public final class CountContinuationTest {
         return false;
     }
 
+    private static void shiftedBits() throws Exception {
+        for (int seed = 0; seed < 96; seed++) {
+            var source = model(seed, true);
+            BigInteger[] lo = source.low.clone(), hi = source.high.clone();
+            for (int i = 0; i < lo.length; i++) {
+                lo[i] = BigInteger.valueOf((i & 1) == 0 ? -1 : 1).shiftLeft(86).add(BigInteger.valueOf(seed));
+                hi[i] = lo[i].add(BigInteger.ONE);
+            }
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            for (var row : source.rows) {
+                var rhs = row.upper();
+                for (var e : row.terms().entrySet()) rhs = rhs.add(e.getValue().multiply(lo[e.getKey()]));
+                rows.add(new ExactLinearProgram.Constraint(row.terms(), rhs));
+            }
+            var shifted = new Model(rows, lo, hi);
+            boolean feasible = enumerate(shifted, lo.clone(), 0);
+            var result = run(Engine.BOOLEAN, shifted, 1, true);
+            check(result.impossible == !feasible && (result.counts != null) == feasible,
+                    "Signed Boolean offsets changed feasibility at " + seed);
+        }
+        // Two decisions in a long box with a reachable sum beyond 2^18.
+        int last = 2048;
+        var low = new BigInteger[last + 1];
+        Arrays.fill(low, BigInteger.ZERO);
+        low[0] = BigInteger.ONE.shiftLeft(86);
+        low[last] = low[0].negate();
+        var high = low.clone();
+        high[0] = low[0].add(BigInteger.ONE);
+        high[last] = low[last].add(BigInteger.ONE);
+        var a = BigInteger.valueOf(300_001);
+        var b = a.add(BigInteger.ONE);
+        var rhs = low[last].add(a);
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, a, last, b), rhs),
+                new ExactLinearProgram.Constraint(Map.of(0, a.negate(), last, b.negate()), rhs.negate()));
+        var budget = new PlanningBudget(0, 40_000, 2L << 20, () -> false, System::nanoTime);
+        BigInteger[] point;
+        try (var booleanSearch = new CountBoolean(rows, low, high, budget)) {
+            while (!booleanSearch.step()) {}
+            point = booleanSearch.counts();
+            check(point != null && valid(new Model(rows, low, high), point), "Sparse Boolean choice declined");
+        }
+        try (var sums = new CountPartition(rows, low, high, budget)) {
+            while (!sums.step()) {}
+            check(Arrays.equals(point, sums.counts()), "Long normalized sum lost its unique witness");
+        }
+        check(budget.reservedBytes() == 0, "Sparse Boolean lifetime leaked");
+    }
+
     private static Model chain(int n) {
         var low = new BigInteger[n];
         var high = low.clone();
@@ -196,18 +245,15 @@ public final class CountContinuationTest {
             }
             Model model = new Model(rows, low, high);
             check(valid(model, planted), "Invalid planted Boolean oracle");
-            // These five first visits used to lose the trail and every learned clause.
-            var budget = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var original = new CountBoolean(rows, low, high, budget)) {
-                while (!original.step()) {}
-                check(original.counts() == null && !original.infeasible(), "Regression no longer reaches the Boolean cutoff");
-            }
-            check(budget.reservedBytes() == 0, "One-shot control leaked");
+            Result unsliced = run(Engine.BOOLEAN, model, 8192, false);
+            check(unsliced.counts != null, "Uninterrupted Boolean lost a planted witness");
             for (int permutation = 0; permutation < 3; permutation++) {
                 var shuffled = new ArrayList<>(rows);
                 if (permutation > 0) Collections.shuffle(shuffled, new Random(71L * seed + permutation));
                 Result result = run(Engine.BOOLEAN, new Model(shuffled, low, high), 8192, true);
                 check(result.counts != null, "Retained Boolean lost a planted witness");
+                if (permutation == 0) check(Arrays.equals(unsliced.counts, result.counts),
+                        "Pausing lost the Boolean trail or changed its decisions");
                 if (result.pauses > 0) continued++;
             }
         }

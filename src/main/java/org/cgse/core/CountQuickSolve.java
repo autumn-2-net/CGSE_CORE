@@ -33,8 +33,8 @@ final class CountQuickSolve implements AutoCloseable {
     private boolean congruenceAttempted;
     private CountLpSearch lpScout;
     private AnytimeQueue portfolio;
-    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding;
-    private boolean equationAttempted;
+    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding, booleans, sums, parts;
+    private boolean equationAttempted, ordinaryStarted, originalBoolean;
     private BigInteger[] counts;
     private int phase;
     private boolean complete, infeasible;
@@ -152,10 +152,52 @@ final class CountQuickSolve implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         budget.check();
-        if (portfolio == null) return advance();
+        if (portfolio == null) {
+            portfolio = new AnytimeQueue(budget);
+            ordinary = portfolio.add(CountQuickSolve.class);
+            // Preserve an inexpensive unit-clause route in the original
+            // coordinates while common reduction prepares its competitors.
+            if (CountBoolean.preferred(rows, initialLower, initialUpper, budget)) {
+                originalBoolean = true;
+                booleans = portfolio.add(CountBoolean.class);
+                binary = new CountBoolean(rows, initialLower, initialUpper, budget);
+            }
+        }
         var ticket = portfolio.select();
         if (ticket == null) return complete = true;
         try (var turn = ticket.begin(); var retained = repair == null ? null : budget.retained(repair)) {
+            if (ticket == parts) {
+                if (!components.step()) return false;
+                ticket.finish();
+                var value = components.counts();
+                boolean impossible = components.infeasible();
+                if (value == null && !trial && !impossible) collect(components.learnedConflicts());
+                components.close();
+                components = null;
+                return (value != null || impossible) && finish(value, impossible);
+            }
+            if (ticket == booleans) {
+                if (!binary.step()) return false;
+                ticket.finish();
+                var value = binary.counts();
+                boolean impossible = binary.infeasible();
+                if (value == null && !trial && !impossible && !originalBoolean) collect(binary.learnedConflicts());
+                binary.close();
+                binary = null;
+                if (value == null && !impossible) return false;
+                if (!originalBoolean) return finish(value, impossible);
+                counts = value;
+                infeasible = impossible && !trial;
+                return complete = true;
+            }
+            if (ticket == sums) {
+                if (!partition.step()) return false;
+                ticket.finish();
+                var value = partition.counts();
+                partition.close();
+                partition = null;
+                return value != null && finish(value, false);
+            }
             if (ticket == rounding) {
                 if (!repair.step()) return false;
                 ticket.finish();
@@ -224,11 +266,10 @@ final class CountQuickSolve implements AutoCloseable {
                 congruenceAttempted = true;
                 if (impossible) return finish(null, true);
             }
-            if (portfolio == null) {
-                portfolio = new AnytimeQueue(budget);
+            if (!ordinaryStarted) {
+                ordinaryStarted = true;
                 lpScout = CountLpSearch.create(reduction, variables, budget);
                 if (lpScout != null) lp = portfolio.add(CountLpSearch.class);
-                ordinary = portfolio.add(CountQuickSolve.class);
                 return false;
             }
             if (!equationAttempted) {
@@ -251,14 +292,16 @@ final class CountQuickSolve implements AutoCloseable {
                 if (value != null || impossible) return finish(value, impossible);
             }
             if (factor) {
-                if (components == null) components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-                if (!components.step()) return false;
-                var value = components.counts();
-                boolean impossible = components.infeasible();
-                if (value == null && !trial && !impossible) collect(components.learnedConflicts());
-                components.close();
-                components = null;
-                if (value != null || impossible) return finish(value, impossible);
+                parts = portfolio.add(CountComponents.class);
+                components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+            }
+            if (CountBoolean.admits(reduction.lower(), reduction.upper(), budget)) {
+                if (!originalBoolean) {
+                    booleans = portfolio.add(CountBoolean.class);
+                    binary = new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                }
+                sums = portfolio.add(CountPartition.class);
+                partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             }
             separator = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             phase = 8;
@@ -280,37 +323,15 @@ final class CountQuickSolve implements AutoCloseable {
             network.close();
             network = null;
             if (value != null || impossible) return finish(value, impossible);
-            partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            phase = 2;
-        }
-        if (phase == 2) {
-            if (!partition.step()) return false;
-            var value = partition.counts();
-            partition.close();
-            partition = null;
-            if (value != null) return finish(value, false);
             boolean weighted = reduction.rows().stream().flatMap(row -> row.terms().values().stream()).anyMatch(v -> v.abs().compareTo(BigInteger.ONE) > 0);
             if (weighted) {
                 matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
                 table = portfolio.add(CountMeetInMiddle.class);
             }
-            phase++;
+            phase = 4;
             return false;
         }
-        if (phase == 3) {
-            binary = new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            phase++;
-        }
         if (phase == 4) {
-            if (binary != null) {
-                if (!binary.step()) return false;
-                var value = binary.counts();
-                boolean impossible = binary.infeasible();
-                if (value == null && !trial && !impossible) collect(binary.learnedConflicts());
-                binary.close();
-                binary = null;
-                if (value != null || impossible) return finish(value, impossible);
-            }
             BigInteger[] objective = new BigInteger[reduction.variables()];
             Arrays.fill(objective, BigInteger.ONE.negate());
             linear = new ExactLinearProgram(objective.length, reduction.rows(), objective, budget);

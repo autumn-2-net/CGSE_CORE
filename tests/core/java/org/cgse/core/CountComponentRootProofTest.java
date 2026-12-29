@@ -3,28 +3,14 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.lang.reflect.Field;
 import java.util.*;
 
-/** A complete component proof must survive earlier inconclusive sibling work. */
+/** Component contradictions and guarded branch failures have distinct scopes. */
 public final class CountComponentRootProofTest {
     private static GraphRecipe<String> recipe(String id, String input, long consume, String output, long produce) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, consume)), Map.of(output, produce));
     }
 
-    private static Object get(Object owner, String name) throws Exception {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-
-    private static void set(Object owner, String name, Object value) throws Exception {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(owner, value);
-    }
-
-    @SuppressWarnings("unchecked")
     private static void check(boolean guarded) throws Exception {
         var compiler = new GraphCompiler<>(List.of(recipe("melt", "T", 1, "F", 7),
                 recipe("cast", "F", 7, "I", 1), recipe("grind", "I", 1, "T", 1),
@@ -34,38 +20,37 @@ public final class CountComponentRootProofTest {
         // With seven, the unrestricted model has the explicit cast/grind witness.
         var stock = Map.of("T", 1L << 55, "F", guarded ? 7L : 6L, "mold", Long.MAX_VALUE);
         var budget = new PlanningBudget(0, 4_000_000, 128L << 20, () -> false, System::nanoTime);
-        try (var search = new IntegerCountSearch<>(compiler, "T", 1, stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            var model = (RecipeCountModel<String>) get(search, "model");
-            var execution = (CountExecution<String>) get(search, "execution");
-            var pending = (Deque<IntegerCountBranch<String>>) get(search, "pending");
-            pending.forEach(IntegerCountBranch::close);
-            pending.clear();
+        try (var model = RecipeCountModel.create(compiler, "T", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
+             var execution = new CountExecution<>(model, budget)) {
             int cast = 0;
             while (!model.recipes.get(cast).id().equals("cast")) cast++;
             int alternate = 0;
             while (!model.recipes.get(alternate).id().equals("mold_cast")) alternate++;
             var restrictions = guarded ? List.of(new ExactLinearProgram.Constraint(Map.of(cast, BigInteger.ONE, alternate, BigInteger.ONE), BigInteger.ZERO)) : List.<ExactLinearProgram.Constraint>of();
-            try (var branch = new IntegerCountBranch<>(model, execution, "T", 1, stock, Map.of(), Set.of(), false, true, budget, System.nanoTime(), restrictions)) {
-                branch.initialized = branch.compiled = branch.partitioned = true;
-                branch.linearConstraints = new ArrayList<>(model.constraints);
-                branch.linearConstraints.addAll(restrictions);
-                branch.lower = new BigInteger[model.recipes.size()];
-                branch.upper = new BigInteger[model.recipes.size()];
-                Arrays.fill(branch.lower, BigInteger.ZERO);
-                branch.reduction = new CountReduction(branch.linearConstraints, branch.lower, branch.upper, budget);
-                while (!branch.reduction.step()) {}
-                branch.components = new CountComponents(branch.reduction.rows(), branch.reduction.lower(), branch.reduction.upper(), budget);
-                for (int rounds = 0; rounds < 100000 && branch.state == IntegerCountBranch.State.OPEN; rounds++)
+            var rows = new ArrayList<>(model.constraints);
+            rows.addAll(restrictions);
+            var low = new BigInteger[model.recipes.size()];
+            Arrays.fill(low, BigInteger.ZERO);
+            try (var reduction = new CountReduction(rows, low, new BigInteger[low.length], budget)) {
+                while (!reduction.step()) {}
+                try (var parts = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
+                    while (!parts.step()) {}
+                    if (!parts.infeasible() || parts.counts() != null) throw new AssertionError("Missed conservation proof");
+                }
+            }
+            try (var branch = new IntegerCountBranch<>(model, execution, "T", 1, stock, Map.of(), Set.of(), false, true,
+                    budget, System.nanoTime(), restrictions)) {
+                while (branch.state == IntegerCountBranch.State.OPEN)
                     branch.run(List.of(), List.of(), List.of(), null, () -> false);
                 if (branch.state != IntegerCountBranch.State.DEAD) throw new AssertionError("Component did not close " + branch.state);
                 if (branch.proofContradiction == guarded) throw new AssertionError("Wrong component proof scope guarded=" + guarded + " " + budget.diagnostics());
-                // A sibling may have exhausted its local grant before this root closes.
-                set(search, "unresolved", true);
-                var merge = IntegerCountSearch.class.getDeclaredMethod("merge", List.class, boolean.class);
-                merge.setAccessible(true);
-                merge.invoke(search, List.of(branch), true);
-                if (search.infeasible() == guarded) throw new AssertionError("Root proof lost or local proof escaped");
             }
+        }
+        try (var search = new IntegerCountSearch<>(compiler, "T", 1, stock, Map.of(), Set.of(), Set.of(),
+                false, true, budget, System.nanoTime())) {
+            while (!search.step()) {}
+            if (search.infeasible() == guarded) throw new AssertionError("Root proof lost or local proof escaped");
+            if (guarded && search.result() == null) throw new AssertionError("Lost original stock solution");
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Reservation leak");
         if (guarded) {
@@ -82,7 +67,34 @@ public final class CountComponentRootProofTest {
         }
     }
 
+    private static void independentSums() {
+        int size = 1024;
+        var low = new BigInteger[2 * size];
+        Arrays.fill(low, BigInteger.ZERO);
+        var high = low.clone();
+        Arrays.fill(high, BigInteger.ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < size; i++) {
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE, i + size, BigInteger.ONE),
+                    BigInteger.ONE));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate(), i + size, BigInteger.ONE.negate()),
+                    BigInteger.ONE.negate()));
+        }
+        var budget = new PlanningBudget(0, 80_000, 8L << 20, () -> false, System::nanoTime);
+        try (var components = new CountComponents(rows, low, high, budget)) {
+            while (!components.step()) {}
+            var values = components.counts();
+            if (values == null || components.infeasible()) throw new AssertionError("Disconnected sums not factored");
+            for (int i = 0; i < size; i++) {
+                if (values[i].signum() < 0 || values[i + size].signum() < 0 ||
+                        !values[i].add(values[i + size]).equals(BigInteger.ONE)) throw new AssertionError("Invalid group");
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Independent sums leaked");
+    }
+
     public static void main(String[] args) throws Exception {
+        independentSums();
         check(false);
         check(true);
         System.out.println("PASS component root closure, guarded scope, feasible control and cleanup");

@@ -26,7 +26,21 @@ public class HistoricalCountCounterTest {
  static void binary(){var rng=new Random(268899);int proved=0,found=0;
   for(int test=0;test<1200;test++){int n=2+rng.nextInt(8);var lo=new BigInteger[n];var hi=new BigInteger[n];Arrays.fill(lo,z(0));Arrays.fill(hi,z(1));var rows=new ArrayList<ExactLinearProgram.Constraint>();for(int j=0,m=3+rng.nextInt(12);j<m;j++){var t=new LinkedHashMap<Integer,BigInteger>();for(int i=0;i<n;i++){int c=rng.nextInt(9)-4;if(c!=0)t.put(i,z(c));}rows.add(new ExactLinearProgram.Constraint(t,z(rng.nextInt(15)-7)));}boolean oracle=!all(rows,lo,hi,2).isEmpty();var b=budget();try(var s=new CountBoolean(rows,lo,hi,b)){while(!s.step()){}var point=HistoricalCountAssertions.result(rows,lo,hi,s.counts(),s.infeasible());
    if(point!=null){found++;check(oracle,"false boolean witness");}if(s.infeasible()){proved++;check(!oracle,"FALSE boolean UNSAT "+test);}check((point!=null)==oracle,"small binary unresolved "+test);}check(b.reservedBytes()==0,"boolean memory");}
-  var b=budget();try(var s=new CountBoolean(List.of(new ExactLinearProgram.Constraint(Map.of(1,z(-1)),z(-2))),new BigInteger[]{z(0),z(1)},new BigInteger[]{z(1),z(2)},b)){while(!s.step()){}check(s.counts()==null&&!s.infeasible(),"trial face promoted to UNSAT");}
+  var b=budget();
+ var demands=List.of(new ExactLinearProgram.Constraint(Map.of(1,z(-1)),z(-2)));
+ for(int hi:new int[]{2,3}){
+  try(var s=new CountBoolean(demands,new BigInteger[]{z(0),z(1)},new BigInteger[]{z(1),z(hi)},b)){
+   while(!s.step()){}
+   check(!s.infeasible(),"trial face promoted to UNSAT");
+   if(hi==2)check(s.counts()!=null&&s.counts()[1].equals(z(2)),"shifted binary choice was pinned");
+   else check(s.counts()==null,"expected the trial face to be blocked");
+   for(var conflict:s.learnedConflicts()){
+    var witness=new BigInteger[]{z(0),z(2)};
+    check(!conflict.impliedBy(witness,witness,b),"trial guard lost during export");
+   }
+  }
+  check(b.reservedBytes()==0,"trial memory");
+ }
   System.out.println("BOOLEAN 1200 full-domain oracles; found="+found+" proven="+proved+"; trial-face isolation passed");
  }
  static void matching(){var rng=new Random(267777);int found=0,proved=0,unknown=0;

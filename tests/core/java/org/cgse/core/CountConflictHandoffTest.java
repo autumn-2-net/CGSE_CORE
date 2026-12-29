@@ -5,12 +5,10 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.regex.Pattern;
 import static java.math.BigInteger.*;
 
 /** Positive certificates versus optional conflict export. Uses only constructors and normal polling. */
 public final class CountConflictHandoffTest {
-    static final Pattern WITNESS=Pattern.compile("count_boolean@(\\d+): witness;[^|]*learned=([1-9][0-9]*);");
     record Prefix(int step,long paid) {}
     static final class Model {
         final List<ExactLinearProgram.Constraint> rows=new ArrayList<>();
@@ -58,8 +56,9 @@ public final class CountConflictHandoffTest {
     static Prefix run(String mode,Prefix cut) {
         boolean parts=mode.equals("component"), group=mode.equals("groups"), narrow=mode.equals("binary");
         var f=new Model(narrow?1:2,group);
-        // Keeping the normal admission quota excludes the large optional 131072-byte clique table.
         var b=new PlanningBudget(0,group ? 32_000 : 16_000,2_000_000,0,128L<<10,()->false,System::nanoTime,true);
+        var journal = new CountProof.Journal(1L << 20);
+        b.proofJournal(journal);
         try (var q = !parts&&!group ? new CountQuickSolve(f.rows,f.lo,f.hi,b,false,!narrow) : null;
              var c = parts ? new CountComponents(f.rows,f.lo,f.hi,b) : null;
              var g = group ? new CountGroups(f.rows,f.lo,f.hi,b) : null) {
@@ -72,11 +71,12 @@ public final class CountConflictHandoffTest {
                 } else if(cut==null)step++;
                 try { done = parts?c.step():group?g.step():q.step(); }
                 catch(PlanningBudget.Exhausted ex){exhausted=true; break;}
-                if(parts&&WITNESS.matcher(b.diagnostics()).find())break;
+                if(parts && c.hasSolvedComponent()) break;
             }
-            var marker=WITNESS.matcher(b.diagnostics());
-            if(!marker.find())throw new AssertionError("no Boolean witness after learned contradiction: "+b.diagnostics());
-            long first=Long.parseLong(marker.group(1));
+            if (journal.entries().stream().noneMatch(e -> !e.forbidden().isEmpty()
+                    && CountProof.verify(e,1_000_000)==CountProof.Verdict.VERIFIED))
+                throw new AssertionError("No independently verified conflicts before delivery");
+            long first=b.searchWork();
             var conflicts=parts?c.learnedConflicts():group?g.learnedConflicts():q.learnedConflicts();
             var x = parts?c.partial():group?g.counts():q.counts();
             if(parts?c.infeasible():group?g.infeasible():q.infeasible()) throw new AssertionError("feasible input rejected");

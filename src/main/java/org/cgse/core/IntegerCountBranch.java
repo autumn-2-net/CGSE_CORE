@@ -785,23 +785,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 refineSupport();
             } else if (impossible) {
                 learnContradiction();
-            } else components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            return;
-        }
-        if (components != null) {
-            if (!components.step()) return;
-            counts = reduction.expand(components.counts());
-            boolean impossible = components.infeasible();
-            if (counts == null && !impossible) importReducedConflicts(components.learnedConflicts());
-            BigInteger[] partial = components.partial();
-            components.close();
-            components = null;
-            if (counts != null) {
-                refineSupport();
-            } else if (impossible) {
-                learnContradiction();
             } else {
-                separatorPartial = partial;
+                if (peers == null) peers = new BranchServices();
+                components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
                 separator = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
             }
             return;
@@ -847,40 +833,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (impossible) learnContradiction();
             else if (counts != null) {
                 refineSupport();
-            } else partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            return;
-        }
-        if (partition != null) {
-            if (!partition.step()) return;
-            counts = reduction.expand(partition.counts());
-            partition.close();
-            partition = null;
-            if (counts != null) {
-                refineSupport();
             } else {
                 startMatching();
                 beginBoolean();
             }
-            return;
-        }
-        if (binary != null) {
-            if (!binary.step()) return;
-            counts = reduction.expand(binary.counts());
-            boolean impossible = binary.infeasible();
-            if (counts == null && !impossible) importReducedConflicts(binary.learnedConflicts());
-            if (viewSearch == null || !viewSearch.retain(reduction, binary)) binary.close();
-            binary = null;
-            if (counts != null) {
-                refineSupport();
-            } else if (impossible) {
-                learnContradiction();
-            } else if (current.isEmpty() && !triedCdcl) {
-                triedCdcl = true;
-                if (viewSearch != null && viewSearch.retained()) {
-                    viewSearch.resume();
-                    viewStage = AfterView.DIAGRAM;
-                } else cdcl = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            } else afterBoolean();
             return;
         }
         if (auxiliaryLcg != null) {
@@ -910,7 +866,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             counts = reduction.expand(cdcl.counts());
             boolean impossible = cdcl.infeasible();
             if (counts == null && !impossible) importReducedConflicts(cdcl.learnedConflicts());
-            if (viewSearch == null || !viewSearch.retain(reduction, cdcl)) cdcl.close();
+            cdcl.close();
             cdcl = null;
             if (counts != null) {
                 domainCandidate = true;
@@ -948,7 +904,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!diagram.step()) return;
             counts = reduction.expand(diagram.counts());
             boolean impossible = diagram.infeasible();
-            if (viewSearch == null || !viewSearch.retain(reduction, diagram)) diagram.close();
+            diagram.close();
             diagram = null;
             if (counts != null) {
                 domainCandidate = true;
@@ -1122,12 +1078,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (branchProbe != null) return "count_probing";
         if (probing != null) return "count_probing";
         if (recovery != null) return "count_recovery";
-        if (groups != null || components != null) return "count_decompose";
+        if (groups != null) return "count_decompose";
         if (separator != null) return "count_separator";
         if (network != null) return "count_network";
         if (conditioning != null) return "count_decompose";
-        if (partition != null) return "count_dp";
-        if (binary != null) return "count_boolean";
         if (auxiliaryLcg != null) return "count_portfolio_lcg";
         if (cdcl != null) return "count_cdcl";
         if (obbt != null) return "count_obbt";
@@ -1444,14 +1398,25 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void beginBoolean() {
-        // A local cutoff falls through to other representations, but revisiting
-        // the identical rows and bounds would merely repeat the same search.
         if (triedBinary) {
             beginLinear();
-        } else {
-            triedBinary = true;
-            binary = new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
+            return;
         }
+        triedBinary = true;
+        if (peers == null) peers = new BranchServices();
+        var low = reduction.lower();
+        var high = reduction.upper();
+        binary = new CountBoolean(reduction.rows(), low, high, budget);
+        partition = new CountPartition(reduction.rows(), low, high, budget);
+        // Neither a large reachable table nor a difficult SAT trail
+        // should hold up the unrestricted branch or discard its state.
+        if (current.isEmpty() && !triedCdcl) {
+            triedCdcl = true;
+            if (viewSearch != null && viewSearch.retained()) {
+                viewSearch.resume();
+                viewStage = AfterView.DIAGRAM;
+            } else cdcl = new CountDomainSearch(reduction.rows(), low, high, budget);
+        } else afterBoolean();
     }
 
     private void branchPoint(ExactRational[] point) {
@@ -1975,12 +1940,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean hasCompanions() {
-        return repair != null || diophantine != null || matching != null || structural != null ||
+        return binary != null || partition != null || components != null ||
+                repair != null || diophantine != null || matching != null || structural != null ||
                 lpSearch != null || scaling != null || jumping != null ||
                 viewSearch != null && viewSearch.resumable();
     }
 
     private void closeCompanions() {
+        if (binary != null) binary.close();
+        binary = null;
+        if (partition != null) partition.close();
+        partition = null;
+        if (components != null) components.close();
+        components = null;
+        separatorPartial = null;
         if (repair != null) repair.close();
         repair = null;
         if (diophantine != null) diophantine.close();
@@ -2017,6 +1990,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket jump = queue.add("count_heuristics");
         final AnytimeQueue.Ticket join = queue.add("count_mitm");
         final AnytimeQueue.Ticket rounding = queue.add("count_heuristics");
+        final AnytimeQueue.Ticket booleans = queue.add("count_boolean");
+        final AnytimeQueue.Ticket sums = queue.add("count_dp");
+        final AnytimeQueue.Ticket parts = queue.add("count_decompose");
 
         void advance(BooleanSupplier stopped) {
             boolean hasViews = viewSearch != null && viewSearch.resumable();
@@ -2034,6 +2010,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             equation.ready(diophantine != null);
             join.ready(matching != null);
             rounding.ready(repair != null);
+            booleans.ready(binary != null);
+            sums.ready(partition != null);
+            parts.ready(components != null);
             var choice = queue.select();
             if (choice == null) { state = State.UNRESOLVED; return; }
             try (var turn = choice.begin()) {
@@ -2051,7 +2030,29 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     return;
                 }
                 boolean impossible = false;
-                if (choice == rounding) {
+                if (choice == booleans) {
+                    if (!binary.step()) return;
+                    counts = reduction.expand(binary.counts());
+                    impossible = binary.infeasible();
+                    if (counts == null && !impossible) importReducedConflicts(binary.learnedConflicts());
+                    binary.close();
+                    binary = null;
+                } else if (choice == sums) {
+                    if (!partition.step()) return;
+                    counts = reduction.expand(partition.counts());
+                    partition.close();
+                    partition = null;
+                } else if (choice == parts) {
+                    if (!components.step()) return;
+                    counts = reduction.expand(components.counts());
+                    impossible = components.infeasible();
+                    if (counts == null && !impossible) {
+                        importReducedConflicts(components.learnedConflicts());
+                        if (separator != null || network != null || separatorCandidate) separatorPartial = components.partial();
+                    }
+                    components.close();
+                    components = null;
+                } else if (choice == rounding) {
                     if (!repair.step()) return;
                     counts = reduction.expand(repair.counts());
                     repair.close();
@@ -2160,8 +2161,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (diagram != null) diagram.close();
         diagram = null;
         if (propagating != null) propagating.close();
-        if (partition != null) partition.close();
-        if (components != null) components.close();
         if (separator != null) separator.close();
         if (network != null) network.close();
         if (groups != null) groups.close();
@@ -2194,7 +2193,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         coverPoint = coverFallback = null;
         if (congruence != null) congruence.close();
         if (sourceFace != null) sourceFace.close();
-        if (binary != null) binary.close();
         if (scheduling != null) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (supportSearch != null) supportSearch.close();
@@ -2203,12 +2201,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (verifying != null) verifying.close();
         linear = null;
         propagating = null;
-        partition = null;
-        components = null;
         groups = null;
         conditioning = null;
         recovery = null;
-        binary = null;
         scheduling = null;
         witnessSchedule = null;
         supportSearch = null;

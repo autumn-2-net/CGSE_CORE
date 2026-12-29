@@ -8,20 +8,18 @@ import java.util.*;
 
 /**
  * Optional integer witness for independent binary choices. Fixed counts are
- * substituted exactly; a few positive counts can be tried at their lower bounds.
+ * substituted exactly. Trial counts may be pinned at their lower bounds.
  * A conservation bound can then saturate disjoint at-most-one pairs.
  * Every remaining nontrivial row must constrain the same weighted sum. Failure
- * or a local cutoff never declares the original problem infeasible.
+ * never declares the original problem infeasible.
  */
 final class CountPartition implements AutoCloseable {
 
-    private static final int MAX_RANGE = 262_144;
     private final List<ExactLinearProgram.Constraint> rows, reduced = new ArrayList<>();
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final int[] partners, groups;
     private final List<Integer> representatives = new ArrayList<>();
-    private final long allowance;
     private Map<Integer, BigInteger> vector;
     private BigInteger minimum, maximum;
     private BigInteger[] conserved;
@@ -32,58 +30,49 @@ final class CountPartition implements AutoCloseable {
     private int[] parent;
     private long memory, work;
     private int phase, rowIndex, pairs, choice, word, cap, floor, selected = -1;
-    private int pinned;
+    private int pinned, previousMax;
+    private int shift, firstWord;
+    private boolean adding;
     private boolean complete;
 
     CountPartition(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                    BigInteger[] upper, PlanningBudget budget) {
         this.rows = rows;
+        this.budget = budget;
+        if (!CountBoolean.admits(lower, upper, budget) || !reserve(rows, lower.length)) {
+            complete = true;
+            this.lower = this.upper = null;
+            partners = groups = null;
+            return;
+        }
         this.lower = lower.clone();
         this.upper = upper.clone();
-        this.budget = budget;
         partners = new int[lower.length];
         groups = new int[lower.length];
         Arrays.fill(partners, -1);
         Arrays.fill(groups, -1);
-        allowance = Math.min(524_288L, budget.remainingWork() / 8);
-        if (!binaryChoices(lower, upper, 1) || allowance < 1024) {
-            complete = true;
-            return;
-        }
-        // This is only a candidate face. Neither these trial equalities nor a
-        // failed DP become constraints or conflict evidence in the caller.
-        for (int i = 0; i < lower.length; i++) if (lower[i].signum() > 0 && !lower[i].equals(upper[i])) {
+        // These trial equalities never become conflict evidence.
+        for (int i = 0; i < lower.length; i++) if (!lower[i].equals(upper[i]) && !CountBoolean.choice(lower[i], upper[i])) {
             this.upper[i] = lower[i];
             pinned++;
         }
-        long entries = 0;
-        for (var row : rows) entries += row.terms().size();
-        long bytes = 512L + 192L * lower.length + 128L * rows.size() + 128L * entries;
-        if (!budget.tryReserve(bytes)) complete = true;
-        else memory = bytes;
     }
 
-    static boolean binaryChoices(BigInteger[] lower, BigInteger[] upper, int minimumChoices) {
-        // This classifies domains, not solver size. In particular the sparse
-        // front end must recognize choices before complementary sources merge.
-        int choices = 0, trials = 0;
-        for (int i = 0; i < lower.length; i++) {
-            if (upper[i] == null || lower[i].signum() < 0 || lower[i].compareTo(upper[i]) > 0) return false;
-            if (lower[i].equals(upper[i])) continue;
-            if (lower[i].signum() > 0) {
-                if (++trials > 4) return false;
-                continue;
-            }
-            if (lower[i].signum() != 0 || !upper[i].equals(BigInteger.ONE)) return false;
-            choices++;
+    private boolean reserve(List<ExactLinearProgram.Constraint> rows, int variables) {
+        long bytes = 512L + 192L * variables + 128L * rows.size();
+        for (var row : rows) {
+            budget.wordOperations(0, 1);
+            if ((Long.MAX_VALUE - bytes) / 128 < row.terms().size()) return false;
+            bytes += 128L * row.terms().size();
         }
-        return choices >= minimumChoices;
+        if (!budget.tryReserveSpare(bytes)) return false;
+        memory = bytes;
+        return true;
     }
 
     boolean step() {
         if (complete) return true;
         charge();
-        if (work >= allowance) return finish(null);
         switch (phase) {
             case 0 -> {
                 if (rowIndex == rows.size()) {
@@ -97,8 +86,8 @@ final class CountPartition implements AutoCloseable {
                 for (var term : row.terms().entrySet()) {
                     charge();
                     int id = term.getKey();
-                    if (lower[id].equals(upper[id])) limit = limit.subtract(term.getValue().multiply(lower[id]));
-                    else if (term.getValue().signum() != 0) terms.put(id, term.getValue());
+                    if (lower[id].signum() != 0) limit = limit.subtract(term.getValue().multiply(lower[id]));
+                    if (!lower[id].equals(upper[id]) && term.getValue().signum() != 0) terms.put(id, term.getValue());
                 }
                 reduced.add(new ExactLinearProgram.Constraint(terms, limit));
             }
@@ -162,13 +151,20 @@ final class CountPartition implements AutoCloseable {
             }
             case 3 -> {
                 if (choice == weights.length) return finish(null);
-                BigInteger weight = weights[choice];
-                if (weight.signum() == 0 || weight.compareTo(BigInteger.valueOf(cap)) > 0 || word < 0) {
-                    choice++;
-                    word = reachable.length - 1;
-                    return false;
+                if (!adding) {
+                    BigInteger weight = weights[choice];
+                    if (weight.signum() == 0 || weight.compareTo(BigInteger.valueOf(cap)) > 0) {
+                        choice++;
+                        return false;
+                    }
+                    shift = weight.intValueExact();
+                    // Bits outside [shift, oldMaximum + shift] cannot change.
+                    previousMax = (int) Math.min(cap, previousMax + (long) shift);
+                    word = previousMax >>> 6;
+                    firstWord = shift >>> 6;
+                    adding = true;
                 }
-                int shift = weight.intValue(), source = word - (shift >>> 6), bits = shift & 63;
+                int source = word - firstWord, bits = shift & 63;
                 long moved = source < 0 ? 0 : reachable[source] << bits;
                 if (bits != 0 && source > 0) moved |= reachable[source - 1] >>> (64 - bits);
                 if (word == reachable.length - 1) moved &= -1L >>> (63 - (cap & 63));
@@ -181,7 +177,10 @@ final class CountPartition implements AutoCloseable {
                     if (sum >= floor && selected < 0) selected = sum;
                     added &= added - 1;
                 }
-                word--;
+                if (--word < firstWord) {
+                    choice++;
+                    adding = false;
+                }
                 if (selected >= 0) recover();
             }
             case 4 -> {
@@ -262,24 +261,23 @@ final class CountPartition implements AutoCloseable {
             high = total.subtract(before);
             for (int i = 0; i < flipped.length; i++) flipped[i] = !flipped[i];
         }
-        if (high.compareTo(BigInteger.valueOf(MAX_RANGE)) > 0) {
-            budget.note("count_partition", "skipped; normalized_range=" + high + "; limit=" + MAX_RANGE);
-            return finish(null);
+        if (low.signum() == 0) {
+            selected = 0;
+            recover();
+            return false;
         }
+        // parent indexes inclusive normalized sums. Keep the array length
+        // representable, and never evict other frontiers to allocate this table.
+        if (high.compareTo(BigInteger.valueOf(Integer.MAX_VALUE - 9)) > 0) return finish(null);
         cap = high.intValueExact();
         floor = low.intValueExact();
         long bytes = 64L + 4L * (cap + 1) + 8L * ((cap >>> 6) + 1);
-        if (!budget.tryReserve(bytes)) return finish(null);
+        if (!budget.tryReserveSpare(bytes)) return finish(null);
         memory += bytes;
         parent = new int[cap + 1];
         reachable = new long[(cap >>> 6) + 1];
         reachable[0] = 1;
-        word = reachable.length - 1;
         phase = 3;
-        if (floor == 0) {
-            selected = 0;
-            recover();
-        }
         return false;
     }
 
@@ -295,8 +293,9 @@ final class CountPartition implements AutoCloseable {
         counts = lower.clone();
         for (int i = 0; i < chosen.length; i++) {
             int id = representatives.get(i);
-            counts[id] = chosen[i] != flipped[i] ? BigInteger.ONE : BigInteger.ZERO;
-            if (partners[id] >= 0) counts[partners[id]] = BigInteger.ONE.subtract(counts[id]);
+            boolean high = chosen[i] != flipped[i];
+            if (high) counts[id] = upper[id];
+            if (!high && partners[id] >= 0) counts[partners[id]] = upper[partners[id]];
         }
         rowIndex = 0;
         phase = 4;
