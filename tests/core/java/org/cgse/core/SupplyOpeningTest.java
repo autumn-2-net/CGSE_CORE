@@ -11,22 +11,21 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CancellationException;
 
-/** A checked bill is observable before price refinement returns to the owner. */
+/** A conditional quote remains optional on a known executable order. */
 public final class SupplyOpeningTest {
-    public static void main(String[] args) throws Exception {
-        exercise(true, false);
-        exercise(true, true);
-        exercise(false, false);
+    public static void main(String[] args) {
+        long opening = exercise(true, false, 60_000_000);
+        exercise(true, true, 60_000_000);
+        exercise(false, false, opening);
     }
 
-    private static void exercise(boolean previews, boolean cancel) throws Exception {
+    private static long exercise(boolean previews, boolean cancel, long allowance) {
         // Each raw feed has two alternative product mixes. Set the shipment
         // from a legal per-unit routing so a paid word cannot prove shortage.
         var rng = new Random(9043);
         var recipes = new ArrayList<GraphRecipe<String>>();
         var stock = new LinkedHashMap<String, Long>();
         var shipment = new LinkedHashMap<String, Long>();
-        // Reach the shared large-catalog price pass before scalar balancing.
         for (int i = 0; i < 100; i++) {
             String input = "ore" + i;
             int limit = 1 + rng.nextInt(4);
@@ -47,29 +46,25 @@ public final class SupplyOpeningTest {
         shipment.forEach((key, n) -> slots.add(new GraphRecipe.Slot<>(key, n)));
         recipes.add(new GraphRecipe<>("ship", "ship", slots, Map.of("machine", 1L)));
 
-        var budget = new PlanningBudget(0, 60_000_000, 128L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, allowance, 128L << 20, () -> false, System::nanoTime);
         var work = new GraphPlanner<>(new GraphCompiler<>(recipes))
                 .begin("machine", 1, stock, false, true, budget).missingPreview(previews);
-        var supply = GraphPlanningWork.class.getDeclaredField("supplySearch");
-        supply.setAccessible(true);
         PlanningSnapshot<String> snapshot;
         try {
-            // Stop at the first replay event, independent of the work clock
-            // or the number of steps taken by the optional price pass.
-            while (true) {
-                if (work.step()) throw new AssertionError("Missing the in-flight price pass");
-                var child = (CountSupplySearch<?>) supply.get(work);
-                if (child == null || !PlanRetention.preview(child.result())) continue;
+            // Compare both preview settings over the measured cost of the
+            // first visible word. Neither setting can prove this order short.
+            boolean done;
+            do {
+                done = work.step();
                 snapshot = work.latest();
                 if (snapshot.originalInfeasible()) throw new AssertionError("Unfounded stock proof");
-                if (!previews) {
-                    if (snapshot.plan() != null) throw new AssertionError("Disabled preview escaped");
-                } else if (!PlanRetention.sameWitness(child.result(), snapshot.plan()) ||
-                        !snapshot.plan().conditionalPreview() || !snapshot.plan().alternatives().isEmpty()) {
-                    throw new AssertionError("A verified bill stayed private");
-                }
+                var plan = snapshot.plan();
+                if (plan == null) continue;
+                if (!plan.feasible() && (!previews || !plan.conditionalPreview()))
+                    throw new AssertionError("unexpected payment " + plan.result());
                 break;
-            }
+            } while (!done);
+            if (previews && snapshot.plan() == null) throw new AssertionError("no checked bill or paid word");
             if (cancel) {
                 budget.cancel();
                 try {
@@ -82,15 +77,23 @@ public final class SupplyOpeningTest {
         }
         if (budget.reservedBytes() != 0 || snapshot != work.latest())
             throw new AssertionError("Closing the price pass leaked memory or changed the receipt");
-        if (previews) {
-            var p = snapshot.plan();
-            p.initialExact().forEach((key, count) -> {
-                var paid = p.missingExact().getOrDefault(key, BigInteger.ZERO);
-                if (!stock.containsKey(key) || count.compareTo(paid.add(BigInteger.valueOf(stock.get(key)))) > 0)
-                    throw new AssertionError("Nonterminal or unfunded payment");
-            });
-            PlanVerifier.verify(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(),
-                    p.initialExact(), p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, p.searchNodes(), p.planningNanos()));
+        if (snapshot.plan() != null) {
+            verify(snapshot.plan(), stock);
+            for (var option : snapshot.plan().alternatives()) verify(option, stock);
         }
+        System.out.println("previews=" + previews + " cancelled=" + cancel + " work=" + budget.searchWork());
+        return budget.searchWork();
+    }
+
+    private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {
+        var required = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "machine", 1, plan.seeds());
+        var bill = new LinkedHashMap<String, BigInteger>();
+        required.forEach((key, count) -> {
+            if (!stock.containsKey(key)) throw new AssertionError("nonterminal payment " + key);
+            var gap = count.subtract(BigInteger.valueOf(stock.get(key)));
+            if (gap.signum() > 0) bill.put(key, gap);
+        });
+        if (!bill.equals(plan.missingExact())) throw new AssertionError("incorrect opening bill");
+        PlanVerifier.verifyRuntimeInventory(plan.feasible() ? plan : plan.fundedForVerification());
     }
 }
