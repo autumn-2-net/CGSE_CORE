@@ -67,7 +67,16 @@ final class CountProposals<K> implements AutoCloseable {
                 if (!cycles.step()) return false;
                 result = cycles.result();
                 if (result != null) assembly = cycles.assembly();
-                else { cycles.close(); cycles = null; }
+                else {
+                    if (cycles.openingBlocked() && amounts != null) {
+                        // Only this shared domain is exhausted. No physical word
+                        // can satisfy the other projection in this box either.
+                        demand.finish();
+                        amounts.close();
+                        amounts = null;
+                    }
+                    cycles.close(); cycles = null;
+                }
             }
             lane.finish();
         }

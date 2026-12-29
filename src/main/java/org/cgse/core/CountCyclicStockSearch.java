@@ -26,7 +26,9 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final BitSet recipeComponents = new BitSet();
     private RecipeCountModel<K> model;
     private MissingStockAnalysis<K> startup;
-    private int startupCursor, unreachableCounts;
+    private int startupCursor, unreachableCounts, openingRow;
+    private Iterator<Map.Entry<Integer, BigInteger>> openingTerms;
+    private boolean openingBlocked;
     private CountRefinedProjection<K> projection, originalProjection;
     private List<GraphRecipe<K>> sourceOrder;
     private CountSupplyBounds floors;
@@ -135,8 +137,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             if (phase == 3) {
                 if (!startup.stepReachability()) return false;
                 if (startupCursor < model.recipes.size()) {
+                    boolean inaccessible = startup.inaccessible(startupCursor);
+                    if (inaccessible && unreachableCounts == 0) {
+                        if (!checkOpenings()) return false;
+                        if (openingBlocked) return finish();
+                    }
                     budget.check(); int index = startupCursor++;
-                    if (startup.inaccessible(index)) {
+                    if (inaccessible) {
                         if (!budget.tryReserve(256)) return finish();
                         memory += 256;
                         // The model owns this row list; cached coefficient
@@ -247,6 +254,31 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             return finish();
         } finally { work += charges.add(budget, before); }
     }
+
+    /** In a row with negative RHS at least one negative coefficient must
+     * have a positive run count. Check the original rows before installing
+     * any local cuts. Inaccessible columns cannot fire even with optimistic
+     * returns, so this also applies to a sibling using the same rows. */
+    private boolean checkOpenings() {
+        do {
+            budget.check();
+            if (openingTerms == null) {
+                if (openingRow == model.constraints.size()) return true;
+                var row = model.constraints.get(openingRow++);
+                if (row.upper().signum() < 0) openingTerms = row.terms().entrySet().iterator();
+            } else if (openingTerms.hasNext()) {
+                var term = openingTerms.next();
+                if (term.getValue().signum() < 0 && !startup.inaccessible(term.getKey())) openingTerms = null;
+            } else {
+                openingTerms = null;
+                openingBlocked = true;
+                return true;
+            }
+        } while (budget.continueTurn());
+        return false;
+    }
+
+    boolean openingBlocked() { return openingBlocked; }
 
     private boolean checkWord() {
         if (!candidate.step()) return false;
@@ -523,6 +555,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     @Override public void close() {
         if (adjustment != null) { adjustment.close(); adjustment = null; }
         if (startup != null) startup.close(); startup = null;
+        openingTerms = null;
         if (candidate != null) candidate.close(); candidate = null;
         if (schedule != null) schedule.close(); schedule = null;
         if (reverse != null) reverse.close(); reverse = null;

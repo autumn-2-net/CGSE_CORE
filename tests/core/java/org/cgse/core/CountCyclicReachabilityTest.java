@@ -18,6 +18,7 @@ public final class CountCyclicReachabilityTest {
         reachableProducer();
         consumedConfiguration();
         changedStockAndCancellation();
+        sharedOpeningDomain();
         System.out.println("CountCyclicReachabilityTest PASS: checks=" + checks);
     }
 
@@ -155,6 +156,43 @@ public final class CountCyclicReachabilityTest {
                 verify(plan, funded, Set.of());
                 check(solve(compiler, empty, Set.of(), Map.of(), Set.of(), true) == null,
                         "A previous funded order lent its credential to a later request");
+            }
+        }
+    }
+
+    /** An unsupported deficit can retire both sibling projections, never
+     * another source mask, a competing producer, or a later request. */
+    private static void sharedOpeningDomain() {
+        for (boolean reverse : List.of(false, true)) {
+            var recipes = new ArrayList<GraphRecipe<String>>();
+            int stages = 128;
+            for (int i = 0; i < stages; i++)
+                recipes.add(recipe("r" + i, i == 0 ? Map.of("starter", 3L, "fuel", 1L) : Map.of("m" + i, 1L),
+                        i + 1 == stages ? Map.of("starter", 4L) : Map.of("m" + (i + 1), 1L)));
+            recipes.add(recipe("finish", Map.of("starter", 4L), Map.of("goal", 1L)));
+            recipes.add(recipe("other", Map.of("otherInput", 1L), Map.of("goal", 1L, "side", 1L)));
+            if (reverse) Collections.reverse(recipes);
+            var compiler = new GraphCompiler<>(recipes);
+            for (var supplied : List.of(Set.of("fuel"), Set.of("fuel", "otherInput"),
+                    Set.of("fuel", "starter"), Set.of("fuel"))) {
+                var budget = new PlanningBudget(0, 100_000, MEMORY, () -> false, System::nanoTime);
+                var stock = Map.<String, Long>of();
+                try (var pair = new CountProposals<>(compiler, "goal", 1, stock, supplied,
+                        Set.of(), Map.of(), Set.of(), false, true, true, budget, System.nanoTime())) {
+                    while (!pair.step()) {}
+                    var result = pair.result();
+                    if (supplied.size() == 1) {
+                        check(result == null, "Unseeded component cannot supply a first batch");
+                    } else {
+                        check(result != null && supplied.containsAll(result.missingExact().keySet()),
+                                "A funded source was lost or charged outside its mask");
+                        var paid = new LinkedHashMap<>(result.missingExact());
+                        execute(result.steps(), result.recipes(), paid, Set.of());
+                        check(paid.getOrDefault("goal", BigInteger.ZERO).signum() > 0, "Unpaid terminal proposal");
+                    }
+                }
+                check(!budget.failureDetail().startsWith("PROVEN_INFEASIBLE"), "Source mask became a root proof");
+                check(budget.reservedBytes() == 0, "Shared opening screening retained its rows");
             }
         }
     }
