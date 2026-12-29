@@ -44,19 +44,30 @@ public final class CyclicAssemblyTurnTest {
                         plan.missingExact().getOrDefault(key, BigInteger.ZERO))) <= 0));
     }
 
-    private static void boundary(boolean started) {
+    private static void boundary(boolean cancel) {
         var budget = new PlanningBudget(0, 1_000_000, MEMORY, () -> false, System::nanoTime);
         try (var trial = new CountCyclicStockSearch<>(network(), "T", LOT, stock(80), Set.of(),
                 Map.of(), Set.of(), true, true, budget, System.nanoTime())) {
-            if (started) {
-                while (trial.assembly() == null) check(!trial.step());
+            var queue = new AnytimeQueue(budget);
+            queue.add(trial);
+            try (var turn = queue.select().begin()) {
+                do {
+                    if (trial.step()) break;
+                } while (!turn.yielded());
             }
-            long at = budget.searchWork();
-            while (!trial.step(false)) check(started);
-            if (started) {
-                check(budget.searchWork() > at && trial.result() != null && trial.result().feasible());
+            if (trial.result() == null && cancel) {
+                budget.cancel();
+                try {
+                    while (!trial.step()) {}
+                    throw new AssertionError("cancelled trial dispatched");
+                } catch (java.util.concurrent.CancellationException expected) {
+                    check(trial.result() == null);
+                }
+            } else {
+                while (!trial.step()) {}
+                check(trial.result() != null && trial.result().feasible());
                 replay(trial.result(), 80);
-            } else check(trial.result() == null && trial.assembly() == null);
+            }
         }
         check(budget.reservedBytes() == 0);
     }

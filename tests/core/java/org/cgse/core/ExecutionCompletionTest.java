@@ -32,11 +32,7 @@ public final class ExecutionCompletionTest {
             budget.proofJournal(journal);
             try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "P13", 1, stock, Map.of(),
                     Set.of(), Set.of(), false, true, budget, 0)) {
-                while (true) {
-                    if (!search.step()) continue;
-                    if (!search.paused()) break;
-                    search.resume();
-                }
+                while (!search.step()) {}
                 if (order == 3) {
                     check(search.result() != null && search.result().feasible(), "proof survived replenished inventory");
                     PlanVerifier.verify(search.result());

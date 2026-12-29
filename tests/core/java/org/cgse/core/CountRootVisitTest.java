@@ -153,11 +153,7 @@ public final class CountRootVisitTest {
         var budget = new PlanningBudget(0, 2048, () -> false);
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1L, stock, Map.of(),
                 Set.of(), Set.of(), false, true, budget, 0)) {
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume();
-            }
+            while (!search.step()) {}
             var plan = search.result();
             if (plan == null || !plan.feasible() || !plan.initial().equals(stock)) throw new AssertionError("Lost the join");
             PlanVerifier.verify(plan);
