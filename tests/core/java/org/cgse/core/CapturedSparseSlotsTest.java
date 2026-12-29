@@ -18,7 +18,10 @@ public final class CapturedSparseSlotsTest {
         chain(129, 100_000, 256L << 10, false);
         variableSupply(1);
         variableSupply(3);
-        tooManyEdges();
+        chain(257, 100_000, 8L << 20, true);
+        manyEdges();
+        wideInput();
+        largeDemand();
         System.out.println("CapturedSparseSlotsTest passed");
     }
 
@@ -87,21 +90,80 @@ public final class CapturedSparseSlotsTest {
         budget.closeMemory();
     }
 
-    private static void tooManyEdges() {
+    private static void manyEdges() {
         var budget = budget(100_000, 8L << 20);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         try (var slots = new CapturedSlotMatching<Integer>(Map.of(), k -> ONE, rows, budget)) {
-            // 129 distinct sets of 128 active choices exceed both limits.
+            var inputs = new ArrayList<Input<Integer>>();
+            // A dense component with an exact one-unit matching.
             for (int i = 1; i <= 129; i++) {
                 var keys = new int[128];
                 for (int j = 0; j < 128; j++) keys[j] = (i + j) % 129;
-                check(slots.add(0, input(1, keys), k -> {}) == i - 1, "add wide slot");
+                inputs.add(input(1, keys));
+                check(slots.add(0, inputs.get(i - 1), k -> {}) == i - 1, "add wide slot");
             }
             prepare(slots);
             point(slots, ONE);
-            check(slots.declined() && !slots.retry() && rows.size() == 1, "real edge limit");
+            check(!slots.declined() && !slots.retry(), "Complete component was not matched");
+            var bound = new HashSet<Integer>();
+            for (int i = 0; i < inputs.size(); i++) {
+                var picks = new LinkedHashMap<Integer, BigInteger>();
+                var input = inputs.get(i);
+                check(slots.take(i, input, ONE, picks), "Restored dense selection");
+                check(picks.size() == 1 && picks.containsValue(ONE), "Split a single unit");
+                int key = input.candidates().get(picks.keySet().iterator().next()).stack().what();
+                check(bound.add(key), "Consumed the same stock twice");
+            }
         }
         check(budget.reservedBytes() == 0, "edge limit leak");
+        budget.closeMemory();
+    }
+
+    private static void wideInput() {
+        var budget = budget(100_000, 8L << 20);
+        var options = java.util.stream.IntStream.range(0, 16_385).toArray();
+        var only = input(1, options);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        try (var work = new CapturedSlotMatching<Integer>(Map.of(),
+                k -> k == options.length - 1 ? ONE : ZERO, rows, budget)) {
+            check(CapturedSlotMatching.hardSize(only, false, Set.of(), budget, work) == 1,
+                    "Wide equal-sized choices declined");
+            check(work.add(0, only, k -> {}) == 0, "Wide slot");
+            prepare(work);
+            point(work, ONE);
+            take(work, 0, only, options.length - 1);
+        }
+        check(budget.reservedBytes() == 0, "Wide input leaked");
+        budget.closeMemory();
+    }
+
+    private static void largeDemand() {
+        // Two occurrences of one signature share a single normalized domain.
+        // Their total exceeds a long, but each ordinal has enough physical stock.
+        var budget = budget(100_000, 1L << 20);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var copies = valueOf(Long.MAX_VALUE);
+        var first = input(1, 0, 1);
+        var second = input(1, 1, 2);
+        try (var work = new CapturedSlotMatching<Integer>(Map.of(), k -> copies, rows, budget)) {
+            check(work.add(0, first, k -> {}) == 0 && work.add(0, first, k -> {}) == 0, "Equal slots");
+            check(work.add(0, second, k -> {}) == 1, "Overlapping slot");
+            prepare(work);
+            point(work, copies);
+            check(!work.declined() && !work.retry(), "Truncated large choice count");
+            var used = new BigInteger[]{ZERO, ZERO, ZERO};
+            for (int i = 0; i < 3; i++) {
+                var input = i == 2 ? second : first;
+                var picks = new LinkedHashMap<Integer, BigInteger>();
+                check(work.take(i == 2 ? 1 : 0, input, copies, picks), "Missing large assignment");
+                picks.forEach((ordinal, n) -> {
+                    int key = input.candidates().get(ordinal).stack().what();
+                    used[key] = used[key].add(n);
+                });
+            }
+            for (var quantity : used) check(quantity.equals(copies), "Large stock mismatch");
+        }
+        check(budget.reservedBytes() == 0, "Large demand leaked");
         budget.closeMemory();
     }
 

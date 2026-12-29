@@ -937,7 +937,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
                 // The first non-unit slot already belongs to hard matching.
                 // Skipping it here can create one count variable per key.
                 terminalPreview = false;
-                if (!supplying && choiceTerms >= 64 && (separated == null || !separated.full()))
+                if (!supplying && choiceTerms >= 64)
                     size = CapturedSlotMatching.hardSize(input, mixed, external, budget, separated);
             }
             if (size > 0) {

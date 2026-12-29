@@ -70,6 +70,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
     private String declined;
     private java.util.function.IntUnaryOperator stockSlot;
     private List<Integer> deficit;
+    private boolean maximize;
 
     CapturedStackMatching(Map<K, BigInteger> left, PlanningBudget budget) {
         this.left = left;
@@ -132,6 +133,12 @@ final class CapturedStackMatching<K> implements AutoCloseable {
         if (next != 0 || prices != null || byKey != null || rows.isEmpty() ||
                 !BigInteger.ONE.equals(rows.get(0).size)) throw new IllegalStateException();
         stockSlot = Objects.requireNonNull(slot);
+    }
+
+    /** Terminal copies may be purchased only after maximizing use of stock. */
+    void maximizeAvailable() {
+        requireStock(i -> i);
+        maximize = true;
     }
 
     List<Integer> deficit() { return deficit; }
@@ -222,6 +229,10 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             }
         }
         if (stockSlot != null && best.signum() <= 0) {
+            // A later augmenting path can reroute earlier assignments, but
+            // cannot increase stock available to a previously exhausted set.
+            // Never insert a purchase into the residual graph.
+            if (maximize) { next++; return; }
             // No augmenting path. Every reached key is exhausted, and
             // all its assigned copies belong to reached rows. Report the
             // original slot labels only after finishing the entire scan.

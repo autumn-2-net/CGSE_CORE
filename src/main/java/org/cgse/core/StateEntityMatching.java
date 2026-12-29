@@ -36,7 +36,6 @@ final class StateEntityMatching<K> implements AutoCloseable {
     private int depth, unmet, failedSlot;
     private long memory;
     private boolean done, feasible, flowing, totalShortage, hallDeficit;
-    private boolean maximize, partial;
     private boolean partialEligibility, relaxationTried, relaxing, failedFlow;
     private boolean packingTried, wholeKeyFailure;
     private boolean preferenceLoss;
@@ -152,19 +151,6 @@ final class StateEntityMatching<K> implements AutoCloseable {
 
     private static boolean whole(StateEntityAllocation.Demand demand) { return !demand.mixed() && demand.amount() > 1; }
 
-    /** Only for terminal, splittable demand. Exhaust the augmenting paths
-     * even when some inventory is missing. A partial flow is never feasible. */
-    void maximizeAvailable() {
-        if (fixed != 0 || priority != null || flowing || maximize) throw new IllegalStateException("Not a fresh unit flow");
-        maximize = true;
-        if (totalShortage) totalShortage = done = false;
-    }
-
-    List<StateEntityAllocation.Pick<K>> availablePicks() {
-        if (!maximize || !done) throw new IllegalStateException("Unfinished unit flow");
-        return result;
-    }
-
     /** One branch/undo or integral augmentation; quantities never expand into entities. */
     boolean step() {
         budget.checkpoint();
@@ -242,13 +228,10 @@ final class StateEntityMatching<K> implements AutoCloseable {
                 repairPreference = null; repairCost = null;
                 if (costRepair != null) { result.clear(); return false; }
             }
-            feasible = !partial;
+            feasible = true;
             done = true; return true;
         }
         if (augment(unmet)) return false;
-        // Later augmentations can reroute existing assignments through this
-        // demand but cannot free a new source of supply for it.
-        if (maximize) { partial = true; unmet++; return false; }
         failedSlot = demands.get(unmet).slot();
         if (relaxing || fixed == 0) { hallDeficit = done = true; return true; }
         if (startRelaxation(true)) return false;
