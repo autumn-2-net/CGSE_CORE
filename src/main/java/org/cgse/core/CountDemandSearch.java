@@ -23,6 +23,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private final List<int[]> producers = new ArrayList<>();
     private final ArrayDeque<Integer> pending = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
+    private final CountDemandOrbit orbit;
     private RecipeCountModel<K> model;
     private BigInteger[] counts, deficits;
     private CountSchedule<K> schedule;
@@ -66,6 +67,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         this.compiler = compiler; this.target = target; this.amount = amount; this.stock = stock;
         this.external = external; this.seeds = seeds; this.excluded = excluded;
         this.preserve = preserve; this.force = force; this.budget = budget; this.started = started;
+        orbit = new CountDemandOrbit(budget);
     }
 
     CountDemandSearch<K> structuralOnly() {
@@ -207,7 +209,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 int row = pending.removeFirst(); queued.clear(row);
                 if (deficits[row].signum() <= 0) continue;
                 int[] choices = producers.get(row);
-                if (choices.length == 0) return nextAttempt();
+                if (choices.length == 0 || orbit.repeats(row, deficits, pending, queued)) return nextAttempt();
                 int recipe = choices[attempt == 0 ? choices.length - 1 : 0];
                 BigInteger gain = model.constraints.get(row).terms().get(recipe).negate();
                 BigInteger runs = CheckedAmounts.ceilDiv(deficits[row], gain);
@@ -327,6 +329,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private boolean nextAttempt() {
+        orbit.close();
         if (candidate != null) candidate.close(); candidate = null;
         if (schedule != null) schedule.close(); schedule = null;
         // The retained untrimmed alternative belongs to the original goals.
@@ -594,6 +597,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private void scheduleCounts() {
+        orbit.close();
         // Original counters get their ordinary executable attempts without
         // requiring optional refinement workspace .
         if (projection != null) projection.close(); projection = null;
@@ -635,6 +639,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
 
     @Override public void close() {
+        orbit.close();
         if (split != null) split.close(); split = null;
         if (trimming != null) trimming.close(); trimming = null;
         restoreStartup();

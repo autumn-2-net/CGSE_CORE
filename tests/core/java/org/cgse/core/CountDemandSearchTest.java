@@ -9,7 +9,26 @@ import java.util.*;
 public final class CountDemandSearchTest {
     private static int checks;
 
+    // The unseeded conversions recycle the same deficit forever. Either
+    // registration order must eventually get to the funded producer.
+    private static void recurrentSource(int size, boolean reverse) {
+        var rules = new ArrayList<GraphRecipe<String>>();
+        rules.add(recipe("fund", Map.of("ore", 1L), Map.of("v0", 1L)));
+        for (int i = 0; i < size; i++)
+            rules.add(recipe("loop" + i, Map.of("v" + ((i + 1) % size), 1L), Map.of("v" + i, 1L)));
+        rules.add(recipe("finish", Map.of("v0", 1L), Map.of("G", 1L)));
+        if (reverse) Collections.reverse(rules);
+        var stock = Map.of("ore", 11L);
+        var plan = solve(new GraphCompiler<>(rules), stock, 11, Map.of(), Set.of(), Set.of());
+        check(plan != null, "Recurrent conversion starved a funded source of size " + size);
+        verify(plan, stock, Set.of());
+    }
+
     public static void main(String[] args) {
+        for (int n : new int[]{2, 5, 17}) {
+            recurrentSource(n, false);
+            recurrentSource(n, true);
+        }
         for (int size : new int[] {3, 32, 256}) for (boolean reverse : List.of(false, true)) {
             var recipes = ring(size, 1);
             recipes.add(recipe("unfunded", Map.of("absent", 1L), Map.of("k0", 4L)));
@@ -62,7 +81,8 @@ public final class CountDemandSearchTest {
             while (!planner.step()) {}
             full = planner.result();
         } finally { planner.close(); }
-        check(full.feasible() && fullBudget.diagnostics().contains("count_demand"), "Main planner did not admit the wide feedback scout");
+        check(full.feasible() && full.missingExact().isEmpty() && full.seeds().getOrDefault("k0", 0L) >= 1,
+                "Main planner lost the funded wide-ring delivery or its required seed");
         verify(full, fullStock, Set.of());
         check(fullBudget.reservedBytes() == 0, "Main planner retained the completed scout");
 

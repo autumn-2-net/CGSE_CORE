@@ -61,7 +61,9 @@ final class CountDemandProjection implements AutoCloseable {
     private boolean comparing;
     private long roundingSeedMemory;
     private long neutralMemory;
-    private int phase, block, cursor, updates, validation;
+    private int phase, block, cursor, validation;
+    private long updates;
+    private final CountDemandOrbit orbit;
     private static final int REPAIR_FEEDBACK = 10, RESUME_AFFINE = 11;
     private static final int MAX_NEUTRAL_RELEASES = 128;
     // Rebuild once per wave of conflicts. A single broad numerical ray
@@ -92,6 +94,7 @@ final class CountDemandProjection implements AutoCloseable {
         numeric = new CountNumericRelaxation.Projection(budget, wideProjection);
         this.variables = variables; original = proposal = rows; roundingGuard = active != null;
         this.budget = budget;
+        orbit = new CountDemandOrbit(budget);
         if (variables <= 0 || variables > MAX_VARIABLES || rows.size() > 8192) { done = true; return; }
         visitStart = budget.threadTicks();
         try {
@@ -269,10 +272,12 @@ final class CountDemandProjection implements AutoCloseable {
                         int row = tail.nextRow();
                         if (row >= 0) repair(row);
                     } else if (queued.isEmpty()) {
+                        orbit.close();
                         validation = 0;
                         phase = 6;
                     } else if (!sweepTried && !mixed && free.isEmpty() && updates >= variables) {
                         sweepTried = true;
+                        orbit.close();
                         long bytes = 2048L + 1040L * original.size() + 24L * variables;
                         if (budget.tryReserve(bytes)) {
                             memory += bytes;
@@ -280,6 +285,7 @@ final class CountDemandProjection implements AutoCloseable {
                         }
                     } else if (repairOrder != null && !tailTried && updates >= variables) {
                         tailTried = true;
+                        orbit.close();
                         long bytes = CountTailOrder.bytes(variables, original.size());
                         if (budget.tryReserve(bytes)) {
                             memory += bytes;
@@ -314,6 +320,7 @@ final class CountDemandProjection implements AutoCloseable {
             }
         } catch (Limit | ExactRational.PrecisionLimit ignored) {
             budget.failureDetail(detail);
+            orbit.close();
             if (comparing || !retryRounding()) done = true;
         } finally { work += charges.add(budget, visitStart); }
         return done;
@@ -565,7 +572,7 @@ final class CountDemandProjection implements AutoCloseable {
                 budget.note("count_demand_projection", "feedback repair");
                 beginOriginalRepair(low);
             } else if (!queue.isEmpty()) repair(pop());
-            else phase = 6; // Recheck every original row, including side bounds.
+            else { orbit.close(); phase = 6; } // Recheck all original rows and side bounds.
         } catch (Limit ignored) {
             // A blocked payment is not a conflict, even for this proposal.
             leaveFeedbackRepair();
@@ -573,6 +580,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private void leaveFeedbackRepair() {
+        orbit.close();
         repairingFeedback = false;
         queue.clear(); queued.clear();
         counts = debts = null;
@@ -1295,6 +1303,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private void beginRepair() {
+        orbit.close();
         debts = new BigInteger[original.size()]; queue.clear(); queued.clear();
         long indexBytes = 64L + 12L * original.size();
         if (phase == REPAIR_FEEDBACK) {
@@ -1330,7 +1339,7 @@ final class CountDemandProjection implements AutoCloseable {
             debts[r] = value; if (value.signum() > 0) enqueue(r);
         }
         if (!queue.isEmpty() && mixed) {
-            long bytes = 256L + 8L * original.size();
+            long bytes = 256L + 12L * original.size();
             if (phase == REPAIR_FEEDBACK ? budget.tryReserveSpare(bytes) : budget.tryReserve(bytes)) {
                 memory += bytes;
                 feedbackCost = new CountRepairFeedback(original, supplier, debts, this::hit);
@@ -1508,7 +1517,8 @@ final class CountDemandProjection implements AutoCloseable {
 
     private void repair(int row) {
         if (debts[row].signum() <= 0) return;
-        if (++updates > 131072) throw new Limit();
+        updates++;
+        if (orbit.repeats(row, debts, queue, queued)) throw new Limit();
         int best = -1, bestDebts = Integer.MAX_VALUE; double bestWeight = Double.POSITIVE_INFINITY;
         BigInteger runs = null;
         boolean bestReturns = false;
@@ -1529,13 +1539,14 @@ final class CountDemandProjection implements AutoCloseable {
                 hit();
                 BigInteger after = CountBounds.addProduct(debts[e.row()], e.coefficient(), extra);
                 if (after.signum() <= 0) continue;
+                orbit.read(e.row());
                 if (++negative > bestDebts && !bestReturns) break;
                 if (!cyclicLoss && feedbackCost != null && e.coefficient().signum() > 0)
                     cyclicLoss = feedbackCost.directLoss(row, output, e.row(), e.coefficient());
                 weight += after.doubleValue() / gain[e.row()];
             }
             if (negative > bestDebts && !bestReturns) continue;
-            if (!cyclicLoss && feedbackCost != null) cyclicLoss = feedbackCost.pathLoss(row, v, output);
+            if (!cyclicLoss && feedbackCost != null) cyclicLoss = feedbackCost.pathLoss(row, v, output, orbit);
             boolean cheaper = negative < bestDebts || negative == bestDebts &&
                     (weight < bestWeight || weight == bestWeight && (runs == null || extra.compareTo(runs) < 0));
             if (best < 0 || (bestReturns != cyclicLoss ? bestReturns : cheaper)) {
@@ -1632,6 +1643,7 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private void clearWorkspace() {
+        orbit.close();
         if (coupled != null) { coupled.close(); coupled = null; }
         numeric.close(); budget.release(memory); memory = 0;
         columns.clear(); rows.clear(); blocks.clear(); queue.clear(); expressions.clear(); projected.clear(); entries = 0; projectedRoots.clear();

@@ -14,7 +14,34 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 public final class CountRepairFeedbackTest {
     private static int checks;
 
+    // X and either return keep A short by one. Each lap also generates
+    // surplus C. Without a consumer this cannot help; with a consumer it
+    // eventually funds a competing way to cover A.
+    private static void surplus(boolean consumer) {
+        var a = new LinkedHashMap<Integer, BigInteger>();
+        a.put(0, ONE.negate()); a.put(1, ONE); a.put(2, ONE);
+        if (consumer) a.put(3, ONE.negate());
+        var c = new LinkedHashMap<Integer, BigInteger>();
+        c.put(0, ONE.negate());
+        if (consumer) c.put(3, valueOf(127));
+        var rows = List.of(new Constraint(a, ONE.negate()),
+                new Constraint(Map.of(0, ONE, 1, ONE.negate(), 2, ONE.negate()), ZERO),
+                new Constraint(c, ZERO));
+        var budget = new PlanningBudget(0, 32_000, () -> false);
+        var seed = new BigInteger[consumer ? 4 : 3];
+        Arrays.fill(seed, ZERO);
+        try (var search = new CountDemandProjection(seed.length, rows, budget).repairFrom(seed)) {
+            while (!search.step()) {}
+            var found = search.result();
+            check(consumer ? found != null && valid(rows, found) : found == null,
+                    "Discarded useful slack or fabricated a source");
+        }
+        check(budget.reservedBytes() == 0, "Retained obsolete repair state");
+    }
+
     public static void main(String[] args) {
+        surplus(false);
+        surplus(true);
         for (int size : new int[]{2, 3, 7, 23, 47}) {
             for (int cost : new int[]{89, 90, 91, 100}) {
                 for (boolean funded : new boolean[]{false, true}) {
