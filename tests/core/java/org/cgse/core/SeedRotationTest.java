@@ -43,29 +43,48 @@ public final class SeedRotationTest {
             PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
             if (!p.missing().equals(Map.of("R", 1L)) || !solve.originalProofComplete())
                 throw new AssertionError("Lost verified payment " + p.missing());
-            if (rounds == 1 && (p.seeds().size() != 1 || !p.seeds().containsKey("R")))
-                throw new AssertionError("Missed a shorter paid word " + p.seeds());
-            boolean seen = false;
+            if (rounds == 1) {
+                // A single press may also use an acyclic prefix with no seed.
+                if (!p.seeds().isEmpty() && !p.seeds().equals(Map.of("R", 1L)) ||
+                        p.patternTimesExact().get("press").longValueExact() != 1)
+                    throw new AssertionError("Missed a shorter paid word " + p.seeds());
+            }
+            var certified = new ArrayList<GraphPlan<String>>();
+            var traded = new ArrayList<GraphPlan<String>>();
             for (var q : p.alternatives()) {
                 PlanVerifier.verify(q.fundedForVerification());
                 PlanVerifier.verifyRuntimeInventory(q.fundedForVerification());
                 if (!q.missing().equals(Map.of("T", 1L))) continue;
                 var c = q.seedOptimality();
                 if (!q.seeds().equals(Map.of("T", 1L)) || !Long.valueOf(1L).equals(q.initial().get("die"))
-                        || c == null || !c.cardinalityProven() || !c.quantitiesParetoProven()
                         || q.patternTimesExact().get("press").longValueExact() != rounds)
                     throw new AssertionError("Incomplete loan " + q.seeds() + " " + c);
-                seen = true;
+                if (c != null && c.cardinalityProven() && c.quantitiesParetoProven()) certified.add(q);
+                else traded.add(q);
             }
-            if (!seen)
+            if (certified.isEmpty())
                 throw new AssertionError("Missed alternate loan " + viaU + " " + rounds + " " + rotation + " "
                         + p.alternatives().size() + " " + budget.diagnostics());
+            // A new word using strictly less opening stock may coexist
+            // with the proved loan. The certificate stays on its own word.
+            for (var option : traded)
+                if (certified.stream().noneMatch(proof -> savesOpening(option, proof)))
+                    throw new AssertionError("Redundant unproved loan " + option.initial());
         } finally {
             if (worker != null) worker.shutdownNow();
             solve.close();
             if (budget.reservedBytes() != 0) throw new AssertionError("Leaked workspace");
         }
         return budget.searchWork();
+    }
+
+    private static boolean savesOpening(GraphPlan<String> option, GraphPlan<String> proof) {
+        if (option.initialExact().equals(proof.initialExact())) return false;
+        for (var entry : option.initialExact().entrySet()) {
+            var cap = proof.initialExact().get(entry.getKey());
+            if (cap == null || entry.getValue().compareTo(cap) > 0) return false;
+        }
+        return true;
     }
 
     private static void interrupted() {
