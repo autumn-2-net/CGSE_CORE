@@ -2189,6 +2189,9 @@ public final class CapturedCatalog<K> {
                 budget.failureDetail("CONDITIONAL_REFILL: verified when supplied; omitted alternatives may need less or no refill");
                 budget.note("candidate_refill", "verified; missing_keys=" + answer.missingExact().size() + "; infeasibility_proven=false");
             }
+            // Every handoff, including symbolic support and certification, must
+            // observe cancellation that arrived while collecting the paid receipt.
+            if (limitedHandoff) budget.checkCancellation();
             if (full && (inventoryProof || reason == GraphPlan.Result.INFEASIBLE)) outcomes.proveOriginal();
             result = new Result<>(outcomes.settle(answer), coverage);
             if (symbolic != null) PlanRetention.optional(budget, "symbolic_report", symbolic::report);
@@ -2225,7 +2228,10 @@ public final class CapturedCatalog<K> {
             if (certification != null) {
                 publishPaid(certification);
                 if (!PlanRetention.usable(publication.result().plan()) && !inventoryProof) {
-                    if (fault != null) throw fault;
+                    if (fault != null) {
+                        budget.checkCancellation();
+                        throw fault;
+                    }
                     var empty = publication.result().plan();
                     finishUnchecked(empty, GraphPlan.Result.valueOf(limit.limit().name()));
                 } else settlePublication();
@@ -2274,7 +2280,6 @@ public final class CapturedCatalog<K> {
                 }
             }
             recordInventoryProof();
-            budget.checkCancellation();
             if (symbolic == null && !PlanRetention.usable(retained) && latest().plan() != null)
                 retained = latest().plan();
             if (retained != null && retained.feasible()) {
@@ -2292,7 +2297,10 @@ public final class CapturedCatalog<K> {
             else if (retained != null && retained.result() == GraphPlan.Result.INFEASIBLE &&
                     coverage.complete() && !allocationView) finish(retained, GraphPlan.Result.INFEASIBLE);
             else {
-                if (fault != null) throw fault;
+                if (fault != null) {
+                    budget.checkCancellation();
+                    throw fault;
+                }
                 var reason = GraphPlan.Result.valueOf(limit.limit().name());
                 var empty = new GraphPlan<K>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
                         Map.of(), Map.of(), reason, budget.nodes(), System.nanoTime() - started);
