@@ -30,7 +30,7 @@ final class CountFunding<K> implements AutoCloseable {
     private CountProposals<K> demand;
     private AnytimeQueue queue;
     private AnytimeQueue.Ticket proposalLane;
-    private PlanningInventory.TopUp<K> inputs;
+    private PlanningInventory.Changes<K> inputs;
     private IntegerCountSearch<K> counts;
     private RefillWitnessCheck<K> check;
     private Iterator<Map.Entry<K, BigInteger>> opening;
@@ -49,11 +49,11 @@ final class CountFunding<K> implements AutoCloseable {
                  Map<K, BigInteger> caps, PlanningBudget budget, long started) {
         this(compiler, target, amount, stock, seeds, external, excluded, preserve, force, caps, Set.of(), budget, started);
         if (caps.isEmpty()) { complete = true; return; }
-        long bytes = 512L + 192L * stock.size() + 384L * caps.size();
+        long bytes = 512L + 384L * caps.size();
         if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
         memory = bytes;
         credit = caps.entrySet().iterator();
-        inputs = new PlanningInventory.TopUp<>(stock);
+        inputs = new PlanningInventory.Changes<>(stock);
     }
 
     /** The same quantity rows and physical replay also handle unbounded
@@ -96,7 +96,7 @@ final class CountFunding<K> implements AutoCloseable {
             job.complete = true;
             return job;
         }
-        long bytes = 512L + 288L * stock.size();
+        long bytes = 512L + 256L * suffix.initialExact().size();
         if (!budget.tryReserveSpare(bytes)) { job.complete = true; return job; }
         job.prefix = job.new Prefix(suffix, key, need.longValueExact());
         job.beginTerminals();
@@ -108,8 +108,8 @@ final class CountFunding<K> implements AutoCloseable {
         final GraphPlan<K> suffix;
         final K key;
         final long units;
-        final Map<K, BigInteger> available = new LinkedHashMap<>();
-        final Iterator<K> holdings = stock.keySet().iterator();
+        final PlanningInventory.Changes<K> available = new PlanningInventory.Changes<>(stock);
+        final Iterator<Map.Entry<K, BigInteger>> holdings;
         Iterator<GraphRecipe<K>> commands;
         final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
         AllocationSearch.Candidate<K> joined;
@@ -119,21 +119,24 @@ final class CountFunding<K> implements AutoCloseable {
             this.suffix = suffix;
             this.key = key;
             this.units = units;
+            holdings = suffix.initialExact().entrySet().iterator();
         }
 
         boolean prepare() {
             do {
                 if (!holdings.hasNext()) {
-                    demand = new CountProposals<>(compiler, key, units, PlanningInventory.exactSnapshot(available),
+                    demand = new CountProposals<>(compiler, key, units, available.finish(),
                             supplied, external, Map.of(), excluded, false, false, true, budget, started);
                     return true;
                 }
                 budget.compilationScan();
-                K held = holdings.next();
-                var amount = PlanningInventory.exactAmount(stock, held);
-                if (!held.equals(key) && !supplied.contains(held))
-                    amount = amount.subtract(suffix.initialExact().getOrDefault(held, BigInteger.ZERO));
-                if (amount.signum() > 0) available.put(held, amount);
+                var entry = holdings.next();
+                K held = entry.getKey();
+                if (!held.equals(key) && !supplied.contains(held)) {
+                    var amount = PlanningInventory.exactAmount(stock, held);
+                    if (amount.signum() > 0)
+                        available.set(held, amount.subtract(entry.getValue()).max(BigInteger.ZERO));
+                }
             } while (budget.continueTurn());
             return false;
         }
@@ -195,7 +198,7 @@ final class CountFunding<K> implements AutoCloseable {
                                      Set<String> excluded, boolean force, PlanningBudget budget) {
         var job = new CountFunding<>(compiler, prior.target(), prior.amount(), stock, mandatory, external,
                 excluded, prior.preserveSeeds(), force, new LinkedHashMap<>(), Set.of(), budget, System.nanoTime());
-        long bytes = 2048L + 864L * prior.missingExact().size() + 192L * stock.size();
+        long bytes = 2048L + 864L * prior.missingExact().size();
         if (excluded.contains(firing.id()) || !budget.tryReserveSpare(bytes)) { job.complete = true; return job; }
         job.memory = bytes;
         job.estimate = job.new Entry(prior, firing);
@@ -316,7 +319,7 @@ final class CountFunding<K> implements AutoCloseable {
                     producers = compiler.producers(key).iterator();
                 } else {
                     if (!improving) return true;
-                    inputs = new PlanningInventory.TopUp<>(stock);
+                    inputs = new PlanningInventory.Changes<>(stock);
                     credit = caps.entrySet().iterator();
                     return false;
                 }
@@ -439,7 +442,6 @@ final class CountFunding<K> implements AutoCloseable {
         if (inputs != null) {
             do {
                 budget.compilationScan();
-                if (inputs.copyNext()) continue;
                 if (credit.hasNext()) {
                     var item = credit.next();
                     if (item.getValue().signum() <= 0 || external.contains(item.getKey())) return true;

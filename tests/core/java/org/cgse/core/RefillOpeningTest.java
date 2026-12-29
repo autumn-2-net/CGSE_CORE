@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -54,21 +55,33 @@ public final class RefillOpeningTest {
     }
 
     static void additions() {
-        var copy = new PlanningInventory.TopUp<>(STOCK);
-        try { copy.finish(); throw new AssertionError(); }
-        catch (IllegalStateException expected) { }
-        while (copy.copyNext()) { }
-        copy.add("ore", 1);
+        var copy = new PlanningInventory.Changes<>(STOCK);
+        copy.add("ore", BigInteger.ONE);
         copy.add("ore", WIDE);
         copy.add("extra", WIDE);
-        copy.add("C", 13);
-        copy.add("B", 15);
+        copy.add("C", BigInteger.valueOf(13));
+        copy.add("B", BigInteger.valueOf(15));
         var paid = copy.finish();
         require(PlanningInventory.exactAmount(paid, "ore").equals(WIDE.add(WIDE).add(BigInteger.ONE)));
         require(PlanningInventory.exactAmount(paid, "extra").equals(WIDE));
         require(PlanningInventory.exactAmount(STOCK, "ore").equals(WIDE) && !STOCK.containsKey("extra"));
         require(paid.get("C") == 14 && paid.get("B") == 15 && STOCK.get("C") == 1 && !STOCK.containsKey("B"));
-        try { copy.add("X", 1); throw new AssertionError(); }
+        var debit = new PlanningInventory.Changes<>(paid);
+        debit.set("ore", BigInteger.ZERO);
+        debit.set("extra", BigInteger.TEN);
+        debit.set("B", BigInteger.ZERO);
+        debit.set("D", BigInteger.ZERO);
+        debit.add("D", WIDE);
+        debit.add("B", BigInteger.ONE);
+        var net = debit.finish();
+        var oracle = new LinkedHashMap<>(PlanningInventory.exactAmounts(paid));
+        oracle.remove("ore"); oracle.put("extra", BigInteger.TEN);
+        oracle.put("B", BigInteger.ONE); oracle.put("D", WIDE);
+        require(!net.containsKey("ore") && net.size() == oracle.size());
+        require(PlanningInventory.exactAmounts(net).equals(oracle));
+        require(List.copyOf(net.keySet()).equals(List.copyOf(oracle.keySet())));
+        require(PlanningInventory.exactAmount(paid, "extra").equals(WIDE));
+        try { copy.add("X", BigInteger.ONE); throw new AssertionError(); }
         catch (IllegalStateException expected) { }
         try { paid.remove("C"); throw new AssertionError(); }
         catch (UnsupportedOperationException expected) { }

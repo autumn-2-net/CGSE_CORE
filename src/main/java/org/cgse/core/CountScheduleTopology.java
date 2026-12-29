@@ -23,6 +23,8 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     private long memory;
     private boolean done;
     private long[] slack, peakReturn;
+    private boolean ordering;
+    private int firstStocked;
 
     private final boolean netSupply;
     private enum Configuration { FIXED, EXTERNAL, ORDER_ONLY, NET_SUPPLY }
@@ -92,20 +94,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
     /** Only the ordering heuristic can ignore fully funded dependencies.
      * Cycle and seed analysis require the original physical graph. */
     CountScheduleTopology<K> forOrdering() {
-        if (done || slack != null || model.graphMode != GraphMode.FULL ||
-                model.stock.isEmpty()) return this;
-        long bytes = 64L + 16L * next.length;
-        try {
-            if (budget.tryReserve(bytes)) {
-                memory += bytes;
-                slack = new long[next.length];
-                peakReturn = new long[next.length];
-            }
-        } catch (RuntimeException cancelled) {
-            // Chained construction has not handed ownership to the caller yet.
-            close();
-            throw cancelled;
-        }
+        ordering = model.graphMode == GraphMode.FULL;
         return this;
     }
 
@@ -155,7 +144,22 @@ final class CountScheduleTopology<K> implements AutoCloseable {
         Integer old = keys.get(key);
         if (old != null) return old;
         // The bounded transfer view is a lower bound even on a wide inventory.
-        if (slack != null) slack[nodes - counts.length] = model.stock.getOrDefault(key, 0L);
+        if (ordering) {
+            long amount = model.stock.getOrDefault(key, 0L);
+            // The earlier nodes had zero stock. They cannot pay any input
+            // before a producer runs. Never enumerate the entire inventory
+            // to decide if an order-only edge reduction might be useful.
+            if (slack == null && amount > 0) {
+                long bytes = 64L + 16L * next.length;
+                if (budget.tryReserve(bytes)) {
+                    memory += bytes;
+                    firstStocked = nodes;
+                    slack = new long[next.length];
+                    peakReturn = new long[next.length];
+                } else ordering = false;
+            }
+            if (slack != null) slack[nodes - counts.length] = amount;
+        }
         keys.put(key, nodes);
         return nodes++;
     }
@@ -207,7 +211,7 @@ final class CountScheduleTopology<K> implements AutoCloseable {
             head[id] = next[edge];
             int child = to[edge];
             // Drop the supply edge only. Physical actions still pay all debits.
-            if (slack != null && child >= counts.length &&
+            if (slack != null && child >= firstStocked &&
                     slack[child - counts.length] >= peakReturn[child - counts.length]) return;
             if (index[child] == 0) visit(child);
             else if (component[child] == 0) low[id] = Math.min(low[id], index[child]);
