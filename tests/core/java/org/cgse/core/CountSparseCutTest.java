@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountSparseCutTest {
     public static void main(String[] args) {
         for (int size : new int[]{32, 1024, 1025, 1699, 4096, 8192}) sharing(size);
+        historicalCoordinates();
         refusalAndCancellation();
         System.out.println("Sparse cut sharing: 1024..8192 variables; certification, foreign scopes, duplicates, proof replay, memory refusal and cancellation passed");
     }
@@ -72,6 +73,43 @@ public final class CountSparseCutTest {
             }
         }
         check(budget.reservedBytes() == 0, "wide cut reservation leak");
+    }
+
+    private static void historicalCoordinates() {
+        int n = 1699;
+        var one = BigInteger.ONE;
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(53, one, 146, one.negate(), 152, one, 1204, one), BigInteger.ZERO),
+                new ExactLinearProgram.Constraint(Map.of(146, one, 152, one.negate(), 333, one.negate()), BigInteger.ZERO));
+        var cut = new CountLpLearning.Cut(new ExactLinearProgram.Constraint(
+                Map.of(53, one, 1204, one, 333, one.negate()), BigInteger.ZERO), Map.of(0, one, 1, one), one);
+        var budget = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        Arrays.fill(low, BigInteger.ZERO);
+        try (var models = CountModelViews.create(rows, low, high, budget);
+             var destination = new CountLcg(rows, low, high, budget)) {
+            var original = models.available().get(0);
+            models.publishCuts(original, List.of(cut), 0, new Object());
+            check(models.importCuts(original, 0, destination, destination) == 1, "original cut not imported");
+        }
+        check(budget.reservedBytes() == 0, "cut import leaked");
+
+        // x_i = 2 y_i + 3 turns y_53 + y_1204 - y_333 <= 0 into x_53 + x_1204 - x_333 <= 3.
+        var expressions = new ArrayList<CountMapping.Expression>();
+        for (int i = 0; i < n; i++) expressions.add(new CountMapping.Expression(Map.of(i, BigInteger.TWO), BigInteger.valueOf(3)));
+        var shape = new CountModelViews.Shape(n, 7, 1, n);
+        var source = new CountModelViews.View("source", rows, low, high, shape, null,
+                CountModelViews.Semantics.EQUIVALENT, new CountMapping(expressions));
+        var target = new CountModelViews.View("target", List.of(), low, high, shape, null, CountModelViews.Semantics.EQUIVALENT, null);
+        try (var pool = CountViewCuts.create(budget)) {
+            pool.publish(source, List.of(cut), 0, new Object());
+            var received = new ArrayList<ExactLinearProgram.Constraint>();
+            check(pool.transfer(target, 0, new Object(), received::add) == 1, "mapped transfer missing");
+            check(received.equals(List.of(new ExactLinearProgram.Constraint(cut.row().terms(), BigInteger.valueOf(3)))),
+                    "coordinate lift mismatch " + received);
+        }
+        check(budget.reservedBytes() == 0, "cut lift leaked");
+        HistoricalLpStructureTest.verify(cut, n, rows);
     }
 
     private static void refusalAndCancellation() {

@@ -984,6 +984,24 @@
       "migration": "Retain both ordered box streams and all non-finite or extreme directions. Test interruption and malformed inputs without reflection or duplicated private budgets.",
       "source_artifact_sha256": "c1cd8dc97cf06aef1f353432e8afd5268c81a710c83db1fb88cd51f3b17209af",
       "original_sha256_lf": "14c435ee816a27fbf4ec6719941ddb4a892c6bc15dc95056f34c70445138906c"
+    },
+    {
+      "id": "LpProductionCutProbe-efd76b9d1154",
+      "original_path": "probes/java/solver-weighted-20261003/LpProductionCutProbe-efd76b9d1154/LpProductionCutProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalProductionCutsTest.java",
+      "class": "org.cgse.core.HistoricalProductionCutsTest",
+      "migration": "Replay all 6000 global Boolean models and eight mixed-scale controls. Check source-row proofs outside local fixings, cancellation and refusal. The large projection now advances through real scheduler turns.",
+      "source_artifact_sha256": "efd76b9d11548e43bbbeec97ce2707a7265d1fbafb10f3d546c5b8892903ccca",
+      "original_sha256_lf": "f4fc30528b48818129c17a2a853a7e20e58111ad31f2a3f640a8e607069b6741"
+    },
+    {
+      "id": "WideCutProbe-3af3935d5d22",
+      "original_path": "probes/java/mixed-jei-fix-20261007/WideCutProbe-3af3935d5d22/WideCutProbe.java",
+      "replacement": "core/java/org/cgse/core/CountSparseCutTest.java",
+      "class": "org.cgse.core.CountSparseCutTest",
+      "migration": "Restore the exact 1699-column sparse combination, import into the destination solver and apply the affine coordinate change with a +3 bound. Verify the source derivation and retained workspace independently.",
+      "source_artifact_sha256": "3af3935d5d22b1323a5c2f056c3a0a00e49e5f6ce98b95b64d67356add2ba62e",
+      "original_sha256_lf": "af3ac807bc7045221bc1764e0d55ffa3806a2789d838ae9f6d988e9b562edb6d"
     }
   ]
 }
