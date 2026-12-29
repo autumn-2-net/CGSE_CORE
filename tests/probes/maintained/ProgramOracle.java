@@ -48,18 +48,18 @@ public class ProgramOracle {
             PlanStep flat = new PlanStep.Sequence(children);
             for (PlanStep p : List.of(flat, new PlanStep.Repeat(flat, Long.MAX_VALUE))) {
                 var b = budget();
-                if (PlanEGraph.optimize(p, b) != p || b.nodes() > length || b.reservedBytes() != 0)
+                if (ProgramChecks.factor(p, b) != p || b.nodes() > length || b.reservedBytes() != 0)
                     throw new AssertionError("irreducible atomic word " + length);
             }
         }
         var duplicate = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1),
                 new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1)));
-        if (size(PlanEGraph.optimize(duplicate, budget())) >= size(duplicate))
+        if (size(ProgramChecks.factor(duplicate, budget())) >= size(duplicate))
             throw new AssertionError("missed repeated word");
         for (int test = 0; test < 2000; test++) {
             var p = program(rng, 3);
             var b = budget();
-            PlanStep q = PlanEGraph.optimize(p, b);
+            PlanStep q = ProgramChecks.factor(p, b);
             var a = new ArrayList<String>();
             var c = new ArrayList<String>();
             word(p, a);
@@ -71,12 +71,12 @@ public class ProgramOracle {
             if (size(q) < size(p))
                 reduced++;
             if (b.reservedBytes() != 0)
-                throw new AssertionError("egraph leak");
+                throw new AssertionError("factoring leak");
         }
         var atom = new PlanStep.Sequence(List.of(new PlanStep.Batch("a", 1), new PlanStep.Batch("b", 1)));
         var huge = new PlanStep.Repeat(new PlanStep.Repeat(atom, 1000000000), 1000000000);
         var b = budget();
-        var compressed = PlanEGraph.optimize(huge, b);
+        var compressed = ProgramChecks.factor(huge, b);
         if (!PlanCountComputation.of(huge).equals(PlanCountComputation.of(compressed)))
             throw new AssertionError("huge program");
         for (int test = 0; test < 1000; test++) {
@@ -142,7 +142,7 @@ public class ProgramOracle {
         }
         if (reduced == 0 || warm == 0)
             throw new AssertionError("not exercised");
-        System.out.println("PASS egraph batch-word preservation programs=2000 reduced=" + reduced
+        System.out.println("PASS compressed batch-word preservation programs=2000 reduced=" + reduced
                 + "; exact warm sparse LP vs dense cold branches=" + warm);
     }
 }
