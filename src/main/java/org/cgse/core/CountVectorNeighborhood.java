@@ -9,7 +9,6 @@ import java.util.*;
 /** Finite LP/interior-guided repairs of a wide allocation bin; failure proves nothing. */
 final class CountVectorNeighborhood implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private final PlanningBudget.Charges relaxationCharges = new PlanningBudget.Charges();
     private static final long REPAIR_WORK = 786432;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
@@ -21,7 +20,7 @@ final class CountVectorNeighborhood implements CountContinuation {
     private double[] point;
     private BigInteger[] seed, counts;
     private int[] free;
-    private long memory, work, until, lpWork, trialStarted, completedProgress;
+    private long memory, work, until, trialStarted, completedProgress;
     private int attempt, centerSweep, centerRow;
     // Use the projected-repair workspace only before that repair exists.
     // Twenty rows at most, two primitive arrays and 12 bytes per term.
@@ -78,13 +77,9 @@ final class CountVectorNeighborhood implements CountContinuation {
             budget.check();
             if (centered && !centerReady) return center();
             if (point == null) {
-                if (lpWork >= 262144) return finish("relaxation_limit");
-                long grant = Math.min(32768, Math.min(262144 - lpWork, maximumWork - work));
-                if (grant < 1024) return finish("relaxation_limit");
-                var admission = new CountLpHint.Attempt();
                 long started = budget.threadTicks();
-                try (var result = relaxation.pending() ? relaxation.resume(grant, admission) :
-                        relaxation.start(rows, lower, upper, budget, grant, admission)) {
+                try (var result = relaxation.pending() ? relaxation.resume() :
+                        relaxation.start(rows, lower, upper, budget)) {
                     if (result == null) {
                         if (!relaxation.pending() || budget.threadTicks() == started) return finish("no_relaxation");
                         return false;
@@ -100,7 +95,7 @@ final class CountVectorNeighborhood implements CountContinuation {
                     completedProgress++;
                     if (valid(seed)) { counts = seed.clone(); return finish("rounded_candidate"); }
                     return false;
-                } finally { lpWork += relaxationCharges.add(budget, before); }
+                }
             }
             if (repair == null && !beginRepair()) return finish("unsupported_core");
             if (counts != null) return finish("rounded_candidate");

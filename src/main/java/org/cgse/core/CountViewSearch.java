@@ -633,36 +633,23 @@ final class CountViewSearch implements AutoCloseable {
         var candidates = viewsByCost();
         lpViews = candidates.size();
         lpFinite = finite;
-        long started = budget.threadTicks();
-        long limit = 0;
         for (var view : candidates) {
             var shape = view.shape();
             if (shape.unfixed() == 0) continue;
-            long restoration = 2L * shape.variables() + shape.terms() + view.rows().size();
-            // Pay a single admission window for all representations, including
-            // scans and completion of unrepresented coordinates.
-            limit = Math.max(limit, policy.trial(budget.remainingWork(),
-                    4L * (shape.cost() + view.rows().size()) + restoration, restoration));
-            long room = limit - budget.workSince(started) - CountIntegerLpLearning.MIN_VISIT;
-            if (room <= 0 || models.boundVersion() > 0 && budget.proofJournal() == null &&
-                    room <= models.original().lower().length && models.sharesBounds(view)) continue;
             var domains = models.domains(view);
             var low = domains.lower();
             var high = domains.upper();
-            int anchor = CountIntegerLpLearning.support(view.rows(), low, high, budget,
-                    limit - budget.workSince(started) - CountIntegerLpLearning.MIN_VISIT);
+            int anchor = CountIntegerLpLearning.support(view.rows(), low, high, budget);
             if (anchor < 0) continue;
             integerLpAttempted = true;
             try (var probe = new CountIntegerLpLearning();
-                 var result = probe.solve(view.rows(), low, high, anchor, budget,
-                         limit - budget.workSince(started))) {
+                 var result = probe.solve(view.rows(), low, high, anchor, budget)) {
                 if (result == null) return false;
                 boolean added = false;
                 // An exact count witness is useful even when no new cut exists.
-                // Checking it consumes the scout's existing allowance, and the
-                // one-shot proposal cannot prove infeasibility or restart LCG.
+                // The one-shot proposal cannot prove infeasibility or restart LCG.
                 if (policy.mode() != CountPortfolioPolicy.Mode.PROOF)
-                    added = retainLpProposal(view, domains, result.integerPoint, limit - budget.workSince(started));
+                    added = retainLpProposal(view, domains, result.integerPoint);
                 if (result.cut != null && !view.rows().contains(result.cut.row())) {
                     var search = new Search(view, policy.add(shape.cost(), Engine.INTEGER_LP), Engine.INTEGER_LP);
                     search.lpFocus = anchor;
@@ -679,21 +666,19 @@ final class CountViewSearch implements AutoCloseable {
 
     /** Complete missing coordinates only as a candidate, then check every original view row and domain. */
     private boolean retainLpProposal(CountModelViews.View view, CountModelViews.Domains domains,
-                                     BigInteger[] suggested, long limit) {
-        if (suggested == null || suggested.length != domains.size() || limit <= 0) return false;
-        long started = budget.threadTicks(), bytes = 256L + 8L * suggested.length;
+                                     BigInteger[] suggested) {
+        if (suggested == null || suggested.length != domains.size()) return false;
+        long bytes = 256L + 8L * suggested.length;
         for (int i = 0; i < suggested.length; i++) {
-            if (budget.workSince(started) >= limit) return false;
             budget.check();
             var value = suggested[i] == null ? domains.lower(i) : suggested[i];
             bytes += 48L + (value.bitLength() + 7L) / 8;
         }
-        if (bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes)) return false;
+        if (!budget.tryReserve(bytes)) return false;
         try {
             var point = suggested.clone();
             boolean moved = false;
             for (int i = 0; i < point.length; i++) {
-                if (budget.workSince(started) >= limit) return false;
                 budget.check();
                 if (point[i] == null) point[i] = domains.lower(i);
                 else moved |= !point[i].equals(domains.lower(i));
@@ -701,11 +686,9 @@ final class CountViewSearch implements AutoCloseable {
                         domains.upper(i) != null && point[i].compareTo(domains.upper(i)) > 0) return false;
             }
             for (var row : view.rows()) {
-                if (budget.workSince(started) >= limit) return false;
                 budget.check();
                 var total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
-                    if (budget.workSince(started) >= limit) return false;
                     budget.check();
                     var value = point[term.getKey()];
                     budget.operation(PlanningBudget.Operation.INTEGER, Math.max(value.bitLength(), term.getValue().bitLength()));
@@ -1215,7 +1198,7 @@ final class CountViewSearch implements AutoCloseable {
         var views = viewsByCost();
         for (var view : views) {
             var domains = models.domains(view);
-            var repair = CountRelaxationNeighborhood.create(view, domains, budget, CountPortfolioPolicy.MIN_QUANTUM);
+            var repair = CountRelaxationNeighborhood.create(view, domains, budget);
             if (repair == null) continue;
             Search search = new Search(view, policy.add(view.shape().cost(), Engine.RELAXATION_NEIGHBORHOOD), Engine.RELAXATION_NEIGHBORHOOD);
             search.specialist = repair; searches.add(search);
