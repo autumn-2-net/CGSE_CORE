@@ -26,6 +26,7 @@ public final class SeedStartupGuardTest {
         pruning();
         limits();
         certificateSlices();
+        largeConversions();
         targetDelivery();
         System.out.println("SeedStartupGuardTest PASS: " + checks + " checks");
     }
@@ -284,6 +285,27 @@ public final class SeedStartupGuardTest {
                 catch (CancellationException expected) { checks++; }
             }
             check(budget.reservedBytes() == 0, "partial guard retained memory");
+        }
+    }
+
+    private static void largeConversions() {
+        int n = 1031;
+        var producers = new LinkedHashMap<String, List<GraphRecipe<String>>>();
+        for (int i = 0; i < n; i++) {
+            String from = "K" + i, to = "K" + ((i + 1) % n);
+            producers.put(to, List.of(recipe("transfer" + i, Map.of(from, 1L), Map.of(to, 1L))));
+        }
+        // The ring conserves exactly one internal token. A productive
+        // self-return in the other index defeats a neutral-conversion proof.
+        var yield = recipe("productive", Map.of("K0", 1L), Map.of("K0", 1L, "out", 1L));
+        for (boolean product : new boolean[]{false, true}) for (boolean tight : new boolean[]{false, true}) {
+            Map<String,List<GraphRecipe<String>>> returns = product ? Map.of("K0", List.of(yield)) : Map.of();
+            var budget = new PlanningBudget(0, 100_000, tight ? 4300L << 10 : 8L << 20, () -> false, System::nanoTime);
+            try (var certificate = new SeedConversionCertificate<>(producers, returns, producers.keySet(), "K0", budget)) {
+                while (!certificate.step()) {}
+                check(certificate.certified() == (!product && !tight), "Incomplete or productive ring certified");
+            }
+            check(budget.reservedBytes() == 0, "Conversion graph leak");
         }
     }
 
