@@ -35,7 +35,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     private List<PlanStep> body;
     private PlanStep prefix, candidate, witness;
     private SequenceSummary<K> prefixSummary;
-    private boolean checkingPrefix;
+    private boolean checkingPrefix, proposedByReverse;
     private UniqueRegionPeriod<K> reverse;
     private CountPeriodWindow<K> window;
     private long incidences, pendingPorts, programBytes;
@@ -150,6 +150,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             // Replay the complete Repeat plus its tail using the same verifier
             // as the beam. No proof is produced by a failed reverse attempt.
             if (choice != null) {
+                proposedByReverse = true;
                 summarize(choice.body());
                 return false;
             }
@@ -158,6 +159,7 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
             if (openWindow(repetitions)) return false;
         }
         if (phase == 1) {
+            if (!admitPorts()) return stop("period_workspace");
             if (cursor < members.length) {
                 if (!indexAction(cursor++)) return true;
                 return false;
@@ -290,6 +292,28 @@ final class CountPeriodSchedule<K> implements AutoCloseable {
     // component analysis without a second probe.
     void beforeComponents() {
         if (!complete && openWindow(BigInteger.ONE)) skipWindow = true;
+    }
+
+    /** The reverse construction precedes the primitive period search.
+     * Hand its verified word to assembly but retain the unstarted SCC
+     * frontier until the owner accepts the order or asks for another.
+     * No candidate, fold or reverse state is kept by the continuation. */
+    boolean keepAfterProposal() {
+        if (!proposedByReverse || witness == null) return false;
+        proposedByReverse = false;
+        candidate = witness = null;
+        requirements = null;
+        summary.close();
+        summary = null;
+        bindings = null;
+        if (prefixSummary == null) {
+            pendingPorts = 512L * incidences;
+            memory -= pendingPorts;
+            budget.release(pendingPorts);
+        }
+        phase = 1;
+        complete = false;
+        return true;
     }
 
     boolean widening() { return window != null && window.widening(); }

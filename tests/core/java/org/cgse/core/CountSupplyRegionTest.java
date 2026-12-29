@@ -14,6 +14,9 @@ public final class CountSupplyRegionTest {
         for (int length : new int[]{1, 4, 27}) {
             for (int permutation = 0; permutation < 6; permutation++) test(length, permutation);
         }
+        // Isolate the closure over dormant sources from order recovery.
+        // The known path runs in topological order when activated.
+        test(1427, -1);
         System.out.println("CountSupplyRegionTest PASS");
     }
 
@@ -42,7 +45,7 @@ public final class CountSupplyRegionTest {
         expected.add("multiply");
         expected.add("finish");
         solution.add("finish");
-        Collections.shuffle(rules, new Random(permutation));
+        if (permutation >= 0) Collections.shuffle(rules, new Random(permutation));
 
         var budget = new PlanningBudget(0, 500_000, 500_000, 0, 16L << 20, () -> false, System::nanoTime, true);
         try (var model = CountScheduleInput.fixed(rules, Map.of("goal", ONE), Map.of(), Set.of("feed"), budget)) {

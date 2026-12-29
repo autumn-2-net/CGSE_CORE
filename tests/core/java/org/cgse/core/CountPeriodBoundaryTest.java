@@ -169,15 +169,16 @@ public final class CountPeriodBoundaryTest {
             var vector=model.recipes.stream().map(r->f.counts().get(r.id())).toArray(BigInteger[]::new);
             try(var work=new CountSchedule<>(model,vector,b).retainWitnessForAssembly()) {
                 while(!work.step()){}
-                check(work.result()==CountSchedule.Result.WITNESS && b.diagnostics().contains("count_period_schedule"),"No period witness to reject");
-                CountPeriodPipelineTest.verify(f,work.witness(),f.stock(),f.counts(),true);
+                check(work.result()==CountSchedule.Result.WITNESS,"No period witness to reject");
+                var first=work.witness();
+                CountPeriodPipelineTest.verify(f,first,f.stock(),f.counts(),true);
                 long before=b.nodes();
                 check(work.retryAfterRejectedWitness(),"Rejected period discarded same-count continuation");
                 while(!work.step()){}
-                check(b.nodes()>before,"Rejected witness did not resume ordinary scheduling");
-                check(work.result()==CountSchedule.Result.UNKNOWN || work.result()==CountSchedule.Result.WITNESS,
-                        "Rejected positive candidate became a negative proof");
-                if(work.witness()!=null)CountPeriodPipelineTest.verify(f,work.witness(),f.stock(),f.counts(),false);
+                check(b.nodes()>before,"Rejected witness did not resume scheduling");
+                check(work.result()==CountSchedule.Result.WITNESS && !first.equals(work.witness()),
+                        "Lost the other executable order for the same counts");
+                CountPeriodPipelineTest.verify(f,work.witness(),f.stock(),f.counts(),true);
             }
         }
         check(b.reservedBytes()==0,"Rejected period leaked");

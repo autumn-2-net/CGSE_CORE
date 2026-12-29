@@ -34,7 +34,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private final Deque<State> pending = new ArrayDeque<>();
     private final Map<List<BigInteger>, List<BitSet>> seen = new HashMap<>();
     private PartialOrder<K> partialOrder;
-    private int labels;
+    private long labels;
     private BigInteger[] remaining, used;
     private SummaryComputation<K> summarizing;
     private PlanStep passBody, witness;
@@ -68,7 +68,7 @@ final class CountSchedule<K> implements AutoCloseable {
     }
     private CountScheduleTopology<K> topology;
     private boolean repairTried, repairingOrder, componentOrderTried;
-    private boolean preferEnabled;
+    private boolean preferEnabled, reordered;
     private State exactMarking;
     private List<SequenceSummary<K>> exactActions;
     private boolean reverseExact, reverseTried;
@@ -459,7 +459,9 @@ final class CountSchedule<K> implements AutoCloseable {
                 memory += witnessBytes;
             }
             var fold = retainWitness && foldForAssembly ? period.fold() : null;
-            period.close(); period = null;
+            if (!retainWitness || !period.keepAfterProposal()) {
+                period.close(); period = null;
+            }
             if (blocked) return finish(Result.DEAD);
             if (fold != null && budget.tryReserve(fold.bytes())) {
                 completed = fold;
@@ -1137,7 +1139,7 @@ final class CountSchedule<K> implements AutoCloseable {
         // A guided attempt is additional. It does not replace any of the old
         // rotations, batching modes or exact scheduling continuations.
         repairingOrder = false;
-        boolean early = ++attempt < 8 * Math.min(4, model.recipes.size());
+        boolean early = ++attempt < orderVariants();
         if (early && (rejectedWitness || attempt != 2 || !smallMultiset())) {
             reset();
             return false;
@@ -1168,9 +1170,7 @@ final class CountSchedule<K> implements AutoCloseable {
         memory += bytes;
         partialOrder = new PartialOrder<>(summaries, budget);
         exactActions = summaries;
-        long incidences = summaries.stream().mapToLong(summary -> summary.required().size()).sum();
-        preferEnabled = original.length <= 64 && model.keys.size() <= 256 &&
-                original.length * incidences <= 4096 && !smallMultiset();
+        preferEnabled = !smallMultiset();
         List<BigInteger> counts = List.copyOf(Arrays.asList(original));
         if (!remember(counts, new BitSet())) return finish(Result.UNKNOWN);
         pending.add(new State(counts, new BitSet(), null, -1));
@@ -1295,48 +1295,9 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private boolean prepareRepairOrder() {
         repairTried = true;
-        if (original.length > 256 || model.keys.size() > 1024 || budget.remainingWork() < 4096) return false;
-        // The existing exact fallback is cheaper on small multisets. A failed
-        // initial marking also offers no consumed-resource ordering feedback.
+        // A failed initial marking offers no consumed-resource feedback.
         if (program.isEmpty() || smallMultiset()) return false;
-        int scans = 0;
-        Set<K> missing = new LinkedHashSet<>();
-        for (int i = 0; i < remaining.length; i++) if (remaining[i].signum() > 0) {
-            for (var input : summaries.get(i).required().entrySet()) {
-                if (++scans > 2048) return false;
-                budget.check();
-                if (!model.external.contains(input.getKey()) &&
-                        held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0)
-                    missing.add(input.getKey());
-            }
-        }
-        if (missing.isEmpty()) return false;
-        // Retain the failed marking's resource region as an ordering hint.
-        // Trace suppliers backwards, including already consumed producers:
-        // they may have been run too early or drained by an unrelated sink.
-        // No absence or heuristic closure here is an infeasibility proof.
-        var suppliers = new HashMap<K, List<Integer>>();
-        for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
-            for (var output : summaries.get(i).delta().entrySet()) {
-                if (++scans > 2048) return false;
-                budget.check();
-                if (output.getValue().signum() > 0)
-                    suppliers.computeIfAbsent(output.getKey(), ignored -> new ArrayList<>()).add(i);
-            }
-        }
-        BitSet preferred = new BitSet();
-        var pendingKeys = new ArrayDeque<>(missing);
-        while (!pendingKeys.isEmpty()) for (int i : suppliers.getOrDefault(pendingKeys.removeFirst(), List.of())) {
-            if (++scans > 2048) return false;
-            budget.check();
-            if (preferred.get(i)) continue;
-            preferred.set(i);
-            for (K input : summaries.get(i).required().keySet()) {
-                if (++scans > 2048) return false;
-                budget.check();
-                if (!model.external.contains(input) && missing.add(input)) pendingKeys.addLast(input);
-            }
-        }
+        BitSet preferred = traceSuppliers(false);
         if (preferred.isEmpty()) return false;
         repairOrder = new int[original.length];
         int at = 0;
@@ -1349,86 +1310,99 @@ final class CountSchedule<K> implements AutoCloseable {
             if (variant >= orders) previous = original.length - 1 - previous;
             changed |= repairOrder[i] != previous;
         }
-        if (changed) budget.note("count_schedule_repair", "preferred_recipes=" + preferred.cardinality() + "; resources=" + missing.size());
+        if (changed) budget.note("count_schedule_repair", "preferred_recipes=" + preferred.cardinality());
         return changed;
     }
 
+    // Four batch policies, two directions and the starting rotations used
+    // by the greedy scans. This comparison only changes exploration order.
+    private int orderVariants() { return 8 * Math.min(4, original.length); }
+
+    private long labelBytes() { return 160L + 48L * original.length; }
+
     private boolean smallMultiset() {
         if (batchSensitive) return false;
-        BigInteger states = BigInteger.ONE, total = BigInteger.ZERO;
-        int active = 0;
-        for (BigInteger count : original) if (count.signum() > 0) {
+        // Compare the upper bound on distinct markings to the port
+        // visits of the greedy policies at unit firing granularity. This
+        // only orders proposals. Each actual label still buys its memory.
+        long room = budget.availableBytes() / labelBytes(), states = 1, visits = 0;
+        for (int i = 0; i < original.length; i++) if (original[i].signum() > 0) {
             budget.check();
-            states = states.multiply(count.add(BigInteger.ONE));
-            total = total.add(count);
-            if (++active > 12 || total.compareTo(BigInteger.valueOf(24)) > 0 || states.compareTo(BigInteger.valueOf(2048)) > 0) return false;
+            var count = original[i];
+            if (count.bitLength() > 63 || count.longValue() >= room / states) return false;
+            states *= count.longValue() + 1;
+            var action = summaries.get(i);
+            long ports = 1L + action.required().size() + action.delta().size();
+            visits = count.longValue() > (room - visits) / ports ? room : visits + count.longValue() * ports;
         }
-        return true;
+        return visits > 0 && (states - 1) / orderVariants() < visits;
     }
 
-    /** A bounded supply-region hint in this model's recipe coordinates; never a cut. */
+    /** Failure feedback uses the owner's original coordinates, including
+     * zero-count columns that could supply an entirely unused opening chain.
+     * Reordering a fixed multiset uses just its own active producers. Neither
+     * closure is a cut or an inventory infeasibility proof. */
     BitSet failureRegion() {
+        return reverseExact || remaining == null || summaries.size() != original.length
+                ? new BitSet() : traceSuppliers(true);
+    }
+
+    private BitSet traceSuppliers(boolean repairCounts) {
+        var view = repairCounts ? owner : model;
         BitSet region = new BitSet();
-        if (reverseExact || remaining == null || summaries.size() != original.length || fullCounts.length > 256 || owner.keys.size() > 1024)
-            return region;
-        long ports = 0;
-        for (var recipe : owner.recipes) {
+        long bytes = 1024L + 32L * view.recipes.size();
+        for (int i = 0; i < view.recipes.size(); i++) {
             budget.check();
-            ports += (long) recipe.inputs().size() + recipe.outputs().size();
+            if (!repairCounts && original[i].signum() == 0) continue;
+            var recipe = view.recipes.get(i);
+            // Inputs require a seen-key set and queue. Only outputs
+            // allocate a producer list and recipe indices.
+            long row = 96L * recipe.inputs().size() + 192L * recipe.outputs().size();
+            if (bytes > Long.MAX_VALUE - row) return region;
+            bytes += row;
         }
-        long bytes = 1024L + 256L * Math.min(ports, 4096);
         if (!budget.tryReserve(bytes)) return region;
         try {
-            return traceSuppliers(region);
+            Set<K> missing = new LinkedHashSet<>();
+            for (int i = 0; i < remaining.length; i++) if (remaining[i].signum() > 0) {
+                for (var input : summaries.get(i).required().entrySet()) {
+                    budget.check();
+                    if (!view.external.contains(input.getKey()) &&
+                            held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0) {
+                        missing.add(input.getKey());
+                        if (repairCounts) region.set(support == null ? i : support[i]);
+                    }
+                }
+            }
+            if (missing.isEmpty()) return region;
+            var suppliers = new HashMap<K, List<Integer>>();
+            // A returned catalyst is not a source for its own first use.
+            for (int i = 0; i < view.recipes.size(); i++) {
+                if (!repairCounts && original[i].signum() == 0) continue;
+                var recipe = view.recipes.get(i);
+                for (var output : recipe.outputs().entrySet()) {
+                    budget.check();
+                    K key = output.getKey();
+                    if (!view.external.contains(key) && output.getValue() > recipe.inputs().getOrDefault(key, 0L))
+                        suppliers.computeIfAbsent(key, unused -> new ArrayList<>(1)).add(i);
+                }
+            }
+            BitSet traced = new BitSet();
+            var pendingKeys = new ArrayDeque<>(missing);
+            while (!pendingKeys.isEmpty()) for (int i : suppliers.getOrDefault(pendingKeys.removeFirst(), List.of())) {
+                budget.check();
+                if (traced.get(i)) continue;
+                traced.set(i);
+                region.set(i);
+                for (K key : view.recipes.get(i).inputs().keySet()) {
+                    budget.check();
+                    if (!view.external.contains(key) && missing.add(key)) pendingKeys.addLast(key);
+                }
+            }
+            return region;
         } finally {
             budget.release(bytes);
         }
-    }
-
-    private BitSet traceSuppliers(BitSet region) {
-        int scans = 0;
-        Set<K> missing = new LinkedHashSet<>();
-        for (int i = 0; i < remaining.length; i++) if (remaining[i].signum() > 0) {
-            for (var input : summaries.get(i).required().entrySet()) {
-                if (++scans > 4096) return region;
-                budget.check();
-                if (!owner.external.contains(input.getKey()) && held.getOrDefault(input.getKey(), BigInteger.ZERO).compareTo(input.getValue()) < 0) {
-                    missing.add(input.getKey());
-                    region.set(support == null ? i : support[i]);
-                }
-            }
-        }
-        if (missing.isEmpty()) return region;
-        Map<K, List<Integer>> suppliers = new HashMap<>();
-        // Schedule summaries omit columns with zero runs. Repair can
-        // activate those columns, including an entire unused supply chain.
-        // Trace the full model here, using net production so returning an
-        // unchanged catalyst cannot make it a source of its own startup.
-        for (int i = 0; i < fullCounts.length; i++) {
-            var recipe = owner.recipes.get(i);
-            for (var output : recipe.outputs().entrySet()) {
-                if (++scans > 4096) return region;
-                budget.check();
-                K key = output.getKey();
-                if (!owner.external.contains(key) && output.getValue() > recipe.inputs().getOrDefault(key, 0L))
-                    suppliers.computeIfAbsent(key, unused -> new ArrayList<>()).add(i);
-            }
-        }
-        BitSet traced = new BitSet();
-        var pendingKeys = new ArrayDeque<>(missing);
-        while (!pendingKeys.isEmpty()) for (int i : suppliers.getOrDefault(pendingKeys.removeFirst(), List.of())) {
-            if (++scans > 4096) return region;
-            budget.check();
-            if (traced.get(i)) continue;
-            traced.set(i);
-            region.set(i);
-            for (K key : owner.recipes.get(i).inputs().keySet()) {
-                if (++scans > 4096) return region;
-                budget.check();
-                if (!owner.external.contains(key) && missing.add(key)) pendingKeys.addLast(key);
-            }
-        }
-        return region;
     }
 
     private boolean exactStep() {
@@ -1460,43 +1434,38 @@ final class CountSchedule<K> implements AutoCloseable {
         }
         exactMarking = state;
         int component = -1;
-        for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0) {
-            component = components[i];
-            break;
-        }
         BitSet sleeping = (BitSet) state.sleeping.clone();
         BitSet available = new BitSet(), active = new BitSet();
-        for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0 && components[i] == component) {
+        for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0) {
+            if (component < 0) component = components[i];
+            if (components[i] != component) { orderedAway++; continue; }
             active.set(i);
             if (limit(exactActions.get(i), BigInteger.ONE).signum() > 0) available.set(i);
         }
         BitSet persistent = partialOrder.persistent(active, available, held, model.external);
+        persistent.andNot(sleeping);
+        orderedAway += available.cardinality() - persistent.cardinality();
         var children = new ArrayList<State>();
         var order = new ArrayList<Integer>();
-        for (int i = 0; i < original.length; i++) if (state.counts.get(i).signum() > 0) order.add(i);
-        if (preferEnabled && available.cardinality() > 1) {
-            int[] scores = new int[original.length];
-            for (int i = available.nextSetBit(0); i >= 0; i = available.nextSetBit(i + 1))
-                scores[i] = enabledScore(i, state.counts);
-            order.sort(Comparator.<Integer>comparingInt(i -> -scores[i]).thenComparingInt(i -> i));
+        for (int i = persistent.nextSetBit(0); i >= 0; i = persistent.nextSetBit(i + 1)) order.add(i);
+        if (preferEnabled && order.size() > 1) {
+            long[] scores = new long[original.length];
+            long priorScore = Long.MAX_VALUE;
+            for (int i : order) {
+                scores[i] = enabledScore(i, state.counts, active);
+                if (scores[i] > priorScore) reordered = true;
+                priorScore = scores[i];
+            }
+            order.sort(Comparator.comparingLong(i -> -scores[i]));
         }
         for (int i : order) {
-            if (components[i] != component) {
-                orderedAway++;
-                continue;
-            }
-            if (!available.get(i)) continue;
-            if (sleeping.get(i) || !persistent.get(i)) {
-                orderedAway++;
-                continue;
-            }
             var next = new ArrayList<>(state.counts);
             next.set(i, next.get(i).subtract(BigInteger.ONE));
             var frozen = List.copyOf(next);
             BitSet childSleep = partialOrder.after(sleeping, i);
             sleeping.set(i);
             if (remember(frozen, childSleep)) children.add(new State(frozen, childSleep, state, i));
-            if (labels >= 8192 || result != null) return finish(Result.UNKNOWN);
+            if (result != null) return finish(Result.UNKNOWN);
         }
         // Explore the earlier alternative before its sleeping equivalents.
         for (int i = children.size() - 1; i >= 0; i--) pending.addLast(children.get(i));
@@ -1506,10 +1475,10 @@ final class CountSchedule<K> implements AutoCloseable {
     }
 
     /** Prefer firings that keep the remaining startup requirements funded. No order is excluded. */
-    private int enabledScore(int action, List<BigInteger> counts) {
-        int score = 0;
-        for (int other = 0; other < counts.size(); other++) {
-            if (counts.get(other).signum() == 0 || other == action && counts.get(other).equals(BigInteger.ONE)) continue;
+    private long enabledScore(int action, List<BigInteger> counts, BitSet active) {
+        long score = 0;
+        for (int other = active.nextSetBit(0); other >= 0; other = active.nextSetBit(other + 1)) {
+            if (other == action && counts.get(other).equals(BigInteger.ONE)) continue;
             int support = 1024;
             for (var input : exactActions.get(other).required().entrySet()) {
                 budget.check();
@@ -1526,7 +1495,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean remember(List<BigInteger> counts, BitSet sleeping) {
         List<BitSet> previous = seen.get(counts);
         if (previous != null && previous.stream().anyMatch(old -> PartialOrder.subset(old, sleeping))) return false;
-        long bytes = 160 + 48L * original.length;
+        long bytes = labelBytes();
         if (!budget.tryReserve(bytes)) {
             result = Result.UNKNOWN;
             return false;
@@ -1675,10 +1644,9 @@ final class CountSchedule<K> implements AutoCloseable {
         // not create a count-wide impossibility certificate. Seed/force checks
         // may distinguish prefixes collapsed by the scheduling state cache.
         if (value == Result.DEAD && rejectedWitness) value = Result.UNKNOWN;
-        if (value == Result.UNKNOWN && exact && preferEnabled && !reverseExact) {
-            // Ordering is a hint, not a replacement for the old DFS. If its
-            // local state cap is hit, release only its labels and retry the
-            // original order with fresh sleep sets. No failed prefix is cached.
+        if (value == Result.UNKNOWN && exact && preferEnabled && reordered && !reverseExact) {
+            // A refused label is a local memory failure. Retry with a fresh
+            // sleep set under the unchanged request account.
             budget.note("count_schedule_order", "preferred_cutoff; labels=" + labels + "; original_order_retained");
             preferEnabled = false;
             if (restartExact()) return false;
@@ -1707,7 +1675,7 @@ final class CountSchedule<K> implements AutoCloseable {
         return true;
     }
 
-    private boolean restartExact() {
+    private void clearLabels() {
         exactMarking = null;
         pending.clear();
         seen.clear();
@@ -1715,6 +1683,10 @@ final class CountSchedule<K> implements AutoCloseable {
         memory -= labelMemory;
         labelMemory = 0;
         labels = 0;
+    }
+
+    private boolean restartExact() {
+        clearLabels();
         result = null;
         List<BigInteger> counts = List.copyOf(Arrays.asList(original));
         if (!remember(counts, new BitSet())) return false;
@@ -1724,9 +1696,10 @@ final class CountSchedule<K> implements AutoCloseable {
 
     private boolean prepareReverse() {
         reverseTried = true;
-        if (original.length > 64 || model.keys.size() > 256 || budget.remainingWork() < 32768) return false;
+        // Reverse activation needs the released labels to buy its new rows.
+        clearLabels();
         long incidences = summaries.stream().mapToLong(summary -> summary.required().size() + summary.delta().size()).sum();
-        if (original.length * incidences > 8192) return false;
+        if (incidences > (Long.MAX_VALUE - 1024L) / 384L) return false;
         long bytes = 1024L + 384L * incidences;
         if (!budget.tryReserve(bytes)) return false;
         memory += bytes;

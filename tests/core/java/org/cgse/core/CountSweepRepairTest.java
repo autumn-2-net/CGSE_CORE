@@ -35,8 +35,7 @@ public final class CountSweepRepairTest {
             while (!schedule.step()) {}
             int nodes = check(schedule.witness(), recipes, counts, seed);
             if (retry) {
-                if (!budget.diagnostics().contains("reverse_sweep_witness") || !schedule.retryAfterRejectedWitness())
-                    throw new AssertionError("no retry after reverse witness");
+                if (!schedule.retryAfterRejectedWitness()) throw new AssertionError("lost same-count continuation");
                 while (!schedule.step()) {}
                 check(schedule.witness(), recipes, counts, seed);
             } else if (nodes >= 100) throw new AssertionError("unrolled a repeated circuit");
