@@ -29,8 +29,8 @@ public final class DualModeRefillTest {
         return new CapturedCatalog.Entry<>(recipe.id(), recipe.binding(), new CapturedRecipe<>(inputs, outputs, false, false));
     }
 
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 128L << 20, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static void replay(GraphPlan<String> p, Map<String, Long> stock) {
@@ -52,7 +52,6 @@ public final class DualModeRefillTest {
         checked++;
         if (restricted && !plan.conditionalPreview()) throw new AssertionError("restricted proof leakage");
         if (plan.missingExact().size() != 1 || !plan.missingExact().containsValue(BigInteger.ONE)) failures++;
-        if (plan.alternatives().size() > 4) throw new AssertionError("oversized archive");
         var seen = new HashSet<Object>();
         seen.add(List.of(plan.initialExact(), plan.missingExact(), plan.seeds()));
         for (var choice : plan.alternatives()) {
@@ -63,16 +62,28 @@ public final class DualModeRefillTest {
         }
     }
 
-    // Interrupt every yield, including the old route's physical replay. Once
-    // the one-unit bill exists, collecting options must never invalidate it.
+    // Enumerate physical counts independently. Buying A itself is a
+    // separate boundary; track every way of making all d units of A.
+    // All have the same total initial stock and are mutually incomparable.
+    private static Set<Map<String, Long>> covers(GraphPlan<String> p, int d, long b, long c) {
+        var available = new HashSet<Map<String, Long>>();
+        for (int x = 0; x <= d; x++) available.add(Map.of("B", b + x, "C", c + d - x));
+        var found = new HashSet<Map<String, Long>>();
+        for (var option : p.alternatives()) if (available.contains(option.initial())) found.add(option.initial());
+        if (available.contains(p.initial())) found.add(p.initial());
+        return found;
+    }
+
+    // Interrupt every yield. A strict improvement may replace a prior
+    // receipt; no completed source cover can dominate another here.
     private static void interruptArchive(boolean reverse) {
         var stock = Map.of("B", 5L, "C", 3L);
-        var alternative = reverse ? Map.of("C", 3L) : Map.of("B", 2L);
+        Set<Map<String, Long>> retained = Set.of();
         boolean minimum = false;
         for (int cut = 1; ; cut++) {
-            var budget = budget(true);
+            var budget = budget();
             var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes(4, 3, 2, reverse)), "P", 1,
-                    stock, Set.of(), Map.of(), false, true, budget, GraphMode.FULL);
+                    stock, Set.of(), Map.of(), false, true, budget, GraphMode.FULL).exploreRefillAllocations();
             boolean complete = false;
             try {
                 for (int n = 0; n < cut && !complete; n++) complete = work.step();
@@ -82,12 +93,12 @@ public final class DualModeRefillTest {
                 boolean unit = plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE);
                 if (minimum && !unit) throw new AssertionError("lost primary during replay at " + cut);
                 minimum |= unit;
-                for (var option : plan.alternatives()) {
-                    replay(option, stock);
-                    if (!option.missing().equals(alternative)) throw new AssertionError("incorrect source trade");
-                }
-                if (complete && (!unit || plan.alternatives().size() != 1))
-                    throw new AssertionError("missing primary or alternative");
+                for (var option : plan.alternatives()) replay(option, stock);
+                var found = covers(plan, 4, 3, 2);
+                if (!found.containsAll(retained)) throw new AssertionError(cut + " lost " + retained + " -> " + found);
+                retained = found;
+                if (complete && (!unit || found.size() != 5 || plan.alternativesLimited()))
+                    throw new AssertionError("missing primary or alternative " + found);
             } finally { work.close(); }
             if (budget.reservedBytes() != 0) throw new AssertionError("interrupted publication leak");
             if (complete) return;
@@ -97,49 +108,52 @@ public final class DualModeRefillTest {
     public static void main(String[] args) throws Exception {
         interruptArchive(false);
         interruptArchive(true);
-        for (boolean next : List.of(false, true)) {
+        for (boolean explore : List.of(false, true)) {
             for (var mode : GraphMode.values()) for (var policy : List.of(CatalystPolicy.MINIMAL, CatalystPolicy.STOCK)) {
                 if (mode == GraphMode.ACYCLIC && policy != CatalystPolicy.MINIMAL) continue;
                 int before = failures;
                 for (int d = 1; d <= 12; d++) for (int i = 0; i < d; i++) for (boolean reverse : List.of(false, true)) {
                     var stock = Map.of("B", i + 1L, "C", (long) d - i);
-                    var budget = budget(next);
+                    var budget = budget();
                     var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes(d, 1, 1, reverse)), "P", 1,
                             stock, Set.of(), Map.of(), false, true, budget, mode).catalysts(policy);
+                    if (explore) work.exploreRefillAllocations();
                     try {
                         while (!work.step()) {}
                         check(work.result(), stock, mode == GraphMode.ACYCLIC);
+                        var found = covers(work.result(), d, 1, 1);
+                        if (explore && found.size() != d + 1)
+                            throw new AssertionError(mode + " " + stock + " d=" + d + " " + found);
                     } finally { work.close(); }
                     if (budget.reservedBytes() != 0) throw new AssertionError("unreleased work");
                 }
-                System.out.println("next=" + next + " " + mode + " " + policy + " lowerBound=" + (156 - failures + before) + "/156");
+                System.out.println("explore=" + explore + " " + mode + " " + policy + " lowerBound=" + (156 - failures + before) + "/156");
             }
-
-            int before = failures;
-            try (var scheduler = new PlanningScheduler(1, 12, 4096, 2_000_000)) {
-                for (boolean reverse : List.of(false, true)) for (boolean captured : List.of(false, true))
-                    for (boolean trigger : List.of(false, true)) {
-                        var catalog = recipes(4, 3, 2, reverse);
-                        var stock = Map.of("B", 5L, "C", 3L);
-                        var budget = budget(next);
-                        var work = new RequestPlanningWork<>(new GraphCompiler<>(catalog), "P", 1, stock, Set.of(),
-                                null, true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false,
-                                budget, () -> false, report -> {});
-                        try {
-                            if (captured) work.capturedCatalog(new CapturedCatalog<>(catalog.stream().map(DualModeRefillTest::capture).toList()));
-                            var plan = trigger ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))
-                                    : scheduler.submit(work, budget).get();
-                            if (work.fallbackMode() != trigger) throw new AssertionError("incorrect fallback");
-                            requests++;
-                            check(plan, stock, trigger);
-                            var old = reverse ? Map.of("C", 3L) : Map.of("B", 2L);
-                            if (plan.alternatives().stream().noneMatch(p -> p.missing().equals(old))) lost++;
-                        } finally { work.close(); }
-                        if (budget.reservedBytes() != 0) throw new AssertionError("request leak");
-                    }
-            }
-            System.out.println("next=" + next + " requests lowerBound=" + (8 - failures + before) + "/8");
         }
+        int before = failures;
+        try (var scheduler = new PlanningScheduler(1, 12, 4096, 2_000_000)) {
+            for (boolean reverse : List.of(false, true)) for (boolean captured : List.of(false, true))
+                for (boolean trigger : List.of(false, true)) {
+                    var catalog = recipes(4, 3, 2, reverse);
+                    var stock = Map.of("B", 5L, "C", 3L);
+                    var budget = budget();
+                    var work = new RequestPlanningWork<>(new GraphCompiler<>(catalog), "P", 1, stock, Set.of(),
+                            null, true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false,
+                            budget, () -> false, report -> {});
+                    try {
+                        if (captured) work.capturedCatalog(new CapturedCatalog<>(catalog.stream().map(DualModeRefillTest::capture).toList()));
+                        var plan = trigger ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT))
+                                : scheduler.submit(work, budget).get();
+                        if (work.fallbackMode() != trigger) throw new AssertionError("incorrect fallback");
+                        requests++;
+                        check(plan, stock, trigger);
+                        var old = reverse ? Map.of("C", 3L) : Map.of("B", 2L);
+                        if (plan.alternatives().stream().noneMatch(p -> p.missing().equals(old))) lost++;
+                    } finally { work.close(); }
+                    if (budget.reservedBytes() != 0) throw new AssertionError("request leak");
+                }
+        }
+        System.out.println("requests lowerBound=" + (8 - failures + before) + "/8");
         System.out.println("checked=" + checked + " failures=" + failures + " lostTradeoffs=" + lost + "/" + requests);
         if (failures != 0 || lost != 0) throw new AssertionError("lost verified refill choices");
     }

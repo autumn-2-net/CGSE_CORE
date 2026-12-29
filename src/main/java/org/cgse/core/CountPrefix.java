@@ -566,7 +566,10 @@ final class CountPrefix<K> implements AutoCloseable {
                         fundedRuns = count.subtract(BigInteger.ONE);
                         keys = source.inputs().keySet().iterator(); phase = Phase.FUNDING;
                     } else {
-                        mayMix |= count.compareTo(BigInteger.ONE) > 0 && order.get(expanding).sources.size() > 1;
+                        // An explicit coordinate binds one source. Keep the joint
+                        // stock cover as a separate candidate, never overwrite
+                        // the bound coordinate with that same automatic blend.
+                        mayMix |= !preferred(expanding, source) && count.compareTo(BigInteger.ONE) > 0 && order.get(expanding).sources.size() > 1;
                         BigInteger plateau = plateau(source, expanding, count);
                         plateauRuns = plateau.equals(count) ? null : plateau;
                         beginProposal(count);
