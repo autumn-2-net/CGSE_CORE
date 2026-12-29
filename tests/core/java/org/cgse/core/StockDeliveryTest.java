@@ -109,7 +109,7 @@ public final class StockDeliveryTest {
     private static void notSink(List<CapturedCatalog.Entry<String>> rules) {
         var b = new PlanningBudget(0, 8000, 8000, 8192, 8L << 20, () -> false, System::nanoTime);
         try (var walk = CapturedStockFrontier.begin(rules, rules.size(), i -> i,
-                Set.of("A", "Q", "T"), Map.of(), "T", 4, Map.of("A", 1L), Set.of(), Map.of(), true, b, 8000)) {
+                Set.of("A", "Q", "T"), Map.of(), "T", 4, Map.of("A", 1L), Set.of(), Map.of(), true, b)) {
             while (!walk.step()) {}
             if (walk.path().isEmpty()) throw new AssertionError("early delivery was essential");
         }

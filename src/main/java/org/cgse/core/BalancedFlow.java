@@ -138,9 +138,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     private final BigInteger amount;
     private final boolean preview;
     private final PlanningBudget budget;
-    private final long allowance;
-    private CapturedFlowAllocation<K> sharedSearch;
-    private boolean paused, resumedTableau;
+    private boolean relaxFirst, resumedTableau;
     private final Set<Object> admitted = new HashSet<>();
     private final List<Action<K>> actions = new ArrayList<>();
     private final Map<K, Material<K>> materials = new HashMap<>();
@@ -164,7 +162,6 @@ final class BalancedFlow<K> implements AutoCloseable {
 
     private Phase phase = Phase.DISCOVER;
     private BalancedPacket<K> packet;
-    private long packetEnd;
     private long memory, work;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private int at, producer, columns, slot, choice, output;
@@ -193,7 +190,6 @@ final class BalancedFlow<K> implements AutoCloseable {
     private CountLotProjection<K> projection;
     private CountLinkedLots<K> links;
     private boolean tryLinks;
-    private long linkUntil, probeStarted, deferredWork;
     private int cuts;
     private boolean stockReduced, deferred;
     private List<Material<K>> returned;
@@ -230,7 +226,6 @@ final class BalancedFlow<K> implements AutoCloseable {
         this.external = external;
         this.preview = preview;
         this.budget = budget;
-        allowance = budget.remainingWork() / 8;
         try {
             if (external.contains(target) || !reserve(2048)) phase = Phase.DONE;
             else material(target, true);
@@ -278,12 +273,11 @@ final class BalancedFlow<K> implements AutoCloseable {
     // Reaching a local exploration limit says nothing about feasibility.
     boolean preferCounts() {
         if (phase == Phase.SOLVE && balance.preferCounts(activeWork())) return true;
-        return restarted || tryPaired && phase == Phase.SIMPLEX && work >= allowance &&
-                tableau.zeroCreditPrice();
+        return restarted || tryPaired && phase == Phase.SIMPLEX && tableau.stalledAtZeroCredit();
     }
 
     boolean needsExchange() {
-        return restarted || phase == Phase.SIMPLEX && tableau.preferExchange(work, allowance - work);
+        return restarted || phase == Phase.SIMPLEX && tableau.preferExchange(work);
     }
 
 
@@ -292,28 +286,7 @@ final class BalancedFlow<K> implements AutoCloseable {
     void preserve(boolean value) { preserve = value && CountSeedFloor.applicable(compiler); }
     boolean success() { return success; }
 
-    boolean paused() { return paused; }
-
-    void resume(CapturedFlowAllocation<K> owner) {
-        if (!paused || sharedSearch != null) throw new IllegalStateException();
-        sharedSearch = owner;
-        owner.startSymbolicSearch();
-        paused = false;
-        if (phase == Phase.SIMPLEX && resumedTableau && purchases > 0 && cuts == 0 && tableau.stalledAtZeroCredit()) {
-            // Period recovery already failed and there is no learned physical
-            // separator to lose. Restart on the zero-credit face, retaining
-            // the original projections, refunds and symbolic work window.
-            purchases = 0;
-            rebuildStock();
-        } else if (phase == Phase.SIMPLEX && returns != null && !resumedTableau) {
-            // Leave the original rows a turn when even the relaxation
-            // still has a backlog of both primal and integral repairs.
-            if (tableau.unsettledBasis()) {
-                owner.preferRelaxation();
-                phase = Phase.DONE;
-            }
-        }
-    }
+    boolean relaxFirst() { return relaxFirst; }
     Map<K, BigInteger> gaps() { return gaps; }
     List<CapturedFlowAllocation.Variant> variants() { return variants; }
     Map<String, BigInteger> counts() { return counts; }
@@ -328,7 +301,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                               Map<Integer, CountLotProjection.Quota> quotas, boolean balanced, long bytes) {}
     private Attempt<K> previous;
 
-    private boolean balancedFirst() { return sharedSearch != null && sharedSearch.relaxFirst(); }
+    private boolean balancedFirst() { return relaxFirst; }
 
     private long elements() { return (long) variants.size() + gaps.size() + projected.size(); }
 
@@ -509,7 +482,6 @@ final class BalancedFlow<K> implements AutoCloseable {
             // Only the independent purchase floors survive. Rebuild from
             // the same folded rows with all omitted pools, no old cuts or
             // stock ids.
-            if (compiler != null && tryLinks) deferredWork = activeWork() - probeStarted;
             deferral = Deferral.NONE;
             rebuildStock();
             if (bySupply) tableau.rankBySupply();
@@ -619,48 +591,11 @@ final class BalancedFlow<K> implements AutoCloseable {
     boolean step() {
         try (var turn = service.enter(budget)) {
             for (int op = 0; op < 32 && phase != Phase.DONE; op++) {
-                boolean maySearch = links != null ? linkedWorkRemaining() :
-                        sharedSearch == null ? activeWork() < allowance :
-                        sharedSearch.symbolicWorkRemaining();
-                // Give the original equations their own opportunity after a
-                // speculative pool relaxation. Charge that transfer to the
-                // linked proposal. Both share a single upper work bound.
-                if (!maySearch && tryLinks && deferredWork > 0 && linkedWorkRemaining())
-                    maySearch = activeWork() - allowance < deferredWork;
-                // After the scale trial, another pivot can consume the
-                // whole stock search. Leave the original count model its
-                // ordinary share. Never interrupt recovery of a live point.
-                if (phase == Phase.SIMPLEX && resumedTableau && sharedSearch != null &&
-                        sharedSearch.reserveCountSearch()) {
-                    phase = Phase.DONE;
-                    break;
-                }
-                // Even the projections and row construction can outlive the
-                // initial probe. Hand the continuation to the existing symbolic
-                // search ledger before losing that work, including pivot zero.
-                if (!maySearch && links == null && compiler == null && sharedSearch == null && switch (phase) {
-                    case ROW, SOLVE, PRICE, REACHABLE, PROJECT, FOLD, RETURNS, STOCK, SIMPLEX, MINIMUM, RESCALE, CREDITS, EXCHANGE, CERTIFY -> true;
-                    default -> false;
-                }) {
-                    paused = true;
-                    return true;
-                }
-                // A complete point can still be unpacked and checked. Keep
-                // charging the main order for those passes. New cuts, pivots
-                // and price searches still require local exploration credit.
-                if (!maySearch && phase == Phase.TERMINAL && terminal != null &&
-                        sharedSearch == null && budget.remainingWork() > allowance)
-                    maySearch = terminal.advancing(activeWork());
-                if (!maySearch && switch (phase) {
-                    case INVENTORY -> !inventory.lifting();
-                    case PAYMENT, SURPLUS, POINT, EXPAND, SLOTS, CHECK, TRAP, MINIMUM, RECOVER -> false;
-                    default -> true;
-                }) { phase = Phase.DONE; break; }
                 budget.check();
                 switch (phase) {
                     case DISCOVER -> discover();
                     case PACKET -> {
-                        if (packet.proposal == null && activeWork() < packetEnd) {
+                        if (packet.proposal == null) {
                             if (!packet.step()) break;
                             if (packet.proposal != null) {
                                 budget.note("balanced_packet", "proposed; columns=" + columns);
@@ -724,7 +659,6 @@ final class BalancedFlow<K> implements AutoCloseable {
                             seedFloor.close();
                             seedFloor = null;
                         }
-                        if (compiler != null && tryLinks && relaxingStock()) probeStarted = activeWork();
                         startStock();
                     }
                     case RETURNS -> {
@@ -753,8 +687,8 @@ final class BalancedFlow<K> implements AutoCloseable {
                     case SIMPLEX -> {
                         // At an expensive cut or dense pivot an incumbent lets
                         // us trade on its active support. Use the same rows,
-                        // the same work ledger and the remaining allowance.
-                        if (incumbent != null && tableau.preferExchange(work, allowance - work)) {
+                        // charging all updates to this request.
+                        if (incumbent != null && tableau.preferExchange(work)) {
                             tableau.close();
                             tableau = null;
                             startDescent();
@@ -764,7 +698,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                             if (tableau.stalled()) {
                                 if (cuts == 0) {
                                     // No physical cuts to lose. Keep all material
-                                    // transformations, the same ledger and allowance.
+                                    // transformations, without changing the active constraints.
                                     budget.note("stock_basis", "stalled; pivots=" + tableau.pivots() +
                                             "; cuts=" + tableau.cuts());
                                     restarted = true;
@@ -782,7 +716,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                         }
                         if (!tableau.attained()) {
                             // A dense pivot can request the handoff during step().
-                            if (incumbent != null && tableau.preferExchange(work, allowance - work)) return false;
+                            if (incumbent != null && tableau.preferExchange(work)) return false;
                             phase = Phase.DONE;
                             break;
                         }
@@ -888,11 +822,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                                 // No last debit can realize this point. With a compact
                                 // inventory, leave the shared window to the original
                                 // rows and stock walk before another projected pivot.
-                                if (sharedSearch != null && stockSearchUseful()) {
-                                    sharedSearch.preferRelaxation();
-                                    phase = Phase.DONE;
-                                    break;
-                                }
+                                if (compiler == null && stockSearchUseful()) relaxFirst = true;
                                 tableau.requireTraps(trap.cuts());
                                 cuts += trap.cuts().size();
                                 stockReduced = false;
@@ -902,7 +832,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                     }
                     case MINIMUM -> {
                         if (minimizing) {
-                            if (!tableau.step(maySearch)) return false;
+                            if (!tableau.step()) return false;
                             if (!tableau.attained()) { phase = Phase.DONE; break; }
                             minimizing = false;
                         }
@@ -940,7 +870,7 @@ final class BalancedFlow<K> implements AutoCloseable {
                 budget.note("candidate_duplicate", "same_projection; negative_transfer=false");
                 if (nextPoint()) return false;
                 success = false;
-                if (sharedSearch != null) sharedSearch.preferRelaxation();
+                if (compiler == null) relaxFirst = true;
             }
             if (phase == Phase.DONE && !success && tryLinks) {
                 startLinkedLots();
@@ -949,12 +879,6 @@ final class BalancedFlow<K> implements AutoCloseable {
         } finally {
             work = activeWork();
         }
-    }
-
-    private boolean linkedWorkRemaining() {
-        long now = budget.searchWork();
-        if (linkUntil == 0) linkUntil = now + CapturedFlowAllocation.symbolicAllowance(budget);
-        return now < linkUntil;
     }
 
     private void startLinkedLots() {
@@ -1018,20 +942,14 @@ final class BalancedFlow<K> implements AutoCloseable {
     }
 
     // Offer a repeatable integral word before building a relaxation.
-    // Limit the trial to a logarithmic number of discovery-equivalent
-    // passes or a third of the remaining turn, including nested row scans.
     private boolean beginPacket() {
         if (compiler == null || !coupled || !alternatives || purchaseDomain != null || incumbent != null ||
                 !external.isEmpty() || PlanningInventory.exactAmount(stock, target).signum() != 0 ||
                 compiler.producers(target).size() != 1) return false;
         long lot = compiler.producers(target).get(0).outputs().get(target);
-        long spent = activeWork();
-        long quota = Math.min((allowance - spent) / 3,
-                spent * (1 + Integer.SIZE - Integer.numberOfLeadingZeros(columns)));
-        if (amount.longValue() <= lot || quota < actions.size() + order.size()) return false;
-        packetEnd = spent + quota;
+        if (amount.longValue() <= lot) return false;
         packet = new BalancedPacket<>(actions.stream().map(a -> a.recipe).iterator(),
-                stock, target, lot, (amount.longValue() - 1) / lot + 1, budget, service, packetEnd);
+                stock, target, lot, (amount.longValue() - 1) / lot + 1, budget);
         phase = Phase.PACKET;
         return true;
     }
@@ -1041,8 +959,9 @@ final class BalancedFlow<K> implements AutoCloseable {
     }
 
     void declinePacket() {
-        packet.proposal = null;
-        packetEnd = 0;
+        packet.close();
+        packet = null;
+        beginBalance();
     }
 
     private void discover() {

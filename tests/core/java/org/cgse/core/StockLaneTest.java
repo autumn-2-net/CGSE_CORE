@@ -102,7 +102,7 @@ public final class StockLaneTest {
         for (long seed : new long[]{3, 4}) {
             var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 4L << 20, () -> false, System::nanoTime, true);
             try (var search = CapturedStockFrontier.begin(catalog, 1, i -> i, Set.of("T", "B", "A"),
-                    Map.of("B", unit), "T", 1, stock, Set.of(), Map.of("B", seed), true, budget, 80_000)) {
+                    Map.of("B", unit), "T", 1, stock, Set.of(), Map.of("B", seed), true, budget)) {
                 while (!search.step()) {}
                 if (seed == 4) {
                     if (!search.path().isEmpty()) throw new AssertionError("consumed final reserve");

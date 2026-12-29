@@ -117,8 +117,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     private final int size;
     private final IntUnaryOperator entryAt;
     private final StockLanes<K> lanes;
-    private final long high, allowance;
-    private long settlement;
+    private final long high;
 
     // Null caps are stock-only. An empty map permits any representable
     // terminal debit. Otherwise each key is bounded by the count proposal.
@@ -151,7 +150,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     // A separate stock proof is already published. This local priority
     // cannot certify stock, a specific invoice or its optimality.
     private boolean rankRefill;
-    void afterStockProof() { rankRefill = built == 0; }
+    void afterStockProof() {
+        rankRefill = true;
+        // A sibling may finish the stock proof after this walk has
+        // already opened. Tighten priorities for future payments only.
+        if (built == size && payments != null) priceDeliveries();
+    }
 
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final PlanningBudget budget;
@@ -178,7 +182,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             K target, long amount, Map<K, Long> stock, Set<K> external, Map<K, Long> seeds,
             boolean force, PlanningBudget budget) {
         return begin(List.of(), recipes, recipes.size(), i -> i, keys, units, target, amount, stock,
-                null, external, seeds, force, budget, budget.remainingWork());
+                null, external, seeds, force, budget);
     }
 
     // Unproduced inputs taken in fixed proportions form one lot.
@@ -190,7 +194,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                                                Map<K, Long> stock, PlanningBudget budget) {
         int products = compiler.productCount();
         var recipes = compiler.catalog();
-        if (width(products + 1) == 0 || recipes.size() >= budget.remainingWork() / 8 ||
+        if (width(products + 1) == 0 ||
                 PlanningInventory.exactAmount(stock, target).signum() != 0) return null;
         long bytes = 512L + products * 256L;
         if (!budget.tryReserve(bytes)) return null;
@@ -242,7 +246,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             if (units.size() == produced.size()) return null;
             return begin(List.of(), recipes, recipes.size(), i -> i, units.keySet(), units::get,
                     target, amount, stock, new Funding<>(produced, Map.of(), true),
-                    Set.of(), Map.of(), true, budget, budget.remainingWork());
+                    Set.of(), Map.of(), true, budget);
         } finally {
             budget.release(bytes);
         }
@@ -260,20 +264,15 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         int products = compiler.productCount();
         if (recipes.isEmpty() || recipes.size() > Long.SIZE || products >= Long.SIZE - 1 ||
                 stock.isEmpty() || PlanningInventory.exactAmount(stock, target).signum() != 0) return null;
-        long allowance = budget.remainingWork() / 8;
-        if (allowance <= products || allowance <= recipes.size()) return null;
         long bytes = workspace(products, false) + StockTransitions.BYTES;
         if (!budget.tryReserveSpare(bytes)) return null;
         boolean accepted = false;
         try {
-            long scans = budget.remainingCompilationWork();
             var spans = new LinkedHashMap<K, StockLanes.Demand>();
             int row = 0;
             for (var recipe : recipes) {
                 if (recipe.batchSensitiveInputs() || recipe.outputs().getOrDefault(target, Long.MAX_VALUE) < amount)
                     return null;
-                scans -= (long) recipe.inputs().size() + recipe.outputs().size();
-                if (scans <= 0) return null;
                 row++;
                 boolean common = false;
                 for (int side = 0; side < 2; side++) {
@@ -296,11 +295,9 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
                     if (!common) return null;
                 }
             }
-            if (spans.size() >= scans || spans.size() >= allowance) return null;
             var lanes = new StockLanes<>(stock, Set.of(), null, budget);
             if (!lanes.encodeStock(spans, target, amount, row)) return null;
-            var result = new CapturedStockFrontier<>(List.of(), recipes, row, i -> i, lanes, budget,
-                    allowance, bytes);
+            var result = new CapturedStockFrontier<>(List.of(), recipes, row, i -> i, lanes, budget, bytes);
             result.transitions = new StockTransitions(lanes.high, budget);
             accepted = true;
             return result;
@@ -329,23 +326,21 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     static <K> CapturedStockFrontier<K> begin(List<CapturedCatalog.Entry<K>> entries, int size,
             IntUnaryOperator entryAt, Set<K> keys, Map<K, Long> units, K target, long amount, Map<K, Long> stock,
-            Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget, long left) {
-        return begin(entries, size, entryAt, keys, units, target, amount, stock, null, external, seeds, force, budget, left);
+            Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget) {
+        return begin(entries, size, entryAt, keys, units, target, amount, stock, null, external, seeds, force, budget);
     }
 
     static <K> CapturedStockFrontier<K> begin(List<CapturedCatalog.Entry<K>> entries, int size,
             IntUnaryOperator entryAt, Set<K> keys, Map<K, Long> units, K target, long amount, Map<K, Long> stock,
-            Funding<K> funding, Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget, long left) {
+            Funding<K> funding, Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget) {
         return begin(entries, null, size, entryAt, keys, k -> units.getOrDefault(k, 1L),
-                target, amount, stock, funding, external, seeds, force, budget, left);
+                target, amount, stock, funding, external, seeds, force, budget);
     }
 
     private static <K> CapturedStockFrontier<K> begin(List<CapturedCatalog.Entry<K>> entries, List<GraphRecipe<K>> fixed,
             int size, IntUnaryOperator entryAt, Set<K> keys, ToLongFunction<K> units, K target, long amount, Map<K, Long> stock,
-            Funding<K> funding, Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget, long left) {
+            Funding<K> funding, Set<K> external, Map<K, Long> seeds, boolean force, PlanningBudget budget) {
         if (width(keys.size()) == 0) return null;
-        long allowance = Math.min(left, budget.remainingWork() / 8);
-        if (allowance <= keys.size()) return null;
         long bytes = workspace(keys.size(), funding != null && funding.caps != null)
                 + (fixed == null ? FIELD_BYTES : StockOpening.BYTES);
         if (!budget.tryReserve(bytes)) return null;
@@ -354,7 +349,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             var lanes = new StockLanes<>(stock, external, funding == null ? null : funding.produced, budget);
             if (!lanes.encode(keys, units, target, amount, force, seeds, funding == null ? null : funding.caps))
                 return null;
-            var result = new CapturedStockFrontier<>(entries, fixed, size, entryAt, lanes, budget, allowance, bytes);
+            var result = new CapturedStockFrontier<>(entries, fixed, size, entryAt, lanes, budget, bytes);
             // Excluding the zero-payment tier does not make all paid
             // paths equivalent. Keep ranking by debt whenever credit exists.
             result.priceDebt = lanes.credit != 0;
@@ -371,7 +366,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     }
 
     private CapturedStockFrontier(List<CapturedCatalog.Entry<K>> entries, List<GraphRecipe<K>> fixed,
-            int size, IntUnaryOperator entryAt, StockLanes<K> lanes, PlanningBudget budget, long allowance, long bytes) {
+            int size, IntUnaryOperator entryAt, StockLanes<K> lanes, PlanningBudget budget, long bytes) {
         this.entries = entries;
         this.fixed = fixed;
         this.payments = fixed == null ? new long[Long.SIZE - 1] : null;
@@ -382,7 +377,6 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         high = lanes.high;
         shared = high ^ atLeast(0, lanes.goal, high);
         this.budget = budget;
-        this.allowance = allowance;
         memory = bytes;
 
         if (fixed != null && lanes.credit != 0 && size <= Long.SIZE && budget.tryReserve(StockTransitions.BYTES)) {
@@ -395,28 +389,12 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
 
     boolean assembling() { return winning != null; }
 
-    void settlementWindow(long remaining) {
-        if (early && fixed == null) settlement = remaining;
-    }
-
-    // Debt is an integral sum of borrowed lots. For a one-lot incumbent
-    // the only cheaper tier is the stock tier already in progress. Let
-    // it use the unused part of the owner's existing window. Stopping
-    // with that tier open still supplies no negative proof.
-    private boolean settlingStock() {
-        return completeProjection && paidGoal != null && paidGoal.price == 1 && work() < settlement;
-    }
-
     boolean step() {
         try (var visit = service.enter(budget)) { return advance(); }
     }
 
     private boolean advance() {
         for (int i = 0; i < 32 && !done; i++) {
-            if (winning == null && work() >= allowance && !settlingStock()) {
-                if (paidGoal == null || early && (!stockExhausted || fixed != null)) return finish("yield");
-                accept(paidGoal);
-            }
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             if (winning != null) assemble();
             else if (built < size) compile();
@@ -524,7 +502,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         arc = op;
         // Only skip the speculative pass on an independently budgeted
         // stock turn. Keep the paid search's first bill and replay order.
-        boolean stockPass = !priceDebt || settlement > 0 && state.price == 0;
+        boolean stockPass = !priceDebt || early && fixed == null && state.price == 0;
         scout = !state.replay && (stockPass ? op.manyChoices() : op.wide());
         if (scout && stockPass) {
             widthScore = 0;
@@ -579,9 +557,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
             terminal = expand(high ^ canMake, high);
             required = payments[lanes.targetBit()];
             long due = lanes.target(lanes.goal) - lanes.target(lanes.initial);
-            if (rankRefill && completeProjection && priceDebt && required != 0 &&
-                    lanes.target(maximum) > 0 && due > lanes.target(maximum))
-                priceDeliveries(1 + (due - 1) / lanes.target(maximum));
+            if (rankRefill) priceDeliveries();
             if (delivery > 0 && due > delivery && required != 0 && (seen & (1L << lanes.targetBit())) == 0) {
                 long bound = lanes.scale(required, 1 + (due - 1) / delivery);
                 if (bound > 0 && difference(lanes.initial, bound, high) < 0) {
@@ -646,7 +622,11 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
     // obligations: a co-product may cover several at once. Variable
     // inputs and any key produced or returned in the walk are free.
     // Unrepresentable payments simply leave the old priority in place.
-    private void priceDeliveries(long count) {
+    private void priceDeliveries() {
+        long deliveryDue = lanes.target(lanes.goal) - lanes.target(lanes.initial);
+        if ((!completeProjection && !stockExhausted) || !priceDebt || required == 0 ||
+                lanes.target(maximum) == 0 || deliveryDue <= lanes.target(maximum)) return;
+        long count = 1 + (deliveryDue - 1) / lanes.target(maximum);
         long total = lanes.scale(required, count);
         if (total < 0) return;
         long demand = total & terminal;
@@ -758,7 +738,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         long makes = high ^ atLeast(0, op.credit, high);
         shared |= makes;
         if (payments != null) {
-            if (rankRefill) maximum = lanes.maximum(maximum, op.credit);
+            if (priceDebt) maximum = lanes.maximum(maximum, op.credit);
             if (delivery >= 0 && lanes.target(op.credit) > 0) {
                 stagePayments |= !op.choices.isEmpty();
                 delivery = Long.bitCount(makes) == 1 ? Math.max(delivery, lanes.target(op.credit)) : -1;
@@ -998,7 +978,7 @@ final class CapturedStockFrontier<K> implements AutoCloseable {
         // An interrupted count turn can only accept the stock tier on
         // a partial projection. Drop unreachable debit states after all
         // returns have been credited. Keep every state on a complete one.
-        if (settlement > 0 && !stockExhausted && !completeProjection &&
+        if (early && fixed == null && !stockExhausted && !completeProjection &&
                 difference(balance, lanes.credit, high) < 0) return;
         if (discover(balance)) {
             long score = priority(balance);

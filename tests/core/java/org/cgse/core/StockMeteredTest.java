@@ -100,6 +100,8 @@ public final class StockMeteredTest {
         for (var b : List.of(budget(2, 1L << 20), budget(12_000, 256))) {
             try (var walk = CapturedStockFrontier.metered(graph, "T", 1, stock, b)) {
                 if (walk != null) throw new AssertionError("admitted without budget");
+            } catch (PlanningBudget.Exhausted limit) {
+                if (limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || b.compilationWork() != 3) throw limit;
             }
             if (b.reservedBytes() != 0) throw new AssertionError("admission leak");
         }

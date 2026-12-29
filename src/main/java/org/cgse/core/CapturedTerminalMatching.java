@@ -67,8 +67,6 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     private final ArrayDeque<Source> ready = new ArrayDeque<>();
     private final List<CapturedFlowAllocation.Variant> variants = new ArrayList<>();
     private final CapturedStackMatching<K> matching;
-    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private final long allowance;
     private int scanning, counted, restoring;
     private boolean initialized, matched;
     private CapturedAllocationRecovery<K> recovery;
@@ -86,13 +84,12 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
         this.force = force;
         this.mode = mode;
         this.budget = budget;
-        allowance = budget.remainingWork() / 8;
-        matching = new CapturedStackMatching<>(left, budget, service, allowance);
+        matching = new CapturedStackMatching<>(left, budget);
     }
 
     // Discovery charges this check outside step, once per admitted source.
     void admissionCheck() {
-        try (var turn = service.enter(budget)) { budget.compilationCheck(); }
+        budget.compilationCheck();
     }
 
     void addSource(int index, CapturedRecipe<K> recipe, CapturedRecipeDomain<K> domain) {
@@ -109,7 +106,6 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
         if (source.active) return true;
         var recipe = source.recipe;
         int size = recipe.structuralSize();
-        if (size > allowance) { declined = "work"; return false; }
         // Partial bindings also need the singleton rows of the encoder input.
         long allocation = source.domain == null ? 0 : 96L * recipe.inputs().size();
         if (!source.reserveRows(160L + 16L * size + allocation)) return false;
@@ -119,15 +115,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     }
 
     boolean step() {
-        try (var turn = service.enter(budget)) { return advance(); }
-    }
-
-    private boolean advance() {
         if (declined != null) return true;
-        // Once the integer assignment is paid, the work left is
-        // decoding and transferring it. It still owns the request's
-        // compilation, cancellation and storage checks.
-        if (!matched && service.work() >= allowance) { declined = "work"; return true; }
         if (!initialized) {
             initialized = true;
             if (!byOutput.containsKey(target)) { declined = "output"; return true; }

@@ -88,7 +88,7 @@ public final class NextStockFrontierTest {
             var stock = i == 1 ? Map.of("A", 1L) : Map.of("A", 3L, "B", 1L, "T", 1L);
             var seeds = i == 3 ? Map.of("B", 1L) : Map.<String, Long>of();
             try (var walk = CapturedStockFrontier.begin(rules, rules.size(), x -> x, Set.of("A", "B", "T"),
-                    Map.of(), "T", 2, stock, Set.of(), seeds, true, budget, 100_000)) {
+                    Map.of(), "T", 2, stock, Set.of(), seeds, true, budget)) {
                 if (i == 0) {
                     check(walk == null, "unfunded workspace");
                 } else if (i == 2) {

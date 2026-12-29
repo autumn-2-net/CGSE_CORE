@@ -92,7 +92,7 @@ public final class CapturedStockCreditTest {
         var policy = new CapturedStockFrontier.Funding<>(Set.of("T", "I", "K", "Z"), Map.of(), true);
         var budget = budget(65_536);
         try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, keys, Map.of(),
-                "T", 1, counts("ABCDEF"), policy, Set.of(), Map.of(), true, budget, 65_536)) {
+                "T", 1, counts("ABCDEF"), policy, Set.of(), Map.of(), true, budget)) {
             while (!walk.step()) {}
             check(!walk.stockExhausted() && walk.refill().isEmpty(), "charged before exchange");
             check(walk.path().size() == 3 && walk.path().stream().anyMatch(s ->
@@ -130,7 +130,7 @@ public final class CapturedStockCreditTest {
             var policy = new CapturedStockFrontier.Funding<String>(
                     Set.of("I", "T"), gap < 0 ? null : Map.of(), gap >= 0);
             try (var walk = CapturedStockFrontier.begin(entries, entries.size(), i -> i, keys, Map.of(),
-                    "T", 1, stock, policy, Set.of(), Map.of(), true, budget, 20_000)) {
+                    "T", 1, stock, policy, Set.of(), Map.of(), true, budget)) {
                 check(walk != null, "nonuniform lanes");
                 while (!walk.step()) {}
                 check(walk.path().size() == 2, "gap=" + gap + " " + budget.diagnostics());
@@ -155,7 +155,7 @@ public final class CapturedStockCreditTest {
                 var budget = budget(20_000);
                 var policy = new CapturedStockFrontier.Funding<>(Set.of("I", "J", "T"), Map.of(), true);
                 try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, counts("RIJSXT").keySet(),
-                        Map.of(), "T", 1, held, policy, Set.of(), Map.of(), true, budget, 20_000)) {
+                        Map.of(), "T", 1, held, policy, Set.of(), Map.of(), true, budget)) {
                     while (!walk.step()) {}
                     check(!walk.path().isEmpty(), "co-production lost");
                     check(walk.stockExhausted() == !held.containsKey("R"), "double charged shared inputs");
@@ -178,7 +178,7 @@ public final class CapturedStockCreditTest {
         var policy = new CapturedStockFrontier.Funding<>(Set.of("A", "X", "T"), Map.of(), true);
         var budget = budget(30_000);
         try (var walk = CapturedStockFrontier.begin(catalog, catalog.size(), i -> i, keys, Map.of(),
-                "T", 1, held, policy, Set.of(), Map.of(), true, budget, 30_000)) {
+                "T", 1, held, policy, Set.of(), Map.of(), true, budget)) {
             while (!walk.step()) {}
             check(!walk.stockExhausted() && walk.path().isEmpty(), "incomplete projection");
         }
@@ -200,7 +200,7 @@ public final class CapturedStockCreditTest {
                 var budget = budget(20_000);
                 var policy = new CapturedStockFrontier.Funding<>(Set.of("T"), Map.of("R", BigInteger.ONE), true);
                 try (var walk = CapturedStockFrontier.begin(entries, 1, i -> i, Set.of("R", "T"), Map.of("R", unit),
-                        "T", 1, stock, policy, Set.of(), Map.of(), true, budget, 20_000)) {
+                        "T", 1, stock, policy, Set.of(), Map.of(), true, budget)) {
                     while (!walk.step()) {}
                     if (held == 0 && alt == omitted) {
                         check(walk.stockExhausted() && walk.path().size() == 1, "stock-only cover");

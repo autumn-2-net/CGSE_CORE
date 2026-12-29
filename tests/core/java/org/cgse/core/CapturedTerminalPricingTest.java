@@ -94,7 +94,7 @@ public final class CapturedTerminalPricingTest {
         int[] initial = {160, 198, 80, 34};
         for (int i = 0; i < initial.length; i++) balance.put(i, valueOf(initial[i]));
         var selected = new ArrayList<Map<Integer, BigInteger>>();
-        try (var matcher = new CapturedStackMatching<>(balance, b, 0, 8_000)) {
+        try (var matcher = new CapturedStackMatching<>(balance, b)) {
             for (int i = 0; i < keys.length; i++) {
                 var costs = new LinkedHashMap<Integer, BigInteger>();
                 for (int j = 0; j < 3; j++) costs.put(keys[i][j], valueOf(prices[i][j]));
@@ -151,7 +151,7 @@ public final class CapturedTerminalPricingTest {
         initial.merge(280, ONE.negate(), BigInteger::add);
         var balance = new LinkedHashMap<>(initial);
         var b = budget(50_000);
-        try (var match = new CapturedStackMatching<>(balance, b, 0, 25_000)) {
+        try (var match = new CapturedStackMatching<>(balance, b)) {
             for (int j = 0; j < weights.length; j++) {
                 int i = reverse ? weights.length - 1 - j : j;
                 var pay = prices.get(i);
@@ -180,7 +180,7 @@ public final class CapturedTerminalPricingTest {
     private static void aliases(boolean interrupt) {
         var b = budget(32_000);
         var balance = new HashMap<Integer, BigInteger>();
-        try (var match = new CapturedStackMatching<>(balance, b, 0, 16_000)) {
+        try (var match = new CapturedStackMatching<>(balance, b)) {
             for (int part = 0; part < 3; part++) {
                 int key = part * 2;
                 balance.put(key, valueOf(5));

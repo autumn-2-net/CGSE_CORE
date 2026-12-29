@@ -38,23 +38,34 @@ public final class FractionalServiceTest {
             throw new AssertionError("local " + actual + " measured " + reference.search() + " expected " + expected);
     }
 
-    private void stock(int allowance) throws Exception {
+    private void stock(boolean stopEarly) throws Exception {
         var choices = List.of(new Candidate<>(new Amount<>("ore", 1L), null, false));
         var inputs = Collections.nCopies(32, new Input<>(1, choices));
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>("T", 1L)), false, false);
         var entries = List.of(new CapturedCatalog.Entry<>("r", "r", recipe));
         try (var f = CapturedStockFrontier.begin(entries, 1, i -> i, Set.of("ore", "T"),
-                Map.of(), "T", 1, Map.of("ore", 32L), Set.of(), Map.of(), true, budget, allowance)) {
+                Map.of(), "T", 1, Map.of("ore", 32L), Set.of(), Map.of(), true, budget)) {
             if (f == null || step(f::step, false)) throw new AssertionError("expected a suspension");
             check(f.work(), 8);
-            boolean done = step(f::step, true);
-            while (!done) done = step(f::step, false);
-            check(f.work(), reference.search());
-            // 37 quarter units through the last pre-emission step.
-            if (allowance == 10) {
+            // The last scan before emission costs a fraction of a work
+            // unit. Give the interrupted request one whole unit past
+            // its first 32 scans so even the zero-offset run must stop.
+            if (stopEarly) budget.charge(budget.remainingWork() - 1);
+            try {
+                boolean done = step(f::step, true);
+                while (!done) done = step(f::step, false);
+            } catch (ExecutionException | PlanningBudget.Exhausted cut) {
+                var cause = cut instanceof ExecutionException ? cut.getCause() : cut;
+                if (!stopEarly || !(cause instanceof PlanningBudget.Exhausted stop) ||
+                        stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw cut;
                 if (!f.path().isEmpty()) throw new AssertionError("emitted past the deadline");
-                check(f.work(), 10);
-            } else if (f.path().size() != 1 || f.path().get(0).entry() != 0 ||
+                check(f.work(), reference.search());
+                if (f.work() <= 8 || f.work() > 10) throw new AssertionError("miscounted stock visit");
+                return;
+            }
+            if (stopEarly) throw new AssertionError("expected request limit");
+            check(f.work(), reference.search());
+            if (f.path().size() != 1 || f.path().get(0).entry() != 0 ||
                     f.path().get(0).ordinal().signum() != 0 || f.path().get(0).firings().intValueExact() != 1) {
                 throw new AssertionError("failed to emit the funded batch");
             }
@@ -97,8 +108,8 @@ public final class FractionalServiceTest {
         switch (mode) {
             case "allocate" -> allocate();
             case "support" -> expand();
-            case "emit" -> stock(11);
-            case "yield" -> stock(10);
+            case "emit" -> stock(false);
+            case "yield" -> stock(true);
             default -> throw new IllegalArgumentException(mode);
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("memory leak");

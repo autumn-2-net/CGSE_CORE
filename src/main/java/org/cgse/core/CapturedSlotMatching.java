@@ -188,7 +188,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
 
     // Building and emitting a dense terminal matching each touch its cells.
     // Only grow with the captured edges, never the product of slot widths.
-    long matchingWork() { return terminalPreview ? 16L * adjacency : 0L; }
 
     /** Add the whole-component necessary balance before requesting any counts. */
     boolean prepareStep(IntSupplier variable) {
@@ -243,7 +242,6 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
                 terms.merge(term.getKey(), coefficient, BigInteger::add);
             }
         }
-        if (sparse != null && terms.size() > sparse.remainingWork()) { declined = true; return; }
         if (counts != null && residual(bound, terms).signum() >= 0) { declined = true; return; }
         if (reserve(256L + 144L * terms.size())) rows.add(new ExactLinearProgram.Constraint(terms, bound));
     }
@@ -292,14 +290,10 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     }
 
     /** Evaluate all independent components before rebuilding the count search. */
-    boolean step() { return step(budget.remainingWork()); }
-
-    boolean step(long remaining) { return step(remaining, Long.MAX_VALUE); }
-
-    boolean step(long remaining, long sharedEnd) {
+    boolean step() {
         if (declined) return true;
         if (sparse != null) {
-            if (!sparse.step(remaining)) return false;
+            if (!sparse.step()) return false;
             try {
                 if (sparse.declined() != null) declined = true;
                 else if (sparse.deficit() != null) separate(sparse.deficit(), null);
@@ -332,9 +326,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
             counts = null;
             return true;
         }
-        // The owner supplied its current grant. Deduct only this scan here.
-        // The request limit still applies, and the next visit gets a fresh clamp.
-        long start = budget.threadSearchTicks(), edges = 0;
+        long edges = 0;
         var ids = pending.next();
         var demands = new ArrayList<StateEntityAllocation.Demand>();
         for (var id : ids) {
@@ -403,12 +395,9 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
             if (filter) budget.release(scratch);
         }
         long cells = (long) supplies.size() * demands.size();
-        long grant = Math.min(budget.remainingWork(), remaining - budget.searchSince(start));
-        // The projection and count continuation may share a request deadline.
-        if (sharedEnd != Long.MAX_VALUE) grant = Math.min(grant, sharedEnd - budget.searchWork());
         if (terminalPreview) {
             if (cells > MAX_MATRIX && (cells > 4L * adjacency ||
-                    cells > budget.availableBytes() / 64 || cells > budget.remainingWork() / 16)) {
+                    cells > budget.availableBytes() / 64)) {
                 declined = true;
                 return true;
             }
@@ -416,12 +405,12 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
         }
         // The dense constructor must inspect every cell before yielding.
         // Try sparse matching only when no dense instance can be admitted.
-        if (terminalPreview || cells <= MAX_MATRIX && cells <= grant)
+        if (terminalPreview || cells <= MAX_MATRIX)
             matching = StateEntityMatching.create(demands, supplies,
                     (d, key) -> slots.get(d.slot()).choices.contains(key), budget);
         if (matching == null) {
             if (!terminalPreview && edges <= MAX_MATRIX && supplies.size() <= edges &&
-                    startSparse(demands, supplies, Math.min(edges, component.size()), grant)) return false;
+                    startSparse(demands, supplies, Math.min(edges, component.size()))) return false;
             declined = true;
         } else if (terminalPreview) matching.maximizeAvailable();
         return false;
@@ -431,9 +420,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
     // support (including currently empty keys) for each active slot. Use
     // this view only when the dense hard matching would have declined.
     private boolean startSparse(List<StateEntityAllocation.Demand> demands,
-            List<StateEntityAllocation.Supply<K>> supplies, long keys, long remaining) {
-        long grant = remaining - demands.size() - supplies.size();
-        if (grant < demands.size()) return false;
+            List<StateEntityAllocation.Supply<K>> supplies, long keys) {
         long bytes = 1024L + 384L * demands.size() + 160L * supplies.size() + 128L * keys;
         if (!budget.tryReserve(bytes)) return false;
         sparseBytes = bytes;
@@ -442,7 +429,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
             budget.check();
             left.put(supply.state(), supply.count());
         }
-        sparse = new CapturedStackMatching<>(left, budget, budget.nodes(), grant);
+        sparse = new CapturedStackMatching<>(left, budget);
         for (var demand : demands) {
             budget.check();
             var slot = slots.get(demand.slot());

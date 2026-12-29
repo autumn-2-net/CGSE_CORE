@@ -721,7 +721,7 @@ final class CountDualTableau implements AutoCloseable {
      * remaining fractional backlog with the observed work per cut and the
      * size of the arithmetic. This can retire a proposal, never a proof.
      */
-    boolean preferExchange(long spent, long left) {
+    boolean preferExchange(long spent) {
         if (tryExchange) return true;
         spentOnBill = spent;
         if (phase == Phase.DONE || attained || goal >= 0 || pricedSupport <= 0 || cuts == 0 ||
@@ -732,7 +732,9 @@ final class CountDualTableau implements AutoCloseable {
         long used = spent - cutStart;
         if (used < 8L * pricedSupport) return false;
         int words = Math.max(1, cost.rhs.bitLength() / Long.SIZE);
-        if ((double) used * fractional.size() * words <= (double) left * cuts) return false;
+        // Compare another pass at the observed throughput to the cost
+        // already invested here. Other active arms cannot shorten it.
+        if ((double) used * fractional.size() * words <= (double) spent * cuts) return false;
         budget.note("stock_balance", "slow_cuts; spent=" + used + "; cuts=" + cuts +
                 "; fractional=" + fractional.size());
         return true;

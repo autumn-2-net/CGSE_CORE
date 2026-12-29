@@ -30,24 +30,17 @@ public final class CapturedBuildClockTest {
         if (before) b.compilationCharge(16_384);
         try (var flow = new CapturedFlowAllocation<>(entries, producers, "T", 1, stock, Set.of(),
                 Map.of(), true, b).symbolic(GraphMode.FULL, false)) {
-            flow.startSymbolicSearch();
             if (split) check(!flow.step(), "fixture did not start building");
             if (search) b.charge(65_536 / 3);
             else if (!before) b.compilationCharge(16_384);
             long compile = b.compilationWork(), work = b.searchWork();
-            boolean shared = flow.symbolicWorkRemaining();
             while (!flow.step()) {}
             var result = flow.results();
             System.out.println(mode + " next=" + next + " firstCompile=" + compile + " firstWork=" + work +
-                    " sharedSearch=" + shared + " buildDelta=" + (b.compilationWork() - compile) + " variants=" + result);
-            if (search) {
-                check(!shared && result.isEmpty(), "suspended count model renewed a spent symbolic search window");
-                return;
-            }
-            check(shared, "shared symbolic search was already spent");
+                    " buildDelta=" + (b.compilationWork() - compile) + " variants=" + result);
             check(result.size() == 1 && result.get(0).entry() == 0 &&
                     result.get(0).ordinal().equals(BigInteger.ZERO) && result.get(0).firings().equals(BigInteger.ONE),
-                    "another owner's compile time consumed this model's build allowance");
+                    "another owner blocked a funded projection");
             try (var domain = recipe.domain(b)) {
                 var resolved = domain.resolve(result.get(0).ordinal());
                 var r = new GraphRecipe<>("r", "binding", resolved.slots(), resolved.outputs());

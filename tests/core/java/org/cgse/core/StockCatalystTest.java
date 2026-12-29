@@ -28,7 +28,7 @@ public final class StockCatalystTest {
             var credit = new CapturedStockFrontier.Funding<>(Set.of("T", "H", "M"), Map.of(), true);
             try (var walk = CapturedStockFrontier.begin(catalog, 1, i -> i,
                     Set.of("T", "H", "M", "A"), Map.of(), "T", amount, stock, fund ? credit : null,
-                    Set.of(), Map.of(), true, budget, 40_000)) {
+                    Set.of(), Map.of(), true, budget)) {
                 check(walk != null, stock);
                 while (!walk.step()) {}
                 check(!walk.stockExhausted(), "unsupported coverage");

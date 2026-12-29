@@ -45,8 +45,8 @@ public final class CapturedWindowClockTest {
     }
 
     // Empty key zero connects every slot. Each private key must pay once.
-    // Only a resumed projection shares its search deadline with the peer.
-    private static long window(boolean shared, long limit, int debit, boolean cancel, boolean expect) {
+    // A resumed projection and its peer share only the request clock.
+    private static long window(boolean migrate, long limit, int debit, boolean cancel, boolean expect) {
         var b = budget(limit);
         var stock = new LinkedHashMap<Integer, Long>() {
             long at;
@@ -70,23 +70,23 @@ public final class CapturedWindowClockTest {
                 new CapturedCatalog.Entry<>("blocked", "blocked", blocked));
         try (var flow = new CapturedFlowAllocation<>(entries, Map.of(-1, List.of(0, 1)), -1, 1,
                 stock, Set.of(), Map.of(), false, b).symbolic(GraphMode.FULL, false)) {
-            if (shared) flow.startSymbolicSearch();
-            while (!flow.step()) {}
+            if (migrate) {
+                check(!flow.step(), "one step completed the migration fixture");
+                peer(() -> { while (!flow.step()) {} });
+            } else while (!flow.step()) {}
             check(!cancel && stock.at > 0 && b.searchWork() <= limit, "request accounting");
-            if (!expect) {
-                check(flow.results().isEmpty() && flow.stockUnresolved(), "spent window became a proof");
-                if (shared) check(b.searchWork() - debit - stock.at <= SLOTS, "built a graph after expiry");
-            } else {
-                check(flow.results().size() == 1, "lost the private search grant");
-                var result = flow.results().get(0);
-                check(result.entry() == 0 && result.firings().equals(ONE), "wrong firing");
-                var left = new HashMap<>(stock);
-                try (var domain = order.domain(b)) {
-                    for (var item : domain.resolve(result.ordinal()).slots())
-                        check(item.amount() == 1 && left.remove(item.key()) != null, "invalid stock debit");
-                }
-                check(left.isEmpty(), "unpaid input");
+            check(expect && flow.results().size() == 1, "missing funded allocation");
+            var result = flow.results().get(0);
+            check(result.entry() == 0 && result.firings().equals(ONE), "wrong firing");
+            var left = new HashMap<>(stock);
+            try (var domain = order.domain(b)) {
+                for (var item : domain.resolve(result.ordinal()).slots())
+                    check(item.amount() == 1 && left.remove(item.key()) != null, "invalid stock debit");
             }
+            check(left.isEmpty(), "unpaid input");
+        } catch (PlanningBudget.Exhausted e) {
+            check(!expect && !cancel && stock.at > 0 && e.limit() == PlanningBudget.Limit.SEARCH_LIMIT
+                    && b.searchWork() > limit, "unexpected exhaustion");
         } catch (CancellationException e) {
             check(cancel && stock.at > 0, "unexpected cancellation");
         } finally {
@@ -106,7 +106,7 @@ public final class CapturedWindowClockTest {
             check(!trial.step(), "terminal fixture");
             b.compilationCharge(LIMIT / 8);
             peer(() -> { while (!trial.step()) {} });
-            check(trial.declined() == null && trial.missing().isEmpty() && trial.results().size() == 1, "terminal grant");
+            check(trial.declined() == null && trial.missing().isEmpty() && trial.results().size() == 1, "terminal matching");
             var v = trial.results().get(0);
             var row = domain.resolve(v.ordinal());
             check(v.firings().equals(ONE) && new GraphRecipe<>("r", "r", row.slots(), row.outputs()).inputs().equals(stock),
@@ -124,7 +124,7 @@ public final class CapturedWindowClockTest {
         var stock = new HashMap<>(Map.of(0, valueOf(160), 1, valueOf(198), 2, valueOf(80), 3, valueOf(34)));
         var left = new HashMap<>(stock);
         var rows = new ArrayList<Map<Integer, BigInteger>>();
-        try (var m = new CapturedStackMatching<>(stock, b, 0, 8_000)) {
+        try (var m = new CapturedStackMatching<>(stock, b)) {
             for (int i = 0; i < keys.length; i++) {
                 var costs = new LinkedHashMap<Integer, BigInteger>();
                 for (int j = 0; j < 3; j++) costs.put(keys[i][j], valueOf(prices[i][j]));
@@ -152,7 +152,7 @@ public final class CapturedWindowClockTest {
 
     public static void main(String[] args) {
         long own = window(false, LIMIT, 0, false, true);
-        window(true, LIMIT, PEER, false, false);
+        check(window(true, LIMIT, PEER, false, true) == own, "migration changed own work");
         window(false, LIMIT, 0, true, false);
         check(window(false, LIMIT, PEER, false, true) == own, "peer charged to local search");
         window(false, own + PEER - 1, PEER, false, false);

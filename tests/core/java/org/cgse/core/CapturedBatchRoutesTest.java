@@ -148,6 +148,19 @@ public final class CapturedBatchRoutesTest {
         return new CapturedDemandClosure<>(entries, indices, producers, stock, Set.of(), "T", amount, budget);
     }
 
+    // Drive the same queue and retained cursor as the owner. A work cut
+    // grants no extra search and can occur inside an antichain scan.
+    private static boolean pause(CapturedDemandClosure<String> p, PlanningBudget b, long at) {
+        var queue = new AnytimeQueue(b);
+        queue.add(p);
+        do {
+            try (var turn = queue.select().begin()) {
+                if (p.step(turn)) return false;
+            }
+        } while (b.searchWork() < at);
+        return p.parkable();
+    }
+
     // A physical word exists. Convert two C to a D, then use D+B
     // and 2A+B for two T. Check every cut through the packed suffix
     // search, including a cut within a threshold scan.
@@ -176,9 +189,7 @@ public final class CapturedBatchRoutesTest {
         for (long split = (spent + 1) / 2; split <= spent; split++) {
             var bgt = new PlanningBudget(0, split * 8, 60_000, 8192, 16L << 20, () -> false, System::nanoTime);
             try (var p = projection(entries, bgt, stock, 2)) {
-                while (!p.step()) {}
-                if (p.parkable()) {
-                    if (p.resume(0) || !p.resume(spent)) throw new AssertionError("resume at " + split);
+                if (pause(p, bgt, split)) {
                     resumes++;
                     while (!p.step()) {}
                 }
@@ -191,11 +202,9 @@ public final class CapturedBatchRoutesTest {
         var stop = new AtomicBoolean();
         var cut = new PlanningBudget(0, 4 * spent, 60_000, 8192, 16L << 20, stop::get, System::nanoTime);
         try (var p = projection(entries, cut, stock, 2)) {
-            while (!p.step()) {}
-            if (!p.parkable()) throw new AssertionError("expected suspended search");
+            if (!pause(p, cut, spent / 2)) throw new AssertionError("expected suspended search");
             stop.set(true);
             try {
-                p.resume(spent);
                 while (!p.step()) {}
                 throw new AssertionError("continued after cancellation");
             } catch (CancellationException expectedStop) {}
@@ -228,20 +237,20 @@ public final class CapturedBatchRoutesTest {
         }
         var b = new PlanningBudget(0, 4 * spent, 60_000, 8192, 16L << 20, () -> false, System::nanoTime);
         try (var p = projection(entries, b, stock, 2)) {
-            while (!p.step()) {}
+            if (!pause(p, b, spent / 2)) throw new AssertionError("no active search");
             long held = b.reservedBytes();
             if (!p.parkable() || p.releaseFor(held + 1) || !p.releaseFor(1) || !p.parkable() || b.reservedBytes() >= held)
                 throw new AssertionError("an optional cache can cover the shortfall");
-            if (!p.releaseFor(b.reservedBytes()) || p.parkable() || p.resume(spent))
+            if (!p.releaseFor(b.reservedBytes()) || p.parkable() || !p.step() || !p.path().isEmpty())
                 throw new AssertionError("resumed a retired antichain");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("retired storage");
-        // A refusal before the first model row cannot manufacture a grant.
+        // A refusal before the first model row cannot expose uninitialized stock.
         var small = budget(1023, new AtomicBoolean());
         try (var cold = new CapturedFlowAllocation<>(entries, Map.of(), "T", 2, stock, Set.of(), Map.of(), true, small)
                 .symbolic(GraphMode.FULL, false)) {
-            if (!cold.step() || cold.unclaimedCountGrant() != 0 || cold.tryUnclaimedStock())
-                throw new AssertionError("storage refusal treated as unused work");
+            if (!cold.step() || cold.tryDirectStock())
+                throw new AssertionError("started stock from an incomplete index");
         }
         // Cancel inside the first reservation under a parked demand frontier.
         PlanningBudget.Parked marker = bytes -> false;
