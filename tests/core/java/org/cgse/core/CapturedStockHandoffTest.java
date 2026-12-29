@@ -66,16 +66,22 @@ public final class CapturedStockHandoffTest {
                 boolean proven = evidence.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE);
                 if (proven != work.originalProofComplete() || proven != (plan.result() == GraphPlan.Result.MISSING_INPUT))
                     throw new AssertionError("unverified shortage " + evidence);
-                var funded = gap.isEmpty() ? plan : new GraphPlan<>("T", amount, false, plan.steps(), plan.recipes(),
-                        plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-                PlanVerifier.verify(funded);
-                PlanVerifier.verifyRuntimeInventory(funded);
-                funded.initialExact().forEach((k, n) -> {
-                    if (n.longValueExact() > stock.getOrDefault(k, 0L)) throw new AssertionError("overdraw " + k);
-                });
+                verify(plan, available);
+                for (var other : plan.alternatives()) verify(other, available);
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("leaked reservation");
         }
+    }
+
+    private static void verify(GraphPlan<String> offer, Map<String, Long> available) {
+        var funded = offer.feasible() ? offer : offer.fundedForVerification();
+        PlanVerifier.verify(funded);
+        PlanVerifier.verifyRuntimeInventory(funded);
+        funded.initialExact().forEach((key, amount) -> {
+            var stock = java.math.BigInteger.valueOf(available.getOrDefault(key, 0L));
+            var debit = offer.missingExact().getOrDefault(key, java.math.BigInteger.ZERO);
+            if (amount.compareTo(stock.add(debit)) > 0) throw new AssertionError("overdraw " + key);
+        });
     }
 
     public static void main(String[] args) {

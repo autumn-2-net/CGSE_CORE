@@ -1581,7 +1581,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 failureNeighborhood = new CountNeighborhood(linearConstraints, lower, upper, point, budget)
                         .failureRegion(region);
                 if (peers == null) peers = new BranchServices();
-                peers.failure = peers.queue.add("count_failure_repair");
+                peers.attachFailure();
             }
         }
         clearCandidate(retainSchedule);
@@ -1989,7 +1989,31 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket tables = queue.add("count_separator");
         final AnytimeQueue.Ticket restricted = queue.add("count_source_face");
         final AnytimeQueue.Ticket ordered = queue.add("count_dp");
-        AnytimeQueue.Ticket failure;
+        AnytimeQueue feedback;
+        AnytimeQueue.Ticket proposals;
+
+        // Repair uses the failed physical order shared by the branch.
+        // Charge fresh proposals as a group so adding a numeric view
+        // does not dilute service to this existing repair.
+        void attachFailure() {
+            feedback = new AnytimeQueue(budget);
+            feedback.add("count_failure_repair");
+            proposals = feedback.add("branch");
+        }
+
+        private void repairCounts() {
+            if (!failureNeighborhood.step()) return;
+            counts = failureNeighborhood.counts();
+            if (counts == null) {
+                failureNeighborhood.close();
+                failureNeighborhood = null;
+                proposals = null;
+                feedback = null;
+            } else {
+                failureCandidate = true;
+                beginScheduling();
+            }
+        }
 
         void advance(BooleanSupplier stopped) {
             boolean hasViews = viewSearch != null && viewSearch.resumable();
@@ -2013,9 +2037,25 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             tables.ready(separator != null);
             restricted.ready(sourceFace != null);
             ordered.ready(packing != null);
-            if (failure != null) failure.ready(!failureCandidate);
             var choice = queue.select();
-            if (choice == null) { state = State.UNRESOLVED; return; }
+            if (feedback != null && !failureCandidate) {
+                proposals.ready(choice != null);
+                var ticket = feedback.select();
+                try (var turn = ticket.begin()) {
+                    if (ticket == proposals) serve(choice, stopped);
+                    else {
+                        // Return the unstarted lease. Neither the producer
+                        // nor its service clock advanced on this turn.
+                        if (choice != null) choice.release();
+                        if (budget.metricsEnabled()) measuredStrategy = (String) ticket.key();
+                        repairCounts();
+                    }
+                }
+            } else if (choice != null) serve(choice, stopped);
+            else state = State.UNRESOLVED;
+        }
+
+        private void serve(AnytimeQueue.Ticket choice, BooleanSupplier stopped) {
             try (var turn = choice.begin()) {
                 if (choice == primary) {
                     advancePrimary(stopped);
@@ -2023,20 +2063,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 }
                 if (budget.metricsEnabled()) measuredStrategy = (String) choice.key();
                 var next = companionsOnly ? AfterView.YIELD : AfterView.REDUCE;
-                if (choice == failure) {
-                    if (!failureNeighborhood.step()) return;
-                    counts = failureNeighborhood.counts();
-                    if (counts == null) {
-                        failureNeighborhood.close();
-                        failureNeighborhood = null;
-                        failure.finish();
-                        failure = null;
-                    } else {
-                        failureCandidate = true;
-                        beginScheduling();
-                    }
-                    return;
-                }
                 if (choice == views) {
                     viewSearch.resume();
                     // A single step can yield its cursor without completing the
