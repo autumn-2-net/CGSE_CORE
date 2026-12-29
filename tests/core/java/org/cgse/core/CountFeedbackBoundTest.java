@@ -31,6 +31,8 @@ public final class CountFeedbackBoundTest {
         }
         for (int i = 0; i < 400; i++) checkFeasible(rng);
         explainedCut();
+        neutralGap();
+        roundedLoops(rng);
         System.out.println("CountFeedbackBoundTest passed, checks=" + checks);
     }
 
@@ -111,6 +113,75 @@ public final class CountFeedbackBoundTest {
             }
         }
         check(budget.reservedBytes() == 0, "Retained seed");
+    }
+
+    // Every solution is x = 37 + 100019*t, y = 6 + 100003*t.
+    // Both local bounds are essential for the conflict between neighbours.
+    private static void neutralGap() {
+        var a = BigInteger.valueOf(100_003);
+        var b = BigInteger.valueOf(100_019);
+        var rhs = a.multiply(BigInteger.valueOf(37)).subtract(b.multiply(BigInteger.valueOf(6)));
+        for (int mask = 1; mask <= 3; mask++) {
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, a, 1, b.negate()), rhs));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(0, a.negate(), 1, b), rhs.negate()));
+            if ((mask & 1) != 0) rows.add(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), BigInteger.valueOf(-38)));
+            if ((mask & 2) != 0) rows.add(new ExactLinearProgram.Constraint(Map.of(0, ONE), BigInteger.valueOf(100_055)));
+            var budget = budget();
+            try (var bounds = new CountBounds(2, rows, budget, 2)) {
+                while (!bounds.step()) {}
+                check(bounds.blocked() == (mask == 3), "Wrong zero-slack interval");
+                if (bounds.blocked()) {
+                    check(java.util.BitSet.valueOf(new long[]{3}).equals(bounds.conflictingAssumptions()),
+                            "A branch bound disappeared from the integer jump");
+                } else {
+                    var x = BigInteger.valueOf(mask == 1 ? 100_056 : 37);
+                    check(bounds.lowerBounds()[0].compareTo(x) <= 0 &&
+                            (bounds.upperBounds()[0] == null || x.compareTo(bounds.upperBounds()[0]) <= 0),
+                            "The adjacent integer solution was excluded");
+                }
+            }
+            check(budget.reservedBytes() == 0, "Neutral chain memory");
+        }
+    }
+
+    // A rounded prefix can be tight while earlier edges still have slack.
+    // Test all small integer points against the original, unrounded rows.
+    private static void roundedLoops(Random rng) {
+        for (int trial = 0; trial < 256; trial++) {
+            int[] w = new int[3], point = new int[3], rhs = new int[3];
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < 3; i++) {
+                w[i] = 1 + rng.nextInt(17);
+                point[i] = rng.nextInt(6);
+                rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), BigInteger.valueOf(5)));
+            }
+            for (int i = 0; i < 3; i++) {
+                int j = (i + 1) % 3;
+                rhs[i] = w[j] * point[j] - w[i] * point[i] + (trial % 3 == 0 ? 0 : rng.nextInt(4));
+                rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.valueOf(-w[i]),
+                        j, BigInteger.valueOf(w[j])), BigInteger.valueOf(rhs[i])));
+            }
+            Collections.shuffle(rows, rng);
+            var budget = budget();
+            try (var bounds = CountBounds.propagationOnly(3, rows, budget)) {
+                while (!bounds.step()) {}
+                check(!bounds.blocked(), "Planted neutral loop rejected");
+                var lo = bounds.lowerBounds();
+                var hi = bounds.upperBounds();
+                for (int key = 0; key < 216; key++) {
+                    int[] x = {key % 6, key / 6 % 6, key / 36};
+                    boolean feasible = true;
+                    for (int i = 0; i < 3; i++) {
+                        int j = (i + 1) % 3;
+                        feasible &= w[j] * x[j] - w[i] * x[i] <= rhs[i];
+                    }
+                    if (feasible) for (int i = 0; i < 3; i++)
+                        check(lo[i].intValueExact() <= x[i] && hi[i].intValueExact() >= x[i], "Rounded loop lost solution");
+                }
+            }
+            check(budget.reservedBytes() == 0, "Rounded loop memory");
+        }
     }
 
     private static List<ExactLinearProgram.Constraint> chain(int n) {

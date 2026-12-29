@@ -150,10 +150,15 @@ final class CountResiduePresolve implements AutoCloseable {
             }
             BigInteger m = g.divide(d);
             if (m.equals(BigInteger.ONE)) continue;
-            BigInteger r = rhs.divide(d).multiply(a.divide(d).mod(m).modInverse(m)).mod(m);
+            BigInteger r = coprimeResidue(a.divide(d), rhs.divide(d), m);
             merge(id, m, r);
             if (blocked) return;
         }
+    }
+
+    /** The coefficient and modulus have already been divided by their gcd. */
+    static BigInteger coprimeResidue(BigInteger coefficient, BigInteger rhs, BigInteger modulus) {
+        return rhs.multiply(coefficient.mod(modulus).modInverse(modulus)).mod(modulus);
     }
 
     private void merge(int id, BigInteger nextModulus, BigInteger nextResidue) {
@@ -165,7 +170,7 @@ final class CountResiduePresolve implements AutoCloseable {
         BigInteger quotient = nextModulus.divide(gcd), combined = old.multiply(quotient);
         if (combined.bitLength() > 512) return;
         if (!quotient.equals(BigInteger.ONE)) {
-            BigInteger multiplier = difference.divide(gcd).multiply(old.divide(gcd).mod(quotient).modInverse(quotient)).mod(quotient);
+            BigInteger multiplier = coprimeResidue(old.divide(gcd), difference.divide(gcd), quotient);
             residue[id] = residue[id].add(old.multiply(multiplier)).mod(combined);
             modulus[id] = combined;
             merged++;
