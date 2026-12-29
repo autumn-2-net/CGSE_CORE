@@ -85,21 +85,24 @@ public final class RegionSurplusRowsTest {
         var recipes = List.of(new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), outputs),
                 new GraphRecipe<>("use", "use", List.of(new GraphRecipe.Slot<>("k299", 1)), Map.of("w", 1L)));
         var budget = budget(1_000_000);
-        try (var model = RecipeCountModel.region(recipes, goals, Map.of(), Set.of(), budget, true)) {
+        try (var model = RegionBoundaryProjectionTest.projected(recipes, goals, Map.of(), Set.of(), budget)) {
             check(model != null && model.rowKeys.size() == 256 && model.rowKeys.contains("k299")
                     && model.rowKeys.containsAll(goals.keySet()), "lost demanded or consumed column");
             check(model.external.equals(Set.of("raw")) && model.keys.containsAll(outputs.keySet()), "synthetic supply");
         }
         goals.put("k256", BigInteger.ONE);
-        check(RecipeCountModel.region(recipes, goals, Map.of(), Set.of(), budget, true) == null, "active-row cap");
-        try (var model = RecipeCountModel.region(recipes, goals, Map.of(), Set.of("k299"), budget, true)) {
+        try (var model = RegionBoundaryProjectionTest.projected(recipes, goals, Map.of(), Set.of(), budget)) {
+            check(model != null && model.rowKeys.size() == goals.size() + 1 && model.rowKeys.contains("k299")
+                    && model.rowKeys.containsAll(goals.keySet()), "a late positive goal disappeared");
+        }
+        try (var model = RegionBoundaryProjectionTest.projected(recipes, goals, Map.of(), Set.of("k299"), budget)) {
             check(model != null && model.rowKeys.size() == 256, "external output counted");
         }
         check(budget.reservedBytes() == 0, "leak");
         for (int stop : new int[]{1, 5, 20, 120, 290, 450, 900}) {
             var checks = new AtomicInteger();
             var b = new PlanningBudget(0, 1_000_000, 64L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
-            try (var model = RecipeCountModel.region(recipes, goals, Map.of(), Set.of("k299"), b, true)) {
+            try (var model = RegionBoundaryProjectionTest.projected(recipes, goals, Map.of(), Set.of("k299"), b)) {
                 check(model != null, "admitted model");
             } catch (CancellationException expected) {}
             check(b.reservedBytes() == 0, "cancelled region leaked");

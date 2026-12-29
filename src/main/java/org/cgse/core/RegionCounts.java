@@ -17,24 +17,25 @@ final class RegionCounts<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean preserve, raisedTarget;
     private final PlanningBudget budget;
-    private long allowance;
     private long work, stepStarted;
     private final Map<String, GraphRecipe<K>> byId = new LinkedHashMap<>();
     private final Map<K, Long> reserve = new LinkedHashMap<>();
     private RecipeCountModel<K> model;
+    private RecipeCountModel.Region<K> building;
     private CountBounds bounds;
     private ReturnedStockBounds<K> returns;
     private Map<K, BigInteger> topUp = Map.of();
     private CountLcg alternatives;
     private CountSchedule<K> schedule;
     private Turnover turnover;
+    private AnytimeQueue orders;
     private CountProgram<K> countedProgram;
     private CountRecurrence<K> recurrence;
     private SummaryComputation<K> computation;
     private RegionSelection.Choice<K> result;
     private boolean complete, demandBlocked;
     private int refinements;
-    private BigInteger[] counts;
+    private BigInteger[] counts, upper;
     private PlanStep body;
 
     Map<K, BigInteger> topUp() { return topUp; }
@@ -43,12 +44,6 @@ final class RegionCounts<K> implements AutoCloseable {
     RegionCounts<K> seedCredits(Map<K, Long> credits) {
         if (model != null) throw new IllegalStateException("Region counts already started");
         seedCredits = credits;
-        return this;
-    }
-
-    /** Small-SCC ratio recovery keeps its full quota, including sparse propagation-cycle elimination. */
-    RegionCounts<K> scoutRegions(boolean enabled) {
-        if (enabled && recipes.size() > 6) allowance = Math.min(allowance, 32_768);
         return this;
     }
 
@@ -68,7 +63,6 @@ final class RegionCounts<K> implements AutoCloseable {
         this.external = external;
         this.preserve = preserve;
         this.budget = budget;
-        allowance = Math.min(262_144, budget.remainingWork() / 4);
         recipes.forEach(recipe -> byId.put(recipe.id(), recipe));
         work = charges.add(budget, before);
     }
@@ -89,11 +83,15 @@ final class RegionCounts<K> implements AutoCloseable {
     private boolean advance() {
         budget.check();
         if (complete) return true;
-        if (currentWork() >= allowance) return finish("work_limit");
         if (model == null) {
-            model = RecipeCountModel.region(recipes, goals, stock, external, budget, true);
+            if (building == null) building = new RecipeCountModel.Region<>(recipes, goals, stock, external, budget);
+            if (!building.step()) return false;
+            model = building.take();
+            building.close();
+            building = null;
             if (model == null) return finish("model_limit");
-            bounds = new CountBounds(recipes.size(), model.constraints, budget);
+            if (upper == null) bounds = new CountBounds(recipes.size(), model.constraints, budget);
+            else budget.note("region_returns", "trial_keys=" + topUp.size());
         }
         if (bounds != null) {
             if (!bounds.step()) return false;
@@ -106,7 +104,7 @@ final class RegionCounts<K> implements AutoCloseable {
                 if (!returns.step()) return false;
             }
             counts = bounds.lowerBounds();
-            BigInteger[] upper = bounds.upperBounds();
+            upper = bounds.upperBounds();
             if (returns != null) {
                 topUp = returns.shortfalls(counts, upper);
                 returns.close();
@@ -124,12 +122,14 @@ final class RegionCounts<K> implements AutoCloseable {
                     trial.put(key, PlanningInventory.exactAmount(stock, key).add(topUp.getOrDefault(key, BigInteger.ZERO)));
                 }
                 model.close();
-                model = RecipeCountModel.region(recipes, goals, PlanningInventory.exactSnapshot(trial), external, budget, true);
-                if (model == null) return finish("return_model_limit");
-                budget.note("region_returns", "trial_keys=" + topUp.size());
+                model = null;
+                building = new RecipeCountModel.Region<>(recipes, goals, PlanningInventory.exactSnapshot(trial), external, budget);
+                return false;
             }
-            // Multiple producers or a propagation cutoff can leave a lower
-            // bound that is not a solution. It is never an infeasibility proof.
+        }
+        if (upper != null) {
+            var limits = upper;
+            upper = null;
             for (var row : model.constraints) {
                 BigInteger sum = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
@@ -137,9 +137,7 @@ final class RegionCounts<K> implements AutoCloseable {
                     sum = sum.add(term.getValue().multiply(counts[term.getKey()]));
                 }
                 if (sum.compareTo(row.upper()) > 0) {
-                    if (recipes.size() > 64 || allowance - currentWork() < 1024) return finish("counts_incomplete");
-                    alternatives = new CountLcg(model.constraints, counts, upper, budget,
-                            Math.min(32768, allowance - currentWork()));
+                    alternatives = new CountLcg(model.constraints, counts, limits, budget);
                     return false;
                 }
             }
@@ -178,19 +176,30 @@ final class RegionCounts<K> implements AutoCloseable {
             tryTurnover();
         }
         if (turnover != null) {
-            if (!turnover.step()) return false;
-            if (turnover.choice != null) {
-                result = turnover.choice;
-                return finish("turnover");
+            // Race two orders at their own resumable boundaries. A failed
+            // schedule of the original counts cannot close the other order.
+            var task = orders.select();
+            try (var turn = task.begin()) {
+                if (task.key() == turnover) {
+                    if (!turnover.step()) return false;
+                    if (turnover.choice != null) {
+                        result = turnover.choice;
+                        return finish("turnover");
+                    }
+                    turnover.close();
+                    turnover = null;
+                    orders = null;
+                } else {
+                    if (scheduleComplete()) task.finish();
+                    return false;
+                }
             }
-            turnover.close();
-            turnover = null;
         }
         if (computation == null) {
-            if (schedule == null) schedule = new CountSchedule<>(model, counts, budget, true);
-            if (!schedule.step()) return false;
-            if (schedule.result() == CountSchedule.Result.WITNESS) body = schedule.witness();
-            else return finish("schedule_" + schedule.result() + "; funded_preview=" + (result != null));
+            if (!scheduleComplete()) return false;
+            if (schedule.result() != CountSchedule.Result.WITNESS)
+                return finish("schedule_" + schedule.result() + "; funded_preview=" + (result != null));
+            body = schedule.witness();
             computation = SummaryComputation.borrowed(body, byId, budget);
         }
         if (!computation.step()) return false;
@@ -201,7 +210,8 @@ final class RegionCounts<K> implements AutoCloseable {
         seeds.forEach((key, seed) -> reserve.merge(key, seed, Math::max));
         for (K key : reserve.keySet()) {
             BigInteger goal = demand.getOrDefault(key, BigInteger.ZERO).add(extraSeed(reserve, key));
-            if (PlanningInventory.exactAmount(stock, key).add(summary.delta(key)).compareTo(goal) < 0) {
+            if (goal.compareTo(goals.getOrDefault(key, BigInteger.ZERO)) > 0 &&
+                    PlanningInventory.exactAmount(stock, key).add(summary.delta(key)).compareTo(goal) < 0) {
                 goals.merge(key, goal, BigInteger::max);
                 changed = true;
             }
@@ -210,7 +220,7 @@ final class RegionCounts<K> implements AutoCloseable {
         // A later local limit must not discard an already verified program.
         result = new RegionSelection.Choice<>(body, summary, BigInteger.ONE, PlanningInventory.orderedCopy(reserve));
         if (changed) {
-            if (++refinements >= 4) return finish("seed_refinement_limit");
+            refinements++;
             close();
             model = null;
             schedule = null;
@@ -218,6 +228,11 @@ final class RegionCounts<K> implements AutoCloseable {
             return false;
         }
         return finish("witness");
+    }
+
+    private boolean scheduleComplete() {
+        if (schedule == null) schedule = new CountSchedule<>(model, counts, budget, true);
+        return schedule.result() != null || schedule.step();
     }
 
     private void tryTurnover() {
@@ -229,11 +244,14 @@ final class RegionCounts<K> implements AutoCloseable {
         int size = model.rowKeys.size();
         if (model.external.size() != external.size() || size < recipes.size() - 1 ||
                 size != model.constraints.size() || !needsTurnover()) return;
-        long remaining = allowance - currentWork();
+        if (size > Integer.MAX_VALUE / 2) return;
         long bytes = CountRatioForest.bytes(recipes.size(), size * 2) + 512L * size;
-        // Share the remaining local service with the original schedule.
-        if (remaining > 0 && budget.tryReserveSpare(bytes))
-            turnover = new Turnover(bytes, allowance - remaining / 2);
+        if (budget.tryReserveSpare(bytes)) {
+            turnover = new Turnover(bytes);
+            orders = new AnytimeQueue(budget);
+            orders.add(turnover);
+            orders.add(this);
+        }
     }
 
     // Only try a different count vector when the counted program still
@@ -270,7 +288,7 @@ final class RegionCounts<K> implements AutoCloseable {
      * physical schedule always leaves the original counts available.
      */
     private final class Turnover implements AutoCloseable {
-        private final long bytes, until;
+        private final long bytes;
         private final List<ExactLinearProgram.Constraint> rows = new ArrayList<>();
         private final BigInteger[] lo = new BigInteger[counts.length], hi = new BigInteger[counts.length];
         private int pairs, row;
@@ -279,9 +297,8 @@ final class RegionCounts<K> implements AutoCloseable {
         private SummaryComputation<K> replay;
         private RegionSelection.Choice<K> choice;
 
-        Turnover(long bytes, long until) {
+        Turnover(long bytes) {
             this.bytes = bytes;
-            this.until = until;
         }
 
         boolean step() {
@@ -289,7 +306,6 @@ final class RegionCounts<K> implements AutoCloseable {
                 if (!replay.step()) return false;
                 return price(replay.result());
             }
-            if (currentWork() >= until && (order == null || !order.checkingOrder())) return true;
             if (order != null) {
                 if (!order.step()) return false;
                 if (order.result() != CountSchedule.Result.WITNESS) return true;
@@ -387,6 +403,7 @@ final class RegionCounts<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (building != null) building.close();
         if (computation != null) computation.close();
         computation = null;
         if (recurrence != null) recurrence.close();

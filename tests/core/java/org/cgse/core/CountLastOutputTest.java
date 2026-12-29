@@ -75,7 +75,7 @@ public final class CountLastOutputTest {
     private static void test(Mode mode) {
         var budget = new PlanningBudget(0, 1_000_000, MEMORY, () -> false, System::nanoTime);
         var proposed = uses(3);
-        try (var model = RecipeCountModel.region(actions(), Map.of("T", BigInteger.valueOf(6), "A", ONE),
+        try (var model = RecipeCountModel.forShell(actions(), Map.of("T", BigInteger.valueOf(6), "A", ONE),
                      Map.of(), Set.of("R"), budget);
              var topology = new CountScheduleTopology<>(model, proposed, budget, true).forOrdering();
              var trial = new CountRefinedProjection<>(model, budget, 512, true, proposed)) {

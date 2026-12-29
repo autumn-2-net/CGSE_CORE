@@ -38,7 +38,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
     private BigInteger[] counts;
     private Map<String, BigInteger> countsById;
     private CountProgram<K> reordered;
-    private RecipeCountModel<K> model;
+    private CountScheduleInput<K> model;
     private CountSchedule<K> scheduling;
     private long scheduleStarted;
     private SequenceSummary<K> originalSummary;
@@ -230,7 +230,7 @@ final class RegionBootstrap<K> implements AutoCloseable {
                         }
                         supplied.put(key, count);
                     }
-                    model = RecipeCountModel.region(recipes, Map.of(), supplied, boundary, budget);
+                    model = CountScheduleInput.fixed(recipes, Map.of(), supplied, boundary, budget);
                     if (model == null) {
                         phase = 2;
                         return false;

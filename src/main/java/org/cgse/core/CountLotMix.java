@@ -120,7 +120,7 @@ final class CountLotMix implements AutoCloseable {
             if (avoid != null) for (int i = avoid.nextSetBit(0); i >= 0; i = avoid.nextSetBit(i + 1))
                 high[i] = BigInteger.ZERO;
             search = new CountLcg(preferActive > 0 || avoid != null ? new ArrayList<>(rows) : rows,
-                    low, high, budget, budget.remainingWork());
+                    low, high, budget);
             if (hint != null) search.guide(hint);
         }
         if (!search.step()) return false;

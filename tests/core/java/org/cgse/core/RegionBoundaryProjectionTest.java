@@ -23,6 +23,14 @@ public final class RegionBoundaryProjectionTest {
 
     private static PlanningBudget budget() { return new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime); }
 
+    static RecipeCountModel<String> projected(List<GraphRecipe<String>> recipes, Map<String, BigInteger> goals,
+                                              Map<String, Long> stock, Set<String> external, PlanningBudget budget) {
+        try (var build = new RecipeCountModel.Region<>(recipes, goals, stock, external, budget)) {
+            while (!build.step()) {}
+            return build.take();
+        }
+    }
+
     public static void main(String[] args) {
         for (int ports : new int[] { 255, 256, 600, 1200 }) for (boolean reverse : new boolean[] { false, true }) {
             var recipes = new ArrayList<>(recipes(ports));
@@ -32,7 +40,7 @@ public final class RegionBoundaryProjectionTest {
             stock.put("A", 1L);
             for (int i = 0; i < ports; i++) stock.put("feed" + i, 100L);
             var budget = budget();
-            try (var model = RecipeCountModel.region(recipes, goals, stock, Set.of(), budget)) {
+            try (var model = projected(recipes, goals, stock, Set.of(), budget)) {
                 check(model != null, "Boundary ports blocked a two-row model");
                 check(model.keys.size() == ports + 2 && model.constraints.size() == 2, "Boundary restoration metadata was lost");
                 for (int i = 0; i < ports; i++) check(model.external.contains("feed" + i), "Upstream input became a local requirement");
@@ -61,19 +69,48 @@ public final class RegionBoundaryProjectionTest {
             }
             check(solveBudget.reservedBytes() == 0, "Restored schedule leaked");
         }
-        constrainedRowsRemainBounded();
+        rowAndColumnCoverage();
         cancellationAndMemory();
         System.out.println("Region boundary projection: eight original-recipe schedules, row admission, memory and cancellation passed");
     }
 
-    private static void constrainedRowsRemainBounded() {
+    private static void rowAndColumnCoverage() {
         var outputs = new LinkedHashMap<String, Long>();
         for (int i = 0; i < 257; i++) outputs.put("key" + i, 1L);
         var recipes = List.of(recipe("many", Map.of(), outputs));
+        var goals = new LinkedHashMap<String, BigInteger>();
+        outputs.keySet().forEach(key -> goals.put(key, BigInteger.ONE));
         var budget = budget();
-        check(RecipeCountModel.region(recipes, Map.of(), Map.of(), Set.of(), budget) == null, "Constrained-row cap grew");
-        try (var allowed = RecipeCountModel.region(recipes, Map.of(), Map.of(), Set.of("key0"), budget)) {
+        try (var all = projected(recipes, goals, Map.of(), Set.of(), budget)) {
+            check(all != null && all.constraints.size() == outputs.size() &&
+                    all.rowKeys.containsAll(outputs.keySet()), "Locally produced constraint lost");
+        }
+        try (var allowed = projected(recipes, goals, Map.of(), Set.of("key0"), budget)) {
             check(allowed != null && allowed.constraints.size() == 256, "External output consumed a constrained-row slot");
+        }
+        var many = new LinkedHashMap<String, GraphRecipe<String>>();
+        for (int i = 0; i < 193; i++) {
+            var id = "make" + i;
+            many.put(id, recipe(id, Map.of("feed", 1L), Map.of("goal", 1L)));
+        }
+        var stock = Map.of("feed", 7L);
+        var goal = Map.of("goal", BigInteger.valueOf(7L));
+        var queue = new AnytimeQueue(budget);
+        queue.add(many);
+        int turns = 0;
+        try (var counts = new RegionCounts<>(List.copyOf(many.values()), goal, stock, Set.of(), "goal", 7, false, false, budget)) {
+            boolean done;
+            do {
+                try (var turn = queue.select().begin()) {
+                    done = counts.step();
+                    turns++;
+                }
+            } while (!done);
+            var result = counts.result();
+            check(turns > 1 && result != null && result.runs().equals(BigInteger.ONE), "Interrupted count search lost");
+            var plan = new GraphPlan<>("goal", 7, false, result.body(), many, stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
         }
         check(budget.reservedBytes() == 0, "Admission leaked");
     }
@@ -85,15 +122,22 @@ public final class RegionBoundaryProjectionTest {
             int limit = stop;
             var calls = new AtomicInteger();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> calls.incrementAndGet() >= limit, System::nanoTime);
-            try (var model = RecipeCountModel.region(recipes, goals, Map.of("A", 1L), Set.of(), budget)) {
+            try (var model = projected(recipes, goals, Map.of("A", 1L), Set.of(), budget)) {
                 if (model != null) check(model.constraints.size() == 2, "Bad admitted model");
             } catch (CancellationException expected) {}
             check(budget.reservedBytes() == 0, "Cancellation leaked at " + stop);
         }
-        for (long memory : new long[] { 1, 1024, 512L << 10 }) {
+        var measured = budget();
+        long bytes;
+        try (var model = projected(recipes, goals, Map.of("A", 1L), Set.of(), measured)) {
+            check(model != null, "Missing sparse region");
+            bytes = measured.reservedBytes();
+        }
+        check(bytes < 512L << 10 && measured.reservedBytes() == 0, "Small region materialized a fixed workspace");
+        for (long memory : new long[] { 1, 1024, bytes - 1, bytes, 512L << 10 }) {
             var budget = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
-            try (var model = RecipeCountModel.region(recipes, goals, Map.of("A", 1L), Set.of(), budget)) {
-                check(model == null, "Unfunded optional model admitted");
+            try (var model = projected(recipes, goals, Map.of("A", 1L), Set.of(), budget)) {
+                check((model != null) == (memory >= bytes), "Wrong sparse admission at " + memory);
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
         }

@@ -199,7 +199,7 @@ public final class RegionSelection<K> implements AutoCloseable {
                     if (region.cyclic() && recipes.size() > 6) {
                         countsStarted = currentWork();
                         counts = new RegionCounts<>(recipes, demand, stock, external, target, amount, forceTarget, preserve, budget)
-                                .seedCredits(seedCredits).scoutRegions(regionScout);
+                                .seedCredits(seedCredits);
                         phase = 10;
                         return false;
                     }
@@ -526,7 +526,7 @@ public final class RegionSelection<K> implements AutoCloseable {
             triedPartialCounts = true;
             countsStarted = currentWork();
             counts = new RegionCounts<>(region.recipes(), demand, stock, external, target, amount, forceTarget, preserve, budget)
-                    .seedCredits(seedCredits).scoutRegions(regionScout);
+                    .seedCredits(seedCredits);
             phase = 13;
         }
         // Keep the ordinary material preference and exact ratio repair first.
