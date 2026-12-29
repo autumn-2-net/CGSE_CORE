@@ -80,7 +80,7 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean wordApplied, wordDisabled;
     private final BitSet visited = new BitSet();
     private boolean guidedTried, guiding;
-    private boolean preferredOnly;
+    private boolean preferredOnly, unitRound;
     private long deferred, witnessBytes;
     private boolean declinedPause;
     private static final int PASS_LIMIT = 512;
@@ -327,6 +327,24 @@ final class CountSchedule<K> implements AutoCloseable {
         work.repairingOrder = true;
         work.repairOrder = order.clone();
         return work;
+    }
+
+    /** Build a minimal turn first. Repetition, cumulative loss, the last
+     * partial turn and all input checks use the ordinary count scheduler. */
+    static <K> CountSchedule<K> unitRound(CountScheduleInput<K> model, BigInteger[] counts, PlanningBudget budget) {
+        int[] order = new int[counts.length];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        var work = preferred(model, counts, order, budget);
+        work.unitRound = true;
+        return work.retainWitnessForAssembly();
+    }
+
+    long takeProgram() {
+        if (result != Result.WITNESS || !retainWitness) throw new IllegalStateException("No retained program");
+        long bytes = programMemory + witnessBytes;
+        memory -= bytes;
+        programMemory = witnessBytes = 0;
+        return bytes;
     }
 
     /** Finish upstream components before exporting their startup stock. This
@@ -663,7 +681,8 @@ final class CountSchedule<K> implements AutoCloseable {
             // Maximal batches can drain a shared cycle resource into one branch
             // before its competing producer runs. Try leaving some funded work
             // for that branch; only the resulting exact witness is accepted.
-            if (mode == 0 && runs.signum() > 0) runs = share(recipe, runs);
+            if (unitRound && passes == 0) runs = runs.min(BigInteger.ONE);
+            else if (mode == 0 && runs.signum() > 0) runs = share(recipe, runs);
             else if (mode == 1 && runs.signum() > 0) runs = runs.divide(BigInteger.TWO).max(BigInteger.ONE);
             else if (mode == 3) runs = runs.min(BigInteger.ONE);
             if (guiding && runs.signum() > 0) runs = guidedOrder.batch(recipe, runs, held, remaining);
@@ -779,7 +798,8 @@ final class CountSchedule<K> implements AutoCloseable {
             witnessSource = WitnessSource.GREEDY;
             return finish(Result.WITNESS);
         }
-        if (++passes >= (repairingOrder || guiding ? preferredPassLimit : PASS_LIMIT)) return nextAttempt();
+        passes++;
+        if (!unitRound && passes >= (repairingOrder || guiding ? preferredPassLimit : PASS_LIMIT)) return nextAttempt();
         if (stalled && !wordApplied) {
             stalledOrder = true;
             probeWindow();

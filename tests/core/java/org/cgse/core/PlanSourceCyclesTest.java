@@ -86,7 +86,7 @@ public final class PlanSourceCyclesTest {
         for (boolean reusable : new boolean[]{false, true}) for (int order = 0; order < 6; order++) {
             var recipes = recipes(reusable, false); PlanStep original = fragmented(order, false, 1);
             var budget = budget(4_000_000, MEMORY);
-            PlanStep revised = PlanSourceCycles.optimize(original, recipes, budget);
+            PlanStep revised = ProgramChecks.sources(original, recipes, budget);
             contract(original, revised, recipes);
             check(revised != original && hasAdaptiveCycle(revised), "Skipped variable pass source cycle, order=" + order);
             check(budget.reservedBytes() == 0, "Successful source rewrite leaked memory");
@@ -99,19 +99,19 @@ public final class PlanSourceCyclesTest {
         var plain = recipes(false, false);
         PlanStep dependent = fragmented(0, true, 1);
         var budget = budget(4_000_000, MEMORY);
-        PlanStep revised = PlanSourceCycles.optimize(dependent, plain, budget);
+        PlanStep revised = ProgramChecks.sources(dependent, plain, budget);
         check(revised == dependent, "Moved a cycle before its outside producer");
         contract(dependent, revised, plain);
         check(budget.reservedBytes() == 0, "Source rejection leaked memory");
 
         var consumed = recipes(false, true); PlanStep configured = fragmented(2, false, 1);
-        budget = budget(4_000_000, MEMORY); revised = PlanSourceCycles.optimize(configured, consumed, budget);
+        budget = budget(4_000_000, MEMORY); revised = ProgramChecks.sources(configured, consumed, budget);
         check(revised == configured, "Changed consumed configuration batch boundaries");
         contract(configured, revised, consumed);
         check(budget.reservedBytes() == 0, "Configuration rejection leaked memory");
 
         PlanStep huge = fragmented(0, false, Long.MAX_VALUE);
-        budget = budget(4_000_000, MEMORY); revised = PlanSourceCycles.optimize(huge, plain, budget);
+        budget = budget(4_000_000, MEMORY); revised = ProgramChecks.sources(huge, plain, budget);
         check(revised == huge, "Truncated counts above long range");
         contract(huge, revised, plain);
         check(PlanCountComputation.of(huge).get("release").compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0,
@@ -124,7 +124,7 @@ public final class PlanSourceCyclesTest {
         var wrappers = new ArrayList<PlanStep>();
         for (int i = 0; i < 8; i++) wrappers.add(new PlanStep.Repeat(nested, 1));
         PlanStep deep = new PlanStep.Sequence(wrappers);
-        budget = budget(4_000_000, MEMORY); revised = PlanSourceCycles.optimize(deep, plain, budget);
+        budget = budget(4_000_000, MEMORY); revised = ProgramChecks.sources(deep, plain, budget);
         check(revised == deep, "Deep repetition counts escaped admission");
         contract(deep, revised, plain);
         check(budget.reservedBytes() == 0, "Deep count admission leaked memory");
@@ -134,11 +134,11 @@ public final class PlanSourceCyclesTest {
     private static void lifecycle() {
         var recipes = recipes(false, false); PlanStep original = fragmented(0, false, 1);
         var low = budget(131071, MEMORY);
-        check(PlanSourceCycles.optimize(original, recipes, low) == original, "Low work budget lost original word");
+        check(hasAdaptiveCycle(ProgramChecks.sources(original, recipes, low)), "Affordable order unavailable below former cutoff");
         check(low.reservedBytes() == 0, "Low work budget retained memory");
         for (long bytes : new long[]{1, 512, 2048, 8192, 32768}) {
             var limited = budget(4_000_000, bytes); limited.failureDetail("existing diagnostic");
-            PlanStep revised = PlanSourceCycles.optimize(original, recipes, limited);
+            PlanStep revised = ProgramChecks.sources(original, recipes, limited);
             contract(original, revised, recipes);
             check(limited.reservedBytes() == 0, "Optional memory limit leaked reservations: " + bytes);
             check(limited.failureDetail().equals("existing diagnostic"), "Optional attempt replaced earlier diagnostic");
@@ -147,7 +147,7 @@ public final class PlanSourceCyclesTest {
             var calls = new AtomicInteger();
             var cancelled = new PlanningBudget(0, 4_000_000, MEMORY, () -> calls.getAndIncrement() >= at, System::nanoTime);
             try {
-                PlanSourceCycles.optimize(original, recipes, cancelled);
+                ProgramChecks.sources(original, recipes, cancelled);
                 throw new AssertionError("Ignored cancellation at " + at);
             } catch (CancellationException expected) { checks++; }
             check(cancelled.reservedBytes() == 0, "Cancelled optional pass leaked memory");
@@ -211,7 +211,7 @@ public final class PlanSourceCyclesTest {
         PlanStep original = new PlanStep.Sequence(fragments);
         for (long reserve : new long[]{13, Long.MAX_VALUE - 16}) {
             var seeds = Map.of("dust", reserve); var budget = budget(4_000_000, MEMORY);
-            PlanStep revised = PlanSourceCycles.optimize(original, recipes, budget, "goal", 64, seeds, true);
+            PlanStep revised = ProgramChecks.sources(original, recipes, budget, "goal", 64, seeds, true);
             contract(original, revised, recipes);
             check((reserve == 13) == (revised != original), "Seed-aware headroom selected the wrong rewrite");
             check(budget.reservedBytes() == 0, "Seed-aware headroom leaked memory");
@@ -225,7 +225,7 @@ public final class PlanSourceCyclesTest {
         // The order's existing target stock occupies the same physical slots as
         // explicit seed reservations. Both belong in the optional rewrite guard.
         var budget = budget(4_000_000, MEMORY);
-        PlanStep targetReserved = PlanSourceCycles.optimize(original, recipes, budget,
+        PlanStep targetReserved = ProgramChecks.sources(original, recipes, budget,
                 "dust", Long.MAX_VALUE - 16, Map.of(), false);
         check(targetReserved == original, "Ignored target reservation headroom");
         contract(original, targetReserved, recipes);
@@ -280,9 +280,10 @@ public final class PlanSourceCyclesTest {
         private static PlanningBudget budget(long work, long bytes) { return new PlanningBudget(0, work, bytes, () -> false, System::nanoTime); }
         private static void check(boolean condition, String message) { checks++; if (!condition) throw new AssertionError(message); }
         private static boolean compact(PlanStep word) {
-            if (!(word instanceof PlanStep.Sequence root) || root.children().size() != 2 ||
-                    !(root.children().get(1) instanceof PlanStep.Sequence suffix)) return false;
-            return suffix.children().stream().allMatch(PlanStep.Batch.class::isInstance);
+            var rest = new HashSet<>(PlanCountComputation.of(word).keySet());
+            var sources = Set.of("release", "infuse", "charge");
+            rest.removeAll(sources);
+            return ProgramChecks.serialSuffix(word, sources, rest);
         }
         private static void verify(Fixture fixture, PlanStep changed, Map<String, Long> seeds) {
             var before = SequenceSummary.of(fixture.word, fixture.recipes); var after = SequenceSummary.of(changed, fixture.recipes);
@@ -305,14 +306,14 @@ public final class PlanSourceCyclesTest {
                 var fixture = fixture(rotation, configuration, false, false);
                 var budget = budget(8_000_000, 32L << 20);
                 var seeds = configuration == 1 ? Map.of("charged", 1L, "tool", 1L) : Map.of("charged", 1L);
-                PlanStep revised = PlanSourceCycles.optimize(fixture.word, fixture.recipes, budget, "T", fixture.target, seeds, true);
+                PlanStep revised = ProgramChecks.sources(fixture.word, fixture.recipes, budget, "T", fixture.target, seeds, true);
                 check(revised != fixture.word, "Source cycle unexpectedly unchanged");
                 check(compact(revised) == (configuration != 3), "Consumed configuration production boundary");
                 verify(fixture, revised, seeds); check(budget.reservedBytes() == 0, "Optimizer reservation leaked");
             }
             for (boolean capacity : new boolean[]{false, true}) {
                 var fixture = fixture(0, 0, !capacity, capacity); var budget = budget(8_000_000, 32L << 20);
-                PlanStep revised = PlanSourceCycles.optimize(fixture.word, fixture.recipes, budget, "T", fixture.target, Map.of("charged", 1L), true);
+                PlanStep revised = ProgramChecks.sources(fixture.word, fixture.recipes, budget, "T", fixture.target, Map.of("charged", 1L), true);
                 check(revised != fixture.word, "Safe source prefix was discarded");
                 check(!compact(revised), "Cyclic or overflowing suffix was compacted");
                 verify(fixture, revised, Map.of("charged", 1L)); check(budget.reservedBytes() == 0, "Rejected suffix reservation leaked");
@@ -320,12 +321,12 @@ public final class PlanSourceCyclesTest {
             var fixture = fixture(0, 1, false, false);
             for (long work : new long[]{1, 131072, 150000, 1000000}) for (long memory : new long[]{1024, 8192, 65536, 32L << 20}) {
                 var budget = budget(work, memory);
-                try { verify(fixture, PlanSourceCycles.optimize(fixture.word, fixture.recipes, budget), Map.of()); }
+                try { verify(fixture, ProgramChecks.sources(fixture.word, fixture.recipes, budget), Map.of()); }
                 catch (PlanningBudget.Exhausted exhausted) { check(exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT, "Optional allocation became fatal"); }
                 check(budget.reservedBytes() == 0, "Cutoff reservation leaked");
             }
             var cancelled = new PlanningBudget(0, 1000000, 32L << 20, () -> true, System::nanoTime);
-            try { PlanSourceCycles.optimize(fixture.word, fixture.recipes, cancelled); throw new AssertionError("Cancellation swallowed"); }
+            try { ProgramChecks.sources(fixture.word, fixture.recipes, cancelled); throw new AssertionError("Cancellation swallowed"); }
             catch (CancellationException expected) { check(cancelled.reservedBytes() == 0, "Cancellation reservation leaked"); }
             return checks;
         }

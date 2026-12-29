@@ -40,15 +40,10 @@ public final class PlanSourceCyclesRuntimeTest {
         PlanStep original = new PlanStep.Sequence(passes);
         var seeds = Map.of("seed", 1L, "stamp", 2L);
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
-        PlanStep changed = PlanSourceCycles.optimize(original, recipes, budget, "goal", total, seeds, true);
+        PlanStep changed = ProgramChecks.sources(original, recipes, budget, "goal", total, seeds, true);
         check(budget.reservedBytes() == 0, "Source rewrite retained workspace");
-        check(changed != original && changed instanceof PlanStep.Sequence, "Source rewrite was not exercised");
-        var root = (PlanStep.Sequence) changed;
-        check(root.children().size() == 2 && root.children().get(1) instanceof PlanStep.Sequence,
-                "Expected source prefix and DAG suffix");
-        var suffix = (PlanStep.Sequence) root.children().get(1);
-        check(suffix.children().size() == 3 && suffix.children().stream().allMatch(PlanStep.Batch.class::isInstance),
-                "DAG suffix was not compacted");
+        check(ProgramChecks.serialSuffix(changed, Set.of(cycle), Set.of("shape", "polish", "finish")),
+                "Production must pay each suffix stage once with a completed source prefix");
         var runs = new LinkedHashMap<String, Long>();
         for (String id : recipes.keySet()) runs.put(id, total);
         var exact = new LinkedHashMap<String, BigInteger>(); runs.forEach((id, n) -> exact.put(id, BigInteger.valueOf(n)));
