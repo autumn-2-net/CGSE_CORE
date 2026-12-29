@@ -28,11 +28,12 @@ final class CountComponents implements AutoCloseable {
     private int cursor;
     private long memory;
     private boolean prepared, complete, infeasible, unresolved;
-    private final List<CountConflict> learned = new ArrayList<>();
+    private final CountMapping.Archive learned;
 
     CountComponents(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         original = rows;
         this.budget = budget;
+        learned = new CountMapping.Archive(budget);
         long bytes = 2048 + 768L * lower.length + 256L * rows.size();
         for (var row : rows) {
             budget.wordOperations(0, 1);
@@ -54,6 +55,10 @@ final class CountComponents implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
+        try (var scope = budget.retained(learned)) { return advance(); }
+    }
+
+    private boolean advance() {
         budget.check();
         if (!prepared) {
             prepared = true;
@@ -83,7 +88,7 @@ final class CountComponents implements AutoCloseable {
                     boolean impossible = polishing.infeasible();
                     if (found != null || impossible) accept(found, impossible);
                     else {
-                        importConflicts(polishing.learnedConflicts());
+                        if (!learned.collect(polishing, polishing::learnedConflicts, this::pullback)) return false;
                         polishing.close();
                         polishing = null;
                         ticket.finish();
@@ -176,7 +181,10 @@ final class CountComponents implements AutoCloseable {
 
     private void releaseComponent() {
         releaseScaling();
-        if (polishing != null) polishing.close();
+        if (polishing != null) {
+            learned.abandon(polishing);
+            polishing.close();
+        }
         polishing = null;
         local = null;
         scaled = null;
@@ -361,14 +369,14 @@ final class CountComponents implements AutoCloseable {
         return !resolved.isEmpty();
     }
 
-    private void importConflicts(List<CountConflict> values) {
+    private CountMapping pullback() {
         var component = components.get(cursor);
         List<List<Integer>> localGroups = Arrays.stream(component.variables).mapToObj(groups::get).toList();
-        memory += CountMapping.retain(learned, CountMapping.sums(localGroups, lower).conflicts(values, budget), budget);
+        return CountMapping.sums(localGroups, lower);
     }
 
     List<CountConflict> learnedConflicts() {
-        return List.copyOf(learned);
+        return learned.snapshot();
     }
 
     boolean infeasible() {
@@ -393,6 +401,7 @@ final class CountComponents implements AutoCloseable {
     @Override
     public void close() {
         releaseComponent();
+        learned.close();
         budget.release(memory);
         memory = 0;
     }

@@ -40,7 +40,7 @@ final class CountQuickSolve implements AutoCloseable {
     private boolean complete, infeasible;
     private boolean trial;
     private long memory;
-    private final List<CountConflict> learned = new ArrayList<>();
+    private final CountMapping.Archive learned;
 
     /**
      * Restricted exact-demand trials. Share one row index, and never expose
@@ -162,6 +162,7 @@ final class CountQuickSolve implements AutoCloseable {
 
     CountQuickSolve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget, boolean saturate, boolean factor) {
         this.factor = factor;
+        learned = new CountMapping.Archive(budget);
         this.budget = budget;
         variables = lower.length;
         long bytes = 1024 + 384L * variables + 16L * rows.size();
@@ -245,7 +246,8 @@ final class CountQuickSolve implements AutoCloseable {
         }
         var ticket = portfolio.select();
         if (ticket == null) return complete = true;
-        try (var turn = ticket.begin(); var retained = repair == null ? null : budget.retained(repair)) {
+        try (var turn = ticket.begin(); var facts = budget.retained(learned);
+                var retained = repair == null ? null : budget.retained(repair)) {
             if (ticket == buckets) {
                 if (!separator.step()) return false;
                 ticket.finish();
@@ -257,20 +259,22 @@ final class CountQuickSolve implements AutoCloseable {
             }
             if (ticket == parts) {
                 if (!components.step()) return false;
-                ticket.finish();
                 var value = components.counts();
                 boolean impossible = components.infeasible();
-                if (value == null && !trial && !impossible) collect(components.learnedConflicts());
+                if (value == null && !trial && !impossible &&
+                        !learned.collect(components, components::learnedConflicts, this::pullback)) return false;
+                ticket.finish();
                 components.close();
                 components = null;
                 return (value != null || impossible) && finish(value, impossible);
             }
             if (ticket == booleans) {
                 if (!binary.step()) return false;
-                ticket.finish();
                 var value = binary.counts();
                 boolean impossible = binary.infeasible();
-                if (value == null && !trial && !impossible && !originalBoolean) collect(binary.learnedConflicts());
+                if (value == null && !trial && !impossible && !originalBoolean &&
+                        !learned.collect(binary, binary::learnedConflicts, this::pullback)) return false;
+                ticket.finish();
                 binary.close();
                 binary = null;
                 if (value == null && !impossible) return false;
@@ -320,10 +324,11 @@ final class CountQuickSolve implements AutoCloseable {
             }
             if (ticket == domains) {
                 if (!domainSearch.step()) return false;
-                ticket.finish();
                 var value = domainSearch.counts();
                 boolean impossible = domainSearch.infeasible();
-                if (value == null && !trial && !impossible) collect(domainSearch.learnedConflicts());
+                if (value == null && !trial && !impossible &&
+                        !learned.collect(domainSearch, domainSearch::learnedConflicts, this::pullback)) return false;
+                ticket.finish();
                 domainSearch.close();
                 domainSearch = null;
                 return (value != null || impossible) && finish(value, impossible);
@@ -454,10 +459,8 @@ final class CountQuickSolve implements AutoCloseable {
         throw new IllegalStateException("Unknown quick count phase");
     }
 
-    private void collect(List<CountConflict> conflicts) {
-        if (conflicts.isEmpty()) return;
-        var map = CountMapping.representatives(reduction.representatives());
-        memory += CountMapping.retain(learned, map.conflicts(conflicts, budget), budget);
+    private CountMapping pullback() {
+        return CountMapping.representatives(reduction.representatives());
     }
 
     private boolean finish(BigInteger[] value, boolean impossible) {
@@ -480,7 +483,7 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     List<CountConflict> learnedConflicts() {
-        return List.copyOf(learned);
+        return learned.snapshot();
     }
 
     @Override
@@ -504,6 +507,7 @@ final class CountQuickSolve implements AutoCloseable {
         if (congruence != null) congruence.close();
         if (lpScout != null) lpScout.close();
         lpScout = null;
+        learned.close();
         budget.release(memory);
         memory = 0;
     }

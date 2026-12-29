@@ -19,7 +19,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     private final PlanningBudget budget;
     private int[] start, width, owner;
     private Encoding encoding;
-    private final List<CountConflict> learned = new ArrayList<>();
+    private final CountMapping.Archive learned;
     private CountCdcl search;
     private CountLcg lazy;
     private CountSymmetry symmetry;
@@ -39,6 +39,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
+        learned = new CountMapping.Archive(budget);
         // The source map exists even if most columns are fixed. The order
         // encoding itself is priced using its nonzero widths, below.
         long index = 64L + 16L * lower.length;
@@ -173,7 +174,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     public boolean step() {
         if (complete) return true;
         long before = budget.threadSearchTicks();
-        try { return advance(); }
+        try (var scope = budget.retained(learned)) { return advance(); }
         finally { work += charges.addSearch(budget, before); }
     }
 
@@ -194,7 +195,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             if (!lazy.step()) return false;
             counts = lazy.counts();
             infeasible = lazy.infeasible();
-            if (counts == null && !infeasible) memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
+            if (counts == null && !infeasible && !learned.collect(lazy, lazy::learnedConflicts, null)) return false;
             lazy.close();
             lazy = null;
             complete = true;
@@ -224,21 +225,8 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         }
         // Learned clauses are for continuing an unresolved search. Once
         // a checked point is available, yield it before optional mapping.
-        if (counts == null && !infeasible) for (var conflict : search.learnedConflicts()) {
-            long bytes = 128L + 144L * conflict.assumptions().size();
-            if (!budget.tryReserveSpare(bytes)) continue;
-            memory += bytes;
-            var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
-            for (var row : conflict.assumptions()) {
-                budget.check();
-                var term = row.terms().entrySet().iterator().next();
-                int literal = term.getKey(), id = owner[literal];
-                boolean minimum = term.getValue().signum() < 0;
-                BigInteger bound = lower[id].add(BigInteger.valueOf(literal - start[id] + (minimum ? 1L : 0L)));
-                assumptions.add(new ExactLinearProgram.Constraint(Map.of(id, minimum ? BigInteger.ONE.negate() : BigInteger.ONE), minimum ? bound.negate() : bound));
-            }
-            learned.add(new CountConflict(assumptions));
-        }
+        if (counts == null && !infeasible &&
+                !learned.literals(search, search::learnedConflicts, this::decode)) return false;
         if (counts == null && !infeasible && !symmetryAttempted && owner.length == lower.length) {
             symmetryAttempted = true;
             search.close();
@@ -251,6 +239,22 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         return true;
     }
 
+    private CountConflict decode(CountConflict conflict) {
+        var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
+        for (var row : conflict.assumptions()) {
+            budget.check();
+            if (row.terms().size() != 1) return null;
+            var term = row.terms().entrySet().iterator().next();
+            int literal = term.getKey(), id = owner[literal];
+            boolean minimum = term.getValue().signum() < 0;
+            if (!term.getValue().abs().equals(BigInteger.ONE) ||
+                    !row.upper().equals(minimum ? BigInteger.ONE.negate() : BigInteger.ZERO)) return null;
+            BigInteger bound = lower[id].add(BigInteger.valueOf(literal - start[id] + (minimum ? 1L : 0L)));
+            assumptions.add(CountConflict.bound(id, bound, minimum));
+        }
+        return new CountConflict(assumptions);
+    }
+
     public BigInteger[] counts() {
         return counts == null ? null : counts.clone();
     }
@@ -261,7 +265,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     }
 
     List<CountConflict> learnedConflicts() {
-        return List.copyOf(learned);
+        return learned.snapshot();
     }
 
     public long work() { return work; }
@@ -280,6 +284,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         if (lazy != null) lazy.close();
         lazy = null;
         search = null;
+        learned.close();
         budget.release(memory);
         memory = 0;
     }
