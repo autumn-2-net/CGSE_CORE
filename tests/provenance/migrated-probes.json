@@ -921,6 +921,69 @@
       "migration": "Reproduce the 360 alternating last-column projections and the fixed, unsupported-offset and dimension-change transitions. Verify lifted cuts and reject stale results without inspecting internal counters.",
       "source_artifact_sha256": "850705e4385be49754c58e1c9fedd4fcfbc6a103626b16b35eaf8543785d54dc",
       "original_sha256_lf": "3bed5e54a470a73bf4d721d13724a0457f442a682adce0061570e5158f6833c4"
+    },
+    {
+      "id": "DeferredHintProbe-3164fb80f577",
+      "original_path": "probes/java/solver-remaining-20261003/DeferredHintProbe-3164fb80f577/DeferredHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Check both the 7-by-6 conflict and 1000-row prefix of the larger pigeonhole system under real scheduler turns. Replace private grant and lifetime manipulation by recorded service, cancellation, and recovery outcomes.",
+      "source_artifact_sha256": "3164fb80f577e71a94395889df0747defa248d1803f1c94a97b2bcafe156897e",
+      "original_sha256_lf": "9c86d47ce33d85f367dacab2f27ed33d34b4d74d617995b6008eb5160082bc1e"
+    },
+    {
+      "id": "DeferredHintProbe-d5d853266adc",
+      "original_path": "probes/java/solver-remaining-20261003/DeferredHintProbe-d5d853266adc/DeferredHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Share the identical small boxes, 500 random projections, pigeonhole conflict, and limit checks through the retained hint session. Compare granted turns to uninterrupted service.",
+      "source_artifact_sha256": "d5d853266adc4e65f2cdad749e71d80416090b468ce5fcdd2d2f3284996bc681",
+      "original_sha256_lf": "4bb6766da37aa9f17015181f235b4457be1d334e806576cc4cf804d3c4044a87"
+    },
+    {
+      "id": "DeferredUnboundedHintProbe-4a7a90fbf680",
+      "original_path": "probes/java/solver-remaining-20261003/DeferredUnboundedHintProbe-4a7a90fbf680/DeferredUnboundedHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalUnboundedHintTest.java",
+      "class": "org.cgse.core.HistoricalUnboundedHintTest",
+      "migration": "Add the original -2 RHS and escape lower bound 2 to the retained coloring oracle. Verify witnesses above the 6-unit threshold and proofs below it across four scheduler turn sizes.",
+      "source_artifact_sha256": "4a7a90fbf6802230082183d17900afdde580809bdf9014e80e46c287f214ff98",
+      "original_sha256_lf": "12c37799acb5435ce16f2db94b331d69313c82b3997203a94205c3aec38bcd8f"
+    },
+    {
+      "id": "FiniteHintProbe-332bcea8a7c6",
+      "original_path": "probes/java/solver-remaining-20261003/FiniteHintProbe-332bcea8a7c6/FiniteHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Replay all 1500 projection controls and the original 600 large boxes with positive offsets and exact integer feasibility comparisons.",
+      "source_artifact_sha256": "332bcea8a7c6653d8d2a58377db535a3480f0c725a6c26f5a56bc7bf92845767",
+      "original_sha256_lf": "84cd3da728cea4b2f076ea5c5168e6989ba88e7f0345649fe41407df11a443ad"
+    },
+    {
+      "id": "FiniteHintProbe-7718e3a44745",
+      "original_path": "probes/java/solver-remaining-20261003/FiniteHintProbe-7718e3a44745/FiniteHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Preserve the same projections and large boxes. Cover denial, cancellation, and resource cleanup at actual scheduler boundaries.",
+      "source_artifact_sha256": "7718e3a44745a577d0034e0f32289e7cc20dabbf62bcf30c1b2d1a24032cd92c",
+      "original_sha256_lf": "aa641df82c54f5640a3570443221f87446264f34653f5c8d2a245ba5cac6c14f"
+    },
+    {
+      "id": "FiniteHintProbe-97d9835075fb",
+      "original_path": "probes/java/solver-remaining-20261003/FiniteHintProbe-97d9835075fb/FiniteHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Include 600 small boxes and 300 noisy inputs through the ordinary branch guide. Check the integer result and replay certificates only on original premises.",
+      "source_artifact_sha256": "97d9835075fb6b32373fbbef9ae5e5a03b3fb3172eb7be9cd834886c47d3fae3",
+      "original_sha256_lf": "88b3bc5215a94c8ea7099250c5e2793d3324ba189f2b5fbd46c90c065540bf53"
+    },
+    {
+      "id": "FiniteHintProbe-c1cd8dc97cf0",
+      "original_path": "probes/java/solver-remaining-20261003/FiniteHintProbe-c1cd8dc97cf0/FiniteHintProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalFiniteHintTest.java",
+      "class": "org.cgse.core.HistoricalFiniteHintTest",
+      "migration": "Retain both ordered box streams and all non-finite or extreme directions. Test interruption and malformed inputs without reflection or duplicated private budgets.",
+      "source_artifact_sha256": "c1cd8dc97cf06aef1f353432e8afd5268c81a710c83db1fb88cd51f3b17209af",
+      "original_sha256_lf": "14c435ee816a27fbf4ec6719941ddb4a892c6bc15dc95056f34c70445138906c"
     }
   ]
 }
