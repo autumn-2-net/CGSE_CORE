@@ -29,6 +29,7 @@ public final class CapturedBoundsOracleTest {
     public static void main(String[] args) {
         directed();
         finiteReturn();
+        lotBoundaries();
         simultaneousFeedback();
         wide();
         var random = new Random(SEED);
@@ -58,6 +59,35 @@ public final class CapturedBoundsOracleTest {
         check(bindings > 0 && prices > 0 && separators > 0 && paid > 0 && checkedSeeds > 0, "empty oracle");
         System.out.println("CapturedBoundsOracleTest samples=" + sample + " bindings=" + bindings +
                 " prices=" + prices + " separators=" + separators + " funded=" + paid + " seedChecks=" + checkedSeeds);
+    }
+
+    // A single billed unit changes nothing. A larger payment may cross
+    // a stack boundary and enable a recipe or satisfy a final reserve.
+    private static void lotBoundaries() {
+        for (int per = 1; per <= 6; per++) {
+            var row = new Rule<Integer>(List.of(new Input<>(1, List.of(item(A, per, null)), LEGACY)),
+                    List.of(new Amount<>(T, 1)), false);
+            for (long n = 0; n < per; n++) for (int bill = 1; bill <= per + 1; bill++) {
+                var model = kernel(List.of(row), new Order<>(T, 1, Map.of(A, n), Set.of(), Map.of(), true));
+                var paid = Map.of(A, valueOf(bill));
+                boolean oneLess = n + bill - 1 < per;
+                var joint = model.stockBound(paid);
+                check(joint != CapturedBounds.ClosureResult.OPEN, "original inventory");
+                check((joint == CapturedBounds.ClosureResult.TIGHT) == oneLess, "lot change");
+                check(model.blocked(paid, A, null) == oneLess, "replay paid bound");
+            }
+        }
+        var feed = new Rule<Integer>(List.of(new Input<>(1, List.of(item(B, 1, null)), LEGACY)),
+                List.of(new Amount<>(A, 1)), false);
+        var finish = new Rule<Integer>(List.of(new Input<>(1, List.of(item(A, 2, null)), LEGACY)),
+                List.of(new Amount<>(T, 1)), false);
+        var late = kernel(List.of(finish, feed), new Order<>(T, 1, Map.of(B, 1L), Set.of(), Map.of(), true));
+        var two = Map.of(A, valueOf(2));
+        check(late.stockBound(two) == CapturedBounds.ClosureResult.BLOCKED &&
+                !late.blocked(two, A, null), "extra unit crosses the boundary after feed");
+        var reserve = kernel(List.of(), new Order<>(T, 1, Map.of(T, 1L), Set.of(), Map.of(A, 1L), false));
+        check(reserve.stockBound(two) == CapturedBounds.ClosureResult.BLOCKED &&
+                !reserve.blocked(two, A, null), "final reserve is an independent obligation");
     }
 
     // One physical unit of C gives two outputs (one container). Even
@@ -306,6 +336,13 @@ public final class CapturedBoundsOracleTest {
             if (Objects.equals(lower, k)) stock[k]--;
         }
         boolean blocked = kernel.blocked(bill, lower, only);
+        if (only == null && lower != null && bill.size() == 1 && bill.containsKey(lower)) {
+            var proof = kernel.stockBound(bill);
+            boolean raw = other.blocked(Map.of(), null, null);
+            check(raw == (proof != CapturedBounds.ClosureResult.OPEN), "stock proof changed");
+            if (proof == CapturedBounds.ClosureResult.TIGHT)
+                check(blocked, "paid challenge did not replay independently");
+        }
         check(blocked == other.blocked(bill, lower, only), "order changed stock closure");
         if (blocked) check(!possible(q, all, stock, free, false), "refuted by an enabled concrete binding");
         var instance = new Order<>(T, q.amount(), q.stock(), free, q.required(), q.force());

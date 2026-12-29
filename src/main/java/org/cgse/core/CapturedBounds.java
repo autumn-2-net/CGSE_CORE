@@ -732,6 +732,8 @@ final class CapturedBounds<K> {
     private final class Closure {
         final Map<K, BigInteger> produced = new HashMap<>();
         Links index;
+        K incremented;
+        BigInteger allowance;
         final List<Gate> gates = new ArrayList<>();
         final Deque<Gate> queue = new ArrayDeque<>();
         // Each changed key fans out once per round even with many producers.
@@ -825,7 +827,17 @@ final class CapturedBounds<K> {
                 tick.run();
                 BigInteger stock = available(c.stack().what());
                 if (stock == null) return null;
-                BigInteger n = stock.divide(BigInteger.valueOf(c.stack().amount()));
+                var unit = BigInteger.valueOf(c.stack().amount());
+                BigInteger n = stock.divide(unit);
+                // Check every wave so independent replay sees the same
+                // gate sequence, including any widening. Candidate reads
+                // skipped by a zero bottleneck or an infinite gate do not
+                // participate in that gate's upper bound.
+                if (incremented != null && allowance.signum() > 0 &&
+                        incremented.equals(c.stack().what())) {
+                    tick.run();
+                    if (stock.add(allowance).compareTo(n.add(ONE).multiply(unit)) >= 0) incremented = null;
+                }
                 if (!mixed) n = n.divide(copies);
                 if (n.signum() > 0 && c.configuration()) reads = true;
                 total = total.add(n);
@@ -899,6 +911,27 @@ final class CapturedBounds<K> {
             if (order.target.equals(key)) finalAmount = finalAmount.add(BigInteger.valueOf(order.amount));
             return stock.compareTo(finalAmount) < 0;
         }
+    }
+
+    /** A stock closure also excludes a smaller single-key payment when
+     * the extra units cannot cross any used slot's next lot boundary.
+     * The delivery and reserve predicates must see unchanged quantities.
+     * The verifier still reconstructs the paid challenge independently. */
+    enum ClosureResult { OPEN, BLOCKED, TIGHT }
+
+    ClosureResult stockBound(Map<K, BigInteger> bill) {
+        var test = stock(Map.of(), null, null);
+        if (bill.size() == 1) {
+            var line = bill.entrySet().iterator().next();
+            var key = line.getKey();
+            if (!order.target.equals(key) && !order.required.containsKey(key) &&
+                    !order.external.contains(key) && line.getValue().signum() > 0) {
+                test.incremented = key;
+                test.allowance = line.getValue().subtract(ONE);
+            }
+        }
+        if (!test.impossible(false)) return ClosureResult.OPEN;
+        return test.incremented == null ? ClosureResult.BLOCKED : ClosureResult.TIGHT;
     }
 
     /** For support minimisation, give away every other legal purchase. */

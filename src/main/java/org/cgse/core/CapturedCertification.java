@@ -395,7 +395,13 @@ final class CapturedCertification<K> implements AutoCloseable {
                 }
             }
             case STOCK -> {
-                if (bounds.blocked(Map.of(), null, null)) {
+                var result = bounds.stockBound(bill);
+                if (result == CapturedBounds.ClosureResult.TIGHT) {
+                    claims.add(ORIGINAL_INFEASIBLE);
+                    claims.add(REFILL_TYPES);
+                    claims.add(REFILL_PARETO);
+                    phase = seedsThen(Phase.DONE);
+                } else if (result == CapturedBounds.ClosureResult.BLOCKED) {
                     claims.add(ORIGINAL_INFEASIBLE);
                     if (bill.isEmpty()) phase = Phase.DONE;
                     else {
