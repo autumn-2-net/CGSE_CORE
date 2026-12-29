@@ -67,4 +67,10 @@ final class ReceiptAmounts<K, V extends Number> extends AbstractMap<K, V> {
         return a instanceof ReceiptAmounts<?, ?> x && b instanceof ReceiptAmounts<?, ?> y &&
                 (x.checksum != y.checksum || !x.total.equals(y.total));
     }
+
+    /** Stable tie-break between equally large optional records on real
+     * allocation failure. Neither dominance nor equality follows from it. */
+    static long sample(Map<?, ?> map) {
+        return map instanceof ReceiptAmounts<?, ?> a ? a.checksum : map.size();
+    }
 }

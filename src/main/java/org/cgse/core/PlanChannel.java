@@ -146,13 +146,11 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
                             PlanRetention.interrupted(previous, candidate) == candidate)) {
                 // Quantity and seed optimality have different subjects.
                 // An exact smaller order proves its own seed bounds only.
-                if (!exact) next = candidate.restrictedChoice();
+                if (!exact) next = candidate.restrictedArchive();
                 else if (partial && (!selected || source != token))
                     next = candidate.reportedInDomain(GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,
                             candidate.searchNodes(), candidate.planningNanos());
                 else next = candidate;
-                if (!exact && !candidate.alternatives().isEmpty())
-                    next = next.withAlternatives(candidate.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
                 next = PlanRetention.join(next, previous);
                 adopted = true;
             } else if (exact && !partial && previous != null) {

@@ -29,7 +29,9 @@ public final class GraphPlan<K> {
     private MissingSource defaultMissingSource = MissingSource.UNASSESSED;
     private Map<K, MissingSource> missingSources = Map.of();
     private java.util.List<java.util.List<GraphRecipe<K>>> refillCycles = java.util.List.of();
-    private java.util.List<GraphPlan<K>> alternatives = java.util.List.of();
+    private ReceiptOptions<K> alternatives = ReceiptOptions.empty();
+    private boolean alternativesLimited;
+    private boolean alternativesCompared;
     private volatile Map<K, Long> initialView, missingView;
     private volatile Map<String, BigInteger> exactTimes;
     private volatile ExecutionDependencies<K> executionDependencies;
@@ -209,6 +211,8 @@ public final class GraphPlan<K> {
         seeds = original.seeds; missing = original.missing; result = status;
         searchNodes = work; planningNanos = nanos;
         seedOptimality = proof; alternatives = original.alternatives;
+        alternativesLimited = original.alternativesLimited;
+        alternativesCompared = original.alternativesCompared;
         netProductionVerified = original.netProductionVerified;
         netPrefixVerified = original.netPrefixVerified;
         targetAdvanceVerified = original.targetAdvanceVerified;
@@ -281,14 +285,38 @@ public final class GraphPlan<K> {
         return new GraphPlan<>(this, proof);
     }
 
-    /** Verified incomparable material/seed choices. Entries never contain a recursive frontier. */
+    /** Additional verified material/seed choices. The search may be unfinished,
+     * including a pending dominance comparison. A proof on this word is not
+     * evidence of coverage of the entire Pareto frontier. Entries are flat. */
     public java.util.List<GraphPlan<K>> alternatives() {
         return alternatives;
     }
 
     GraphPlan<K> withAlternatives(java.util.List<GraphPlan<K>> options) {
         GraphPlan<K> copy = new GraphPlan<>(this);
-        copy.alternatives = java.util.List.copyOf(options);
+        copy.alternatives = ReceiptOptions.copy(options);
+        if (copy.alternatives != alternatives) copy.alternativesCompared = false;
+        return copy;
+    }
+
+    /** True only for a singleton or a completed dominance sweep over this
+     * archive. This is a property of the retained set, not an optimality proof. */
+    public boolean alternativesCompared() { return alternatives.isEmpty() || alternativesCompared; }
+
+    GraphPlan<K> comparedAlternatives(ReceiptOptions<K> options) {
+        var copy = withAlternatives(options);
+        copy.alternativesCompared = true;
+        return copy;
+    }
+
+    /** True if the archive explicitly had to shed options for lack of space.
+     * False does not assert complete enumeration of the feasible set. */
+    public boolean alternativesLimited() { return alternativesLimited; }
+
+    GraphPlan<K> withLimitedAlternatives() {
+        if (alternativesLimited) return this;
+        GraphPlan<K> copy = new GraphPlan<>(this);
+        copy.alternativesLimited = true;
         return copy;
     }
 
@@ -297,6 +325,13 @@ public final class GraphPlan<K> {
         return ownedRefill(this, steps, recipes, initial, missing,
                 feasible() ? Result.FEASIBLE_NOT_PROVEN_OPTIMAL : Result.INCOMPLETE_MODEL, searchNodes)
                 .initializeSources(this);
+    }
+
+    GraphPlan<K> restrictedArchive() {
+        var primary = restrictedChoice();
+        if (alternatives.isEmpty()) return primary;
+        var view = ReceiptOptions.restricted(alternatives);
+        return alternativesCompared ? primary.comparedAlternatives(view) : primary.withAlternatives(view);
     }
 
     /**
@@ -409,6 +444,7 @@ public final class GraphPlan<K> {
         this.recipes = recipes == original.recipes ? recipes : Collections.unmodifiableMap(recipes);
         this.initial = initial == original.initial ? initial : ReceiptAmounts.freeze(initial);
         this.seeds = original.seeds;
+        this.alternativesLimited = original.alternativesLimited;
         this.missing = missing == original.missing ? missing : ReceiptAmounts.freeze(missing);
         this.result = result;
         this.seedOptimality = null;

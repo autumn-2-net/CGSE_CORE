@@ -588,8 +588,7 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
         if (selected.feasible() && selectedIncomplete) {
             // A restricted positive witness is valid, but its seed/material
             // optimality cannot cover routes absent from the captured model.
-            selected = selected.restrictedChoice()
-                    .withAlternatives(selected.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
+                selected = selected.restrictedArchive();
         }
         selected = outcomes.settle(selected);
         if ((fallbackBudget == null ? firstLimit : secondLimit) == null) {
@@ -909,6 +908,6 @@ public final class RequestPlanningWork<K> implements PlanningScheduler.Work<Grap
                         plan.result() != GraphPlan.Result.MISSING_SEED) return plan;
         if (budget.failureDetail().startsWith("PROVEN_INFEASIBLE:"))
             budget.failureDetail("RESTRICTED_PROOF_NOT_TRANSFERRED: bounded input alternatives");
-        return plan.restrictedChoice().withAlternatives(plan.alternatives().stream().map(GraphPlan::restrictedChoice).toList());
+        return plan.restrictedArchive();
     }
 }
