@@ -36,6 +36,13 @@ final class SeedOptimization<K> implements AutoCloseable {
     private long loopBytes;
     private SequenceSummary<K> summary;
     private BackwardCoverability<?> searching;
+    private AnytimeQueue orders;
+    private AnytimeQueue.Ticket fixed;
+    private PlanCountComputation priorCounts;
+    private long orderIndexBytes;
+    private CountScheduleInput<K> fixedInput;
+    private CountSchedule<K> reschedule;
+    private boolean checkingOrder;
     private SeedOutput<K> output;
     private SeedStartupGuard<K> startup;
     private Map<K, Long> proposedSeeds;
@@ -310,7 +317,26 @@ final class SeedOptimization<K> implements AutoCloseable {
                 beginSearch();
             }
             case 3 -> {
-                if (!searching.step()) return false;
+                if (orders != null) {
+                    var ticket = orders.select();
+                    try (var turn = ticket.begin()) {
+                        if (ticket == fixed) {
+                            if (!reorder()) return false;
+                            PlanStep word = reschedule == null ? null : reschedule.witness();
+                            closeOrder();
+                            if (word != null) {
+                                checkingOrder = true;
+                                inspect(word);
+                            }
+                            return false;
+                        }
+                        if (!searching.step()) return false;
+                        if (searching.result() == BackwardCoverability.Result.UNKNOWN) {
+                            ticket.finish();
+                            return false;
+                        }
+                    }
+                } else if (!searching.step()) return false;
                 var result = searching.result();
                 if (result == BackwardCoverability.Result.WITNESS) {
                     inspect(searching.witness());
@@ -490,7 +516,56 @@ final class SeedOptimization<K> implements AutoCloseable {
         return ++quantityIndex == quantityKeys.size() && finish("searched");
     }
 
+    // A retained word is a hint for this support only. A different
+    // order can remove its former loan. Never use failure of these
+    // particular counts to exclude a support or close a quantity.
+    private boolean reorder() {
+        if (reschedule != null) return reschedule.step();
+        var multiplicity = original.knownPatternTimes();
+        if (multiplicity == null) {
+            if (priorCounts == null) priorCounts = new PlanCountComputation(original.steps());
+            if (!priorCounts.step(budget)) {
+                long bytes = priorCounts.indexBytes();
+                if (bytes > orderIndexBytes) {
+                    if (!budget.tryReserveSpare(bytes - orderIndexBytes)) return true;
+                    orderIndexBytes = bytes;
+                }
+                return false;
+            }
+            original.retainCounts(priorCounts);
+            multiplicity = priorCounts.result();
+        }
+        priorCounts = null;
+        // With one active binding all repetitions are already ordered.
+        if (multiplicity.size() < 2) return true;
+        var opening = funding.minimumOpening();
+        fixedInput = CountScheduleInput.fixed(List.copyOf(original.recipes().values()), funding.goals(opening),
+                PlanningInventory.exactSnapshot(opening), external, budget);
+        if (fixedInput == null) return true;
+        var counts = new BigInteger[fixedInput.recipes.size()];
+        for (int i = 0; i < counts.length; i++) {
+            budget.check();
+            counts[i] = multiplicity.getOrDefault(fixedInput.recipes.get(i).id(), BigInteger.ZERO);
+        }
+        reschedule = new CountSchedule<>(fixedInput, counts, budget, true);
+        return false;
+    }
+
+    private void closeOrder() {
+        priorCounts = null;
+        if (orderIndexBytes != 0) budget.release(orderIndexBytes);
+        orderIndexBytes = 0;
+        if (reschedule != null) reschedule.close();
+        reschedule = null;
+        if (fixedInput != null) fixedInput.close();
+        fixedInput = null;
+        fixed = null;
+        orders = null;
+    }
+
     private void closeSearch() {
+        closeOrder();
+        checkingOrder = false;
         if (searching != null) searching.close();
         searching = null;
     }
@@ -516,6 +591,11 @@ final class SeedOptimization<K> implements AutoCloseable {
     }
 
     private void rejected() {
+        if (checkingOrder) {
+            checkingOrder = false;
+            phase = 3;
+            return;
+        }
         if (proposing) {
             if (!anotherProposal()) phase = 2;
             return;
@@ -548,6 +628,11 @@ final class SeedOptimization<K> implements AutoCloseable {
                 : new BackwardCoverability<>(actions, supplied, goals, searchExternal(),
                         displaced ? List.of() : macros, budget);
         searching.retainFrontier(displaced ? funding::restrictedReturn : null);
+        if (quantityKeys == null && !macros.isEmpty() && !funding.allowed(original.seeds())) {
+            orders = new AnytimeQueue(budget);
+            fixed = orders.add("retained counts");
+            orders.add("all counts");
+        }
         trials++;
         phase = 3;
     }

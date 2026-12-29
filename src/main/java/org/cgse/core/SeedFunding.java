@@ -166,6 +166,22 @@ final class SeedFunding<K> {
         return opening;
     }
 
+    // A trial may trade larger quantities for fewer types. Its proof
+    // marking must cover every legal loan. For a proposed ordering of
+    // the incumbent counts try the lower endpoint instead. A paid loan
+    // outside this support is deliberately absent from that proposal.
+    Map<K, BigInteger> minimumOpening() {
+        var opening = new LinkedHashMap<>(raw);
+        for (var entry : limits.entrySet()) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            K key = entry.getKey();
+            var floor = BigInteger.valueOf(mandatory.getOrDefault(key, 1L)).min(entry.getValue());
+            if (original.feasible()) floor = floor.min(PlanningInventory.exactAmount(stock, key));
+            opening.merge(key, floor, BigInteger::max);
+        }
+        return opening;
+    }
+
     Map<K, BigInteger> typeTrial() {
         var base = start();
         for (K key : mandatory.keySet()) allow(base, key, ExactAmounts.LONG_MAX);

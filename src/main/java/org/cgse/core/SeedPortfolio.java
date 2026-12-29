@@ -79,7 +79,7 @@ final class SeedPortfolio<K> implements AutoCloseable {
         if (!rescheduleTried) {
             rescheduleTried = true;
             boolean missingSeed = !best.feasible() && best.seeds().keySet().stream().anyMatch(best.missingExact()::containsKey);
-            if (missingSeed && best.recipes().size() <= 256) beginReschedule();
+            if (missingSeed) beginReschedule();
         }
         if (rescheduling != null) {
             if (!rescheduling.step()) return false;

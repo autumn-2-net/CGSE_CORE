@@ -597,8 +597,10 @@ systems), locked/unlocked LCG branching, 12,000 LP cache transitions, sparse
 activity caches, exact proof reconstruction, continuation ownership, compiler
 fusion and the large cycle cases after the old diagnostic's failed reflection.
 `CountComponentRootProofTest` keeps a complete root proof after an inconclusive
-sibling while confining guarded proofs. `SeedVerificationLifecycleTest` closes
-partially retained verification on local-budget exit and cancellation.
+sibling while confining guarded proofs. `SeedOrderReuseTest` compares an
+incumbent's reordered batches against unrestricted changes of source or
+loan size. It replays the retained result after each interruption and checks
+cleanup on cancellation, exhaustion and repeated close.
 
 `ForwardContinuationTest` checks retained original-state traversal and incremental
 independent closure verification, including incomplete grants, failed frontier
