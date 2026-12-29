@@ -68,6 +68,7 @@ public final class CountLcgFiniteTest {
             PlanningBudget left = budget(), right = budget();
             try (var exact = new CountLcg(List.of(row), low, high, left, 100000);
                  var reference = new CountLcg(List.of(row), low, high, right, 100000)) {
+                require(exact.index() && reference.index(), "initial index");
                 prepare(exact, 1, false);
                 prepare(reference, 1, true);
                 PROPAGATE.invoke(exact, 0);
@@ -97,6 +98,7 @@ public final class CountLcgFiniteTest {
                     var reverse = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), start.negate());
                     var b = budget();
                     try (var search = new CountLcg(List.of(price, reverse), low, high, b, 100000)) {
+                        require(search.index(), "initial index");
                         ACTIVITY.invoke(search, 1);
                         PROPAGATE.invoke(search, 0);
                         BigInteger cap = start.add(slack.divide(cost));
@@ -152,6 +154,7 @@ public final class CountLcgFiniteTest {
             PlanningBudget left = budget(), right = budget();
             try (var exact = new CountLcg(rows, low, high, left, 1024, true);
                  var reference = new CountLcg(rows, low, high, right, 1024, true)) {
+                require(exact.index() && reference.index(), "initial index");
                 prepare(exact, rows.size(), false);
                 prepare(reference, rows.size(), true);
                 while (true) {

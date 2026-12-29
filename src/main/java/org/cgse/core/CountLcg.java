@@ -253,7 +253,12 @@ final class CountLcg implements AutoCloseable {
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
-    private boolean complete, infeasible, paused, differenceChecked;
+    private boolean complete, infeasible, paused, indexingStarted, skipDifferences;
+    private int indexed;
+    private Iterator<Map.Entry<Integer, BigInteger>> indexing;
+    private CountDifference differences;
+    private AnytimeQueue peers;
+    private AnytimeQueue.Ticket differenceTicket, treeTicket;
     private final boolean retainProof, ownCertificate;
     private final CountProof.Source proofSource;
     private CountProof.Certificate certificate;
@@ -585,17 +590,6 @@ final class CountLcg implements AutoCloseable {
                         !(rootLow[i].signum() == 0 && BigInteger.ONE.equals(rootHigh[i])))) firstInteger = i;
             }
             proofSource = source;
-            for (int r = 0; r < rows.size(); r++) {
-                charge();
-                for (var term : rows.get(r).terms().entrySet()) {
-                    charge();
-                    if (term.getValue().signum() == 0) continue;
-                    int id = term.getKey();
-                    incident.get(boundKey(id, term.getValue().signum() > 0)).add(new Incidence(r, term.getValue()));
-                    activity[id] += 1.0 / rows.get(r).terms().size();
-                }
-                enqueue(r);
-            }
         } catch (RuntimeException | Error failure) {
             budget.release(memory);
             memory = 0;
@@ -603,11 +597,90 @@ final class CountLcg implements AutoCloseable {
         }
     }
 
+    /** Indexing shares one pass across propagation and the sparse dual.
+     * The cursor, including the next nonzero, is independent of worker and slice. */
+    boolean index() {
+        if (complete || indexed == originalRows) return true;
+        indexingStarted = true;
+        while (indexed < originalRows) {
+            var row = rows.get(indexed);
+            if (indexing == null) {
+                charge();
+                indexing = row.terms().entrySet().iterator();
+                // The public dual certificate represents at most 16384 coordinates.
+                if (!skipDifferences && row.terms().size() == 2 && low.length <= 16384) {
+                    if (differences == null) differences = new CountDifference(rootLow, rootHigh, budget);
+                    long mark = nestedMark();
+                    try {
+                        if (!differences.index(row)) {
+                            differences.close();
+                            differences = null;
+                            skipDifferences = true;
+                        }
+                    } finally { finishNested(mark); }
+                }
+            }
+            while (indexing.hasNext()) {
+                var term = indexing.next();
+                charge();
+                if (term.getValue().signum() != 0) {
+                    int id = term.getKey();
+                    incident.get(boundKey(id, term.getValue().signum() > 0)).add(new Incidence(indexed, term.getValue()));
+                    activity[id] += 1.0 / row.terms().size();
+                }
+                if (budget.yieldRequested()) return false;
+            }
+            enqueue(indexed++);
+            indexing = null;
+            if (indexed < originalRows && budget.yieldRequested()) return false;
+        }
+        if (differences != null) {
+            if (differences.ready()) {
+                peers = new AnytimeQueue(budget);
+                differenceTicket = peers.add(differences);
+                treeTicket = peers.add(this);
+            } else {
+                differences.close();
+                differences = null;
+            }
+        }
+        return true;
+    }
+
+    private boolean visit() {
+        if (indexed < originalRows && !index()) return false;
+        indexingStarted = true;
+        if (peers == null) return advance();
+        var selected = peers.select();
+        try (var turn = selected.begin()) {
+            if (selected == treeTicket) return advance();
+            long mark = nestedMark();
+            try {
+                do {
+                    if (differences.step()) {
+                        differenceProof = differences.proof();
+                        differenceTicket.finish();
+                        if (differenceProof != null) {
+                            infeasible = true;
+                            return finish("difference_cycle");
+                        }
+                        differences.close();
+                        differences = null;
+                        differenceTicket = treeTicket = null;
+                        peers = null;
+                        break;
+                    }
+                } while (!turn.yielded());
+            } finally { finishNested(mark); }
+            return false;
+        }
+    }
+
     boolean step() {
         if (complete) return true;
         // A root conflict closes the model during propagation. Publishing it
         // needs neither another service turn nor conflict-analysis workspace.
-        if (!rootConflict() && advance()) return true;
+        if (!rootConflict() && visit()) return true;
         if (!rootConflict()) return false;
         conflicts++;
         infeasible = true;
@@ -637,18 +710,6 @@ final class CountLcg implements AutoCloseable {
                     return counts != null ? finish("verified_lp_rounding") : paused || complete;
             }
             charge();
-            if (!differenceChecked) {
-                differenceChecked = true;
-                long mark = nestedMark();
-                try {
-                    differenceProof = CountDifference.contradiction(retainProof ? rows.subList(0, originalRows) : rows,
-                            rootLow, rootHigh, budget, allowance - work);
-                } finally { finishNested(mark); }
-                if (differenceProof != null) {
-                    infeasible = true;
-                    return finish("difference_cycle");
-                }
-            }
             if (conflict != null) {
                 observeDecision(true);
                 analyze();
@@ -1351,7 +1412,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     CountLcg supportEqualities(CountEqualitySupport support) {
-        if (retainProof || differenceChecked || equalitySupport != null) throw new IllegalStateException("Support requires a fresh private candidate search");
+        if (retainProof || indexingStarted || equalitySupport != null) throw new IllegalStateException("Support requires a fresh private candidate search");
         equalitySupport = Objects.requireNonNull(support);
         return this;
     }
@@ -1368,7 +1429,7 @@ final class CountLcg implements AutoCloseable {
     static long domainBytes(int variables) { return 512L + 512L * variables; }
 
     boolean supportDomains() {
-        if (equalitySupport == null || differenceChecked || domainMasks != null)
+        if (equalitySupport == null || indexingStarted || domainMasks != null)
             throw new IllegalStateException("Domains require a fresh private support search");
         // Include retained ArrayList capacity after undo as well as the
         // per-value reason pointers; popping a trail does not shrink its array.
@@ -2458,6 +2519,7 @@ final class CountLcg implements AutoCloseable {
         if (lpSession != null) lpSession.close();
         if (integerLpSession != null) integerLpSession.close();
         if (reliability != null) reliability.close();
+        if (differences != null) differences.close();
         if (rowPool != null) rowPool.close();
         budget.release(memory);
         memory = 0;

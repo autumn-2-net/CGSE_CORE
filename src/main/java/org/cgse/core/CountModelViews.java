@@ -355,10 +355,6 @@ final class CountModelViews implements AutoCloseable {
 
     /** Registration happens once. A temporary workspace or journal refusal
      * must not lose its fixed columns or keep rereading the accepted prefix. */
-    void resumeInitialBounds(long ignored) {
-        resumeInitialBounds();
-    }
-
     void resumeInitialBounds() {
         if (waitingView != null && registrationBytes <= budget.availableBytes())
             register(waitingView);

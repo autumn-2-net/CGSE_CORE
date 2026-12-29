@@ -38,6 +38,7 @@ public final class CountLcgActivityTest {
         BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO}, high = {BigInteger.TWO, BigInteger.ZERO};
         var budget = budget();
         try (var search = new CountLcg(rows, low, high, budget, 100000)) {
+            require(search.index(), "initial index");
             Object cached = ACTIVITY.invoke(search, 0);
             change(search, 0, true, BigInteger.TWO);
             inspect(search, rows, cached, 0);
@@ -53,6 +54,7 @@ public final class CountLcgActivityTest {
                                  int variable, BigInteger next) throws Exception {
         var budget = budget();
         try (var search = new CountLcg(rows, low, high, budget, 100000)) {
+            require(search.index(), "initial index");
             Object cached = ACTIVITY.invoke(search, 0);
             inspect(search, rows, cached, 0);
             require(field(cached.getClass(), "minimum").get(cached) == null, "primitive initial sum");
@@ -100,6 +102,7 @@ public final class CountLcgActivityTest {
             }
             var budget = budget();
             try (var search = new CountLcg(rows, low, high, budget, 1000000)) {
+                require(search.index(), "initial index");
                 Object[] caches = new Object[rows.size()];
                 for (int r = 0; r < rows.size(); r++) caches[r] = ACTIVITY.invoke(search, r);
                 // Direct endpoint events exercise the same cache contract as

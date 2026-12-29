@@ -577,6 +577,15 @@
       "source_artifact_sha256": "f664940c91ade1a7cdd942e453cc238ae7b120a0cf50d496c1a7bb9bb8159348",
       "original_sha256_lf": "896d3f86f8d199356ec5978f3213da0a99832b9be34ef2e921f87f33c0e74f1a",
       "isolated": true
+    },
+    {
+      "id": "DifferenceOracle-5a64aa392362",
+      "original_path": "probes/java/solver-strengthening-20261003/DifferenceOracle-5a64aa392362/DifferenceOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalDifferenceTest.java",
+      "class": "org.cgse.core.HistoricalDifferenceTest",
+      "migration": "Keep all 2500 independent Floyd-Warshall comparisons, 8192-work ceiling, unbounded and wide LCG checks, 300 cancellation points and four memory limits. Feed the same rows through the resumable difference index instead of an internal allowance.",
+      "source_artifact_sha256": "5a64aa392362702f5484b426408269263066e5127002b983d45bc18ed13c617b",
+      "original_sha256_lf": "b405150fa4081a1c2fc30ce1d93dfa47056f0c9ab1943588ddf1faf7ab98d933"
     }
   ]
 }
