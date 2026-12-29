@@ -194,7 +194,7 @@ public final class CapturedStartupPublicationTest {
         for (boolean hiddenCycle : List.of(false, true)) {
             if (hiddenCycle) entries.add(entry("return", List.of(candidate("A")), key, 2));
             var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 128L << 20,
-                    () -> false, System::nanoTime, true);
+                    () -> false, System::nanoTime);
             try (var check = new CapturedStartupVerification<>(entries, producers(entries), proposal(true, 0),
                     Map.of("A", 1L), Set.of(), budget, false)) {
                 while (!check.step()) {}

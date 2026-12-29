@@ -35,7 +35,7 @@ public final class CapturedFixedBindingTest {
     }
 
     private static long solve(CapturedCatalog<String> catalog, String raw, String choice, int count, long cache) {
-        var b = new PlanningBudget(0, 100_000, 100_000, cache, 8L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 100_000, 100_000, cache, 8L << 20, () -> false, System::nanoTime);
         var stock = Map.of(raw, (long) count, choice, (long) count);
         try (var work = catalog.begin("part" + (SIZE - 1), count, stock, Set.of(), Map.of(), false, true, b)) {
             while (!work.step()) {}

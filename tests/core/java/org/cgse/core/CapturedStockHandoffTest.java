@@ -54,7 +54,7 @@ public final class CapturedStockHandoffTest {
         for (long limit : new long[]{100_000, 500_000}) for (var gap : gaps) {
             var available = new LinkedHashMap<>(stock);
             gap.forEach((k, n) -> available.merge(k, -n, Long::sum));
-            var budget = new PlanningBudget(0, limit, limit, 8192, 256L << 20, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, limit, limit, 8192, 256L << 20, () -> false, System::nanoTime);
             try (var work = new CapturedCatalog<>(entries).begin("T", amount, available, false, true, budget)
                     .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
                 while (!work.step()) {}

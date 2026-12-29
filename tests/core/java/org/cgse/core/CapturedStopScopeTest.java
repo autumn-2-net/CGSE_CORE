@@ -30,7 +30,7 @@ public final class CapturedStopScopeTest {
     }
 
     private static void run(String test, GraphMode mode, boolean complete) throws Exception {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var w = capture(complete).begin("part", 1, Map.of(), false, true, b).graphMode(mode).conditionalPreviews(false)) {
             var child = w.getClass().getDeclaredField("solving");
             var symbolic = w.getClass().getDeclaredField("symbolic");

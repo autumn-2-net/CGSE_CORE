@@ -35,7 +35,7 @@ public final class CountPeriodScaleTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean stop) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, stop::get, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, stop::get, System::nanoTime);
     }
 
     private static void checkScale(int p, int q, long n, int missing, boolean reverse) {

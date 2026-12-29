@@ -42,7 +42,7 @@ public final class CapturedSavedBillHandoffTest {
         var cancel = test.endsWith("Cancel");
         var natural = test.endsWith("Natural");
         var control = test.endsWith("Control");
-        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var rows = turnover(tail);
         var stock = Map.of("A",1L,"D",1L,"T",2L);
         var catalog = new CapturedCatalog<>(rows);

@@ -10,7 +10,7 @@ import static org.cgse.core.CapturedRecipe.*;
 /** An independently priced exchange closure, plus checks of the reassembled slots. */
 public final class CapturedFeedProjectionTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static Input<String> slot(long n, String... keys) {

@@ -12,7 +12,7 @@ import static org.cgse.core.CapturedRecipe.*;
 /** Exact physical debits for priced substitutions, shared producers and preview priorities. */
 public final class CapturedTerminalPricingTest {
     private static PlanningBudget budget(int work) {
-        return new PlanningBudget(0, work, work, 8192, 4L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 4L << 20, () -> false, System::nanoTime);
     }
 
     private static Input<String> fixed(String key) {

@@ -36,7 +36,7 @@ public final class CountPeriodContinuationTest {
     private static void handoff(boolean cancel) {
         var stop = new AtomicBoolean();
         var pool = new PlanningMemory(65536);
-        var budget = new PlanningBudget(0, 500000, 500000, 8192, 1L << 20, stop::get, System::nanoTime, true)
+        var budget = new PlanningBudget(0, 500000, 500000, 8192, 1L << 20, stop::get, System::nanoTime)
                 .memory(pool);
         var recipes = new ArrayList<GraphRecipe<String>>();
         var counts = new BigInteger[9];
@@ -145,7 +145,7 @@ public final class CountPeriodContinuationTest {
 
     private static void verify(List<GraphRecipe<String>> recipes, long[] runs, long target,
                                Map<String, Long> stock, boolean funded) {
-        var budget = new PlanningBudget(0, 500_000, 500_000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 500_000, 500_000, 8192, 8L << 20, () -> false, System::nanoTime);
         var counts = Arrays.stream(runs).mapToObj(BigInteger::valueOf).toArray(BigInteger[]::new);
         long incidences = 0;
         var expected = new LinkedHashMap<String, BigInteger>();

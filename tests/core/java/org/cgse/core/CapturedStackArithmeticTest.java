@@ -16,7 +16,7 @@ public final class CapturedStackArithmeticTest {
     private static void checkPlan(List<Input<String>> inputs, Map<String, Long> stock,
                                   long runs, long expected, GraphMode mode) {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>("T", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("T", "T", recipe)));
         try (var work = catalog.begin("T", runs, stock, true, true, budget)
@@ -60,7 +60,7 @@ public final class CapturedStackArithmeticTest {
     private static void check(List<Input<String>> inputs, Map<String, Long> stock,
                               long runs, long expected, GraphMode mode) {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var recipe = new CapturedRecipe<>(inputs, List.of(new Amount<>("T", 1)), false, false);
         try (var domain = new CapturedRecipeDomain<>(recipe, budget);
              var matcher = new CapturedTerminalMatching<>(stock, Map.of(), Map.of("T", List.of(0)),

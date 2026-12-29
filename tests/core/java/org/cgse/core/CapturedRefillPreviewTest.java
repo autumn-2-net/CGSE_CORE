@@ -65,7 +65,7 @@ public final class CapturedRefillPreviewTest {
                 entry("make", List.of(input("B", 1)), "A"),
                 entry("back", List.of(input("A", 1)), "B"));
         for (var mode : GraphMode.values()) for (long amount : new long[]{1, Long.MAX_VALUE}) {
-            var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             try (var work = new CapturedCatalog<>(entries).begin("book", amount, Map.of("tool:3", 1L), true, true, b)
                     .graphMode(mode).conditionalPreviews(true)) {
                 while (!work.step()) {}

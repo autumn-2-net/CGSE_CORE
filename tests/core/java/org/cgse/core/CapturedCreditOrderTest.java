@@ -48,7 +48,7 @@ public final class CapturedCreditOrderTest {
         var stock = Map.of("R", 2 * orders - (shortRaw ? 1 : 0), "B", 4 * orders,
                 "ticket0", 1L, "left", 1L, "right", 2L);
         var catalog = new CapturedCatalog<>(cycle(width));
-        var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 32L << 20, () -> false, System::nanoTime);
         try (var work = catalog.begin("T", orders, stock, false, true, budget).graphMode(mode).conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();

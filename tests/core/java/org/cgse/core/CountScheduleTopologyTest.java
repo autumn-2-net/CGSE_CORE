@@ -9,7 +9,7 @@ import java.util.*;
 /** Independent reachability oracle for the physical recipe/material graph. */
 public final class CountScheduleTopologyTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 2_000_000, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 2_000_000, 64L << 20, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) {
@@ -121,7 +121,7 @@ public final class CountScheduleTopologyTest {
             }
         }
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
-        var budget = new PlanningBudget(0, 10000, 10000, 10000, 1L << 20, cancelled::get, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 10000, 10000, 10000, 1L << 20, cancelled::get, System::nanoTime);
         try (var input = CountScheduleInput.fixed(recipes, Map.of(), Map.of("x", 3L), Set.of(), budget)) {
             var topology = new CountScheduleTopology<>(input, new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, budget);
             cancelled.set(true);

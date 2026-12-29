@@ -114,7 +114,7 @@ public final class CountReverseScheduleTest {
 
     private static void fixed(List<GraphRecipe<String>> recipes, Map<String, BigInteger> stock,
                               Set<String> external, BigInteger[] counts, boolean possible, boolean decisive) {
-        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         try (var input = CountScheduleInput.fixed(recipes, Map.of(), PlanningInventory.exactSnapshot(stock), external, budget);
              var schedule = new CountSchedule<>(input, counts, budget)) {
             while (!schedule.step()) {}

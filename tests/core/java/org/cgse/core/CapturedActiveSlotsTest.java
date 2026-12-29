@@ -42,7 +42,7 @@ public final class CapturedActiveSlotsTest {
                 entry("target", "T", List.of(new Input<>(1, choices), new Input<>(1, List.of(unit("A"))))),
                 entry("blocked", "A", List.of(new Input<>(1, List.of(unit("absent"))))),
                 entry("funded", "A", List.of(new Input<>(1, List.of(unit("raw"))))));
-        var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
         try (var flow = new CapturedFlowAllocation<>(entries, Map.of("T", List.of(0), "A", List.of(1, 2)),
                 "T", 1, stock, Set.of(), Map.of(), true, budget)) {
             flow.allowTerminalPreview();
@@ -151,7 +151,7 @@ public final class CapturedActiveSlotsTest {
     private static void evaluate(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                                  boolean funded, boolean expectMatching) {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 16L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var producers = new LinkedHashMap<String, List<Integer>>();
         for (int i = 0; i < entries.size(); i++)
             producers.computeIfAbsent(entries.get(i).recipe().outputs().get(0).what(), k -> new ArrayList<>()).add(i);

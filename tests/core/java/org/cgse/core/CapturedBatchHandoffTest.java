@@ -22,7 +22,7 @@ public final class CapturedBatchHandoffTest {
     }
 
     private static PlanningBudget budget(long scans) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, scans, 8L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, scans, 8L << 20, () -> false, System::nanoTime);
     }
 
     private static Candidate<String> item(String key) {

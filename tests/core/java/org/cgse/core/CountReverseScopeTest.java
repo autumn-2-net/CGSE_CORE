@@ -13,7 +13,7 @@ import static java.math.BigInteger.*;
 /** Internal ownership tests. No player-order reproduction is implied. */
 public final class CountReverseScopeTest {
     static PlanningBudget budget() {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
     }
     static ExactLinearProgram.Constraint demand() {
         return new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, ONE.negate()), ONE.negate());

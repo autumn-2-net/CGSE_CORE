@@ -117,7 +117,7 @@ public final class CapturedWearPublicationTest {
         var checkpoint = new GraphJobRuntime.ReplanCheckpoint<>(1, "machine", 1000, Map.<String, Long>of(), held);
         var recipe = new CapturedRecipe<>(inputs, List.of(new CapturedRecipe.Amount<>("machine", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("make", "make", recipe)), true);
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         var request = new RequestPlanningWork<>(null, catalog, "machine", 1000, Map.of(), Set.of(), checkpoint,
                 true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.STOCK, true, false, budget, () -> false, report -> {});
         try (var scheduler = new PlanningScheduler(1, 2, 1024, 2_000_000)) {

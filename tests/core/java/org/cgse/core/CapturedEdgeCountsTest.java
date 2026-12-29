@@ -34,7 +34,7 @@ public final class CapturedEdgeCountsTest {
 
     private static void check(List<Input<String>> rows, long runs, Map<String, Long> stock, long expected, GraphMode mode) {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var recipe = new CapturedRecipe<>(rows, List.of(new Amount<>("T", 1)), false, false);
         try (var domain = new CapturedRecipeDomain<>(recipe, budget);
              var matcher = new CapturedTerminalMatching<>(stock, Map.of(), Map.of("T", List.of(0)),
@@ -62,7 +62,7 @@ public final class CapturedEdgeCountsTest {
 
     private static void unrelatedProducer() {
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var unrelated = new CapturedRecipe<>(List.of(new Input<>(1, List.of(item("x", 500)))),
                 List.of(new Amount<>("U", 1)), false, false);
         var root = new CapturedRecipe<>(List.of(new Input<>(1, List.of(item("P", 1))),
@@ -87,7 +87,7 @@ public final class CapturedEdgeCountsTest {
     }
 
     private static void differentUnits(boolean cancel, long work) {
-        var budget = new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime, true)
+        var budget = new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime)
                 .unitCompatibility(Objects::equals);
         var left = new LinkedHashMap<>(Map.of("fluid", BigInteger.ZERO, "item", BigInteger.ZERO));
         var selected = new LinkedHashMap<String, BigInteger>();

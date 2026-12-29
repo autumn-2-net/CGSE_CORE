@@ -50,7 +50,7 @@ public final class CountScheduleShareTest {
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
         for (var recipe : list) recipes.put(recipe.id(), recipe);
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var compiler = new GraphCompiler<>(list);
         var counts = new BigInteger[list.size()];
         Arrays.fill(counts, BigInteger.valueOf(quantity));

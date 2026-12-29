@@ -59,7 +59,7 @@ public final class CapturedPaddedSeedTest {
         var safe = PlanVerifier.initialExact(program, recipes, T, 1, seed);
         check(ordinary.equals(Map.of(A, ONE, D, ONE)), ordinary);
         check(safe.equals(Map.of(A, TWO, D, ONE)), safe);
-        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
         try (var guard = new SeedStartupGuard<>(List.of(P, G), SequenceSummary.recipe(P), stock,
                 Map.of(), Set.of(), T, 1, b)) {
             while (!guard.step()) {}

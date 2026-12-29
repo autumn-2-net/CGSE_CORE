@@ -12,7 +12,7 @@ import static java.math.BigInteger.*;
 /** Positive proposals, independent raw lower bounds and physical order. */
 public final class BalancedFlowTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> rule(String id, Map<String, Long> in, Map<String, Long> out) {

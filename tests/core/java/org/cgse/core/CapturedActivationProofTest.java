@@ -155,7 +155,7 @@ public final class CapturedActivationProofTest {
     }
 
     private static void observe(PlanningBudget.Limit stop, boolean funded) throws IOException {
-        var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, () -> false, System::nanoTime);
         try (var work = model().begin("T", 4, STOCK, false, true, budget)) {
             var target = work.proofTarget(WORK, BYTES);
             while (!work.latest().originalInfeasible()) check(!work.step(), budget.diagnostics());

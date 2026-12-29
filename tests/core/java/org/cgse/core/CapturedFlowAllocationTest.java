@@ -26,7 +26,7 @@ public final class CapturedFlowAllocationTest {
 
     private static PlanningBudget nextBudget() {
         return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     private static CapturedRecipe.Input<String> either(String first, String second) {

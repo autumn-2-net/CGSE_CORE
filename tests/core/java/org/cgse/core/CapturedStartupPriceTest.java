@@ -53,7 +53,7 @@ public final class CapturedStartupPriceTest {
         long credit = name.equals("held") ? 1 : 0;
         var stock = new LinkedHashMap<>(Map.of("A", available + 1 - credit));
         if (credit > 0) stock.put("B", credit);
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 4L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 4L << 20, () -> false, System::nanoTime);
         try (var verify = new CapturedStartupVerification<>(entries, sources, word, stock, Set.of(), b, false)) {
             while (!verify.step()) {}
             if (verify.accepted() != (ready || terminal))

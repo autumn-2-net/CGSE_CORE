@@ -12,7 +12,7 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedRatioFlowTest {
     private static PlanningBudget budget() {
         return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     // Each block is shared by two rows. Its common scale may be a

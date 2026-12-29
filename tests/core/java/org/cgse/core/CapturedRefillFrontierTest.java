@@ -51,7 +51,7 @@ public final class CapturedRefillFrontierTest {
         stock.put("X", n - (gaps >= 1 ? 1L : 0L));
         stock.put("Y", n - (gaps >= 2 ? 1L : 0L));
         var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         var work = new CapturedCatalog<>(entries).begin("T", n, stock, false, true, budget)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true);
         if (slice == 0) {

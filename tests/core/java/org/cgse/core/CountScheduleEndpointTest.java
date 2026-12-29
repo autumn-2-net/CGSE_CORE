@@ -17,7 +17,7 @@ public final class CountScheduleEndpointTest {
 
     private static void examine(List<GraphRecipe<String>> rules, Map<String, Long> stock,
                                 Map<String, BigInteger> counts, boolean feasible) {
-        var b = new PlanningBudget(0, 16_000, 16_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 16_000, 16_000, 8192, 1L << 20, () -> false, System::nanoTime);
         var sizes = rules.stream().map(r -> counts.get(r.id())).toArray(BigInteger[]::new);
         try (var model = CountScheduleInput.fixed(rules, Map.of("T", valueOf(15)), stock, Set.of(), b);
              var work = CountSchedule.forFlow(model, sizes, b, false)) {
@@ -78,7 +78,7 @@ public final class CountScheduleEndpointTest {
                 var sizes = rules.stream().map(r -> counts.get(r.id())).toArray(BigInteger[]::new);
                 for (long extra = 0; extra <= 2; extra += 2) {
                     var stock = backwards ? Map.of("X", extra, "Y", 2L) : Map.of("X", 1L + extra);
-                    var b = new PlanningBudget(0, 4_000, 4_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+                    var b = new PlanningBudget(0, 4_000, 4_000, 8192, 1L << 20, () -> false, System::nanoTime);
                     try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
                          var window = CountPeriodWindow.create(model, sizes, 6, BigInteger.ONE, b)) {
                         while (!window.step()) b.check();

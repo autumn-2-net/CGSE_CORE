@@ -31,7 +31,7 @@ public final class CapturedBatchRoutesTest {
     }
 
     private static PlanningBudget budget(long bytes, AtomicBoolean stop) {
-        return new PlanningBudget(0, 60_000, 60_000, 8192, bytes, stop::get, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000, 60_000, 8192, bytes, stop::get, System::nanoTime);
     }
 
     private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
@@ -284,7 +284,7 @@ public final class CapturedBatchRoutesTest {
                 rule("Y", List.of(ab), "Y", 1),
                 rule("T1", List.of(take("X", 1), take("Y", 1)), "T", 1),
                 rule("wild", List.of(take("P", 1)), "Y", 2));
-        var b = new PlanningBudget(0, 245, 8192, 8192, 512L << 10, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 245, 8192, 8192, 512L << 10, () -> false, System::nanoTime);
         check(entries, Map.of("A", 1L, "B", 0L, "D", 4L), 1, null, "source_search", b);
     }
 

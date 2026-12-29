@@ -32,7 +32,7 @@ public final class CountPeriodReceiptTest {
     }
 
     private static long run(boolean reverse, long granted, boolean partial) {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var stock = new Stock(b);
         stock.put("cold", 1L);
         stock.put("ore", 32L);

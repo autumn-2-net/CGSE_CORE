@@ -12,7 +12,7 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedScaledFlowTest {
     private static PlanningBudget budget() {
         return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     // The third row needs all of block 1, displacing row 1 to block 0

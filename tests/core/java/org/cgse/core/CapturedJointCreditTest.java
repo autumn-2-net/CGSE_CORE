@@ -58,7 +58,7 @@ public final class CapturedJointCreditTest {
         int lot = 2+(collateral || name.equals("paid") ? 1 : 0);
         var stock = new LinkedHashMap<>(Map.of("A",lot+(ready?1L:0)-haveB,"ore",4L,"D",4L,"water",4L));
         if (haveB > 0) stock.put("B",(long)haveB);
-        var b = new PlanningBudget(0,100_000,100_000,8192,32L<<20,()->false,System::nanoTime,true);
+        var b = new PlanningBudget(0,100_000,100_000,8192,32L<<20,()->false,System::nanoTime);
         if (name.equals("before")) b.charge(50_000);
         try (var verify = new CapturedStartupVerification<>(entries,byOutput,word,stock,Set.of(),b,false)) {
             if (name.equals("clock")) {

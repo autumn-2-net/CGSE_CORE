@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 
 public final class CapturedStackMatchingTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     // Every key is short of a stack. Half the slots take the largest residues.

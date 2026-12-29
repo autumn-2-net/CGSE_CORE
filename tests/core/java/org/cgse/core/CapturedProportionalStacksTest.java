@@ -11,7 +11,7 @@ import static org.cgse.core.CapturedRecipe.*;
 public final class CapturedProportionalStacksTest {
     private static PlanningBudget budget() {
         return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     // Taking runs / width stacks from every key for each input is feasible

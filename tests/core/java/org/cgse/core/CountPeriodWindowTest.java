@@ -146,7 +146,7 @@ public final class CountPeriodWindowTest {
         var stock = Map.of("R", 15L);
         var n = valueOf(15);
         var amounts = new BigInteger[]{n, n.multiply(TWO), n, n};
-        var b = new PlanningBudget(0, 1600, 1600, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1600, 1600, 8192, 1L << 20, () -> false, System::nanoTime);
         try (var model = CountScheduleInput.fixed(rules, Map.of("T", n), stock, Set.of(), b);
              var work = CountSchedule.forFlow(model, amounts, b, false)) {
             while (!work.step()) b.check();
@@ -369,7 +369,7 @@ public final class CountPeriodWindowTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean cancel) {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 4096, 64L << 20, cancel::get, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 4096, 64L << 20, cancel::get, System::nanoTime);
     }
 
     private static PlanStep period(List<GraphRecipe<String>> recipes, BigInteger count,

@@ -6,7 +6,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** A NEXT symbol binding is already validated when its final coverage rows are copied. */
+/** A symbolic binding is already validated when its final coverage rows are copied. */
 public final class CapturedCoverageCostTest {
     private record Marks(long search, long build, long retention, long annotations, long bytes) {
         static Marks of(PlanningBudget b) {
@@ -26,7 +26,7 @@ public final class CapturedCoverageCostTest {
                 List.of(option("raw0"), option("raw1")))),
                 List.of(new CapturedRecipe.Amount<>("G", 1)), false, false);
         var catalog = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("finish", "finish", recipe)));
-        var budget = new PlanningBudget(0, 1_000_000, cap, 0, 64L << 20, () -> false, () -> 0L, true);
+        var budget = new PlanningBudget(0, 1_000_000, cap, 0, 64L << 20, () -> false, () -> 0L);
         Observation out;
         try (var work = catalog.begin("G", 1, Map.of("raw1", 1L), preserve, true, budget)) {
             for (int i = 0; work.latest().plan() == null; ++i) {

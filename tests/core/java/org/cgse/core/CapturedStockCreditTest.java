@@ -20,7 +20,7 @@ public final class CapturedStockCreditTest {
     }
 
     private static PlanningBudget budget(int work) {
-        return new PlanningBudget(0, work, work, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static Candidate<String> option(String key, long n) {

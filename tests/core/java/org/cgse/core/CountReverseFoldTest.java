@@ -11,7 +11,7 @@ import static java.math.BigInteger.ONE;
  * or a binding with the same ID may not. */
 public final class CountReverseFoldTest {
     public static void main(String[] args) {
-        var budget = new PlanningBudget(0, 16_000, 16_000, 0, 1L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 16_000, 16_000, 0, 1L << 20, () -> false, System::nanoTime);
         var rule = recipe(1);
         var stock = Map.of("A", 1L);
         CountSchedule.Fold<String> fold;
