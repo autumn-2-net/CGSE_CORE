@@ -460,6 +460,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (speculativeCandidate() && status != CountSchedule.Result.WITNESS) {
                 // Failure to schedule a local-search candidate must leave the
                 // original count domain and all the other strategies available.
+                // DEAD also exposes a physical bottleneck to the root's
+                // independent reachability search. It only excludes this
+                // exact multiset. UNKNOWN carries no such evidence.
+                if (status == CountSchedule.Result.DEAD) executionRefined = true;
                 rejectSpeculativeCandidate();
                 return;
             }
