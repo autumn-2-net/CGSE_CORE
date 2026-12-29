@@ -11,7 +11,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
 
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
-    private final List<CountSchedule<K>> paused = new ArrayList<>();
+    private final Deque<CountSchedule<K>> paused = new ArrayDeque<>();
     private final LinkedHashMap<List<BigInteger>, Witness> witnesses = new LinkedHashMap<>();
     final CountProgramSummaries<K> programs;
 
@@ -44,7 +44,6 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         if (paused.contains(schedule)) return true;
         // Leases are removed on acquisition, so parallel workers never mutate
         // one continuation concurrently. Reservations remain with the owner.
-        if (paused.size() == 4) paused.remove(0).close();
         paused.add(schedule);
         budget.note("count_schedule_reuse", "paused; same_request_continuation");
         return true;
@@ -59,7 +58,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         if (paused.isEmpty()) return null;
         budget.checkpoint();
         budget.note("count_schedule_reuse", "resumed_without_duplicate; same_request_model");
-        return paused.remove(0);
+        return paused.removeFirst();
     }
 
     @Override
@@ -78,7 +77,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
                 budget.release(it.next().bytes);
                 it.remove();
             }
-            while (!paused.isEmpty() && budget.shortage(request) > 0) paused.remove(0).close();
+            while (!paused.isEmpty() && budget.shortage(request) > 0) paused.removeFirst().close();
         }
     }
 
@@ -118,30 +117,31 @@ final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudg
         // A supplied macro bypasses this pool. A per-push debit matters only
         // if this verified count vector actually uses the binding.
         if (model.batchSensitive(counts)) return;
-        List<BigInteger> key = List.copyOf(Arrays.asList(counts));
-        if (witnesses.containsKey(key)) return;
+        if (witnesses.containsKey(Arrays.asList(counts))) return;
         long bytes = 256 + counts.length * 64L;
         for (var count : counts) {
             bytes += (count.bitLength() + 7L) / 8;
         }
-        Deque<PlanStep> pending = new ArrayDeque<>();
-        pending.add(program);
-        int nodes = 0;
+        // Traverse by child cursor. A single long sequence must not enqueue
+        // all its children or evict a funded program for an unrelated key.
+        Deque<Iterator<PlanStep>> pending = new ArrayDeque<>();
+        pending.push(Collections.singletonList(program).iterator());
         while (!pending.isEmpty()) {
-            if (++nodes > 4096 || !budget.tryCacheCharge(1)) return;
-            PlanStep next = pending.removeLast();
+            var cursor = pending.peek();
+            if (!cursor.hasNext()) { pending.pop(); continue; }
+            if (!budget.tryCacheCharge(1)) return;
+            PlanStep next = cursor.next();
             bytes += 128;
-            if (next instanceof PlanStep.Sequence s) {
-                if (pending.size() + s.children().size() > 4096) return;
-                pending.addAll(s.children());
-            } else if (next instanceof PlanStep.Repeat r) pending.add(r.body());
+            if (next instanceof PlanStep.Sequence s) pending.push(s.children().iterator());
+            else if (next instanceof PlanStep.Repeat r) pending.push(Collections.singletonList(r.body()).iterator());
         }
-        if (bytes > budget.availableBytes() / 16 || !budget.tryReserveSpare(bytes)) return;
-        if (witnesses.size() == 16) {
-            var iterator = witnesses.values().iterator();
-            budget.release(iterator.next().bytes);
-            iterator.remove();
+        if (!budget.tryReserveSpare(bytes)) return;
+        boolean owned = false;
+        try {
+            witnesses.put(List.copyOf(Arrays.asList(counts)), new Witness(program, bytes));
+            owned = true;
+        } finally {
+            if (!owned) budget.release(bytes);
         }
-        witnesses.put(key, new Witness(program, bytes));
     }
 }

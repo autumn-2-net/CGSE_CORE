@@ -62,9 +62,11 @@ public final class CountCooperationTest {
             var plan = search.result();
             if (plan != null) HistoricalFixtures.delivery(f, plan, false, true);
             if (observe) {
+                long observedTicks = b.searchTicks(), reserved = b.reservedBytes();
                 var charges = b.metrics().strategies().values();
                 check(charges.stream().anyMatch(v -> v.chargedWork() > 0), "Lost strategy effort");
-                check(b.metrics().strategies().equals(b.metrics().strategies()), "Unstable observations");
+                check(b.searchTicks() == observedTicks && b.reservedBytes() == reserved,
+                        "Inspecting strategy metrics consumed solver resources");
             }
             return new Outcome(b.nodes(), b.searchTicks(), plan == null ? Map.of() : plan.patternTimesExact(), limited);
         } finally {

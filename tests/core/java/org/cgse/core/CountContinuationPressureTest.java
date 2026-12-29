@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 /** Shared schedule leases must outlive unrelated pressure and transfer across workers. */
 public final class CountContinuationPressureTest {
     private static final int N = 80;
-    private static final Map<Integer, Long> STOCK = Map.of(0, 3L);
+    private static final Map<Integer, Long> STOCK = Map.of(0, 11L);
 
     private static BigInteger[] counts(int n) {
         var v = new BigInteger[N];
@@ -41,6 +41,25 @@ public final class CountContinuationPressureTest {
         try (var model = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(rules.values())),
                 N, 1, STOCK, Map.of(), Set.of(), Set.of(), true, b);
              var pool = new CountScheduleContinuations<>(model, b)) {
+            // A parked task keeps its own workspace. A fixed queue length may
+            // not retire paid search when the whole frontier fits.
+            var parked = new ArrayList<CountSchedule<Integer>>();
+            for (int i = 1; i <= 11; i++) {
+                var cursor = pool.acquire(counts(i));
+                check(!cursor.step() && pool.retain(cursor), "Could not retain a live cursor");
+                parked.add(cursor);
+            }
+            Collections.shuffle(parked, new Random(17));
+            for (var cursor : parked) {
+                int runs = 1;
+                while (runs <= parked.size() && !cursor.sameCounts(counts(runs))) runs++;
+                check(runs <= parked.size(), "Lost count identity");
+                var key = counts(runs);
+                try (var item = worker.submit(() -> pool.acquire(key)).get(10, TimeUnit.SECONDS)) {
+                    check(item == cursor, "Live cursor replaced with a cold restart under no pressure");
+                }
+            }
+            check(!pool.hasPending(), "Lease not transferred");
             // Keep the same live search workspace in both runs. Only the
             // owner filling the remaining space differs.
             long search = 8L << 20;
