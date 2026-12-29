@@ -424,6 +424,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return join == null ? null : join.thenApply(ignored -> null);
     }
 
+    boolean awaitingWorkers() {
+        return PlanRetention.inFlight(running);
+    }
+
     boolean paused() {
         return paused;
     }

@@ -107,7 +107,46 @@ public final class SchedulerWaitHandleTest {
         } finally { gate.open(); }
     }
 
+    private static void set(Object owner, String field, Object value) throws ReflectiveOperationException {
+        var f = owner.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        f.set(owner, value);
+    }
+
+    // Simulate a frontier switch between worker completion and receipt
+    // collection. A settled worker must never park an unrelated stock step.
+    static void parkedWave(boolean count) throws Exception {
+        var compiler = new GraphCompiler<>(List.of(new GraphRecipe<>("r", "r",
+                List.of(new GraphRecipe.Slot<>("in", 1)), Map.of("out", 1L))));
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
+                () -> false, System::nanoTime, true);
+        var stock = Map.of("in", 1L);
+        var graph = new GraphPlanningWork<>(compiler, "out", 1, stock, false, true, budget);
+        Object owner = count ? new IntegerCountSearch<>(compiler, "out", 1, stock,
+                Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime(), null, false)
+                : compiler.begin("out", Map.of(), Set.of(), budget);
+        String barrier = count ? "running" : "parallelEdges";
+        var wave = new CompletableFuture<Void>();
+        set(graph, count ? "countSearch" : "compiling", owner);
+        set(owner, barrier, wave);
+        try {
+            set(graph, "phase", 19);
+            var signal = graph.waitingFor();
+            if (signal == null || signal.isDone()) throw new AssertionError("Live join hidden");
+            wave.complete(null);
+            if (!signal.isDone() || graph.waitingFor() != null) throw new AssertionError("Stale wait");
+            set(graph, "phase", count ? 14 : 1);
+            if (!graph.waitingFor().isDone()) throw new AssertionError("Lost handoff");
+        } finally {
+            set(owner, barrier, null);
+            graph.close();
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked wave");
+    }
+
     public static void main(String[] args) throws Exception {
+        parkedWave(false);
+        parkedWave(true);
         if (args.length==0) args = ("compileCancel compileComplete compileNormal " +
                 "countCancel countComplete countNormal").split(" ");
         for (String mode : args) run(mode);

@@ -1,0 +1,175 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Raw execution, exhaustive small covers and interruptions of the positive-only stock probes. */
+public final class StockSupplyTest {
+    private static PlanningBudget budget(long work, long bytes) {
+        return new PlanningBudget(0, work, work, 0, bytes, () -> false, System::nanoTime);
+    }
+
+    private static GraphRecipe<String> rule(String id, Map<String, Long> outputs, String... inputs) {
+        return new GraphRecipe<>(id, id, Arrays.stream(inputs).map(k -> new GraphRecipe.Slot<>(k, 1)).toList(), outputs);
+    }
+
+    private static void check(boolean ok) {
+        if (!ok) throw new AssertionError();
+    }
+
+    private static void replay(PlanStep steps, List<GraphRecipe<String>> originals, Map<String, Long> stock, long amount) {
+        var rows = new HashMap<String, GraphRecipe<String>>();
+        for (var recipe : originals) rows.put(recipe.id(), recipe);
+        var flow = PrimitivePlanOracle.summary(steps, rows, new IdentityHashMap<>());
+        flow.need().forEach((key, debit) -> check(debit.compareTo(BigInteger.valueOf(stock.getOrDefault(key, 0L))) <= 0));
+        check(flow.delta().getOrDefault("T", BigInteger.ZERO).compareTo(BigInteger.valueOf(amount)) >= 0);
+    }
+
+    private static boolean brute(int[] masks, int free) {
+        if (free == 0) return true;
+        for (int mask : masks)
+            if ((free & mask) == mask && (mask & Integer.lowestOneBit(free)) != 0 && brute(masks, free ^ mask)) return true;
+        return false;
+    }
+
+    private static void smallCovers() {
+        var random = new Random(97213);
+        int positives = 0, negatives = 0;
+        for (int z = 0; z < 500; z++) {
+            int width = random.nextInt(2, 5), batches = random.nextInt(2, 6), columns = width * batches;
+            int[] masks = new int[random.nextInt(batches, 19)];
+            var stock = new HashMap<String, Long>();
+            var recipes = new ArrayList<GraphRecipe<String>>();
+            for (int i = 0; i < columns; i++) stock.put("k" + i, 1L);
+            for (int i = 0; i < masks.length; i++) {
+                var keys = new LinkedHashSet<String>();
+                while (keys.size() < width) {
+                    int col = random.nextInt(columns);
+                    masks[i] |= 1 << col;
+                    keys.add("k" + col);
+                }
+                recipes.add(rule("r" + i, Map.of("T", 7L), keys.toArray(String[]::new)));
+            }
+            boolean expected = brute(masks, (1 << columns) - 1);
+            if (expected) positives++; else negatives++;
+            var b = budget(5_000_000, 1 << 20);
+            long amount = batches * 7L - 2;
+            try (var cover = DisjointSupply.begin(recipes, "T", amount, stock, b)) {
+                check(cover != null);
+                while (!cover.step(null)) {}
+                var picked = cover.selection();
+                check(!picked.isEmpty() == expected);
+                if (expected) {
+                    check(picked.size() == batches);
+                    var word = new ArrayList<PlanStep>();
+                    for (var r : picked) word.add(new PlanStep.Batch(r.id(), 1));
+                    replay(new PlanStep.Sequence(word), recipes, stock, amount);
+                }
+            }
+            check(b.reservedBytes() == 0);
+        }
+        check(positives > 0 && negatives > 0);
+    }
+
+    private static List<GraphRecipe<String>> ring(int n, Map<String, Long> stock) {
+        var rows = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < n; i++) {
+            stock.put("a" + i, 1L);
+            stock.put("b" + i, 1L);
+            rows.add(rule("left" + i, Map.of("T", 1L), "a" + i, "b" + i));
+            rows.add(rule("right" + i, Map.of("T", 1L), "a" + i, "b" + ((i + 1) % n)));
+        }
+        return rows;
+    }
+
+    private static void parallel() throws Exception {
+        for (int workers : new int[] {1, 2, 4}) {
+            try (var scheduler = new PlanningScheduler(workers, 2, 1, 2_000_000L)) {
+                for (int n : new int[] {31, 32, 33, 65, 127}) {
+                    var stock = new HashMap<String, Long>();
+                    var recipes = ring(n, stock);
+                    var b = budget(4_000_000, 32L << 20);
+                    var work = new GraphPlanner<>(new GraphCompiler<>(recipes)).begin("T", n, stock, false, true, b);
+                    var plan = scheduler.submit(work, b).get(15, TimeUnit.SECONDS);
+                    check(plan.feasible() && plan.missingExact().isEmpty());
+                    PlanVerifier.verify(plan);
+                    replay(plan.steps(), recipes, stock, n);
+                    check(b.reservedBytes() == 0);
+                }
+            }
+        }
+    }
+
+    private static void interruption() {
+        var stock = new HashMap<String, Long>();
+        var family = ring(90, stock);
+        for (var b : List.of(budget(2000, 1 << 20), budget(2_000_000, 512))) {
+            check(DisjointSupply.begin(family, "T", 90, stock, b) == null);
+            check(b.reservedBytes() == 0);
+        }
+        var stop = new AtomicBoolean();
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 1 << 20, stop::get, System::nanoTime);
+        try (var cover = DisjointSupply.begin(family, "T", 90, stock, b)) {
+            check(!cover.step(null) && b.searchWork() <= 64);
+            stop.set(true);
+            try {
+                while (!cover.step(null)) {}
+                throw new AssertionError("cancelled mask load completed");
+            } catch (CancellationException expected) {
+                check(cover.selection().isEmpty());
+            }
+        }
+        check(b.reservedBytes() == 0);
+
+        stock.put("a1", 2L);
+        try (var cover = DisjointSupply.begin(family, "T", 90, stock, b = budget(2_000_000, 1 << 20))) {
+            while (!cover.step(null)) {}
+            check(cover.selection().isEmpty());
+        }
+        check(b.reservedBytes() == 0);
+    }
+
+    private static void backchain(List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount,
+                                  long work, boolean expect) {
+        var b = budget(work, 1 << 20);
+        try (var walk = new StockBackchain<>(new GraphCompiler<>(recipes), "T", amount, stock, b)) {
+            while (!walk.step()) {}
+            check(expect == walk.funded());
+            if (expect) replay(walk.steps(), recipes, stock, amount);
+        }
+        check(b.reservedBytes() == 0 && b.searchWork() <= work / 8);
+    }
+
+    private static void prefixes() {
+        var tool = rule("tool", Map.of("T", 1L, "C", 1L), "A", "C");
+        var stock = Map.of("C", 1L, "A", Long.MAX_VALUE);
+        // Completion on the last charged operation remains a valid proposal.
+        backchain(List.of(tool), stock, Long.MAX_VALUE, 72, true);
+        backchain(List.of(tool), stock, Long.MAX_VALUE, 64, false);
+        backchain(List.of(tool), Map.of("A", 1L), 1, 1000, false);
+        backchain(List.of(rule("double", Map.of("T", 1L), "A", "A")), stock, Long.MAX_VALUE, 1000, false);
+        var graph = List.of(rule("finish", Map.of("T", 1L), "A", "B"),
+                rule("one", Map.of("A", 1L), "X"), rule("two", Map.of("B", 1L), "Y"),
+                rule("late", Map.of("Y", 1L), "X"), rule("new", Map.of("X", 1L), "S"),
+                rule("back", Map.of("X", 1L), "A"));
+        backchain(graph, Map.of("S", 2L), 1, 5000, true);
+        backchain(graph, Map.of("S", 1L), 1, 5000, false);
+        backchain(List.of(rule("t", Map.of("T", 1L), "X"), rule("ab", Map.of("X", 1L), "Y"),
+                rule("ba", Map.of("Y", 1L), "X")), Map.of("C", 1L), 1, 1000, false);
+        // A product used as collateral may not be counted as new delivery.
+        backchain(List.of(rule("grow", Map.of("T", 2L), "T")), Map.of("T", 1L), 1, 1000, false);
+    }
+
+    public static void main(String[] args) throws Exception {
+        prefixes();
+        smallCovers();
+        interruption();
+        parallel();
+        System.out.println("StockSupplyTest PASS");
+    }
+}
