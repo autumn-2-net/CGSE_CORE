@@ -345,7 +345,7 @@ final class TerminalBlend<K> implements BatchResidual.Lots {
         return true;
     }
 
-    boolean packing() { return sorted && packing && unfunded <= 0 && CountPackingStructure.supportsSize(sources.size()); }
+    boolean packing() { return sorted && packing && unfunded <= 0 && constraints > 0 && sources.size() > 1; }
     boolean matched() { return matched; }
     long runs(int i) { return counts[i]; }
 }
