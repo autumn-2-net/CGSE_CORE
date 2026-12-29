@@ -12,8 +12,22 @@ public final class SeedProofClosingTest {
     private static final GraphRecipe<String> RULE = new GraphRecipe<>("r", "r",
             List.of(new GraphRecipe.Slot<>("A", 8), new GraphRecipe.Slot<>("R", 1)), Map.of("T", 1L, "A", 8L));
 
-    private static SeedOptimization<String> search(PlanningBudget b, boolean fixed, boolean window) {
-        if (window) {
+    private enum Order { DIRECT, FIXED, CONVERSION, PAIR }
+    private record Milestones(long beforeBound, long bound, long complete) {}
+
+    private static SeedOptimization<String> search(PlanningBudget b, Order order) {
+        if (order == Order.PAIR) {
+            var seeds = Map.of("A", 8L, "B", 4L);
+            var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("A", 8),
+                    new GraphRecipe.Slot<>("B", 4), new GraphRecipe.Slot<>("R", 1)),
+                    Map.of("A", 8L, "B", 4L, "T", 1L));
+            var original = new GraphPlan<>("T", 1, true, new PlanStep.Batch("make", 1), Map.of("make", make),
+                    make.inputs(), seeds, Map.of("R", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+            PlanVerifier.verify(original.fundedForVerification());
+            return new SeedOptimization<>(new GraphCompiler<>(List.of(make)), original, seeds, Map.of(),
+                    Set.of(), Set.of(), true, b);
+        }
+        if (order == Order.CONVERSION) {
             // A single A unlocks B in a monotone support relaxation, but
             // the conserved A+B total must reach eight to fire the press.
             var convert = new GraphRecipe<>("c", "c",
@@ -30,73 +44,94 @@ public final class SeedProofClosingTest {
         var p = new GraphPlan<>("T", 1, true, new PlanStep.Batch("r", 1),
                 Map.of("r", RULE), RULE.inputs(), STOCK, Map.of("R", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
         PlanVerifier.verify(p.fundedForVerification());
-        return new SeedOptimization<>(new GraphCompiler<>(List.of(RULE)), p, STOCK, fixed ? STOCK : Map.of(), Set.of(), Set.of(), true, b);
+        return new SeedOptimization<>(new GraphCompiler<>(List.of(RULE)), p, STOCK, order == Order.FIXED ? STOCK : Map.of(), Set.of(), Set.of(), true, b);
     }
 
-    // Count the actual intervals including any support trials. The
-    // certificate must arrive on the same step as the last closure.
-    private static int lastInterval() {
-        var b = new PlanningBudget(0, 2_000_000, () -> false);
-        try (var probe = search(b, false, true)) {
-            int prior = 0;
-            while (true) {
-                boolean done = probe.step();
-                int n = b.diagnostics().split("result=CLOSED", -1).length - 1;
-                if (done) {
-                    if (n <= 1 || n != prior + 1 || !probe.amountsProven()) throw new AssertionError("late closure");
-                    return n;
-                }
-                prior = n;
-            }
+    private static void replay(Order order, SeedOptimization<String> search) {
+        var plan = search.result();
+        var proof = plan.seedOptimality();
+        int types = order == Order.PAIR ? 2 : 1;
+        boolean cardinality = proof != null && proof.cardinalityProven();
+        boolean quantities = proof != null && proof.quantitiesParetoProven();
+        if (search.lowerBound() > types || cardinality != search.cardinalityProven() ||
+                quantities != search.amountsProven() || quantities && !cardinality)
+            throw new AssertionError("wrong closure " + order + " " + proof);
+        if (proof != null && (proof.types() != types || !proof.fundedPreview() ||
+                proof.baseMaterialTradeoff() || cardinality != (proof.lowerTypeBound() == types)))
+            throw new AssertionError("wrong evidence scope " + order + " " + proof);
+        var bill = order == Order.CONVERSION ? RULE.inputs() : Map.of("R", 1L);
+        if (plan.feasible() || !plan.missing().equals(bill)) throw new AssertionError("unfunded stock");
+        PlanVerifier.verify(plan.fundedForVerification());
+    }
+
+    // Observe the actual public evidence, including an incomplete cardinality
+    // bound in the two-loan order. No numerical phase id or log entry is used.
+    private static Milestones measure(Order order) {
+        var budget = new PlanningBudget(0, 2_000_000, () -> false);
+        try (var search = search(budget, order)) {
+            if (search.amountsProven()) throw new AssertionError("unstarted quantity proof");
+            long before = 0;
+            long[] published = new long[2];
+            search.publishTo(plan -> {
+                var proof = plan.seedOptimality();
+                if (proof == null) return;
+                if (proof.cardinalityProven() && published[0] == 0) published[0] = budget.searchWork();
+                if (proof.quantitiesParetoProven() && published[1] == 0) published[1] = budget.searchWork();
+                replay(order, search);
+            });
+            boolean done;
+            do {
+                done = search.step();
+                if (!search.cardinalityProven()) before = budget.searchWork();
+                if (order == Order.PAIR && search.lowerBound() == 1 && search.cardinalityProven())
+                    throw new AssertionError("one necessary type cannot prove a minimum of two");
+            } while (!done);
+            replay(order, search);
+            if (published[0] == 0 || published[1] == 0 || !search.amountsProven())
+                throw new AssertionError("missed optimum " + order);
+            return new Milestones(before, published[0], published[1]);
         } finally {
-            if (b.reservedBytes() != 0) throw new AssertionError("probe memory");
+            if (budget.reservedBytes() != 0) throw new AssertionError("measurement storage");
         }
     }
 
-    private static void run(String mode) {
-        boolean fixed = mode.equals("fixed");
-        boolean early = mode.equals("early");
-        boolean window = mode.equals("last") || mode.equals("before");
-        int stop = window ? lastInterval() - (mode.equals("before") ? 1 : 0) : 0;
-        long work = 2_000_000;
-        if (fixed) {
-            var sample = new PlanningBudget(0, work, () -> false);
-            try (var probe = search(sample, true, false)) {
-                while (!probe.cardinalityProven() && !probe.step()) {}
-                // All fixed quantities equal the mandatory minima. Exactly one
-                // interval check is still needed when cardinality closes.
-                work = 8L * (sample.nodes() + 2);
-            }
-            if (sample.reservedBytes() != 0) throw new AssertionError("sample memory");
-        }
-        var b = new PlanningBudget(0, work, () -> false);
-        try (var probe = search(b, fixed, window)) {
-            if (early) {
-                if (probe.amountsProven()) throw new AssertionError("unstarted search claims Pareto closure");
-                return;
-            }
-            int n = 0;
-            while (true) {
-                boolean done = probe.step();
-                // For the two-step press, every supply of 4,6 or 7 A is too
-                // small to fire. The upper bound of 8 is physically witnessed.
-                if (window) n = b.diagnostics().split("result=CLOSED", -1).length - 1;
-                if (done || window && n >= stop) break;
-            }
-            var p = probe.result();
-            var proof = p.seedOptimality();
-            System.out.println(mode + " work=" + b.nodes() + " closed=" + n + " proof=" + proof);
-            if (window && n != stop) throw new AssertionError("missed interval");
-            if (proof == null || !proof.cardinalityProven() || proof.quantitiesParetoProven() == mode.equals("before") ||
-                    !proof.fundedPreview() || proof.baseMaterialTradeoff() || proof.types() != 1 || proof.lowerTypeBound() != 1)
-                throw new AssertionError("wrong certificate, scope or transfer point");
-            if (p.feasible() || !p.missing().equals(window ? RULE.inputs() : Map.of("R", 1L))) throw new AssertionError("unfunded stock");
+    private static void stop(Order order, Milestones measured, long work, boolean pressure) {
+        var budget = new PlanningBudget(0, work, () -> false);
+        long occupied = 0;
+        boolean refused = false;
+        try (var search = search(budget, order)) {
+            try {
+                boolean done;
+                do {
+                    if (pressure && occupied == 0 && budget.searchWork() >= measured.beforeBound()) {
+                        occupied = budget.availableBytes();
+                        budget.reserve(occupied);
+                    }
+                    done = search.step();
+                } while (!done);
+            } catch (PlanningBudget.Exhausted limit) {
+                var expected = pressure ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT;
+                if (limit.limit() != expected) throw limit;
+                refused = true;
+            } finally { budget.release(occupied); }
+            replay(order, search);
+            if (!pressure && (search.cardinalityProven() != (work >= measured.bound()) ||
+                    search.amountsProven() != (work >= measured.complete())))
+                throw new AssertionError("incorrect paid handoff " + order + " work=" + work + " " + measured);
+            if (pressure && (occupied == 0 || !refused || !search.cardinalityProven()))
+                throw new AssertionError("a later allocation discarded a proved lower bound");
         } finally {
-            if (b.reservedBytes() != 0) throw new AssertionError("leak");
+            if (budget.reservedBytes() != 0) throw new AssertionError("limited search storage");
         }
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"control", "early", "before", "last", "fixed"} : args) run(mode);
+        for (var order : Order.values()) {
+            var measured = measure(order);
+            for (long work : new long[]{1, Math.max(1, measured.bound() - 1), measured.bound(),
+                    measured.complete() - 1, measured.complete()}) stop(order, measured, work, false);
+            if (order == Order.DIRECT) stop(order, measured, 2_000_000, true);
+            System.out.println(order + " " + measured);
+        }
     }
 }

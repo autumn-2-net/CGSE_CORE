@@ -65,39 +65,7 @@ public final class SeedIncumbentRetentionTest {
         check(winner, seen);
     }
 
-    private static void partialProof(String mode) {
-        var recipes = new GraphCompiler<>(List.of(ORIGINAL));
-        var sample = new PlanningBudget(0, 2_000_000, () -> false);
-        try (var probe = new SeedOptimization<>(recipes, original(), STOCK, Map.of(), Set.of(), Set.of(), true, sample)) {
-            while (!probe.cardinalityProven() && !probe.step()) {}
-            if (!probe.cardinalityProven() || probe.lowerBound() != 1) throw new AssertionError("cardinality control");
-        }
-        var budget = new PlanningBudget(0, sample.nodes() + 1, () -> false);
-        GraphPlan<String> retained;
-        try (var search = new SeedOptimization<>(recipes, original(), STOCK, Map.of(), Set.of(), Set.of(), true, budget)) {
-            try {
-                while (!search.step()) {
-                    if (mode.equals("pause") && search.cardinalityProven()) break;
-                }
-                if (mode.equals("cut")) throw new AssertionError("missed request cutoff");
-            } catch (PlanningBudget.Exhausted stop) {
-                if (!mode.equals("cut") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
-            }
-            retained = search.result();
-        }
-        var proof = retained.seedOptimality();
-        System.out.println(mode + " provedAt=" + sample.nodes() + " work=" + budget.nodes() + " proof=" + proof);
-        if (proof == null || !proof.cardinalityProven() || proof.lowerTypeBound() != 1 || proof.quantitiesParetoProven())
-            throw new AssertionError("lost closed cardinality or overclaimed incomplete quantity search");
-        if (budget.reservedBytes() != 0 || sample.reservedBytes() != 0) throw new AssertionError("unreleased seed proof");
-    }
-
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"control", "optimize", "flex", "portfolio", "pause", "cut"} : args) {
-            switch (mode) {
-                case "pause", "cut" -> partialProof(mode);
-                default -> primary(mode);
-            }
-        }
+        for (String mode : List.of("control", "optimize", "flex", "portfolio")) primary(mode);
     }
 }
