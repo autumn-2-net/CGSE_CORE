@@ -610,7 +610,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         outcomes.forward(owner, scope);
     }
 
-    private void collectSettled(List<IntegerCountBranch<K>> wave) {
+    /** Coordinator only, after every member of the supplied wave has stopped. */
+    void collectSettled(List<IntegerCountBranch<K>> wave) {
         // Inspect every completed sibling before optional conflict caches or
         // resumed workspaces can encounter the shared limit. An earlier sibling
         // exhausting during merge must not hide a later closed root proof.
@@ -834,6 +835,24 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
+    /** Lift a program expressed in this order's original coordinates.
+     * The producer owns the returned branch until handoff or cleanup. It can
+     * deliver a physically checked plan but cannot close the search domain. */
+    IntegerCountBranch<K> proposal(BigInteger[] counts, PlanStep word) {
+        if (model == null || stopped.get()) throw new IllegalStateException("Inactive count search");
+        if (counts.length != model.recipes.size()) throw new IllegalArgumentException("Wrong count dimension");
+        var branch = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
+                preserve, force, budget, started, List.of());
+        try {
+            branch.publisher = this;
+            branch.compiledCandidate(counts, Objects.requireNonNull(word));
+            return branch;
+        } catch (RuntimeException | Error failure) {
+            branch.close();
+            throw failure;
+        }
+    }
+
     private void retain(IntegerCountBranch<K> branch) {
         if (!sameOrder(branch) || branch.plan == null || !branch.plan.feasible() || !branch.plan.missingExact().isEmpty()) return;
         if (branch.workspace == 0) return; // Already transferred or disposed.
@@ -904,10 +923,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                     nextShellProposal();
                     return false;
                 }
-                shellProbe = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                        preserve, force, budget, started, List.of());
-                shellProbe.publisher = this;
-                shellProbe.compiledCandidate(shellProposal.counts(), witness);
+                shellProbe = proposal(shellProposal.counts(), witness);
                 shellProposal.close();
                 shellProposal = null;
             }
@@ -988,10 +1004,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                         // or let a restricted branch/view export this result.
                         outcomes.proveOriginal();
                     } else if (reachability.result() == BackwardCoverability.Result.WITNESS) {
-                        reachabilityProbe = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                                preserve, force, budget, started, List.of());
-                        reachabilityProbe.publisher = this;
-                        reachabilityProbe.compiledCandidate(reachability.counts(), reachability.witness());
+                        reachabilityProbe = proposal(reachability.counts(), reachability.witness());
                         // A coverability witness still owes forced production,
                         // seed preservation and original-recipe verification.
                     }
