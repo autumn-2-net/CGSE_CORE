@@ -5,7 +5,6 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /** Work-queue integer bound propagation over joint material and branch constraints. */
 final class CountBounds implements AutoCloseable {
@@ -17,7 +16,7 @@ final class CountBounds implements AutoCloseable {
     private final List<List<Integer>> affected = new ArrayList<>();
     private final ArrayDeque<Integer> queue = new ArrayDeque<>();
     private final BitSet queued = new BitSet();
-    private long memory;
+    private long memory, derivedBytes;
     private boolean complete, blocked, declined;
     private boolean combined;
     private Elimination elimination;
@@ -41,8 +40,9 @@ final class CountBounds implements AutoCloseable {
     private List<CountConflict> checking = List.of();
     private int conflictCursor;
 
-    /** Immutable ancestor state; siblings clone arrays, never share mutable propagation. */
-    static final class Seed implements AutoCloseable {
+    /** One immutable image per parent. Only the references, never its
+     * arrays or derived rows, are copied into pending siblings. */
+    private static final class Image {
 
         final List<ExactLinearProgram.Constraint> globals, assumptions, rows;
         final List<List<Integer>> affected;
@@ -50,11 +50,9 @@ final class CountBounds implements AutoCloseable {
         final BigInteger[] lower, upper;
         final BitSet[] lowerReasons, upperReasons;
         final List<Integer> pending;
-        private final AtomicInteger owners = new AtomicInteger(1);
-        private final PlanningBudget budget;
-        private final long bytes;
+        final long extra;
 
-        Seed(CountBounds source, long bytes) {
+        Image(CountBounds source) {
             globals = List.copyOf(source.originalRows.subList(0, source.assumptionStart));
             assumptions = List.copyOf(source.originalRows.subList(source.assumptionStart, source.originalRows.size()));
             rows = List.copyOf(source.rows);
@@ -65,8 +63,7 @@ final class CountBounds implements AutoCloseable {
             lowerReasons = source.lowerReasons.clone();
             upperReasons = source.upperReasons.clone();
             pending = List.copyOf(source.queue);
-            budget = source.budget;
-            this.bytes = bytes;
+            extra = source.derivedBytes;
         }
 
         boolean compatible(List<ExactLinearProgram.Constraint> next, int start) {
@@ -74,20 +71,75 @@ final class CountBounds implements AutoCloseable {
                     next.subList(start, start + assumptions.size()).equals(assumptions) &&
                     new HashSet<>(next.subList(0, start)).containsAll(globals);
         }
+    }
 
-        Seed retain() {
-            owners.incrementAndGet();
-            return this;
+    /** All aliases age and retire together. Never touch branch state from
+     * a pressure callback: another worker may already be opening a child. */
+    static final class Checkpoints implements PlanningBudget.Reclaimable {
+        private final Set<Seed> live = new LinkedHashSet<>();
+
+        @Override
+        public synchronized void trim(long request, PlanningBudget.Pressure level) {
+            if (level != PlanningBudget.Pressure.CACHE) return;
+            for (var it = live.iterator(); it.hasNext();) {
+                Seed seed = it.next();
+                if (seed.budget.shortage(request) == 0) break;
+                if (seed.readers != 0) continue;
+                it.remove();
+                seed.drop();
+            }
+        }
+    }
+
+    static final class Seed implements AutoCloseable {
+        private final Checkpoints cache;
+        private final PlanningBudget budget;
+        private final long bytes;
+        private int owners = 1, readers;
+        private Image image;
+
+        private Seed(CountBounds source, long bytes, Checkpoints cache) {
+            this.budget = source.budget;
+            this.bytes = bytes;
+            this.cache = cache;
+            image = new Image(source);
+            synchronized (cache) { cache.live.add(this); }
         }
 
-        long retainedBytes() {
-            return bytes;
+        Seed retain() {
+            synchronized (cache) {
+                if (image == null || owners == 0) return null;
+                owners++;
+                return this;
+            }
+        }
+
+        private Image acquire() {
+            synchronized (cache) {
+                if (image == null || owners == 0) return null;
+                readers++;
+                return image;
+            }
+        }
+
+        private void drop() {
+            image = null;
+            budget.release(bytes);
+        }
+
+        private void release(boolean reader) {
+            synchronized (cache) {
+                if (reader) readers--;
+                else owners--;
+                if (image != null && owners == 0 && readers == 0) {
+                    cache.live.remove(this);
+                    drop();
+                }
+            }
         }
 
         @Override
-        public void close() {
-            if (owners.decrementAndGet() == 0) budget.release(bytes);
-        }
+        public void close() { release(false); }
     }
 
     // The propagation kernel starts counts at zero. Never import this
@@ -154,18 +206,19 @@ final class CountBounds implements AutoCloseable {
         for (var row : rows) incidences += row.terms().size();
         bytes += 128L * incidences + 64L * rows.size();
         if (explain) bytes += (rows.size() + 2L * variables) * (32L + 8L * ((rows.size() - assumptionStart + 63) / 64));
-        if (seed != null) bytes += 64L * seed.rows.size() + 16L * seed.affected.stream().mapToLong(List::size).sum();
-        if (!budget.tryReserve(bytes)) {
-            declined = true;
-            complete = true;
-            return;
-        }
-        memory = bytes;
         try {
-            if (seed != null && seed.compatible(rows, assumptionStart)) {
-                inherit(seed, rows);
-                return;
+            // An inherited image has already paid for the parent cursor,
+            // not the derived rows retained by this child after eviction.
+            // If copying them would displace useful work, start cold.
+            if (seed != null && restore(seed, rows, bytes)) return;
+            try (var retained = seed == null ? null : budget.retained(seed.cache)) {
+                if (!budget.tryReserve(bytes)) {
+                    declined = true;
+                    complete = true;
+                    return;
+                }
             }
+            memory = bytes;
             Map<ExactLinearProgram.RowKey, Integer> known = new HashMap<>();
             BitSet redundant = new BitSet();
             for (int r = 0; r < rows.size(); r++) {
@@ -510,12 +563,32 @@ final class CountBounds implements AutoCloseable {
         long bytes = 192L + 128L * reduced.terms().size() + (reason == null ? 0 : 32L + reason.size() / 8L);
         if (!budget.tryReserve(bytes)) return false;
         memory += bytes;
+        derivedBytes += bytes;
         known.add(reduced);
         appendNormalized(reduced, reason);
         return true;
     }
 
-    private void inherit(Seed seed, List<ExactLinearProgram.Constraint> input) {
+    private boolean restore(Seed seed, List<ExactLinearProgram.Constraint> input, long bytes) {
+        Image saved = seed.acquire();
+        if (saved == null) return false;
+        try {
+            if (lower.length != saved.lower.length || !budget.tryReserveSpare(bytes + saved.extra)) return false;
+            memory = bytes + saved.extra;
+            if (!saved.compatible(input, assumptionStart)) {
+                budget.release(memory);
+                memory = 0;
+                return false;
+            }
+            derivedBytes = saved.extra;
+            inherit(saved, input);
+            return true;
+        } finally {
+            seed.release(true);
+        }
+    }
+
+    private void inherit(Image seed, List<ExactLinearProgram.Constraint> input) {
         rows.clear();
         rows.addAll(seed.rows);
         rowReasons.addAll(seed.rowReasons);
@@ -536,11 +609,20 @@ final class CountBounds implements AutoCloseable {
     }
 
     Seed snapshot() {
-        if (!explain || blocked || affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
-        long entries = rows.stream().mapToLong(row -> row.terms().size()).sum();
-        long bytes = 512 + 256L * lower.length + 128L * rows.size() + 128L * entries;
-        if (!budget.tryReserve(bytes)) return null;
-        return new Seed(this, bytes);
+        return snapshot(new Checkpoints());
+    }
+
+    Seed snapshot(Checkpoints cache) {
+        if (!explain || blocked || declined || affected.size() != lower.length || rowReasons.size() != rows.size()) return null;
+        long entries = originalRows.stream().mapToLong(row -> row.terms().size()).sum();
+        long bytes = 512 + 256L * lower.length + 128L * originalRows.size() + 128L * entries + derivedBytes;
+        if (!budget.tryReserveSpare(bytes)) return null;
+        try {
+            return new Seed(this, bytes, cache);
+        } catch (RuntimeException | Error failure) {
+            budget.release(bytes);
+            throw failure;
+        }
     }
 
     void learn(List<CountConflict> conflicts) {
@@ -805,6 +887,7 @@ final class CountBounds implements AutoCloseable {
         long bytes = 192L + 128L * consequence.row().terms().size();
         if (!budget.tryReserve(bytes)) return;
         memory += bytes;
+        derivedBytes += bytes;
         propagatedRows.add(consequence.row());
         append(consequence.row(), explain ? support(consequence) : null);
     }

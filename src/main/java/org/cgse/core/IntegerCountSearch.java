@@ -14,9 +14,6 @@ import java.util.function.Supplier;
 /** Bounded branch search with retained continuations, shared proofs and verified incumbents. */
 final class IntegerCountSearch<K> implements AutoCloseable {
 
-    private static final int MAX_PENDING_CACHES = 128;
-    private static final long CACHE_ENTRY_BYTES = 96;
-
     private final RecipeCountModel<K> model;
     private GraphCompiler<K> compiler;
     private final CountExecution<K> execution;
@@ -28,9 +25,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private final boolean compileRecovery;
     private final PlanningBudget budget;
     private final Deque<IntegerCountBranch<K>> pending = new ArrayDeque<>(), deferred = new ArrayDeque<>();
-    private final Map<IntegerCountBranch<K>, Long> propagationCaches = new IdentityHashMap<>();
-    private final long propagationCacheLimit;
-    private long propagationCacheBytes;
+    final CountBounds.Checkpoints checkpoints = new CountBounds.Checkpoints();
     private final CountCutPool materialConflicts;
     private final Set<CountGuard> supportConflicts = new LinkedHashSet<>();
     private final CountConflictPool choiceConflicts;
@@ -109,7 +104,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             this.preserve = preserve;
             this.force = force;
             this.budget = budget;
-            propagationCacheLimit = Math.min(16L << 20, Math.max(0, budget.availableBytes()) / 8);
             this.proofs = proofs;
             choiceConflicts = new CountConflictPool(budget);
             materialConflicts = new CountCutPool(budget);
@@ -265,7 +259,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     }
 
     boolean step(PlanningScheduler.Slice slice) {
-        try (var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
+        try (var retained = budget.retained(checkpoints);
+             var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
             return stepMeasured(slice);
         } catch (Error failure) {
             recordSignal(failure);
@@ -356,7 +351,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
 
     private boolean retireUnpriced(IntegerCountBranch<K> branch) {
         if (branch.assembling != null || branch.verifying != null) return false;
-        releasePropagationCache(branch);
         branch.close();
         return true;
     }
@@ -444,7 +438,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         private Boolean service(IntegerCountBranch<K> branch) {
             long start = System.nanoTime();
             long before = budget.serviceTicks();
-            try (var turn = tree.delegated(slice.workerQuantum() * PlanningBudget.WORK_SCALE)) {
+            try (var retained = budget.retained(checkpoints);
+                 var turn = tree.delegated(slice.workerQuantum() * PlanningBudget.WORK_SCALE)) {
                 while (true) {
                     guidance.visit(branch);
                     // Completed witnesses are already visible to the anytime
@@ -482,7 +477,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             live.add(next);
             if (children) pending.removeLast();
             else pending.removeFirst();
-            releasePropagationCache(next);
             if (children) descents++;
             else steals++;
             return next;
@@ -545,9 +539,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             selected.add(branch);
         }
         while (selected.size() < width && !deferred.isEmpty()) selected.add(deferred.removeFirst());
-        // The branch keeps its reference until initialization or disposal. Only
-        // waiting references count against this optional frontier cache quota.
-        selected.forEach(this::releasePropagationCache);
         return selected;
     }
 
@@ -1093,7 +1084,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             branch.close();
         } else {
             try {
-                if (parent != null && parent.sharedBounds != null) retainPropagationCache(branch, parent.sharedBounds);
+                if (parent != null && parent.sharedBounds != null) branch.inheritedBounds = parent.sharedBounds.retain();
                 if (parent != null) branch.inheritHint(parent);
                 if (parent != null && parent.sharedBasis != null) {
                     branch.inheritedBasis = parent.sharedBasis.retain();
@@ -1105,37 +1096,10 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 if (ordinary) outstanding.incrementAndGet();
                 pending.addLast(branch);
             } catch (RuntimeException | Error failure) {
-                releasePropagationCache(branch);
                 branch.close();
                 throw failure;
             }
         }
-    }
-
-    private void retainPropagationCache(IntegerCountBranch<K> branch, CountBounds.Seed seed) {
-        long bytes = seed.retainedBytes();
-        // Each waiting sibling is charged conservatively even when it shares
-        // a seed. Rejecting a cache retains the branch's complete assumptions;
-        // CountBounds reconstructs the same propagation state when it runs.
-        if (propagationCaches.size() >= MAX_PENDING_CACHES || bytes > propagationCacheLimit - propagationCacheBytes ||
-                !budget.tryReserve(CACHE_ENTRY_BYTES))
-            return;
-        try {
-            propagationCaches.put(branch, bytes);
-            branch.inheritedBounds = seed.retain();
-            propagationCacheBytes += bytes;
-        } catch (RuntimeException | Error failure) {
-            propagationCaches.remove(branch);
-            budget.release(CACHE_ENTRY_BYTES);
-            throw failure;
-        }
-    }
-
-    private void releasePropagationCache(IntegerCountBranch<K> branch) {
-        Long bytes = propagationCaches.remove(branch);
-        if (bytes == null) return;
-        propagationCacheBytes -= bytes;
-        budget.release(CACHE_ENTRY_BYTES);
     }
 
     private boolean settled() {
@@ -1255,9 +1219,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         waveOwner = null;
         closeShell();
         closeReachability();
-        budget.release(CACHE_ENTRY_BYTES * propagationCaches.size());
-        propagationCaches.clear();
-        propagationCacheBytes = 0;
         pending.forEach(IntegerCountBranch::close);
         deferred.forEach(IntegerCountBranch::close);
         dispatched.forEach(IntegerCountBranch::close);

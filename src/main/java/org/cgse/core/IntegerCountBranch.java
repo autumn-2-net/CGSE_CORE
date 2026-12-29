@@ -893,7 +893,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             lower = propagating.lowerBounds();
             upper = propagating.upperBounds();
             usedChoices.addAll(propagating.usedConflicts());
-            sharedBounds = propagating.snapshot();
+            if (publisher != null && !proofTask) sharedBounds = propagating.snapshot(publisher.checkpoints);
             linearConstraints.addAll(propagating.tightened());
             propagating.close();
             propagating = null;
