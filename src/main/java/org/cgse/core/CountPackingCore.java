@@ -84,11 +84,9 @@ final class CountPackingCore implements CountContinuation {
 
     static CountPackingCore create(CountPackingStructure structure, PlanningBudget budget, long quantum,
                                    boolean ownsStructure, CountPackingAdmission offer) {
-        var cost = CountPackingAdmission.warm(structure);
         long available = budget.remainingWork(), normal = Math.min(ENUMERATION_LIMIT, available / 3);
         var admission = offer == null ? new CountPackingAdmission() : offer;
-        if (!admission.ready(cost, available, normal, offer != null)) return null;
-        long bytes = cost.bytes();
+        long bytes = CountPackingAdmission.workspace(structure);
         if (!admission.reserve(budget, bytes, 0)) return null;
         long started = budget.threadSearchTicks();
         try {
@@ -730,14 +728,6 @@ final class CountPackingCore implements CountContinuation {
     @Override public void resume(long quantum) { until = CountContinuation.deadline(work, quantum, budget); paused = false; }
     @Override public BigInteger[] counts() { return counts; }
     List<CountLpLearning.Cut> sharedRows() { return explanation == null ? List.of() : List.of(explanation); }
-    // Advisory only. Releasing an unserved tableau still forfeits its setup.
-    long unservedBytes() { return !complete && progress() == 0 ? memory : 0; }
-
-    CountPackingAdmission.State state() {
-        if (complete) return CountPackingAdmission.State.ENDED;
-        if (progress() == 0) return CountPackingAdmission.State.UNSERVED;
-        return paused ? CountPackingAdmission.State.PAUSED : CountPackingAdmission.State.ACTIVE;
-    }
     @Override public long work() { return work; }
     Phase phase() { return phase; }
     /** Existing early service is unchanged; a larger finite attempt can earn

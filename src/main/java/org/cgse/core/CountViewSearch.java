@@ -53,6 +53,9 @@ final class CountViewSearch implements AutoCloseable {
     private boolean relaxationNeighborhoodAttempted;
     private boolean packingCoreAttempted;
     private long packingRetryBytes;
+    private AnytimeQueue.Ticket packingCompile;
+    private Iterator<CountModelViews.View> packingViews;
+    private CountModelViews.View compiling;
     private boolean equalitySupportAttempted, equalityDomainsAttempted, equalityMessageAttempted;
     private record WaitingEquality(CountModelViews.View view, Engine engine, long bytes) {}
     private List<WaitingEquality> waiting;
@@ -76,6 +79,7 @@ final class CountViewSearch implements AutoCloseable {
         if (mode == CountPortfolioPolicy.Mode.PROOF) dropJumpStart();
         else for (var view : models.available())
             if (searches.stream().anyMatch(search -> search.view == view) && binary(view)) addSearch(view, Engine.JUMP);
+        if (packingCompile != null) packingCompile.ready(mode != CountPortfolioPolicy.Mode.PROOF);
         families.forEach((engine, family) -> family.ticket.ready(family.live > 0 && eligible(engine)));
     }
 
@@ -658,6 +662,7 @@ final class CountViewSearch implements AutoCloseable {
         Search search = null;
         try (var outer = ticket.begin()) {
             if (ticket == discoveries) discover();
+            else if (ticket == packingCompile) compilePacking();
             else {
                 var variant = families.get((Engine) ticket.key()).variants.select();
                 search = (Search) variant.key();
@@ -748,7 +753,13 @@ final class CountViewSearch implements AutoCloseable {
     private boolean integerJumpAttempted;
     private void discover() {
         if (addIntegerLp() || mode == CountPortfolioPolicy.Mode.PROOF) return;
-        if (!packingCoreAttempted || packingCanRetry()) { addPackingCore(); return; }
+        if (!packingCoreAttempted || packingCanRetry()) {
+            packingCoreAttempted = true;
+            packingRetryBytes = 0;
+            packingViews = viewsByCost().iterator();
+            packingCompile = queue.add(CountPackingAdmission.class);
+            return;
+        }
         if (!relaxationNeighborhoodAttempted) { addRelaxationNeighborhood(); return; }
         if (!integerJumpAttempted) { integerJumpAttempted = true; addIntegerJump(); return; }
         if (budget.proofJournal() != null) return;
@@ -849,33 +860,32 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     private boolean packingCanRetry() {
-        return packingRetryBytes > 0 && mode != CountPortfolioPolicy.Mode.PROOF &&
+        return packingCompile == null && packingRetryBytes > 0 && mode != CountPortfolioPolicy.Mode.PROOF &&
                 budget.availableBytes() >= packingRetryBytes;
     }
 
-    private boolean addPackingCore() {
-        if (!models.compiledAlternatives() || mode == CountPortfolioPolicy.Mode.PROOF ||
-                packingCoreAttempted && !packingCanRetry()) return false;
-        packingCoreAttempted = true;
-        packingRetryBytes = 0;
-        for (var view : viewsByCost()) if ((CountPackingStructure.supportsSize(view.lower().length) ||
-                CountPackingStructure.supportsProjection(view)) && addPackingCore(view)) return true;
-        return false;
-    }
-
-    private boolean addPackingCore(CountModelViews.View view) {
-        var offer = models.packingOffer(view);
-        var core = models.packingStructure(view) == null ? null :
-                offer.start(budget, CountPortfolioPolicy.MIN_QUANTUM);
-        if (core == null) {
-            long needed = offer.retryBytes();
-            if (needed != 0 && (packingRetryBytes == 0 || needed < packingRetryBytes)) packingRetryBytes = needed;
-            return false;
+    private void compilePacking() {
+        if (compiling == null && packingViews.hasNext()) compiling = packingViews.next();
+        if (compiling != null) {
+            var offer = models.packingOffer(compiling);
+            var core = models.packingStructure(compiling) == null ? null :
+                    offer.start(budget, CountPortfolioPolicy.MIN_QUANTUM);
+            if (core == null) {
+                if (offer.preparing()) return;
+                long needed = offer.retryBytes();
+                if (needed != 0 && (packingRetryBytes == 0 || needed < packingRetryBytes)) packingRetryBytes = needed;
+                compiling = null;
+                return;
+            }
+            packingRetryBytes = 0;
+            var search = new Search(compiling, Engine.PACKING_CORE);
+            search.specialist = core;
+            searches.add(search);
         }
-        packingRetryBytes = 0;
-        Search search = new Search(view, Engine.PACKING_CORE);
-        search.specialist = core; searches.add(search);
-        return true;
+        compiling = null;
+        packingViews = null;
+        packingCompile.finish();
+        packingCompile = null;
     }
 
     private boolean addIntegerJump() {
@@ -961,7 +971,7 @@ final class CountViewSearch implements AutoCloseable {
     boolean retained() {
         // Exact arms may all have declined during the same memory shortage.
         // Only advertise the deferred scout once its next reservation fits.
-        return canDiscover() || partitionCanRetry() ||
+        return canDiscover() || partitionCanRetry() || packingCompile != null && mode != CountPortfolioPolicy.Mode.PROOF ||
                 searches.stream().anyMatch(search -> !search.done && search.eligible()) ||
                 models.available().stream().anyMatch(this::unprepared);
     }

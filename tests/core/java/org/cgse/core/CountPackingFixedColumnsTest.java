@@ -78,12 +78,19 @@ public final class CountPackingFixedColumnsTest {
                 var small = new PlanningBudget(0, memory == 1 ? 1_048_576 : 1, memory, () -> false, System::nanoTime);
                 try (var refused = CountPackingStructure.create(view, scope, small)) {
                     if (refused != null) throw new AssertionError("Unfunded projection");
-                }
+            } catch (PlanningBudget.Exhausted ex) {
+                if (memory == 1 || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+            }
                 if (small.reservedBytes() != 0) throw new AssertionError("Refusal leaked");
             }
         }
         try (var owner = open(budget, 513, false)) {
-            if (owner.packingStructure(owner.original()) != null) throw new AssertionError("Overwide projection");
+            var s = owner.packingStructure(owner.original());
+            if (s == null || s.columns.length != 513) throw new AssertionError("Lost active coordinates");
+            try (var core = CountPackingCore.create(s, budget, 1_048_576)) {
+                while (!core.step()) {}
+                verify(owner.restoreAndCheck(owner.original(), core.counts()));
+            }
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("Structure retained");
     }

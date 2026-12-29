@@ -6,7 +6,6 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 import static java.math.BigInteger.*;
-import static org.cgse.core.CountPackingAdmission.State.*;
 import static org.cgse.core.ExactLinearProgram.Constraint;
 
 /** Equal costs across row permutations. Resource refusal cannot close a view. */
@@ -40,47 +39,41 @@ public final class CountPackingAdmissionTest {
             var view = owner.original();
             var offer = owner.packingOffer(view);
             long original = b.reservedBytes(), before = b.searchWork();
-            var cost = CountPackingAdmission.cold(view);
-            long row = 48 + 8 * N;
-            long held = b.availableBytes() - cost.bytes() - row;
-            check(b.tryReserve(held) && b.searchWork() == before, "Quote was charged");
+            long held = b.availableBytes() - 1;
+            check(b.tryReserve(held) && b.searchWork() == before, "Reservation charged work");
             check(owner.packingStructure(view) == null, "Partial setup retained");
-            var refusal = offer.report(null);
-            check(refusal.state() == MEMORY && refusal.retryBytes() == cost.bytes() + 2 * row &&
-                    b.reservedBytes() == original + held, "Wrong recovery watermark");
+            long retry = offer.retryBytes();
+            check(retry > b.availableBytes() && b.reservedBytes() == original + held, "Wrong recovery watermark");
+            b.release(retry - 2); held -= retry - 2;
             before = b.searchWork();
             check(owner.packingStructure(view) == null && before == b.searchWork(), "Repeated rejected scan");
-            b.release(row); held -= row;
-            var s = owner.packingStructure(view);
-            check(s != null && offer.report(null).state() == PREPARED, "Refusal poisoned the cache");
-            var quote = CountPackingAdmission.warm(s);
+            b.release(held);
+
+            var queue = new AnytimeQueue(b);
+            queue.add("pack");
+            CountPackingStructure s;
+            int visits = 0;
+            do {
+                try (var turn = queue.select().begin()) { s = owner.packingStructure(view); }
+                visits++;
+            } while (offer.preparing());
+            check(s != null && visits > 1, "Refusal poisoned the cache or suppressed yielding");
+            held = b.availableBytes() - 1;
+            b.reserve(held);
+            check(offer.start(b, 1) == null && offer.retryBytes() > b.availableBytes(), "Unavailable core started");
             before = b.searchWork();
-            check(offer.start(b, 1) == null && offer.report(null).state() == MEMORY &&
-                    offer.retryBytes() == quote.bytes(), "Core refused without notice");
             check(owner.packingStructure(view) == s && offer.start(b, 1) == null &&
                     before == b.searchWork(), "Rebuilt the descriptor under pressure");
             b.release(held);
             try (var core = offer.start(b, 1)) {
-                var start = offer.report(core);
-                check(start.state() == UNSERVED && start.serviceWork() == quote.setup() &&
-                        start.reclaimableBytes() == quote.bytes(), "Unserved setup lost");
-                long limit = start.serviceWork() + start.remaining();
-                boolean moved = false;
+                check(core != null, "Released workspace was not reused");
                 while (true) {
                     while (!core.step()) {}
                     if (!core.paused()) break;
-                    var snapshot = offer.report(core);
-                    if (snapshot.progress() > 0) {
-                        moved = true;
-                        check(snapshot.state() == PAUSED && snapshot.reclaimableBytes() == 0, "Lost paused state");
-                    }
                     before = b.searchWork();
-                    check(core.step() && before == b.searchWork() && snapshot.equals(offer.report(core)),
-                            "Inspection recharged service");
-                    check(limit == snapshot.remaining() + snapshot.serviceWork(), "Extended the same allowance");
+                    check(core.step() && before == b.searchWork(), "Polling charged work");
                     core.resume(1);
                 }
-                check(moved && offer.report(core).state() == ENDED, "Did not complete a paid visit");
                 verify(owner.restoreAndCheck(view, core.counts()));
             }
         }

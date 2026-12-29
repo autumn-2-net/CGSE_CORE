@@ -155,6 +155,12 @@ final class CountPackingSection implements AutoCloseable {
         return s;
     }
 
+    private static int compareProduct(int count, long value, long bound) {
+        if (count == 0) return Long.compare(0, bound);
+        int order = Long.compare(value, Math.floorDiv(bound, count));
+        return order == 0 && bound % count != 0 ? -1 : order;
+    }
+
     // Add an exact count coordinate to the heuristic subproblem. For fixed
     // count K subtracting K times a row mean preserves its residual. Shift
     // the free dual coordinate to leave every initial column logit unchanged.
@@ -166,7 +172,8 @@ final class CountPackingSection implements AutoCloseable {
         long bound = r == m ? -target : capacity[r];
         // Both the k chosen columns and the n-k omitted columns give a
         // lower bound for this row, including the signed delivery row.
-        // These products fit the signed box (n <= 512, row L1 < 2^50).
+        // Compare by division: the count times an extreme coefficient
+        // can overflow even if the original row activity fits in a long.
         // Only the guessed cardinality is abandoned on a contradiction.
         long sum = 0, low = Long.MAX_VALUE, high = Long.MIN_VALUE;
         for (int u = 0; u < n; u++) {
@@ -177,14 +184,16 @@ final class CountPackingSection implements AutoCloseable {
         }
         ops += 3 * n + 5;
         scans += n;
-        if (seats * low > bound || sum - (n - seats) * high > bound) {
+        int minimum = compareProduct(seats, low, bound);
+        int complement = -compareProduct(n - seats, high, sum - bound);
+        if (minimum > 0 || complement > 0) {
             stage = Stage.DONE;
             return;
         }
         // Equality fixes an entire class. Store the forced choices in
         // the order scratch until the first ranking pass takes ownership.
-        if (low != high && (seats * low == bound || sum - (n - seats) * high == bound)) {
-            boolean choose = seats * low != bound;
+        if (low != high && (minimum == 0 || complement == 0)) {
+            boolean choose = minimum != 0;
             int flag = choose ? 1 : -1;
             ops += 4 * n + 6;
             scans += 3 * n;
