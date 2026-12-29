@@ -36,7 +36,7 @@ public final class CountWitnessStopTest {
                 // This sequence has NOT been pre-verified by the test.
                 branch.compiledCandidate(new BigInteger[]{BigInteger.valueOf(amount)}, new PlanStep.Batch("make", amount));
                 b.charge(b.remainingWork() - grant);
-                branch.run(512, List.of(), List.of(), List.of(), null, () -> false);
+                BranchTurns.drive(branch);
                 boolean found = branch.state == IntegerCountBranch.State.FOUND;
                 boolean verified = false;
                 if (branch.verifying != null) {

@@ -44,7 +44,7 @@ public final class CountProofTransferTest {
                 var lp = new ExactLinearProgram(model.recipes.size(), branch.linearConstraints, model.objective(true), b);
                 branch.linear = lp;
                 b.charge(b.remainingWork() - grant);
-                branch.run(1024, List.of(), List.of(), List.of(), null, () -> false);
+                BranchTurns.drive(branch);
                 if (lp.result() == ExactLinearProgram.Result.INFEASIBLE && firstLp < 0) firstLp = grant;
                 if (branch.state == IntegerCountBranch.State.DEAD) {
                     firstBranch = grant;

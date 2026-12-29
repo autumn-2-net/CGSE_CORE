@@ -80,7 +80,7 @@ public final class CountBranchWorkspaceTest {
                         b.reserve(held);
                         try {
                             for (int i = 0; i < 256 && branch.state == IntegerCountBranch.State.OPEN; i++)
-                                branch.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                                BranchTurns.drive(branch);
                         } finally {
                             b.release(held);
                         }

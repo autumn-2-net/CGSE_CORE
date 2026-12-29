@@ -114,7 +114,7 @@ public final class CountCacheOwnershipTest {
             if (bypass) branch.assembling.sharedSummaries = null;
             var start = b.threadSearchTicks();
             Throwable hard = null;
-            try { branch.run(8192, List.of(), List.of(), List.of(), null, () -> false); }
+            try { BranchTurns.drive(branch); }
             catch (CompletionException wrapped) { hard = wrapped.getCause(); }
             catch (CancellationException | Fatal failure) { hard = failure; }
             require(clock.fired == !fault.isEmpty(), "wrong fault injection site");

@@ -82,7 +82,7 @@ public final class CountComplementProbeTest {
                     if (mode.equals("score")) branch.branchProbe.objective(model.objective(true));
                 } finally { b.release(hold); }
                 for (int round = 0; round < 16 && branch.state == IntegerCountBranch.State.OPEN; round++)
-                    branch.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                    BranchTurns.drive(branch);
                 if (one || refused) {
                     if (branch.assumptionsClosed || branch.proofContradiction || branch.state == IntegerCountBranch.State.DEAD)
                         throw new AssertionError("incomplete probe promoted");

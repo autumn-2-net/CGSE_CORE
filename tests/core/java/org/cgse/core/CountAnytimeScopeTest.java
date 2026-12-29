@@ -22,7 +22,7 @@ public final class CountAnytimeScopeTest {
                     funded,Map.of(),Set.of(),false,true,b,0,List.of()) : queue(other,"pending").removeFirst();
             try(source) {
                 if (!negative) source.compiledCandidate(new BigInteger[]{BigInteger.ONE},new PlanStep.Batch("press",1));
-                source.run(4096,List.of(),List.of(),List.of(),null,()->false);
+                BranchTurns.drive(source);
                 check(negative ? source.proofContradiction : source.state==IntegerCountBranch.State.FOUND,"foreign source missing");
                 if (!negative) PlanVerifier.verify(source.plan);
                 var merge=IntegerCountSearch.class.getDeclaredMethod("merge",List.class,boolean.class);

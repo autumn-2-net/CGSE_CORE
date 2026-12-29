@@ -35,7 +35,7 @@ public final class CountBoundsReceiptTest {
             // One identity-firing check per recipe, then one normalization charge per coefficient.
             long paid = budget.searchWork() + model.recipes.size() + current.size()
                     + model.constraints.stream().mapToLong(row -> row.terms().size()).sum();
-            branch.run(8192, List.of(), List.of(), List.of(), null, () -> false);
+            BranchTurns.drive(branch);
             System.out.println("limit=" + limit + " paid=" + paid + " spent=" + budget.searchWork() +
                     " blocked=" + (branch.propagating != null && branch.propagating.blocked()) +
                     " state=" + branch.state + " root=" + branch.proofContradiction + " closed=" + branch.assumptionsClosed);

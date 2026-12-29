@@ -32,7 +32,7 @@ public final class CountGuardlessClosureTest {
             var child = new IntegerCountBranch<>(root.model, root.execution, "T", 1, stock, Map.of(), Set.of(),
                     false, false, b, start, List.of(guard));
             try (child) {
-                child.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                BranchTurns.drive(child);
                 if (!child.assumptionsClosed || child.state != IntegerCountBranch.State.DEAD)
                     throw new AssertionError("child did not close");
                 if (child.learnedChoices.stream().anyMatch(c -> c.assumptions().isEmpty()) == local)

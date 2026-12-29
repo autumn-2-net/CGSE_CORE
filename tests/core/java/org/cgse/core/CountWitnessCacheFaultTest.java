@@ -50,7 +50,7 @@ public final class CountWitnessCacheFaultTest {
                      false, true, b, 1L, List.of())) {
             branch.scheduledCandidate(new CountSchedule<>(model, new BigInteger[]{BigInteger.ONE}, b).retainWitnessForAssembly());
             Throwable hard = null;
-            try { branch.run(8192, List.of(), List.of(), List.of(), null, () -> false); }
+            try { BranchTurns.drive(branch); }
             catch (CompletionException wrapped) { hard = wrapped.getCause(); }
             catch (ErrorMarker | CancellationException termination) { hard = termination; }
             System.out.println(mode + " state=" + branch.state + " fired=" + clock.fired + " hard=" + hard +

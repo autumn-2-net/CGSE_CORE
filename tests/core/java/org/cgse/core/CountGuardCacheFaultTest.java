@@ -57,7 +57,7 @@ public final class CountGuardCacheFaultTest {
             var lp = new ExactLinearProgram(model.recipes.size(), branch.linearConstraints, model.objective(true), b);
             branch.linear = lp;
             Throwable hard = null;
-            try { branch.run(8192, List.of(), List.of(), List.of(), null, () -> false); }
+            try { BranchTurns.drive(branch); }
             catch (CompletionException wrapped) { hard = wrapped.getCause(); }
             catch (ErrorMarker | CancellationException termination) { hard = termination; }
             System.out.println(mode + " state=" + branch.state + " fired=" + clock.fired + " hard=" + hard +
