@@ -40,14 +40,25 @@ Files.createDirectories(Path.of("build/test-artifacts/algorithm-review"));
   var huge=O.shiftLeft(120);b=budget();
   try(var p=new CountInduction<>(recipes,names,List.of(huge,Z,Z),List.of(Z,Z,huge),b)){while(!p.step()){}check(p.result()==BackwardCoverability.Result.CLOSED,"big integer induction");check(CountInduction.verify(p.proof(),2000000,u->{})==CountProof.Verdict.VERIFIED,"big proof");}
   check(b.reservedBytes()==0,"large induction leak");
-  var soft=new ArrayList<CountSoftSearch.Soft>();
-  for(int i=0;i<10;i++)soft.add(new CountSoftSearch.Soft(new ExactLinearProgram.Constraint(Map.of(0,i<5?O:O.negate()),i<5?Z:BigInteger.TWO.negate()),O.shiftLeft(100).multiply(BigInteger.valueOf(i+1))));
+  // Five rows prefer x=0 and five prefer x=2. Every cross-pair
+  // conflicts, so a legal relaxation covers every edge of K(5,5).
+  var cores=new ArrayList<BitSet>();var weights=new BigInteger[10];
+  for(int i=0;i<weights.length;i++)weights[i]=O.shiftLeft(100).multiply(BigInteger.valueOf(i+1));
+  for(int left=0;left<5;left++)for(int right=5;right<10;right++){
+   var edge=new BitSet();edge.set(left);edge.set(right);cores.add(edge);
+  }
   for(int cutoff=1;cutoff<=512;cutoff++){
    var ticks=new AtomicInteger();int limit=cutoff;var cut=new PlanningBudget(0,20000000,256L<<20,()->ticks.incrementAndGet()>=limit,System::nanoTime);
-   try(var p=new CountSoftSearch(List.of(),new BigInteger[]{Z},new BigInteger[]{BigInteger.TWO},soft,cut,1000000)){while(!p.step()){}}catch(CancellationException expected){}
-   check(cut.reservedBytes()==0,"core/fixing cancellation leak "+cutoff);
+   try(var p=new CountHittingSet(cores,weights,cut)){while(!p.step()){}}catch(CancellationException expected){}
+   check(cut.reservedBytes()==0,"hitting-set cancellation leak "+cutoff);
   }
-  b=budget();try(var p=new CountSoftSearch(List.of(),new BigInteger[]{Z},new BigInteger[]{BigInteger.TWO},soft,b,1000000)){while(!p.step()){}check(p.optimal()&&p.cost().equals(O.shiftLeft(100).multiply(BigInteger.valueOf(15))),"large weighted soft optimum");check(b.diagnostics().contains("count_core_soft"),"core not dispatched");}check(b.reservedBytes()==0,"soft memory");
-  System.out.println("PASS CGPA round trip/tampered stock, horizon and induction; 384 induction + 512 core/fixing cancellations; 5 memory boundaries; 120-bit induction and 100-bit weighted core optimization");
+  b=budget();
+  try(var p=new CountHittingSet(cores,weights,b)){
+   while(!p.step()){}
+   check(p.optimal()&&p.cost().equals(O.shiftLeft(100).multiply(BigInteger.valueOf(15))),"large weighted optimum");
+   for(int i=0;i<10;i++)check(p.counts()[i].equals(i<5?O:Z),"wrong paid preference");
+  }
+  check(b.reservedBytes()==0,"weighted core memory");
+  System.out.println("PASS CGPA round trip/tampered stock, horizon and induction; 384 induction + 512 weighted hitting-set cancellation limits; 5 memory boundaries; 120-bit induction and 100-bit weighted core optimization");
  }
 }

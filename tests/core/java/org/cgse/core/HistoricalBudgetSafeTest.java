@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Migrated from BudgetSafeProbe-c3aa3d0160e9; immutable original remains under tests/probes.
 package org.cgse.core;
-import java.math.BigInteger;
-import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -12,17 +10,13 @@ public final class HistoricalBudgetSafeTest {
     static final long SATURATED=PlanningBudget.units(Long.MAX_VALUE);
     static void check(boolean yes,String why){assertions++;if(!yes)throw new AssertionError(why);}
     static PlanningBudget budget(long work){return new PlanningBudget(0,work,64L<<20,()->false,System::nanoTime);}
-    static Object clock(PlanningBudget b)throws Exception{b.threadWork();var m=PlanningBudget.class.getDeclaredMethod("workerWork");m.setAccessible(true);return m.invoke(b);}
-    static void set(Object clock,String name,long value)throws Exception{var f=clock.getClass().getDeclaredField(name);f.setAccessible(true);f.setLong(clock,value);}
-    static long get(Object clock,String name)throws Exception{var f=clock.getClass().getDeclaredField(name);f.setAccessible(true);return f.getLong(clock);}
     static void expectLimit(Runnable r){try{r.run();throw new AssertionError("expected search limit");}catch(PlanningBudget.Exhausted e){check(e.limit()==PlanningBudget.Limit.SEARCH_LIMIT,"wrong limit");}}
-    // A worker stores whole diagnostic units separately from exact search and
-    // compilation ticks. Offset the units to exercise the same signed wrap.
-    static void offset(Object clock,long units,int fraction)throws Exception{
-        set(clock,"annotations",units);set(clock,"searchTicks",fraction);
-    }
-    static void ordinary(long units,int fraction)throws Exception{
-        var b=budget(100_000_000);var clock=clock(b);offset(clock,units,fraction);long start=b.threadWork(),ticks=0;Random random=new Random(441771);
+    static void ordinary(long units,int scans) {
+        long cap=units+100_000_000;
+        var b=budget(cap);b.threadWork();b.charge(units);
+        int fraction=0;
+        for(int i=0;i<scans;i++) fraction+=b.operation(PlanningBudget.Operation.SCAN,0);
+        long start=b.threadWork(),ticks=0;Random random=new Random(441771);
         for(int i=0;i<50000;i++){
             int kind=random.nextInt(5),bits=random.nextInt(4096),amount;
             if(kind==0){b.check();amount=16;}else if(kind==1){amount=random.nextInt(97);b.charge(amount);amount*=16;}else{
@@ -30,9 +24,9 @@ public final class HistoricalBudgetSafeTest {
                 int words=(int)Math.max(1,Math.min(32,(bits+63L)/64));check(amount==op.ticks*(op==PlanningBudget.Operation.SCAN?1:words),"operation weight");
             }
             ticks+=amount;long expected=units+(fraction+ticks+15)/16;
-            check(b.nodes()==(ticks+15)/16,"global arithmetic");check(b.threadWork()==expected,"modulo clock");
+            check(b.nodes()==expected,"global arithmetic");check(b.threadWork()==expected,"modulo clock");
             check(b.threadWork()-start==(fraction+ticks+15)/16-(fraction==0?0:1),"clock delta");
-            check(b.remainingWork()==100_000_000-b.nodes(),"remaining");check(get(clock,"searchTicks")==fraction+ticks&&get(clock,"compilationTicks")==0,"exact worker ticks");
+            check(b.remainingWork()==cap-b.nodes(),"remaining");check(b.threadSearchTicks()==16*units+fraction+ticks,"exact worker ticks");
         }
     }
     static void sticky()throws Exception{
@@ -65,22 +59,27 @@ public final class HistoricalBudgetSafeTest {
         for(int t=0;t<8;t++)jobs.add(pool.submit(()->{gate.await();for(int i=0;i<20;i++)try{b.charge(8);}catch(PlanningBudget.Exhausted e){return b.nodes()>=0&&b.remainingWork()==0;}return false;}));gate.countDown();for(var f:jobs)check(f.get(),"concurrent overflow");check(b.nodes()==SATURATED&&b.remainingWork()==0,"global overflow sentinel");expectLimit(b::check);
         }finally{pool.shutdownNow();check(pool.awaitTermination(5,TimeUnit.SECONDS),"executor retained");}
     }
-    static void coreDeadline()throws Exception{
-        var b=budget(1_000_000);var proof=new CountProof.Certificate("clock-test",1,List.of(new CountProof.Row(Map.of(0,BigInteger.ONE),BigInteger.ZERO),new CountProof.Row(Map.of(0,BigInteger.ONE.negate()),BigInteger.ONE.negate())),List.of(),List.of(),true);
-        try(var core=new CountCoreMinimize(List.of(),new BigInteger[]{BigInteger.ZERO},new BigInteger[]{BigInteger.ONE},List.of(),new BitSet(),proof,b,16384)){
-            Method trace=CountCoreMinimize.class.getDeclaredMethod("traceCharge",long.class);trace.setAccessible(true);
-            var clock=clock(b);
-            // The deadline now uses the request's exact tick clock, not
-            // rounded work or optional diagnostics. Cross its sign boundary.
-            set(clock,"searchTicks",Long.MAX_VALUE-4L*PlanningBudget.WORK_SCALE);
-            long start=b.threadWork(),until=b.threadTicks()+10L*PlanningBudget.WORK_SCALE;
-            for(int i=0;i<10;i++)trace.invoke(core,until);
-            check(b.threadWork()-start==10,"deadline clock delta");
-            try{trace.invoke(core,until);throw new AssertionError("deadline did not expire");}catch(InvocationTargetException e){check(e.getCause().getClass().getSimpleName().equals("TraceLimit"),"wrong trace expiry");}
-        }check(b.reservedBytes()==0,"core probe leak");
+    static void serviceDeadline(){
+        // Cross the signed service-clock boundary through real, separately
+        // payable search and compilation operations.
+        var b=budget(Long.MAX_VALUE);
+        b.serviceTicks();
+        b.charge(Long.MAX_VALUE/PlanningBudget.WORK_SCALE-4);
+        var queue=new AnytimeQueue(b);
+        queue.add("work",10L*PlanningBudget.WORK_SCALE,0);
+        try(var visit=queue.select().begin()){
+            long before=b.serviceTicks();
+            for(int i=0;i<10;i++){
+                check(!b.yieldRequested(),"early handoff");
+                b.compilationCheck();
+            }
+            check(b.serviceTicks()<0&&b.serviceSince(before)==10,"service clock wrap");
+            check(b.yieldRequested(),"missing handoff");
+        }
+        check(!b.yieldRequested(),"expired ticket retained");
     }
     public static void main(String[]args)throws Exception{
-        ordinary(0,0);ordinary(Long.MAX_VALUE-10,13);ordinary(Long.MIN_VALUE+10,7);sticky();ordinaryCap();concurrent();coreDeadline();
+        ordinary(0,0);ordinary(Long.MAX_VALUE/16-100_000_000,3);ordinary(10,1);sticky();ordinaryCap();concurrent();serviceDeadline();
         HistoricalBudgetRangeTest.main(args);
         System.out.println("PASS assertions="+assertions+" threaded="+threaded+" weights_unchanged=true sticky_overflow=true wrap_deadline=true");
     }

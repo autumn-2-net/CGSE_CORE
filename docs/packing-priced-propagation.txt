@@ -21,8 +21,7 @@ it. All such fixings are individually necessary in the same original box,
 so they can be applied together. LP optimality and floating point tolerances
 are not premises: arbitrary nonnegative price proposals retain this property.
 
-This is the Boolean-box counterpart of exact reduced-cost reasoning, rather
-than a new objective cutoff for the general CountReducedCost proof service.
+This applies exact reduced-cost reasoning within the current Boolean box.
 The current face's demand and inherited fixed exterior are mandatory premises.
 No fixings or unsuccessful numerical search are exported to another face,
 view, order, or the whole-model infeasibility channel.
