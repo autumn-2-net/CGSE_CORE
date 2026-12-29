@@ -85,22 +85,22 @@ public final class CountSplitStopTest {
             if (mode.equals("splitPortfolio")) {
                 // An unfunded offer must not consume the split event. Even
                 // a serial scout can then try another origin on its own grant.
-                var prepare = IntegerCountSearch.class.getDeclaredMethod("prepareDispatch", int.class);
+                var prepare = IntegerCountSearch.class.getDeclaredMethod("prepareDispatch");
                 prepare.setAccessible(true);
                 long keep = b.availableBytes() - 256;
                 b.reserve(keep);
                 try {
-                    prepare.invoke(search, 1);
+                    prepare.invoke(search);
                     if (pending.size() != 2) throw new AssertionError("Unfunded split offer");
                 } finally {
                     b.release(keep);
                 }
                 search.boundResumedTurn(120_000);
-                prepare.invoke(search, 1);
+                prepare.invoke(search);
                 int admitted = pending.size();
                 if (admitted <= 2 || pending.stream().filter(x -> x.ownsPartition).count() != 2)
                     throw new AssertionError("Missing split handoff or changed proof scope");
-                prepare.invoke(search, 1);
+                prepare.invoke(search);
                 if (pending.size() != admitted) throw new AssertionError("Repeated split handoff");
                 while (!search.step()) {}
                 if (search.result() != null || !search.infeasible()) throw new AssertionError("Unclosed odd ring");

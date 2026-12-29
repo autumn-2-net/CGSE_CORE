@@ -368,7 +368,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         int width = slice == null || model.recipes.size() <= 16 ? 1 : Math.min(16, slice.parallelism());
         long setup = budget.threadTicks();
         try {
-            prepareDispatch(width);
+            prepareDispatch();
         } finally {
             work += charges.add(budget, setup);
         }
@@ -862,20 +862,17 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         return false;
     }
 
-    private void prepareDispatch(int width) {
+    private void prepareDispatch() {
         if (best == null) enqueueSchedule();
         if (pending.isEmpty() && deferred.isEmpty()) {
             if (unresolved && best == null && !portfolioScheduled) enqueuePortfolio();
             if (pending.isEmpty()) return;
         }
-        // Tiny count models benefit from immediate sibling feedback. Issuing
-        // many simultaneous branches delays that feedback and can spend the
-        // entire order budget before reaching the cheap sequential witness.
-        // Keep their search grain serial; the scheduler still runs other orders
-        // and larger independent models on the shared worker pool.
-        if (best == null && !portfolioScheduled &&
-                (rootSplit != null || !scouting && work >= 131072 && width > 1 && !hasSpecializedWork()))
-            enqueuePortfolio();
+        // A split supplies a measured reduced domain and an estimate of
+        // the work needed to revisit the root. Before that event, extra
+        // workers alone cannot justify restarting the same model. Keep the
+        // independent recovery above for an exhausted ordinary frontier.
+        if (best == null && !portfolioScheduled && rootSplit != null) enqueuePortfolio();
         if (best == null && !repairScheduled && work >= 32_768) enqueueRepair();
     }
 
@@ -920,11 +917,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 return;
             }
         }
-        // Transfer the branch's existing workspace reservation with the retained
-        // program. Harvesting a verified result needs no new deadline-sensitive
-        // allocation, and discarded alternatives release their own reservation.
-        Incumbent<K> candidate = new Incumbent<>(branch.plan, branch.preference, branch.witnessExecutions, branch.workspace);
-        branch.workspace = 0;
+        // Transfer only the paid program storage. Harvesting a verified
+        // result must never need another reservation or deadline check.
+        long retained = branch.witnessWorkspace();
+        Incumbent<K> candidate = new Incumbent<>(branch.plan, branch.preference, branch.witnessExecutions, retained);
+        branch.transferWorkspace(retained);
         if (best == null) {
             best = candidate;
             outcomes.select(candidate.plan());
