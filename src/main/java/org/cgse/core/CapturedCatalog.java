@@ -459,7 +459,21 @@ public final class CapturedCatalog<K> {
                 return done;
             }
             if (startupVerification != null) {
-                verifyStartup();
+                if (!verifyStartup()) return false;
+                var checked = startupPrimaryVerified ? startupPlan.withAlternatives(startupAlternatives) : startupPlan;
+                startupPlan = null;
+                startupAlternatives.clear();
+                if (startupPrimaryVerified) {
+                    completeVerified(checked, startupReason);
+                } else if (phase == 11 && refillCandidate != null && checked != refillCandidate) {
+                    // A failed finite-state substitution says nothing about
+                    // the original bill. It still owes its own startup check.
+                    finish(refillCandidate, GraphPlan.Result.INCOMPLETE_MODEL);
+                } else if (symbolic != null) {
+                    phase = 13;
+                    symbolic.reject("startup");
+                } else if (phase == 8) nextStateTrial();
+                else finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 return result != null;
             }
             if (replay != null) {
@@ -476,17 +490,18 @@ public final class CapturedCatalog<K> {
                 return true;
             }
             if (phase != 3) budget.phase(PlanningBudget.Phase.BUILD);
-            if (phase == 13) { symbolic.step(); return result != null; }
+            if (phase == 13) {
+                var proposed = symbolic.step();
+                if (proposed != null) consider(proposed);
+                return result != null;
+            }
             if (stateHintTrial && (phase == 8 || phase == 9) && budget.nodes() - hintTrialStarted >= hintTrialAllowance) {
                 if (stateSupport != null) stateSupport.close();
                 stateSupport = null;
                 if (statePlanning != null) statePlanning.close();
                 statePlanning = null; closeStateStock();
                 budget.note("candidate_state_source_hints", "limited; remaining=" + stateRemaining() + "; negative_transfer=false");
-                if (!beginStateRecovery()) {
-                    if (!fullStateTried) beginStatePlanning(entries);
-                    else phase = 1;
-                }
+                nextStateTrial();
                 return false;
             }
             if (phase == 0) {
@@ -499,7 +514,7 @@ public final class CapturedCatalog<K> {
                 if (fixedTools != null && statePlanning == null) {
                     if (fixedTools.step()) {
                         var view = fixedTools.result();
-                        if (view == null) resumeStateSources();
+                        if (view == null) nextStateTrial();
                         else {
                             budget.note("candidate_fixed_tools", "stocked; negative_proofs=false");
                             statePlanning = new CapturedStatePlanning<>(view, target, amount, stock, external, requiredSeeds,
@@ -518,11 +533,7 @@ public final class CapturedCatalog<K> {
                         closeStateStock();
                         allocationView = true;
                         finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
-                    } else if (fixedTools != null) resumeStateSources();
-                    else if (stateStock != null) retryFullStock();
-                    else if (beginStateRecovery()) { /* Continue the same arm with additional source support. */ }
-                    else if (!fullStateTried) beginStatePlanning(entries);
-                    else phase = 1;
+                    } else nextStateTrial();
                 }
             } else if (phase == 9) {
                 if (stateSupport.step()) {
@@ -712,12 +723,20 @@ public final class CapturedCatalog<K> {
             beginStateStock(stockKeys);
         }
 
-        private void resumeStateSources() {
-            fixedTools.close();
-            fixedTools = null;
-            allocationView = false;
-            beginStateStock(savedStockKeys);
-            savedStockKeys = null;
+        // Every private state miss, including a rejected physical startup,
+        // returns to the same source frontier and its original allowance.
+        private void nextStateTrial() {
+            if (fixedTools != null) {
+                fixedTools.close();
+                fixedTools = null;
+                allocationView = false;
+                beginStateStock(savedStockKeys);
+                savedStockKeys = null;
+            } else if (stateStock != null) retryFullStock();
+            else if (!beginStateRecovery()) {
+                if (!fullStateTried) beginStatePlanning(entries);
+                else phase = 1;
+            }
         }
 
         private void beginStateStock(List<K> stockKeys) {
@@ -840,7 +859,7 @@ public final class CapturedCatalog<K> {
          * the immutable domains into a disposable physical verification trial.
          */
         private final class Symbolic implements AutoCloseable {
-            private enum Stage { TERMINAL, DEMAND, BALANCE, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN, VERIFY, STARTUP, FORWARD, SUPPORT, DELIVER }
+            private enum Stage { TERMINAL, DEMAND, BALANCE, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN, VERIFY, STARTUP, RESUME_STOCK, FORWARD, SUPPORT, DELIVER }
             private Stage stage;
             private GraphPlan<K> verified;
             private GraphPlan.Result verdict;
@@ -1053,16 +1072,27 @@ public final class CapturedCatalog<K> {
                 else startForward();
             }
 
-            void step() {
+            GraphPlan<K> step() {
+                if (stage == Stage.RESUME_STOCK) {
+                    // The paid trial has its own retained bindings. Only the
+                    // producer may now resume the outstanding stock search.
+                    if (terminal != null) startFlow();
+                    else {
+                        if (counts != null) counts.close();
+                        counts = null;
+                        releaseDemand();
+                        startForward();
+                    }
+                }
                 switch (stage) {
                     case TERMINAL -> {
                         if (admitting.hasNext() && terminal.declined() == null) {
                             terminal.admissionCheck();
                             int index = admitting.next();
                             terminal.addSource(index, entries.get(index).recipe(), active.get(index).domain);
-                            return;
+                            return null;
                         }
-                        if (!terminal.step()) return;
+                        if (!terminal.step()) return null;
                         var values = terminal.results();
                         if (terminal.declined() != null || values.isEmpty() || !previews && !terminal.missing().isEmpty()) {
                             budget.note("candidate_terminal", "declined=" + terminal.declined() + "; added=0");
@@ -1082,7 +1112,7 @@ public final class CapturedCatalog<K> {
                                 stockCheck = new CapturedCertification<>(entries, order(), null, budget);
                                 stage = Stage.STOCK_CHECK;
                             }
-                            return;
+                            return null;
                         }
                         var values = counts.results();
                         if (values.isEmpty()) endFlow();
@@ -1090,13 +1120,13 @@ public final class CapturedCatalog<K> {
                     }
                     case STOCK_CHECK -> {
                         budget.phase(PlanningBudget.Phase.VERIFY);
-                        if (!stockCheck.step()) return;
+                        if (!stockCheck.step()) return null;
                         var facts = stockCheck.paid();
                         if (!facts.has(CapturedProof.Claim.ORIGINAL_INFEASIBLE)) {
                             stockCheck.close();
                             stockCheck = null;
                             stage = Stage.FLOW;
-                            return;
+                            return null;
                         }
                         publication = new Publication<>(new Result<>(empty(GraphPlan.Result.INFEASIBLE), coverage), facts);
                         inventoryProof = true;
@@ -1112,7 +1142,7 @@ public final class CapturedCatalog<K> {
                         } else endFlow();
                     }
                     case BALANCE -> {
-                        if (!balance.step()) return;
+                        if (!balance.step()) return null;
                         if (balance.paused()) {
                             counts = allocationModel().symbolic(graphMode, false);
                             balance.resume(counts);
@@ -1120,7 +1150,7 @@ public final class CapturedCatalog<K> {
                         else startCounts();
                     }
                     case DEMAND -> {
-                        if (!demand.step()) return;
+                        if (!demand.step()) return null;
                         if (demand.path().isEmpty()) startCounts();
                         else {
                             var path = demand.path();
@@ -1134,7 +1164,7 @@ public final class CapturedCatalog<K> {
                         if (at < selected.size()) {
                             var v = selected.get(at++);
                             var state = active.get(v.entry());
-                            if (state == null) { reject("outside_capture"); return; }
+                            if (state == null) { reject("outside_capture"); return null; }
                             if (v.width() != 0) trial.beginPeriod(v.width(), v.firings());
                             add(state, v.ordinal(), v.firings());
                         } else {
@@ -1147,30 +1177,29 @@ public final class CapturedCatalog<K> {
                         }
                     }
                     case CHECK_DOMAIN -> {
-                        if (!trial.advanceDomain(target, requiredSeeds.keySet())) return;
+                        if (!trial.advanceDomain(target, requiredSeeds.keySet())) return null;
                         if (trial.admitted()) verify();
                         else reject("cyclic_support");
                     }
                     case VERIFY -> {
-                        if (!witness.step()) return;
+                        if (!witness.step()) return null;
                         var plan = witness.result();
                         boolean orderRejected = witness.orderRejected();
                         witness.close();
                         witness = null;
-                        if (orderRejected && supplying && coldFlow && !startupTried && loans.isEmpty() &&
-                                canProbeStartup()) {
-                            startupTried = true;
-                            startup = new CapturedStartupPath<>(trial.recipes().iterator(), trial.size(), stock,
-                                    external, target, budget);
-                            stage = Stage.STARTUP;
-                            return;
-                        }
                         if (plan != null && !loans.isEmpty()) plan = trial.bill(plan, stock, external, loans);
                         if (plan == null) reject(orderRejected ? "physical_order" : "inconclusive", orderRejected);
-                        else publish(plan);
+                        // Reserve the outstanding stock turn before handing the
+                        // proposed bill to the capture owner. A terminal bound
+                        // can include zero, or a flow can omit fixed ports.
+                        else if (!plan.feasible() && savedPreview == null && !inventoryProof &&
+                                (terminal != null ? terminal.stockUnresolved() : stockUnresolved) &&
+                                !(captureComplete && counts != null && counts.coveredStock()))
+                            stage = Stage.RESUME_STOCK;
+                        return plan;
                     }
                     case STARTUP -> {
-                        if (!startup.step()) return;
+                        if (!startup.step()) return null;
                         var proposed = startup.loan();
                         startup.close();
                         startup = null;
@@ -1188,7 +1217,7 @@ public final class CapturedCatalog<K> {
                             verify();
                         }
                     }
-                    case FORWARD -> forward();
+                    case FORWARD -> { return forward(); }
                     case SUPPORT -> support();
                     case DELIVER -> {
                         if (recording.hasNext()) {
@@ -1196,6 +1225,7 @@ public final class CapturedCatalog<K> {
                         } else deliver();
                     }
                 }
+                return null;
             }
 
             private void restore(List<CapturedFlowAllocation.Variant> variants, Map<K, BigInteger> bill) {
@@ -1232,6 +1262,15 @@ public final class CapturedCatalog<K> {
             void reject(String cause) { reject(cause, false); }
 
             private void reject(String cause, boolean orderRejected) {
+                if (orderRejected && supplying && coldFlow && !startupTried && loans.isEmpty() && canProbeStartup()) {
+                    startupTried = true;
+                    startup = new CapturedStartupPath<>(trial.recipes().iterator(), trial.size(), stock,
+                            external, target, budget);
+                    stage = Stage.STARTUP;
+                    return;
+                }
+                // A rejected startup returns the trial to its producing arm.
+                if (stage == Stage.RESUME_STOCK) stage = Stage.VERIFY;
                 if (orderRejected && balance != null && !loans.isEmpty()) paidRejected = true;
                 int rejected = trial == null ? 0 : trial.size();
                 if (trial != null) {
@@ -1275,15 +1314,15 @@ public final class CapturedCatalog<K> {
                 } else endForward();
             }
 
-            private void forward() {
-                if (!reachable.step()) return;
+            private GraphPlan<K> forward() {
+                if (!reachable.step()) return null;
                 var plan = reachable.result();
-                if (plan == null) { endForward(); return; }
+                if (plan == null) { endForward(); return null; }
                 var variants = reachable.variants();
                 for (var variant : variants) {
                     budget.compilationCheck();
                     var state = active.get(variant.entry());
-                    if (state == null) { endForward(); return; }
+                    if (state == null) { endForward(); return null; }
                     if (!state.singleton()) {
                         reserve(128L + variant.ordinal().bitLength() / 8);
                         state.additional.add(variant.ordinal());
@@ -1291,7 +1330,7 @@ public final class CapturedCatalog<K> {
                 }
                 resolutions += variants.size();
                 peakBindings = Math.max(peakBindings, variants.size());
-                publish(plan);
+                return plan;
             }
 
             private void endForward() {
@@ -1391,28 +1430,6 @@ public final class CapturedCatalog<K> {
                 certify(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
             }
 
-            private void publish(GraphPlan<K> plan) {
-                if (plan.feasible()) finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
-                else if (previews && savedPreview == null && !plan.missingExact().isEmpty()) {
-                    if (stage == Stage.SUPPORT) {
-                        plan = checkedPreview(plan);
-                        if (plan == null) { reject("unfunded_support"); return; }
-                        if (plan.feasible()) { finish(plan, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL); return; }
-                    }
-                    if (graphMode == GraphMode.FULL && stateFamilies) {
-                        beginRecovery(plan);
-                    } else finish(plan, GraphPlan.Result.INCOMPLETE_MODEL);
-                } else if (savedPreview == null && switch (plan.result()) {
-                    case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT,
-                            AMOUNT_LIMIT, UNSUPPORTED_PATTERN_SEMANTICS -> true;
-                    default -> false;
-                }) {
-                    // A trial cannot prove a capture negative. A hard stop is
-                    // still a hard stop, exactly as in Work.limited().
-                    finishUnchecked(plan, plan.result());
-                } else unknown();
-            }
-
             // A producer absent from the selected support is not evidence of
             // a raw input. Keep physical startup and explicit reserve deficits,
             // but allow target credit only for a physically paid prefix or
@@ -1454,6 +1471,7 @@ public final class CapturedCatalog<K> {
             }
 
             private GraphPlan<K> checkedPreview(GraphPlan<K> plan) {
+                if (stage != Stage.SUPPORT) return plan;
                 var checked = checkedBill(plan);
                 if (plan.alternatives().isEmpty()) return checked;
                 var alternatives = new ArrayList<GraphPlan<K>>();
@@ -1486,30 +1504,15 @@ public final class CapturedCatalog<K> {
             // optional full-capture startup guard, before metadata assembly.
             void ready(GraphPlan<K> plan, GraphPlan.Result reason) {
                 outcomes.selectArchive(plan, false);
-                // The terminal integer bound may still include zero. A flow
-                // projection can also omit configuration or reusable inputs.
-                // In either case keep the validated bill through work limits,
-                // and give the ordinary stock-only path its remaining chance.
-                if (!inventoryProof && !limitedHandoff && savedPreview == null && stage == Stage.VERIFY && !plan.feasible() &&
-                        (terminal != null ? terminal.stockUnresolved() : stockUnresolved) &&
-                        !(captureComplete && counts != null && counts.coveredStock())) {
+                phase = 13;
+                if (stage == Stage.RESUME_STOCK && !limitedHandoff && !plan.feasible()) {
                     savedPreview = plan;
                     savedBindings = trial;
                     trial = null;
                     selected = List.of();
                     loans = Map.of();
                     refillCandidate = null;
-                    phase = 13;
                     budget.note("candidate_refill", "retained verified preview; checking original stock");
-                    if (terminal != null) startFlow();
-                    else {
-                        // A resumed demand proposal has already returned
-                        // the unused count turn and closed its flow owner.
-                        if (counts != null) counts.close();
-                        counts = null;
-                        releaseDemand();
-                        startForward();
-                    }
                     return;
                 }
                 verified = plan;
@@ -1517,7 +1520,6 @@ public final class CapturedCatalog<K> {
                 recording = active.values().iterator();
                 scopes = new ArrayList<>(active.size());
                 stage = Stage.DELIVER;
-                phase = 13;
                 budget.note("candidate_symbolic", "verified; mode=" + graphMode + "; result=" + reason +
                         "; missing_keys=" + plan.missingExact().size());
             }
@@ -1624,22 +1626,40 @@ public final class CapturedCatalog<K> {
             var terminalStop = solving.domainStop();
             solving.close();
             solving = null;
-            if (symbolic != null) {
-                symbolic.publish(plan);
-            } else if (plan.feasible()) {
-                deliverFeasible(plan);
-            } else {
-                var reason = plan.result();
-                if (!coverage.complete() && negative(reason)) reason = conditionalPreviews && !plan.missingExact().isEmpty() ?
-                        GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN;
-                if (graphMode == GraphMode.FULL && conditionalPreviews && reason == GraphPlan.Result.INCOMPLETE_MODEL &&
-                        stateFamilies && !plan.missingExact().isEmpty() && budget.remainingWork() >= 4096) {
-                    beginRecovery(plan);
-                } else finish(plan, reason);
-            }
+            consider(plan);
             // A restricted domain can own the terminal stop without owning a
             // proof. Ignore optional trials which only scheduled another step.
             if (result != null) requestStop = terminalStop;
+        }
+
+        // Both the symbolic producer and its concrete support trial return
+        // here. Only the capture owner can authorize a dynamic-state retry.
+        private void consider(GraphPlan<K> plan) {
+            var reason = plan.result();
+            if (symbolic != null && !plan.feasible()) {
+                if (symbolic.savedPreview != null || !conditionalPreviews || plan.missingExact().isEmpty()) {
+                    // A trial cannot prove a capture negative. A hard stop is
+                    // still a hard stop, exactly as in Work.limited().
+                    if (symbolic.savedPreview == null && switch (reason) {
+                        case TIMEOUT, SEARCH_LIMIT, MEMORY_LIMIT, GRAPH_LIMIT, QUEUE_LIMIT,
+                                AMOUNT_LIMIT, UNSUPPORTED_PATTERN_SEMANTICS -> true;
+                        default -> false;
+                    }) finishUnchecked(plan, reason);
+                    else symbolic.unknown();
+                    return;
+                }
+                plan = symbolic.checkedPreview(plan);
+                if (plan == null) { symbolic.reject("unfunded_support"); return; }
+                reason = GraphPlan.Result.INCOMPLETE_MODEL;
+            } else if (!coverage.complete() && negative(reason)) {
+                reason = conditionalPreviews && !plan.missingExact().isEmpty() ?
+                        GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN;
+            }
+            if (plan.feasible()) deliverFeasible(plan);
+            else if (stateFamilies && graphMode == GraphMode.FULL && conditionalPreviews &&
+                    reason == GraphPlan.Result.INCOMPLETE_MODEL && !plan.missingExact().isEmpty() &&
+                    (symbolic != null || budget.remainingWork() >= 4096)) beginRecovery(plan);
+            else finish(plan, reason);
         }
 
         private GraphRecipe<K> fixedSource(int index) {
@@ -1656,8 +1676,7 @@ public final class CapturedCatalog<K> {
             if (graphMode == GraphMode.FULL && preserve && (plan.feasible() || conditional || coverage.complete() && !plan.missingExact().isEmpty()) &&
                     (allocationView || !coverage.complete())) {
                 if (limitedHandoff) {
-                    finishUnchecked(new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
-                            Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, budget.nodes(), System.nanoTime() - started), GraphPlan.Result.UNKNOWN);
+                    finishUnchecked(empty(GraphPlan.Result.UNKNOWN), GraphPlan.Result.UNKNOWN);
                 } else {
                     startupPlan = plan; startupReason = reason; startupAlternative = -1; startupAlternatives.clear(); startupPrimaryVerified = false;
                     startupVerification = new CapturedStartupVerification<>(entries, producers, plan, stock, external, budget, stateFamilies, this::fixedSource);
@@ -1683,30 +1702,18 @@ public final class CapturedCatalog<K> {
             }
         }
 
-        private void verifyStartup() {
-            if (!startupVerification.step()) return;
-            boolean accepted = startupVerification.accepted(); String why = startupVerification.reason();
+        // Report one checked prefix. A rejection is local feedback for the
+        // producing arm, not a request to start another solver or a proof.
+        private boolean verifyStartup() {
+            if (!startupVerification.step()) return false;
+            boolean accepted = startupVerification.accepted();
+            String why = startupVerification.reason();
             if (startupAlternative < 0)
-                accountedStartup = startupVerification.seedsAccounted() ? startupPlan : null;
+                accountedStartup = accepted && startupVerification.seedsAccounted() ? startupPlan : null;
             startupVerification.close(); startupVerification = null;
             if (!accepted && startupAlternative < 0) {
                 budget.note("candidate_startup", "proposal_declined; reason=" + why + "; negative_proof=false");
-                boolean rejectedRetry = phase == 11 && refillCandidate != null && startupPlan != refillCandidate;
-                startupPlan = null; startupAlternatives.clear();
-                if (rejectedRetry) finish(refillCandidate, GraphPlan.Result.INCOMPLETE_MODEL);
-                else if (symbolic != null) { phase = 13; symbolic.reject("startup"); }
-                else if (phase == 8 && fixedTools != null) {
-                    resumeStateSources();
-                } else if (phase == 8) {
-                    if (!beginStateRecovery()) {
-                        if (!fullStateTried) beginStatePlanning(entries);
-                        else phase = 1;
-                    }
-                } else {
-                    finishUnchecked(new GraphPlan<>(target, amount, preserve, new PlanStep.Sequence(List.of()), Map.of(), Map.of(),
-                            Map.of(), Map.of(), GraphPlan.Result.UNKNOWN, budget.nodes(), System.nanoTime() - started), GraphPlan.Result.UNKNOWN);
-                }
-                return;
+                return true;
             }
             if (accepted && startupAlternative >= 0) {
                 startupAlternatives.add(startupPlan.alternatives().get(startupAlternative).withAlternatives(List.of()));
@@ -1719,11 +1726,9 @@ public final class CapturedCatalog<K> {
             if (++startupAlternative < startupPlan.alternatives().size()) {
                 startupVerification = new CapturedStartupVerification<>(entries, producers,
                         startupPlan.alternatives().get(startupAlternative), stock, external, budget, stateFamilies, this::fixedSource);
-            } else {
-                var checked = startupPlan.withAlternatives(startupAlternatives);
-                startupPlan = null; startupAlternatives.clear();
-                completeVerified(checked, startupReason);
+                return false;
             }
+            return true;
         }
 
         private boolean certified(CapturedProof.Claim claim) {
