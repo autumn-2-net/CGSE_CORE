@@ -1445,13 +1445,12 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
             recordOrderFeedback();
             return continueOrder(blocked.id());
         }
-        if (orderTried || !shared() || proposed.patternTimesExact().size() > 128) return false;
+        if (orderTried || !shared()) return false;
         long ports = 0;
         for (String id : proposed.patternTimesExact().keySet()) {
             budget.check();
             var recipe = proposed.recipes().get(id);
             ports += recipe.inputs().size() + recipe.outputs().size();
-            if (ports > 2048) return false;
         }
         boolean capacityFeedback = !lostStateResource(family, false);
         if (capacityFeedback && !lostStateResource(family, true)) return false;
@@ -1483,47 +1482,52 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         // A failure at an already damaged key can blame a harmless earlier
         // light use. Compare one-step effects on selected initial entity keys
         // instead; no unobserved durability trajectory is expanded.
-        if (families.size() < 3) return;
-        // A three-rule chain often finishes with one more cheap promotion.
-        // Longer interactions justify structural ranking after two failures.
-        long limit = orderRepair.beginFeedback(families.size() == 3 ? 3 : 2);
-        if (limit == 0) return;
-        long started = budget.nodes();
-        int hints = 0;
-        outer: for (String id : proposed.patternTimesExact().keySet()) {
-            var recipe = proposed.recipes().get(id);
-            for (var slot : recipe.slots()) {
-                if (budget.nodes() - started >= limit) break outer;
+        if (!orderRepair.beginFeedback()) return;
+        long bytes = 512L + 96L * proposed.patternTimesExact().size();
+        for (String id : proposed.patternTimesExact().keySet()) {
+            budget.check(); bytes += 320L * proposed.recipes().get(id).slots().size();
+        }
+        if (!budget.tryReserve(bytes)) return;
+        try {
+            // Compare families once per distinct activated state. Each pair
+            // gives only a preference over its selected consumers.
+            var consumers = new LinkedHashMap<String, Set<String>>();
+            var states = new LinkedHashSet<K>();
+            for (String id : proposed.patternTimesExact().keySet()) {
                 budget.check();
-                if (slot.key().family() == null || slot.key().entity()) continue;
-                var used = families.get(slot.key().family());
-                for (String source : proposed.patternTimesExact().keySet()) {
-                    if (budget.nodes() - started >= limit) break outer;
+                var recipe = proposed.recipes().get(id);
+                var activation = activations.get(recipe.binding());
+                if (activation != null) states.add(activation.state());
+                for (var slot : recipe.slots()) {
                     budget.check();
-                    var activation = activations.get(proposed.recipes().get(source).binding());
-                    if (activation == null || !used.accepts(activation.state()) || used.capacity(activation.state()) <= 0) continue;
-                    K state = activation.state(), after = used.nominalAfterOne(state);
-                    for (String other : proposed.patternTimesExact().keySet()) {
-                        if (other.equals(id)) continue;
-                        for (var input : proposed.recipes().get(other).slots()) {
-                            if (budget.nodes() - started >= limit) break outer;
-                            budget.check();
-                            if (input.key().family() == null || input.key().entity() || input.key().family().equals(used.id())) continue;
-                            var protectedRule = families.get(input.key().family());
-                            long before = protectedRule.accepts(state) ? protectedRule.capacity(state) : 0;
-                            if (before <= 0) continue;
-                            long retained = after != null && protectedRule.accepts(after) ? protectedRule.capacity(after) : 0;
-                            if (retained < before) {
-                                if (limit - (budget.nodes() - started) < proposed.patternTimesExact().size()) break outer;
-                                if (orderRepair.preferBefore(other, id)) hints++;
-                            }
+                    if (slot.key().family() == null || slot.key().entity()) continue;
+                    consumers.computeIfAbsent(slot.key().family(), k -> new LinkedHashSet<>()).add(id);
+                }
+            }
+            int hints = 0;
+            for (var from : consumers.entrySet()) {
+                var used = families.get(from.getKey());
+                for (var to : consumers.entrySet()) {
+                    if (from.getKey().equals(to.getKey())) continue;
+                    var protectedRule = families.get(to.getKey());
+                    for (K state : states) {
+                        budget.check();
+                        if (!used.accepts(state) || used.capacity(state) <= 0) continue;
+                        long before = protectedRule.accepts(state) ? protectedRule.capacity(state) : 0;
+                        if (before <= 0) continue;
+                        K after = used.nominalAfterOne(state);
+                        long retained = after != null && protectedRule.accepts(after) ? protectedRule.capacity(after) : 0;
+                        if (retained >= before) continue;
+                        for (String earlier : to.getValue()) for (String later : from.getValue()) {
+                            budget.check(); if (orderRepair.preferBefore(earlier, later)) hints++;
                         }
+                        break;
                     }
                 }
             }
-        }
-        if (hints > 0) budget.note("candidate_state", "order_interference; hints=" + hints +
-                "; work=" + (budget.nodes() - started) + "; initial_states=true; preference_only=true; negative_proofs=false");
+            if (hints > 0) budget.note("candidate_state", "order_interference; hints=" + hints +
+                    "; initial_states=true; preference_only=true; negative_proofs=false");
+        } finally { budget.release(bytes); }
     }
 
     private boolean lostStateResource(StateFamily<K> family, boolean uses) {

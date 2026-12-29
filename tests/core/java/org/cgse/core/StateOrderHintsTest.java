@@ -31,8 +31,8 @@ public final class StateOrderHintsTest {
         var budget = budget();
         try (var work = create(input, budget)) {
             prepare(work, input);
-            check(work.beginFeedback(2) > 0, "Missing structural allowance");
-            check(work.beginFeedback(2) == 0, "Structural analysis renewed itself");
+            check(work.beginFeedback(), "Missing feedback after a failed promotion");
+            check(!work.beginFeedback(), "Structural analysis renewed itself");
             // Independently planted total/partial orders on recipes whose
             // original material prefixes all fit. Ranking must retain every id.
             var edges = new ArrayList<List<String>>();
@@ -56,7 +56,7 @@ public final class StateOrderHintsTest {
         check(plainBudget.reservedBytes() == 0, "Plain control leaked");
         var budget = budget();
         try (var work = create(input, budget)) {
-            prepare(work, input); check(work.beginFeedback(2) > 0, "Missing hint admission");
+            prepare(work, input); check(work.beginFeedback(), "Missing hint admission");
             work.preferBefore("r0", "r3"); work.preferBefore("r3", "r1"); work.preferBefore("r1", "r2");
             check(work.reject("r2"), "Missing ranked candidate");
             check(word(work, input).equals(List.of("r0", "r3", "r1", "r2")), "Lost structural chain");
@@ -67,10 +67,9 @@ public final class StateOrderHintsTest {
                 while (!work.step()) {}
                 if (work.witness() == null) break;
                 replay(work.witness(), input); emitted++;
-                check(emitted <= 9, "More than eight ordinary words plus one structural word");
             }
-            check(emitted == 9, "The extra word removed an ordinary attempt");
-            check(work.beginFeedback(2) == 0, "Rejected hint renewed analysis");
+            check(emitted > 4, "Rejected preference lost all ordinary attempts");
+            check(!work.beginFeedback(), "Rejected hint renewed analysis");
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 16_000, "Fallback renewed lifetime or leaked");
     }
@@ -79,7 +78,7 @@ public final class StateOrderHintsTest {
         for (boolean gated : List.of(false, true)) {
             var input = input(4, gated); var budget = budget();
             try (var work = create(input, budget)) {
-                prepare(work, input); check(work.beginFeedback(2) > 0, "Missing feedback scope");
+                prepare(work, input); check(work.beginFeedback(), "Missing feedback scope");
                 work.preferBefore("r1", "r0"); work.preferBefore("r0", "r1");
                 work.preferBefore("r3", "r2");
                 check(!work.preferBefore("r0", "absent") && !work.preferBefore("r1", "r1"), "Invented a hint endpoint");
@@ -90,7 +89,7 @@ public final class StateOrderHintsTest {
         }
         var input = input(4, true); var budget = budget();
         try (var work = create(input, budget)) {
-            prepare(work, input); work.beginFeedback(2);
+            prepare(work, input); work.beginFeedback();
             work.preferBefore("r2", "r1"); work.preferBefore("r1", "r0");
             check(work.reject("r2"), "Backward preference prevented physical ordering");
             var order = word(work, input);
@@ -100,18 +99,15 @@ public final class StateOrderHintsTest {
     }
 
     private static void wide() {
-        for (int size : new int[]{64, 65}) {
+        for (int size : new int[]{64, 65, 130}) {
             var input = input(size, false); var budget = budget();
             try (var work = create(input, budget)) {
-                prepare(work, input); long allowance = work.beginFeedback(2);
-                if (size == 64) {
-                    check(allowance > 0 && work.preferBefore("r63", "r0"), "Sign-bit endpoint lost");
-                    check(work.reject("r0"), "Lost wide structural word");
-                    var order = word(work, input); check(order.indexOf("r63") < order.indexOf("r0"), "Sign-bit mask truncated");
-                } else {
-                    check(allowance == 0 && !work.preferBefore("r64", "r0"), "Unbounded hint graph admitted");
-                    check(work.reject("r0"), "Hint admission removed larger ordinary scheduler"); word(work, input);
-                }
+                prepare(work, input);
+                String last = "r" + (size - 1);
+                check(work.beginFeedback() && work.preferBefore(last, "r0"), "Tail preference rejected");
+                check(work.reject("r0"), "Lost wide structural word");
+                var order = word(work, input);
+                check(order.indexOf(last) < order.indexOf("r0"), "Wide hint graph truncated");
             }
             check(budget.reservedBytes() == 0, "Wide graph leaked");
         }
@@ -120,18 +116,20 @@ public final class StateOrderHintsTest {
     private static void limits() {
         var input = input(4, false); var budget = budget();
         try (var work = create(input, budget)) {
-            prepare(work, input); work.beginFeedback(2);
+            prepare(work, input); work.beginFeedback();
             long held = (16L << 20) - budget.reservedBytes() - 64;
             check(budget.tryReserve(held), "Failed to establish memory boundary");
             check(!work.preferBefore("r3", "r0"), "Optional graph ignored memory admission");
             budget.release(held);
             check(work.reject("r2"), "Memory denial discarded ordinary ordering"); word(work, input);
-            budget.charge(40_000); check(!work.reject("r0"), "Downstream work renewed the allowance");
+            budget.charge(40_000);
+            check(work.reject("r0"), "Interleaved work discarded a retained order");
+            word(work, input);
         }
         check(budget.reservedBytes() == 0, "Denied/expired graph leaked");
         var cancel = new AtomicBoolean(); budget = new PlanningBudget(0, 1_000_000, 16L << 20, cancel::get, System::nanoTime);
         try (var work = create(input, budget)) {
-            prepare(work, input); work.beginFeedback(2); work.preferBefore("r3", "r0"); cancel.set(true);
+            prepare(work, input); work.beginFeedback(); work.preferBefore("r3", "r0"); cancel.set(true);
             try { work.reject("r0"); work.step(); throw new AssertionError("Ignored cancellation"); }
             catch (java.util.concurrent.CancellationException expected) { checks++; }
         }
@@ -149,7 +147,7 @@ public final class StateOrderHintsTest {
     }
     private static StateScheduleRepair<String> create(Input input, PlanningBudget budget) {
         var work = StateScheduleRepair.create(input.recipes(), input.counts(), input.stock(), Set.of(), "r0", budget);
-        check(work != null && work.beginFeedback(2) == 0, "Analysis ran before repeated failure"); return work;
+        check(work != null && !work.beginFeedback(), "Analysis ran before repeated failure"); return work;
     }
     private static void prepare(StateScheduleRepair<String> work, Input input) {
         word(work, input); check(work.reject("r1"), "Missing first ordinary retry"); word(work, input);

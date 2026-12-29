@@ -10,7 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** State eligibility is temporal: extra marginal capacity is not always the repair. */
 public final class CapturedStateOrderTest {
@@ -81,7 +80,7 @@ public final class CapturedStateOrderTest {
         try (var work = new CapturedStatePlanning<>(gated, "product", 1, initial, Set.of(), Map.of(), false, false, budget)) {
             while (!work.step()) {}
             check(work.result() == null, "Reordering invented an unavailable ordinary gate / second tool");
-            check(budget.diagnostics().contains("retry_same_counts"), "Missing order-repair boundary exercise");
+            check(work.outcome().status() == CapturedStatePlanning.Status.DECLINED, "Gate failure claimed a proof or ran out of resources");
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 100_000, "Unrepairable order renewed its scout");
         // Additional real supply changes this conclusion. Exhausted order
@@ -122,17 +121,26 @@ public final class CapturedStateOrderTest {
     }
 
     private static void cancelled() {
-        var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 400_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        boolean seen = false;
-        try (var work = new CapturedStatePlanning<>(entries(2, 1, 0, false, false), "product", 7,
-                stock(2, 7, 1, false), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) {
-                if (budget.diagnostics().contains("restore_alternative_order")) { cancel.set(true); break; }
-            }
-            try { work.step(); } catch (java.util.concurrent.CancellationException limit) { seen = true; }
+        var inputs = entries(2, 1, 0, false, false);
+        var initial = stock(2, 7, 1, false);
+        var measured = budget(400_000);
+        try (var work = new CapturedStatePlanning<>(inputs, "product", 7, initial, Set.of(), Map.of(), false, false, measured)) {
+            while (!work.step()) {}
+            verify(work.result(), inputs, initial, 7);
         }
-        check(cancel.get() && seen && budget.reservedBytes() == 0, "Cancelled retained order did not release both workspaces");
+        check(measured.reservedBytes() == 0, "Control leaked");
+        for (long threshold : new long[]{measured.searchWork() / 2, measured.searchWork() - 1}) {
+            var holder = new PlanningBudget[1];
+            var budget = holder[0] = new PlanningBudget(0, 400_000, 64L << 20,
+                    () -> holder[0] != null && holder[0].searchWork() >= threshold, System::nanoTime);
+            try (var work = new CapturedStatePlanning<>(inputs, "product", 7, initial, Set.of(), Map.of(), false, false, budget)) {
+                while (!work.step()) {}
+                throw new AssertionError("Ignored cancellation");
+            } catch (java.util.concurrent.CancellationException expected) {
+                check(budget.searchWork() >= threshold, "Cancelled before the requested cut");
+            }
+            check(budget.reservedBytes() == 0, "Cancelled retained order did not release both workspaces");
+        }
     }
 
     private static List<CapturedCatalog.Entry<String>> entries(int levels, int tools, int permutation, boolean gate, boolean build) {
