@@ -18,7 +18,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
         final K key;
         final List<GraphRecipe<K>> choices = new ArrayList<>(), joint = new ArrayList<>();
         int raw, other, funded;
-        boolean indirect, independent, endpoints;
+        boolean indirect, independent, endpoints, paidLot;
 
         Group(K key) { this.key = key; }
 
@@ -31,18 +31,21 @@ final class CountSourceMoves<K> implements AutoCloseable {
             choices.add(producer);
             if (producer.outputs().size() > 1) joint.add(producer);
             if (payment != null && RefillBatchCounts.ordinary(producer, key)) {
-                if (producer.inputs().containsKey(payment)) raw++;
-                else {
+                var input = producer.inputs().entrySet().iterator().next();
+                var available = PlanningInventory.exactAmount(stock, input.getKey());
+                boolean fits = available.compareTo(BigInteger.valueOf(input.getValue())) >= 0;
+                if (payment.equals(input.getKey())) {
+                    raw++;
+                    paidLot |= fits;
+                } else {
                     other++;
-                    var input = producer.inputs().entrySet().iterator().next();
-                    var available = PlanningInventory.exactAmount(stock, input.getKey());
                     if (displacing) {
                         var producers = compiler.producers(input.getKey());
                         independent |= available.signum() > 0 ||
                                 producers.size() != 1 ||
                                 !producers.get(0).inputs().containsKey(key);
                     }
-                    if (available.compareTo(BigInteger.valueOf(input.getValue())) >= 0) funded++;
+                    if (fits) funded++;
                 }
             }
         }
@@ -61,7 +64,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
         void ready() {
             if (choices.size() < 2) return;
             multiple = true;
-            if (exchange && raw > 0 && other > 0) {
+            // A stock cover for a different purchase coordinate can
+            // require several whole lots of the current input. Pricing
+            // only the present bill misses that inverse query.
+            if (raw > 0 && other > 0 && (exchange || paidLot || funded != 0)) {
                 substitutions.add(this);
                 // For an unsupplied return edge the only way to open
                 // this coordinate from outside its own output is to
@@ -190,6 +196,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         outputs = false; stage = Stage.PORTS;
                     } else {
                         if (!multiple && !opening) return done();
+                        exchange |= !substitutions.isEmpty();
                         reserve(768);
                         seeds = original.seeds().entrySet().iterator();
                         stage = Stage.GOALS;

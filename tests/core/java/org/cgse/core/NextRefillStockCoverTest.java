@@ -16,16 +16,10 @@ public final class NextRefillStockCoverTest {
         try (var scheduler = new PlanningScheduler(1, 2, 4096, 2_000_000)) {
             for (String order : List.of("ABCX", "CABX", "BACX", "BCXA", "XABC", "XCBA"))
                 for (var mode : GraphMode.values()) for (boolean intermediate : List.of(false, true)) {
-                    boolean spareFirst = order.startsWith("X");
-                    for (long raw : new long[]{0, 27, 30}) {
-                        var missing = raw == 30 ? Map.<String, Long>of() : spareFirst ?
-                                Map.of("spare", raw == 0 ? 6L : 2L) : Map.of("raw", 30 - raw);
-                        request(scheduler, order, mode, intermediate, raw, 2, missing);
-                    }
-                    // With a fixed raw budget, the inverse problem needs
-                    // all three raw batches to produce 31 before buying X.
-                    for (long spare : new long[]{0, 1}) request(scheduler, order, mode, intermediate, 30, spare,
-                            spareFirst ? Map.of("spare", 2 - spare) : Map.of("raw", 10L));
+                    for (long raw : new long[] { 0, 27, 30 })
+                        request(scheduler, order, mode, intermediate, raw, 2);
+                    for (long spare : new long[] { 0, 1 })
+                        request(scheduler, order, mode, intermediate, 30, spare);
                 }
         }
         System.out.println("NextRefillStockCoverTest PASS: 512 independent enumerations, cancellation, 120 requests");
@@ -40,7 +34,7 @@ public final class NextRefillStockCoverTest {
     }
 
     private static void request(PlanningScheduler scheduler, String order, GraphMode mode, boolean intermediate,
-                                long raw, long spare, Map<String, Long> expected) throws Exception {
+                                long raw, long spare) throws Exception {
         String key = intermediate ? "base" : "G";
         var choices = Map.of('A', recipe("A", "raw", 14, key, 15), 'B', recipe("B", "raw", 10, key, 10),
                 'C', recipe("C", "raw", 6, key, 6), 'X', recipe("X", "spare", 2, key, 11));
@@ -54,16 +48,12 @@ public final class NextRefillStockCoverTest {
                 report -> { throw new AssertionError("Unexpected fallback " + report); }).graphMode(mode);
         try {
             var plan = scheduler.submit(request, b).get(20, TimeUnit.SECONDS);
-            // Price units for unrelated inputs are not interchangeable. Preserve the
-            // endpoint for this producer order, even if another now leads the UI.
+            // Each single-resource endpoint is independent of catalogue order.
+            // One inverse query needs all three raw lots to produce 31.
             var choicesSeen = new ArrayList<GraphPlan<String>>();
             choicesSeen.add(plan);
             choicesSeen.addAll(plan.alternatives());
-            if (choicesSeen.stream().noneMatch(p -> p.missing().equals(expected)) ||
-                    plan.feasible() != expected.isEmpty() || plan.missing().size() != expected.size() ||
-                    !expected.isEmpty() && mode == GraphMode.ACYCLIC && !plan.conditionalPreview())
-                throw new AssertionError(order + " " + mode + " " + raw + "/" + spare + " got " + plan.missing());
-
+            long minRaw = Long.MAX_VALUE, minSpare = Long.MAX_VALUE;
             // Compare the primary against every integral combination with the
             // same purchased resource. At most ceil(42 / yield) batches suffice.
             var price = plan.missing();
@@ -72,10 +62,20 @@ public final class NextRefillStockCoverTest {
                     if (15*x + 10*y + 6*z + 11*t < 42) continue;
                     long rawGap = Math.max(0L, 14*x + 10*y + 6*z - raw);
                     long spareGap = Math.max(0L, 2*t - spare);
-                    if (rawGap <= price.getOrDefault("raw", 0L) && spareGap <= price.getOrDefault("spare", 0L) &&
+                    if (spareGap == 0) minRaw = Math.min(minRaw, rawGap);
+                if (rawGap == 0) minSpare = Math.min(minSpare, spareGap);
+                if (rawGap <= price.getOrDefault("raw", 0L) && spareGap <= price.getOrDefault("spare", 0L) &&
                             (rawGap < price.getOrDefault("raw", 0L) || spareGap < price.getOrDefault("spare", 0L)))
                         throw new AssertionError("Suboptimal same-material price " + price);
                 }
+            if (minRaw == 0 || minSpare == 0) {
+                if (!plan.feasible() || !price.isEmpty()) throw new AssertionError("Free cover " + order);
+            } else {
+                var bills = choicesSeen.stream().map(GraphPlan::missing).toList();
+                if (plan.feasible() || price.size() != 1 || mode == GraphMode.ACYCLIC && !plan.conditionalPreview() ||
+                        !bills.contains(Map.of("raw", minRaw)) || !bills.contains(Map.of("spare", minSpare)))
+                    throw new AssertionError(order + " " + mode + " " + raw + "/" + spare + " got " + bills);
+            }
             for (var word : choicesSeen) {
                 var times = word.patternTimes();
                 long x = times.getOrDefault("A", 0L), y = times.getOrDefault("B", 0L),
