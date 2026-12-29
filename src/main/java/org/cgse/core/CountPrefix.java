@@ -66,7 +66,7 @@ final class CountPrefix<K> implements AutoCloseable {
     private boolean protectProductionCredit;
     private boolean goalConstruction;
     private final Set<K> crossedCycle = new HashSet<>();
-    private Map<K, String> preferredSources = Map.of();
+    private Map<K, GraphRecipe<K>> preferredSources = Map.of();
     private Set<K> usedSourcePreferences = Set.of();
     private List<PlanStep> steps;
     private Map<K, BigInteger> deficits;
@@ -162,7 +162,7 @@ final class CountPrefix<K> implements AutoCloseable {
      * turns failure of this restricted trial into a full-model negative proof. */
     static <K> CountPrefix<K> sourceAlternative(GraphCompiler<K> compiler, GraphPlan<K> goals, Map<K, Long> stock,
             Set<K> external, Set<String> excluded, boolean force, boolean ignoreTargetStock, PlanningBudget budget,
-            RefillProducerOrder<K> order, BigInteger production, Map<K, String> preferred) {
+                                           RefillProducerOrder<K> order, BigInteger production, Map<K, GraphRecipe<K>> preferred) {
         var work = new CountPrefix<>(compiler, goals, stock, external, excluded, force, ignoreTargetStock,
                 budget, true, order, production);
         work.preferredSources = preferred;
@@ -174,7 +174,7 @@ final class CountPrefix<K> implements AutoCloseable {
             Set<K> external, Set<String> excluded, boolean force, boolean ignoreTargetStock, PlanningBudget budget,
             RefillProducerOrder<K> order, BigInteger production, RefillPairCounts.Choice<K> choice) {
         var work = sourceAlternative(compiler, goals, stock, external, excluded, force, ignoreTargetStock, budget,
-                order, production, Map.of(choice.key(), choice.first().id()));
+                order, production, Map.of(choice.key(), choice.first()));
         work.jointChoice = choice;
         return work;
     }
@@ -485,7 +485,15 @@ final class CountPrefix<K> implements AutoCloseable {
                     if (node == null || node.sources.isEmpty()) break;
                     if (simpleSourcesOnly && direct(node)) break;
                     sources = node.sources.iterator(); mayMix = false; mixing = false; partialOpportunity = false; pairTried = false; phase = Phase.SOURCE;
-                    if (splits != null && node.sources.size() > 1 && !node.cycle) {
+                    // The ordinary pass evaluated the entire source list. A
+                    // coordinate move has already picked its exact binding.
+                    // Use the shared producer index, retaining the ordinary
+                    // scan for repeated visits, cycles and joint covers.
+                    var choice = preferredSources.get(expanding);
+                    if (choice != null && !node.cycle && jointChoice == null &&
+                            !usedSourcePreferences.contains(expanding) && order.binding(choice) != null) {
+                        sources = Collections.singleton(order.binding(choice)).iterator();
+                    } else if (splits != null && node.sources.size() > 1 && !node.cycle) {
                         pair = new RefillBatchMixture<>(node, recipes,
                                 deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta),
                                 splits, budget);
@@ -803,7 +811,7 @@ final class CountPrefix<K> implements AutoCloseable {
         proposal = null; keys = null; phase = Phase.SOURCE;
     }
     private boolean preferred(K key, GraphRecipe<K> recipe) {
-        return recipe.id().equals(preferredSources.get(key)) && !usedSourcePreferences.contains(key);
+        return recipe == preferredSources.get(key) && !usedSourcePreferences.contains(key);
     }
     private boolean restoringProduction() {
         return expanding.equals(original.target()) &&

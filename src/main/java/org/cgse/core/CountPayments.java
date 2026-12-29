@@ -12,7 +12,7 @@ import java.util.function.Consumer;
  * domain and paid archive. The archive never starts a solver.
  */
 final class CountPayments<K> implements AutoCloseable {
-    private enum Task { MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
+    private enum Task { PREFIX, SEEDS, MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
 
     private final GraphCompiler<K> compiler;
     private final CountPrefix<K> prefix;
@@ -30,6 +30,9 @@ final class CountPayments<K> implements AutoCloseable {
     private Iterator<K> outstanding;
     private Map<K, Long> mandatory, held;
     private PaymentBook<K> book;
+    private SeedPortfolio<K> seeds;
+    private GraphPlan<K> carry, consumed;
+    private boolean seedScheduled;
     private RefillProducerOrder<K> order;
     private boolean ownOrder, ranked, initial, imported, active, closed;
     private boolean minimum, replace = true, feedback, defer, unchanged, unitMinimum;
@@ -94,6 +97,31 @@ final class CountPayments<K> implements AutoCloseable {
     CountPayments<K> publishTo(Consumer<GraphPlan<K>> subscriber) { publish = subscriber; return this; }
     CountPayments<K> deferDiagnostics() { defer = true; return this; }
 
+    // Only a verified word for this request can enter the seed portfolio.
+    // Its optimization is a peer of count, source and ordering moves. A
+    // seed lower bound is local to its funding assumptions.
+    void optimizeSeeds() {
+        if (prefix.goalConstruction() || ignoreTarget) throw new IllegalStateException("Unpriced request");
+        seeds = new SeedPortfolio<>(compiler, request, stock, mandatory, external, excluded, force, budget);
+        seeds.publishTo(this::receiveSeeds);
+    }
+
+    void inherit(GraphPlan<K> previous) {
+        if (previous != null && !done && !closed && diagnostics == null && !ignoreTarget && carry == null)
+            carry = previous;
+    }
+
+    private void receiveSeeds(GraphPlan<K> plan) {
+        if (plan != null && (PlanRetention.sameWitness(plan, request) || seeds.productionVerifiedResult(plan))) {
+            var current = book.result();
+            book.offer(plan, true, current != null && PlanRetention.sameWitness(current, request));
+        }
+    }
+
+    boolean incorporated(GraphPlan<K> plan) {
+        return consumed != null && !book.busy() && PlanRetention.sameArchive(consumed, plan);
+    }
+
     void retainUnchanged(boolean originalInfeasible) {
         unchanged = !prefix.goalConstruction() && !ignoreTarget;
         if (!unchanged) return;
@@ -128,8 +156,27 @@ final class CountPayments<K> implements AutoCloseable {
                     adjust(checked, origin.kind);
                 return false;
             }
-            if (!initial) return start();
-            if (!active) {
+            if (!imported) {
+                imported = true;
+                if (!prefix.goalConstruction()) {
+                    if (unchanged) book.restore();
+                    else book.offer(request, false, false);
+                    return false;
+                }
+            }
+            if (carry != null) {
+                book.offer(carry, true, false);
+                consumed = carry;
+                carry = null;
+                return false;
+            }
+            if (!initial && seeds == null) return start();
+            if (seeds != null && !seedScheduled) {
+                add(Task.PREFIX, request);
+                add(Task.SEEDS, request);
+                seedScheduled = true;
+            }
+            if (initial && !active) {
                 var paid = book.result();
                 if (paid == null) return finish(null);
                 schedule(paid);
@@ -183,15 +230,6 @@ final class CountPayments<K> implements AutoCloseable {
     }
 
     private boolean start() {
-        if (!imported) {
-            imported = true;
-            // A previous solution is only a hint until its scope is established.
-            if (!prefix.goalConstruction()) {
-                if (unchanged) book.restore();
-                else book.offer(request, false, false);
-                return false;
-            }
-        }
         if (minimum) {
             initialResult = request;
         } else {
@@ -205,7 +243,10 @@ final class CountPayments<K> implements AutoCloseable {
             }
         }
         initial = true;
-        if (initialResult == null) return finish(book.result());
+        if (initialResult == null) {
+            if (seeds == null) return finish(book.result());
+            initialResult = request;
+        }
         if (order == null && (minimum || !prefix.terminalOriginal())) {
             order = new RefillProducerOrder<>(compiler, initialResult.missingExact().keySet(), external, excluded, budget);
             ownOrder = true;
@@ -291,6 +332,11 @@ final class CountPayments<K> implements AutoCloseable {
         boolean advance() {
             boolean done;
             switch (kind) {
+                case PREFIX -> {
+                    start();
+                    return initial;
+                }
+                case SEEDS -> { return seeds.step(); }
                 case SOURCES -> {
                     boolean atPriceBound = minimum || unitMinimum && retainsTerminal(base);
                             if (sources == null) {
@@ -300,6 +346,7 @@ final class CountPayments<K> implements AutoCloseable {
                         if (exploreAllocations) sources.exploreAllocations();
                     }
                     done = sources.step();
+                    if (sources.offered() != null) book.borrow(sources.completedOrder());
                     if (done) {
                         if (order == null) order = sources.completedOrder();
                         if (!atPriceBound && sources.coupled() && feedback && force && excluded.isEmpty())
@@ -473,6 +520,7 @@ final class CountPayments<K> implements AutoCloseable {
         closed = true;
         if (diagnostics != null) diagnostics.close();
         if (book != null) book.close();
+        if (seeds != null) seeds.close();
         if (balance != null) balance.close();
         if (entry != null) entry.close();
         if (funding != null) funding.close();

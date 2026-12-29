@@ -2200,6 +2200,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private void publishExpansion(GraphPlan<K> plan) {
         if (plan == null || !plan.netProductionVerified() ||
                 missingExpansionRequiresDeficits && targetStockRebaseRequired(plan)) return;
+        if (missingExpansion.incorporated(refillChoice)) refillChoice = null;
         if (missingPreview && !plan.feasible() && !plan.alternatives().isEmpty() &&
                 missingExpansion.checkedOptions(plan) && (refillChoice == null ||
                 PlanRetention.sameWitness(refillChoice, plan) || PlanRetention.sameWitness(latest().plan(), plan))) {
@@ -2773,6 +2774,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // the attained refill bound independently of that second objective.
         if (refillChoice == null && seedEntryApproved && verifiedMinimum(returnMinimum, plan))
             refillChoice = plan;
+        if (seedEntryApproved && plan.netProductionVerified() && PlanRetention.preview(plan) &&
+                (refillChoice == null || refillChoice.alternatives().isEmpty() || alternativesApproved(refillChoice)) &&
+                expandMissing(plan)) {
+            missingExpansion.optimizeSeeds();
+            return true;
+        }
         // Compare prices once, on entry. Neither a stop handler nor
         // a publication callback may start another inventory walk.
         if (seedEntryApproved && missingPreview && PlanRetention.preview(plan) &&
@@ -3056,7 +3063,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 .withMissingSourcesFrom(normalized).withAlternatives(normalized.alternatives());
         positiveOptionsApproved = alternativesApproved(normalized) || positiveRefillDeficits != null ||
                 positiveRefill != null && positiveRefill.checkedOptions(normalized) ? positiveRefillVerified : null;
-        if (refillChoice == null || refillChoice == previous) refillChoice = positiveRefillVerified;
+        if (refillChoice == null || refillChoice == previous) {
+            refillChoice = positiveRefillVerified;
+            inheritApproval();
+        }
         // Keep physical storage charged alongside the normalized output maps.
         if (positiveRefill != null) positiveRefillRetained = positiveRefill;
         admitBill(positiveRefillVerified);
@@ -3151,6 +3161,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 && loan != null && loan.cardinalityProven() && loan.quantitiesParetoProven();
     }
 
+    private void inheritApproval() {
+        if (missingExpansion != null && refillChoice != null &&
+                (refillChoice.alternatives().isEmpty() || alternativesApproved(refillChoice)))
+            missingExpansion.inherit(refillChoice);
+    }
+
     private boolean expandMissing(GraphPlan<K> plan) {
         if (!missingPreview) return false;
         boolean priced = verifiedMinimum(terminalMinimum, plan);
@@ -3162,6 +3178,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             missingExpansion = new CountPayments<>(compiler, plan, stock, external,
                     excluded, forceCraft, false, budget).atMinimum().requestedSeeds(requiredSeeds)
                     .exploreAllocations(expandAllocations).publishTo(this::publishExpansion);
+            inheritApproval();
             phase = 21;
             return true;
         }
@@ -3176,6 +3193,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (productionApproved(plan) && (plan.alternatives().isEmpty() || alternativesApproved(plan)))
             missingExpansion.retainUnchanged(completeDomain() && outcomes.latest().originalInfeasible());
         if (known != null) missingExpansion.reuseSuffix(plan, known);
+        inheritApproval();
         budget.note("missing_expansion", "start; verified_program_retained; initial_keys=" + plan.missingExact().size());
         phase = 21;
         return true;

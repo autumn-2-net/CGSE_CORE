@@ -55,6 +55,21 @@ public final class ArchiveScopeTest {
         var source=old(x,before,opening).withAlternatives(List.of(old(y,before,opening)));
         var b=budget();
         GraphPlan<String> result;
+        try (var order = new RefillProducerOrder<>(before, Set.of("T"), Set.of(), Set.of(), b)) {
+            while (!order.step()) { }
+            for (var p : List.of(source, source.alternatives().get(0))) {
+                var check = new RefillWitnessCheck<>(after, opening, Set.of(), Map.of(), excluded, true, b);
+                check.borrow(order);
+                try {
+                    while (!check.step(p)) { }
+                    boolean allowed = p == source || !alias && !denied;
+                    if (check.accepted() != allowed || accepted(p, after, opening, excluded) != allowed)
+                        throw new AssertionError("Borrowed index changed scope " + mode);
+                } finally {
+                    check.reset();
+                }
+            }
+        }
         try (var norm=new RefillDeficitNormalization<>(source,current,Set.of(),false,b)
                 .recheckOptions(new RefillWitnessCheck<>(after,current,Set.of(),Map.of(),excluded,true,b))) {
             while(!norm.step()) {}

@@ -201,7 +201,7 @@ public final class RefillSourceSearchTest {
         try (var order = new RefillProducerOrder<>(compiler, Set.of("G"), Set.of(), Set.of(), b)) {
             while (!order.step()) {}
             try (var work = CountPrefix.sourceAlternative(compiler, goals, Map.of(), Set.of(), Set.of(), true, false, b,
-                    order, BigInteger.ONE, Map.of("G", "finish", "A", "recycle"))) {
+                    order, BigInteger.ONE, Map.of("G", recipes.get(0), "A", recipes.get(1)))) {
                 while (!work.step()) check(b.nodes() < 1000, "Cyclic preference renewed its rank exception");
                 check(work.prefixProduction().signum() < 0 && work.result() == goals, "Closed turnover was not rejected");
             }

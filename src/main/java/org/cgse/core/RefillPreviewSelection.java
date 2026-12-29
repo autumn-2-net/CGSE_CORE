@@ -88,9 +88,12 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         // changes which source boundary is visible. Incomparable bills
         // retain the existing terminal and catalyst policy priorities.
         if (less != more) result = less ? proposed : retained;
-        // With the same opening forms, a transfer that fits the stock
-        // of an additional feed avoids a separate external purchase.
-        else if (oldProduced > 0 && !shiftedSource && higherDraw != lowerDraw && !increasesReserve)
+        // Prefer a feed that actually fits the inventory. A change of
+        // cycle form may still tie on both kinds of opening shortage.
+        // Neither this display choice nor its converse prunes an option.
+        else if (oldProduced > 0 && higherDraw != lowerDraw && !increasesReserve &&
+                (!shiftedSource || newProduced == oldProduced && newAbsent == oldAbsent &&
+                        !held.smallerThan(replacement) && !replacement.smallerThan(held)))
             result = lowerDraw ? proposed : retained;
         // After Pareto comparison, still prefer a pure terminal bill.
         // When both borrow intermediates, fewer cycle types alone can

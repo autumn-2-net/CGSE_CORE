@@ -102,6 +102,10 @@ final class RefillProducerOrder<K> implements AutoCloseable {
         return node;
     }
     Node get(K key) { return indexed.get(key); }
+    Source binding(GraphRecipe<K> recipe) { return shared.get(recipe); }
+    boolean contains(GraphCompiler<K> domain, GraphRecipe<K> recipe) {
+        return domain == compiler && shared.containsKey(recipe);
+    }
     // The positive-gain supply index already accounts for exclusions and
     // external inputs. Projecting purchase domains needs no catalogue rescan.
     Iterator<Node> materials() { return nodes.iterator(); }

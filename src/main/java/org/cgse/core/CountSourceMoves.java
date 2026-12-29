@@ -64,7 +64,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private final BigInteger credit;
     private final Set<K> seen = new HashSet<>();
     private final List<Group> moves = new ArrayList<>(), pairs = new ArrayList<>();
-    private final Map<K, String> preferences = new HashMap<>();
+    private final Map<K, GraphRecipe<K>> preferences = new HashMap<>();
     private final Map<K, BigInteger> initial = new ReceiptAmounts<>(), deficits = new ReceiptAmounts<>();
     private Stage stage = Stage.CHECK;
     private GraphPlan<K> result, boundary, guide;
@@ -91,7 +91,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private boolean ranked, outputs, stockChoice, coupled, normalize = true;
     private boolean replayTarget, stockTried;
     private K changed;
-    private String prior;
+    private GraphRecipe<K> prior;
     private int atGroup, at, jointGroup, first, second;
     private RefillPairCounts.Choice<K> pair;
     private CountPrefix<K> attempt;
@@ -239,7 +239,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                             var producer = original.recipes().get(b.recipe());
                             K goal = original.target();
                             if (producer != null && producer.outputs().getOrDefault(goal, 0L) >
-                                    producer.inputs().getOrDefault(goal, 0L)) preferences.put(goal, b.recipe());
+                                    producer.inputs().getOrDefault(goal, 0L)) preferences.put(goal, producer);
                         }
                         tail = null;
                         stage = Stage.TRIAL;
@@ -291,10 +291,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         }
                         var g = moves.get(atGroup);
                         if (at == g.choices.size()) { atGroup++; at = 0; break; }
-                        var id = g.choices.get(at++).id();
-                        if (id.equals(preferences.get(g.key))) break;
+                        var preferred = g.choices.get(at++);
+                        if (preferred == preferences.get(g.key)) break;
                         changed = g.key;
-                        prior = preferences.put(changed, id);
+                        prior = preferences.put(changed, preferred);
                         build();
                     } else if (splits != null) stage = Stage.SPLIT;
                     else return done();

@@ -26,6 +26,7 @@ final class RefillWitnessCheck<K> {
     private long foldBytes;
     private int deficits;
     private GraphRecipe<K> indexed;
+    private RefillProducerOrder<K> bindings;
     private GraphPlan<K> subject, reference;
     private boolean differentOpening, differentReserve, cheaper, costlier;
     private boolean terminal, repriced, done, retired, accepted;
@@ -41,8 +42,10 @@ final class RefillWitnessCheck<K> {
         this.budget = budget;
     }
 
-    // Remember one exact compiler binding. All other recipes still pay
-    // the ordinary source membership check, including equal-looking copies.
+    // Both hints are positive evidence for one exact compiler and recipe
+    // identity. Exclusions, full replay and every unknown binding still run.
+    void borrow(RefillProducerOrder<K> order) { bindings = order; }
+
     void indexed(K key, int ordinal) {
         indexed = compiler.producers(key).get(ordinal);
     }
@@ -171,7 +174,8 @@ final class RefillWitnessCheck<K> {
                 var entry = recipes.next();
                 recipe = entry.getValue();
                 if (excluded.contains(entry.getKey()) || !recipe.id().equals(entry.getKey())) return true;
-                if (recipe != indexed) sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
+                if (recipe != indexed && (bindings == null || !bindings.contains(compiler, recipe)))
+                    sources = compiler.producers(recipe.executionOutputs().keySet().iterator().next()).iterator();
             } else {
                 // A prior paid word survives repricing, never a change to
                 // the inventory check, obligations or physical recipe bindings.
