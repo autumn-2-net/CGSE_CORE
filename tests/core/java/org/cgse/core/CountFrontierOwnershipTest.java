@@ -11,12 +11,6 @@ public final class CountFrontierOwnershipTest {
         if (!ok) throw new AssertionError(message);
     }
 
-    private static Object read(Object owner, String key) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(key);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-
     private static GraphRecipe<String> one(String id, String in, String out) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(in, 1)), Map.of(out, 1L));
     }
@@ -29,8 +23,8 @@ public final class CountFrontierOwnershipTest {
         return new CountConflict(List.of(new ExactLinearProgram.Constraint(row, BigInteger.valueOf(8))));
     }
 
-    private static void exchange(boolean next) throws Exception {
-        var b = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime, next);
+    private static void exchange() {
+        var b = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime);
         var recipes = new ArrayList<GraphRecipe<String>>();
         for (int layer = 0; layer < 9; layer++) for (int fuel = 1; fuel <= 2; fuel++) {
             String id = "r" + layer + "/" + fuel;
@@ -49,30 +43,39 @@ public final class CountFrontierOwnershipTest {
             var published = new ArrayList<CountConflict>();
             for (int i = 0; i < 16; i++) published.add(floor(18, i));
             proofs.publish(proofs.model, published);
-            try (var counts = new IntegerCountSearch<>(full, "G", 1, stock, Map.of(),
-                    Set.of(), Set.of(), false, true, b, 1234L, proofs)) {
-                check(counts.admitted(), "missing primary model");
-                CountConflictPool pool = (CountConflictPool) read(counts, "choiceConflicts");
+            try (var model = RecipeCountModel.create(full, "G", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
+                 var pool = new CountConflictPool(b)) {
+                var exchange = proofs.connect(model, pool);
+                exchange.receive();
                 check(pool.snapshot().size() == 16, "first read did not import the comparison facts");
-                var exchange = (OrderProofs<?>.Exchange) read(counts, "exchange");
                 long previous = pool.revision();
                 long first = b.searchWork();
                 exchange.receive();
                 exchange.receive();
                 check(pool.revision() == previous && b.searchWork() == first,
                         "Same ordered proof payload translated twice without a change");
-                check(!counts.step(), "Fixture ended before new fact");
                 previous = pool.revision();
                 proofs.publish(proofs.model, List.of(floor(18, 16)));
                 exchange.receive();
-                check(pool.revision() > previous, "Changed revision never reached the retained consumer");
+                check(pool.revision() > previous && pool.snapshot().size() == 17,
+                        "Changed revision never reached the retained consumer");
+            }
+            try (var counts = new IntegerCountSearch<>(full, "G", 1, stock, Map.of(),
+                    Set.of(), Set.of(), false, true, b, 1234L, proofs)) {
+                check(counts.admitted(), "missing primary model");
+                while (!counts.step()) b.check();
+                var plan = counts.result();
+                check(!counts.infeasible() && plan != null && plan.feasible() &&
+                        plan.initial().equals(stock) && plan.patternTimesExact().size() == 9,
+                        "A translated floor cut the only feasible fuel allocation");
+                PlanVerifier.verify(plan);
             }
         }
         check(b.reservedBytes() == 0, "exchange leak " + b.reservedBytes());
     }
 
-    private static void validation(boolean next) {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+    private static void validation() {
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var c = new GraphCompiler<>(List.of(one("a", "ore", "T"), one("b", "ore", "T")));
         try (var views = new GraphStockViewPortfolio<>(c, "T", 1, Map.of("ore", 1L), Set.of(), Map.of(), Set.of(),
                 false, true, CatalystPolicy.STOCK, b, 1234L)) {
@@ -98,10 +101,8 @@ public final class CountFrontierOwnershipTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        for (boolean next : new boolean[]{false, true}) {
-            exchange(next);
-            validation(next);
-        }
+    public static void main(String[] args) {
+        exchange();
+        validation();
     }
 }

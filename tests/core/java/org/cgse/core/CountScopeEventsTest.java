@@ -13,7 +13,7 @@ import static java.math.BigInteger.*;
 
 /** An owned view may become structurally usable after its first handoff. */
 public final class CountScopeEventsTest {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         if (args.length == 0) args = new String[]{"direct", "affine", "stop", "cut", "conflict"};
         for (String mode : args) {
             switch (mode) {
@@ -38,12 +38,15 @@ public final class CountScopeEventsTest {
     }
 
     // Four unit groups, two destinations, two independent weight vectors.
-    // Extra coordinates 8 and 9 are both zero by explicit inequalities.
+    // In the affine model let s=x8+x9. Unit groups permit weight
+    // at most 15*(1+s/16), while both bins require at least 15+2*s.
+    // Thus s=0 follows without telling the presolver any singleton.
     // The binary powers force the alternating split, including x1=0.
-    private static List<Constraint> model() {
+    private static List<Constraint> model(boolean affine) {
         var rows = new ArrayList<Constraint>();
+        var scale = affine ? valueOf(16) : ONE;
         for (int i = 0; i < 8; i += 2)
-            rows.add(new Constraint(Map.of(i, ONE, i + 1, ONE, 8, ONE.negate(), 9, ONE.negate()), ONE));
+            rows.add(new Constraint(Map.of(i, scale, i + 1, scale, 8, ONE.negate(), 9, ONE.negate()), scale));
         for (int[] weights : new int[][]{{1, 2, 4, 8}, {3, 5, 7, 11}}) {
             for (int bin = 0; bin < 2; bin++) {
                 var terms = new TreeMap<Integer, BigInteger>();
@@ -57,43 +60,35 @@ public final class CountScopeEventsTest {
                 rows.add(new Constraint(terms, valueOf(rhs)));
             }
         }
-        for (int i : new int[]{8, 9, 1}) rows.add(new Constraint(Map.of(i, ONE), ZERO));
+        if (!affine)
+            for (int i : new int[]{8, 9, 1}) rows.add(new Constraint(Map.of(i, ONE), ZERO));
         return rows;
     }
 
-    // Supply an exact second coordinate system without relying on the order
-    // in which the production presolver eliminates the two known singletons.
-    // x8=2*y8 and x9=2-2*y9. These are bijections on the feasible points.
-    @SuppressWarnings("unchecked")
-    private static void affineView(CountModelViews models, PlanningBudget budget) throws Exception {
-        var expressions = new ArrayList<CountMapping.Expression>();
-        for (int i = 0; i < 8; i++) expressions.add(CountMapping.Expression.variable(i));
-        expressions.add(new CountMapping.Expression(Map.of(8, TWO), ZERO));
-        expressions.add(new CountMapping.Expression(Map.of(9, TWO.negate()), TWO));
-        var map = new CountMapping(expressions);
-        var rows = model().stream().map(row -> map.row(row, budget)).toList();
-        var low = filled(10, ZERO);
-        var high = filled(10, ONE);
-        high[8] = valueOf(32);
-        low[9] = valueOf(-31);
-        var views = CountModelViews.class.getDeclaredField("views");
-        views.setAccessible(true);
-        try (var projected = CountModelViews.create(rows, low, high, budget)) {
-            var view = new CountModelViews.View("projected", rows, low, high, projected.original().shape(),
-                    point -> map.restore(point, budget), CountModelViews.Semantics.EQUIVALENT, map);
-            ((List<CountModelViews.View>) views.get(models)).add(view);
-        }
-    }
-
-    private static void admission(boolean affine) throws Exception {
+    // Explicit auxiliaries ensure the projection and its scope are owned
+    // and certified by the real reduction. x8=2*y, x9=64-2*z.
+    private static void admission(boolean affine) {
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
-        var low = filled(10, ZERO);
-        var high = filled(10, ONE);
+        var low = filled(affine ? 12 : 10, ZERO);
+        var high = filled(low.length, ONE);
         high[8] = high[9] = valueOf(64);
-        var rows = model();
-        try (var models = CountModelViews.create(rows, low, high, budget);
+        var rows = model(affine);
+        if (affine) {
+            high[10] = high[11] = valueOf(32);
+            for (var sign : List.of(ONE, ONE.negate())) {
+                rows.add(new Constraint(Map.of(8, sign, 10, TWO.negate().multiply(sign)), ZERO));
+                rows.add(new Constraint(Map.of(9, sign, 11, TWO.multiply(sign)), valueOf(64).multiply(sign)));
+            }
+        }
+        try (var reduction = affine ? new CountReduction(rows, low, high, budget) : null;
+             var models = CountModelViews.create(rows, low, high, budget);
              var search = new CountViewSearch(models, budget)) {
-            if (affine) affineView(models, budget);
+            if (affine) {
+                while (!reduction.step()) {}
+                models.addReduced(reduction);
+                var view = models.reduced();
+                check(view != null && view.substitution() != null, "Missing affine coordinates");
+            }
             noReservation(search, budget);
             for (int h = 32; h >= 2; h--) {
                 high[8] = valueOf(h);
@@ -110,6 +105,16 @@ public final class CountScopeEventsTest {
             noReservation(search, budget);
             high[9] = affine ? ONE : ZERO;
             models.publishBounds(models.original(), low, high);
+            if (affine) {
+                var projection = models.reduced();
+                var scope = models.domains(projection);
+                var positive = models.changedBound(projection, 2 * 8 + 1);
+                var negative = models.changedBound(projection, 2 * 9 + 1);
+                check(positive != null && !positive.minimum() && ZERO.equals(positive.value()) &&
+                        ZERO.equals(scope.upper(positive.variable())), "Positive scale failed to round down");
+                check(negative != null && negative.minimum() && valueOf(32).equals(negative.value()) &&
+                        valueOf(32).equals(scope.lower(negative.variable())), "Negative scale failed to round up");
+            }
             search.mode(CountPortfolioPolicy.Mode.PROOF);
             noReservation(search, budget);
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
@@ -128,7 +133,7 @@ public final class CountScopeEventsTest {
             for (int i = 0; i < 10; i++) search.resume();
             check(bytes == budget.reservedBytes() && paid == budget.nodes(),
                     "A live allocation was rebuilt or discarded");
-            for (int i = 0; i < 100_000 && search.counts() == null; i++) {
+            while (search.counts() == null) {
                 if (!search.step()) continue;
                 check(!search.infeasible(), "A missed structural proposal proved an executable input impossible");
                 if (search.counts() == null && search.retained()) search.resume();
@@ -136,6 +141,8 @@ public final class CountScopeEventsTest {
             }
             BigInteger[] point = search.counts();
             check(point != null, budget.diagnostics());
+            for (int i = 0; i < 8; i++)
+                check(point[i].equals(i % 2 == (i / 2) % 2 ? ONE : ZERO), "Wrong alternating partition");
             for (int i = 0; i < point.length; i++)
                 check(point[i].signum() >= 0 && point[i].compareTo(high[i]) <= 0, "Invalid original domain");
             for (var row : rows) {
@@ -172,7 +179,7 @@ public final class CountScopeEventsTest {
                 long before = budget.reservedBytes();
                 try {
                     pool.publish(view, List.of(cut(view)), cursor, view);
-                    check(limit >= 128 && cursor.next == 1 && pool.version() == 1, "Lost or skipped complete lift");
+                    check(budget.searchWork() <= limit && cursor.next == 1 && pool.version() == 1, "Lost or skipped complete lift");
                     long bytes = budget.reservedBytes(), work = budget.searchWork();
                     for (int i = 0; i < 4; i++) pool.publish(view, List.of(cut(view)), cursor, view);
                     check(pool.version() == 1 && bytes == budget.reservedBytes() && work == budget.searchWork(),
@@ -190,9 +197,11 @@ public final class CountScopeEventsTest {
     private static final class Interrupt implements BooleanSupplier {
         PlanningBudget budget;
         long baseline = Long.MAX_VALUE;
-        int checks;
+        long leasedAt = -1;
         @Override public boolean getAsBoolean() {
-            return budget != null && budget.reservedBytes() > baseline && ++checks == 8;
+            if (budget == null || budget.reservedBytes() <= baseline) return false;
+            if (leasedAt < 0) leasedAt = budget.searchWork();
+            return budget.searchWork() > leasedAt;
         }
     }
 
@@ -212,7 +221,7 @@ public final class CountScopeEventsTest {
                 publish.run();
                 throw new AssertionError("Fixture did not interrupt the coordinate lift");
             } catch (CancellationException expected) {
-                check(cancellation.checks == 8, "Unexpected cancellation phase");
+                check(cancellation.leasedAt >= 0, "Unexpected cancellation phase");
                 check(rows.version() + clauses.version() == 0, "Cancelled mapping escaped");
                 check(budget.reservedBytes() == before && memory.used() == shared, "Cancelled lift retained memory");
             }
