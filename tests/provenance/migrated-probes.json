@@ -867,6 +867,24 @@
       "migration": "The original fixed seed 984730 needs no campaign parameters. Reuse the exhaustive integer vertex checks for 2000 revised models, the 400-column 801-row sparse order and all 383 cancellation limits.",
       "source_artifact_sha256": "1ecf45fbe8a72cd1ef9b662e2d6d432a302df2070a68c77511c5144f291ddf16",
       "original_sha256_lf": "57b369a07b8f0c735669fb927d531bae0f407c448be8a9b3cbf14a26bb9fde3b"
+    },
+    {
+      "id": "BasisPoolProbe-435e33d28481",
+      "original_path": "probes/java/solver-continuation-20261003/BasisPoolProbe-435e33d28481/BasisPoolProbe.java",
+      "replacement": "core/java/org/cgse/core/AlternatingBasisTest.java",
+      "class": "org.cgse.core.AlternatingBasisTest",
+      "migration": "Replay the two 17117-based matrices for all 6000 changes, vary memory and request identity, and cancel a retained solve. Compare both points and cold objective values without depending on a cache replacement policy.",
+      "source_artifact_sha256": "435e33d28481b4df6d5da9e099a6b44b823bf02b1c6d8aa1108cc9313ac60dcf",
+      "original_sha256_lf": "4611960938b00f33b45fc1254846987046a9ddb9f6976edf4ac0aeccf502db49"
+    },
+    {
+      "id": "BasisWorkProbe-82b0ab439b19",
+      "original_path": "probes/java/solver-continuation-20261003/BasisWorkProbe-82b0ab439b19/BasisWorkProbe.java",
+      "replacement": "core/java/org/cgse/core/AlternatingBasisTest.java",
+      "class": "org.cgse.core.AlternatingBasisTest",
+      "migration": "Preserve both 117-based alternating workloads through dimension 64. Check all 1800 points against the unmodified rows and cold objectives, report measured service and avoid private cache counters.",
+      "source_artifact_sha256": "82b0ab439b198213a98e493e8e6b85bc25c879061190870f0e0423c96468daf0",
+      "original_sha256_lf": "4b410d141bb7d835738471df8728de8647dcb0d773d76c0b54f6ebc14fb74205"
     }
   ]
 }
