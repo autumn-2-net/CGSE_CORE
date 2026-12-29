@@ -41,7 +41,13 @@ public final class CapturedBatchRoutesTest {
 
     private static GraphPlan<String> check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
                               Map<String, BigInteger> expected, PlanningBudget budget) {
-        try (var work = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, budget)
+        return check(entries, stock, Set.of(), amount, expected, budget);
+    }
+
+    private static GraphPlan<String> check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
+                                          Set<String> external, long amount, Map<String, BigInteger> expected,
+                                          PlanningBudget budget) {
+        try (var work = new CapturedCatalog<>(entries).begin("T", amount, stock, external, Map.of(), false, true, budget)
                 .conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
@@ -51,7 +57,9 @@ public final class CapturedBatchRoutesTest {
                 throw new AssertionError(expected + " vs " + plan.missingExact() + " " + budget.diagnostics());
             var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds());
             var bill = new LinkedHashMap<String, BigInteger>();
+            if (!initial.keySet().containsAll(external)) throw new AssertionError("Lost supplied input");
             initial.forEach((k, v) -> {
+                if (external.contains(k)) return;
                 var gap = v.subtract(valueOf(stock.getOrDefault(k, 0L)));
                 if (gap.signum() > 0) bill.put(k, gap);
             });
@@ -116,6 +124,21 @@ public final class CapturedBatchRoutesTest {
                 stock.put(e.getKey(), e.getValue() - missing);
             }
             check(entries, stock, n, gaps);
+            // Every acquisition now also consumes the same collection
+            // of externally supplied inputs. The two price DPs above
+            // still give the exact minimum spending on local material.
+            if (k < 12) {
+                var emitters = new LinkedHashSet<String>();
+                for (int i = 0; i < 24 + k; i++) emitters.add("external" + i);
+                entries.replaceAll(e -> {
+                    if (!e.id().startsWith("buy")) return e;
+                    var inputs = new ArrayList<>(e.recipe().inputs());
+                    for (var key : emitters) inputs.add(take(key, 1));
+                    var out = e.recipe().outputs().get(0);
+                    return rule(e.id(), inputs, out.what(), out.amount());
+                });
+                check(entries, stock, emitters, n, gaps, budget(16L << 20, new AtomicBoolean()));
+            }
         }
     }
 
@@ -377,6 +400,6 @@ public final class CapturedBatchRoutesTest {
         shuffledMarkets();
         coldInputs();
         guards();
-        System.out.println("144 shuffled import markets, cold sources, unsafe contractions, cancellation and storage passed");
+        System.out.println("144 shuffled markets, 12 with emitter variants, cold sources, unsafe contractions, cancellation and storage passed");
     }
 }

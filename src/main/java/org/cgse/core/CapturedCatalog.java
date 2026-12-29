@@ -283,6 +283,7 @@ public final class CapturedCatalog<K> {
         private Set<Integer> sourceOrder;
         private final Deque<K> pendingKeys = new ArrayDeque<>();
         private final Set<K> discovered = new HashSet<>();
+        private int inventoryKeys;
         private final Deque<DomainState> pendingDomains = new ArrayDeque<>();
         private DomainState allocating;
         private CapturedInputAllocation<K> allocation;
@@ -924,6 +925,9 @@ public final class CapturedCatalog<K> {
             if (discovered.contains(key)) return;
             reserve(112);
             discovered.add(key);
+            // Keep every emitter in the physical graph. It does not
+            // require a packed balance in the demand projection.
+            if (!external.contains(key)) inventoryKeys++;
             pendingKeys.addLast(key);
         }
 
@@ -1054,7 +1058,7 @@ public final class CapturedCatalog<K> {
                 if (!forwardSampled && hasTransition && canProbeStartup() && !forwardTried)
                     producersQueue.add(Source.FORWARD);
                 if (previews && canProbeStartup() && captureComplete && forceCraft && !external.contains(target) &&
-                        requiredSeeds.isEmpty() && discovered.size() <= Long.SIZE / 2)
+                        requiredSeeds.isEmpty() && inventoryKeys <= CapturedDemandClosure.MAX_LANES)
                     producersQueue.add(Source.DEMAND);
                 if ((coProducts || feedChoices) && canProbeStartup() && forceCraft && captureComplete && requiredSeeds.isEmpty())
                     producersQueue.add(Source.BALANCE);

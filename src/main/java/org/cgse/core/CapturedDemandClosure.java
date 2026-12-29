@@ -71,7 +71,10 @@ final class CapturedDemandClosure<K> implements AutoCloseable, PlanningBudget.Pa
     private final Map<K, Integer> lanes = new HashMap<>();
     private final List<K> keys = new ArrayList<>();
     private final List<Action> actions = new ArrayList<>();
-    private final long[] unit = new long[32], follows = new long[32];
+    // A lane needs a payload bit and a carry guard. External inputs
+    // have zero cost in this projection and never own a lane.
+    static final int MAX_LANES = Long.SIZE / 2;
+    private final long[] unit = new long[MAX_LANES], follows = new long[MAX_LANES];
     private final ArrayDeque<Node> pending = new ArrayDeque<>();
     private final ArrayDeque<Node> fundedNext = new ArrayDeque<>();
     private final List<CapturedFlowAllocation.Variant> path = new ArrayList<>();
