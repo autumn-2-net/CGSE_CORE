@@ -8,7 +8,9 @@ import java.util.*;
 /** A proposal with the incumbent's exact multiplicities and a different
  * opening marking. No outcome excludes another ordering or count vector. */
 final class IncumbentOrder<K> implements AutoCloseable {
-    private final GraphPlan<K> plan;
+    private GraphPlan<K> plan;
+    private final PlanStep program;
+    private final Map<String, GraphRecipe<K>> bindings;
     private final Map<K, BigInteger> opening, goals;
     private final Set<K> external;
     private final GraphMode mode;
@@ -21,7 +23,15 @@ final class IncumbentOrder<K> implements AutoCloseable {
     /** The owner keeps the opening and goals unchanged through close. */
     IncumbentOrder(GraphPlan<K> plan, Map<K, BigInteger> opening, Map<K, BigInteger> goals,
                    Set<K> external, GraphMode mode, PlanningBudget budget) {
+        this(plan.steps(), plan.recipes(), opening, goals, external, mode, budget);
         this.plan = plan;
+    }
+
+    IncumbentOrder(PlanStep program, Map<String, GraphRecipe<K>> bindings,
+                   Map<K, BigInteger> opening, Map<K, BigInteger> goals, Set<K> external,
+                   GraphMode mode, PlanningBudget budget) {
+        this.program = program;
+        this.bindings = bindings;
         this.opening = opening;
         this.goals = goals;
         this.external = external;
@@ -31,17 +41,17 @@ final class IncumbentOrder<K> implements AutoCloseable {
 
     boolean step() {
         if (schedule != null) return schedule.step();
-        var counts = plan.knownPatternTimes();
+        var counts = plan == null ? null : plan.knownPatternTimes();
         if (counts == null) {
-            if (indexing == null) indexing = new PlanCountComputation(plan.steps());
+            if (indexing == null) indexing = new PlanCountComputation(program);
             if (!indexing.step(budget)) return !retain(indexing.indexBytes());
-            plan.retainCounts(indexing);
+            if (plan != null) plan.retainCounts(indexing);
             counts = indexing.result();
         }
         indexing = null;
         // Repeating a single binding cannot change its prefix requirement.
-        if (counts.size() < 2 || !retain(256L + 24L * plan.recipes().size() + 128L * opening.size())) return true;
-        input = CountScheduleInput.fixed(List.copyOf(plan.recipes().values()), goals,
+        if (counts.size() < 2 || !retain(256L + 24L * bindings.size() + 128L * opening.size())) return true;
+        input = CountScheduleInput.fixed(List.copyOf(bindings.values()), goals,
                 PlanningInventory.exactSnapshot(opening), external, budget);
         if (input == null) return true;
         input.graphMode = mode;
@@ -55,8 +65,9 @@ final class IncumbentOrder<K> implements AutoCloseable {
         return false;
     }
 
-    // More feed or a different production route may repair a net shortfall.
-    // The fixed scheduler cannot. Check it before any schedule enumeration.
+    // A runtime push might share configuration debits. The returned serial
+    // word must remain funded even when every firing dispatches separately.
+    // This check only declines a rearrangement, never a feasibility claim.
     private boolean paysBalances(BigInteger[] vector) {
         long scratch = 256L + 192L * input.keys.size();
         if (!budget.tryReserveSpare(scratch)) return false;

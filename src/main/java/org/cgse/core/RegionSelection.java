@@ -544,7 +544,7 @@ public final class RegionSelection<K> implements AutoCloseable {
         if (phase == 8 && !triedBootstrap && preserve && catalystPolicy.parallelism() == 1 && best != null && best.runs().signum() > 0 &&
                 region.cyclic() && best.seeds().entrySet().stream().anyMatch(e -> !external.contains(e.getKey()) && e.getValue() > stock.getOrDefault(e.getKey(), 0L))) {
             triedBootstrap = true;
-            bootstrap = new RegionBootstrap<>(region.recipes(), best, stock, external, budget);
+            bootstrap = new RegionBootstrap<>(byId, produced, best, stock, external, budget);
             phase = 12;
         }
         return phase == 8;
