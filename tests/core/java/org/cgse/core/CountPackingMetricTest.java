@@ -82,19 +82,19 @@ public final class CountPackingMetricTest {
                     a.gain += s.profit[j];
                     for (int r = 0; r < M; r++) a.free[r] -= load[j][r];
                 }
-                var parents = new CountPackingPopulation.Member[] { a, a };
-                try (var walk = CountPackingWalk.create(parents, 2, load, s.profit, s.target, identity, identity,
-                        new CountPackingVolume.Prior(lp, identity), b, b.remainingWork())) {
-                    for (int j = 0; j < N + M + 2; j++) check(!walk.advance(b.remainingWork()), "setup");
+            var parents = new CountPackingPopulation.Member[mode == 1 ? 2 : 300];
+            Arrays.fill(parents, a);
+            try (var walk = CountPackingWalk.create(parents, parents.length, load, s.profit, s.target, identity, identity,
+                        new CountPackingVolume.Prior(lp, identity), b)) {
+                    for (int j = 0; j < N + M + 2; j++) check(!walk.advance(), "setup");
                     try (var pairs = walk.takePairs()) {
                         check(walk.prepareMetric(), "no handoff");
-                        check(walk.advance(1), "tiny grant");
                     }
                     if (mode == 2) {
                         long blocked = b.availableBytes();
                         b.reserve(blocked);
                         try {
-                            check(walk.advance(b.remainingWork()), "unpaid matrix");
+                            check(walk.advance(), "unpaid matrix");
                         } finally {
                             b.release(blocked);
                         }
@@ -108,8 +108,8 @@ public final class CountPackingMetricTest {
                             checks++;
                         }
                         boolean done = mode == 3 && (checks & 1) != 0
-                                ? worker.submit(() -> walk.advance(b.remainingWork())).get()
-                                : walk.advance(b.remainingWork());
+                                ? worker.submit(() -> walk.advance()).get()
+                                : walk.advance();
                         if (done) {
                             var out = p.new Member();
                             check(mode == 1 && walk.supply(out), "bad endpoint");
@@ -122,7 +122,7 @@ public final class CountPackingMetricTest {
                     check(mode != 1, "missed improving move");
                     stop.set(true);
                     try {
-                        walk.advance(b.remainingWork());
+                        walk.advance();
                         throw new AssertionError("ignored cancellation");
                     } catch (java.util.concurrent.CancellationException expected) {
                         return b.searchWork();

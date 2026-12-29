@@ -93,26 +93,28 @@ public final class CountPackingRelayTest {
     private enum Mode { NORMAL, MIGRATE, PRESSURE, CANCEL, UNANIMOUS, UNFUNDED }
 
     private static Receipt run(Problem p, long wanted, Mode mode) throws Exception {
-        var b = budget();
+        var b = new PlanningBudget(0, LIMIT, MEMORY, () -> false, System::nanoTime);
+        long spent = -1;
         var worker = mode == Mode.MIGRATE ? Executors.newSingleThreadExecutor() : null;
         boolean reopened = false;
         int steps = 0;
         String result = "";
         var diagram = CountPackingDiagram.create(p.use, p.stock, p.profit, wanted,
-                p.point, p.price, p.gap, p.rank, b, LIMIT);
+                p.point, p.price, p.gap, p.rank, b);
         try (diagram) {
             if (diagram != null) {
-                while (!diagram.advance(LIMIT - b.searchWork())) {}
+                while (!diagram.advance()) {}
                 if (diagram.rejected()) {
                     long held = mode == Mode.PRESSURE ? MEMORY - b.reservedBytes() - 1 : 0;
                     if (held > 0) check(b.tryReserve(held), "pressure setup");
-                    long before = b.searchWork();
-                    long grant = mode == Mode.UNFUNDED ? 1 : LIMIT - before;
                     try {
                         long[] changes = mode == Mode.UNANIMOUS ? new long[p.different.length] : p.different;
-                        reopened = diagram.reopen(changes, p.order, grant);
-                        check(b.searchWork() - before <= grant, "unfunded transfer");
-                        if (mode == Mode.UNFUNDED || mode == Mode.UNANIMOUS || mode == Mode.PRESSURE)
+                        if (mode == Mode.UNFUNDED) {
+                            spent = b.searchWork();
+                            CountPackingChecks.exhaust(b, () -> diagram.reopen(changes, p.order));
+                            check(diagram.result() == null, "unpaid transfer");
+                        } else reopened = diagram.reopen(changes, p.order);
+                        if (mode == Mode.UNANIMOUS || mode == Mode.PRESSURE)
                             check(!reopened, "invalid transfer");
                     } finally {
                         if (held > 0) b.release(held);
@@ -121,18 +123,18 @@ public final class CountPackingRelayTest {
                 if (reopened) {
                     if (mode == Mode.CANCEL) b.cancel();
                     while (true) {
-                        long before = b.searchWork(), left = LIMIT - before;
+                        long before = b.searchWork();
                         boolean done;
                         try {
                             done = worker != null && (steps & 1) == 0 ?
-                                    worker.submit(() -> diagram.advance(left)).get() : diagram.advance(left);
+                                    worker.submit(diagram::advance).get() : diagram.advance();
                             check(mode != Mode.CANCEL, "ignored cancellation");
                         } catch (CancellationException expected) {
                             check(mode == Mode.CANCEL, "unexpected cancellation");
                             break;
                         }
                         long charged = b.searchWork() - before;
-                        check(charged >= 0 && charged <= Math.min(left, CountPortfolioPolicy.MIN_QUANTUM), "overdraft");
+                        check(charged >= 0 && b.searchWork() <= LIMIT, "overdraft");
                         steps++;
                         if (done) break;
                         check(charged > 0 && steps < 100_000, "empty continuation");
@@ -141,16 +143,17 @@ public final class CountPackingRelayTest {
                 var bits = diagram.result();
                 if (bits != null) {
                     check(p.produce(bits) >= wanted, "infeasible result");
-                    check(diagram.advance(0) && bits == diagram.result(), "lost at handoff");
+                    check(diagram.advance() && bits == diagram.result(), "lost at handoff");
                     result = Arrays.toString(bits);
                 }
             }
         } finally {
             if (worker != null) worker.shutdownNow();
         }
-        if (diagram != null) check(!diagram.reopen(p.different, p.order, LIMIT), "reopened released state");
-        check(b.reservedBytes() == 0 && b.searchWork() <= LIMIT, "accounting");
-        return new Receipt(reopened, steps, result, b.searchWork(), b.peakBytes());
+        if (diagram != null) check(!diagram.reopen(p.different, p.order), "reopened released state");
+        long used = spent < 0 ? b.searchWork() : spent;
+        check(b.reservedBytes() == 0 && used <= LIMIT, "accounting");
+        return new Receipt(reopened, steps, result, used, b.peakBytes());
     }
 
     public static void main(String[] args) throws Exception {

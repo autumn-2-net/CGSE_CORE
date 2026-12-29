@@ -79,30 +79,30 @@ public final class CountPackingDiagramTest {
     }
 
     private static Counts run(Box box, Prices prices, long goal, long grant, int mode) throws Exception {
-        var budget = new PlanningBudget(0, 25_000_000, 32L << 20, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, grant, 32L << 20, () -> false, System::nanoTime);
         var worker = mode == 1 ? Executors.newSingleThreadExecutor() : null;
         long held = mode == 3 ? (32L << 20) - 4096 : 0;
         if (held != 0) check(budget.tryReserve(held), "pressure setup");
         String result = "";
         int calls = 0;
         try (var dd = CountPackingDiagram.create(box.matrix, box.capacity, box.output, goal, prices.point, prices.price,
-                     prices.loss, prices.order, budget, grant)) {
-            if (mode == 3 || grant == 1) check(dd == null, "unfunded setup");
+                prices.loss, prices.order, budget)) {
+            if (mode == 3) check(dd == null, "unfunded setup");
             if (dd != null) {
                 while (true) {
-                    long start = budget.searchWork(), left = grant - start;
+                    long start = budget.searchWork();
                     if (mode == 2 && calls == 5) budget.cancel();
                     boolean done;
                     try {
-                        done = worker != null && (calls & 1) == 0 ? worker.submit(() -> dd.advance(left)).get()
-                                                                  : dd.advance(left);
+                        done = worker != null && (calls & 1) == 0 ? worker.submit(() -> dd.advance()).get()
+                                                                  : dd.advance();
                         check(mode != 2 || calls != 5, "ignored cancellation");
                     } catch (CancellationException expected) {
                         check(mode == 2 && calls == 5, "unexpected cancellation");
                         break;
                     }
                     long used = budget.searchWork() - start;
-                    check(used >= 0 && used <= Math.min(CountPortfolioPolicy.MIN_QUANTUM, left), "unbounded grant");
+                    check(used >= 0 && budget.searchWork() <= grant, "exceeded request limit");
                     calls++;
                     if (done) break;
                     check(used > 0 && calls < 100_000, "no continuation");
@@ -111,15 +111,17 @@ public final class CountPackingDiagramTest {
                 if (bits != null) {
                     check(bits.length == box.output.length && box.gain(bits) >= goal, "unfunded delivery");
                     result = Arrays.toString(bits);
-                    check(dd.advance(0) && bits == dd.result(), "lost decision");
+                    check(dd.advance() && bits == dd.result(), "lost decision");
                 }
             }
+        } catch (PlanningBudget.Exhausted exhausted) {
+            check(mode == 4 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    budget.remainingWork() == 0 && result.isEmpty(), "invalid interruption");
         } finally {
             if (worker != null) worker.shutdownNow();
             if (held != 0) budget.release(held);
         }
         check(budget.reservedBytes() == 0, "leaked diagram");
-        check(budget.searchWork() <= grant, "local credit overrun");
         return new Counts(budget.searchWork(), budget.peakBytes(), calls, result);
     }
 
@@ -145,7 +147,7 @@ public final class CountPackingDiagramTest {
         check(run(box, p, goal, cap, 2).calls == 5, "cancel path");
         run(box, p, goal, cap, 3);
         for (long grant : new long[] {1, 12_345, reference.work / 3, reference.work - 1, reference.work + 1})
-            run(box, p, goal, grant, 0);
+            run(box, p, goal, grant, 4);
         System.out.println("CountPackingDiagramTest " + hits + "/96 " + reference.work + " " + reference.peak);
     }
 }

@@ -90,29 +90,17 @@ public final class CountPackingPopulationTest {
                 var edited = box.upper.clone();
                 edited[1] = edited[1].add(ONE);
                 check(!search.matches(box.rows, box.lower, edited), "Foreign bounds matched");
-                search.resume(quantum);
-                boolean away = false;
-                for (int steps = 0; steps < 100_000; steps++) {
-                    boolean done = away ? other.submit(search::step).get() : search.step();
-                    if (!done) continue;
-                    if (search.paused()) {
-                        long mark = b.searchWork();
-                        check(search.step() && b.searchWork() == mark, "Paused trial advanced");
-                        if (other != null) away = !away;
-                        search.resume(quantum);
-                        continue;
-                    }
-                    var x = search.counts();
-                    check(x != null && box.valid(x), "Candidate failed raw DP model");
-                    check(Arrays.equals(views.restoreAndCheck(view, x), x), "Lost original coordinates");
-                    x = x.clone();
-                    var snapshot = List.of(x.clone());
-                    x[0] = x[0].add(ONE);
-                    check(!structure.accepts(x), "Fixed coordinate was ignored");
-                    check(search.step() && Arrays.asList(search.counts()).equals(snapshot), "Lost verified counts");
-                    return new Result(snapshot, b.searchWork(), b.peakBytes());
-                }
-                throw new AssertionError("No progress across slices");
+                int pauses = CountFrontierChecks.finish(search, b, quantum, other);
+                if (other != null) check(pauses > 0, "Witness was never suspended");
+                var x = search.counts();
+                check(x != null && box.valid(x), "Candidate failed raw DP model");
+                check(Arrays.equals(views.restoreAndCheck(view, x), x), "Lost original coordinates");
+                x = x.clone();
+                var snapshot = List.of(x.clone());
+                x[0] = x[0].add(ONE);
+                check(!structure.accepts(x), "Fixed coordinate was ignored");
+                check(search.step() && Arrays.asList(search.counts()).equals(snapshot), "Lost verified counts");
+                return new Result(snapshot, b.searchWork(), b.peakBytes());
             }
         } finally {
             check(b.reservedBytes() == 0, "Lifted witness leaked");
@@ -135,11 +123,9 @@ public final class CountPackingPopulationTest {
             }
             check(b.reservedBytes() == before, "Declined handoff leaked");
             try (var search = create(descriptor, b)) {
-                search.resume(250_000);
-                while (!search.step()) {}
-                check(search.paused() && search.counts() == null && search.progress() > 0,
+                check(!CountFrontierChecks.visit(b, 250_000, search::step) &&
+                        search.counts() == null && search.progress() > 0,
                         "Impossible target returned a solution or a terminal conclusion");
-                search.resume(64);
                 cancelled.set(true);
                 try { search.step(); throw new AssertionError("Ignored cancellation"); }
                 catch (CancellationException expected) { cancelled.set(false); }
@@ -174,8 +160,7 @@ public final class CountPackingPopulationTest {
             } else {
                 check(structure != null && structure.reversed[8], "Missing inverse");
                 try (var search = create(structure, b)) {
-                    search.resume(250000);
-                    while (!search.step()) {}
+                    check(CountFrontierChecks.visit(b, 250_000, search::step), "Lost a lifted solution");
                     var x = search.counts();
                     check(x != null && box.valid(x) && x[8].equals(lo[8]), "Invalid complement lift");
                     check(Arrays.equals(x, views.restoreAndCheck(view, x)), "Original verification failed");
@@ -199,12 +184,10 @@ public final class CountPackingPopulationTest {
         var b = new PlanningBudget(0, 900_000, 8L << 20, () -> false, System::nanoTime);
         try (var views = CountModelViews.create(rows, lower, upper, b);
              var search = create(views.packingStructure(views.original()), b)) {
-            search.resume(1);
-            while (!search.step()) {}
-            check(search.paused() && search.work() < 512, "Oversized mutation slice");
-            search.resume(Long.MAX_VALUE);
-            b.charge(b.remainingWork() - 1);
-            check(search.step() && search.counts() == null && b.searchWork() <= 900_000, "Exceeded request tail");
+            check(!CountFrontierChecks.visit(b, 1, search::step) && search.work() < 512,
+                    "Oversized mutation slice");
+            CountPackingChecks.exhaust(b, search::step);
+            check(search.counts() == null, "Unpaid mutation returned a solution");
         }
         check(b.reservedBytes() == 0, "Drained population leaked");
     }

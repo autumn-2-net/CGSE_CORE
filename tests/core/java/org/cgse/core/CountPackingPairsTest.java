@@ -42,7 +42,7 @@ public final class CountPackingPairsTest {
             Collections.shuffle(Arrays.asList(rank), random);
             double[] scale = new double[stock.length + 1];
             Arrays.fill(scale, 1.);
-            return CountPackingPairs.create(b, use, value, goal, rank, scale, rank.length, 1, b.remainingWork());
+            return CountPackingPairs.create(b, use, value, goal, rank, scale, rank.length, 1);
         }
     }
 
@@ -59,7 +59,7 @@ public final class CountPackingPairsTest {
             // The producer immediately reuses both buffers.
             bits[0] = -1;
             Arrays.fill(balance, -1L);
-            while (!join.step(b.remainingWork())) {}
+            while (!join.step()) {}
             long gain = join.supply(bits, balance);
             check(exact == (gain >= 0), "join differs from exhaustive two-for-two");
             if (exact) {
@@ -115,12 +115,14 @@ public final class CountPackingPairsTest {
                 try (var join = box.join(b, new Random(182))) {
                     join.observe(new long[]{box.center}, box.free(box.center), 0., 2);
                     while (true) {
-                        long paid = b.searchWork();
-                        long credit = mode == 4 ? 1 : b.remainingWork();
+                    if (mode == 4) {
+                        CountPackingChecks.exhaust(b, join::step);
+                        break;
+                    }
                         if (mode == 2 && calls == 20) b.cancel();
                         boolean end = mode == 1 && (calls & 1) == 0 ?
-                                worker.submit(() -> join.step(credit)).get() : join.step(credit);
-                        check(b.searchWork() - paid <= Math.min(credit, CountPortfolioPolicy.MIN_QUANTUM), "unbounded slice");
+                                worker.submit(() -> join.step()).get() : join.step();
+                    check(b.searchWork() <= 3_000_000, "unbounded request");
                         calls++;
                         if (end) break;
                     }
@@ -133,7 +135,7 @@ public final class CountPackingPairsTest {
                     check(calls > 21, "missing continuation");
                     baseline = b.searchWork();
                 } else if (mode == 1) check(b.searchWork() == baseline, "resumed on wrong clock");
-                else check(b.searchWork() < baseline, "resumed after resource stop");
+                else if (mode != 4) check(b.searchWork() < baseline, "resumed after stop");
             }
         } finally {
             worker.shutdownNow();

@@ -53,14 +53,14 @@ public final class CountPackingExchangeIndexTest {
         // For the companion positive models, leave a wider margin. Their
         // independent integer receipts below witness feasibility directly.
         long wanted = optimum - (feasible ? 8L * m : 1L) * unit;
-        var b = new PlanningBudget(0, CAP * 2, MEMORY, () -> false, System::nanoTime);
+        var b = new PlanningBudget(0, CAP, MEMORY, () -> false, System::nanoTime);
         var worker = mode == Mode.MIGRATE ? Executors.newSingleThreadExecutor() : null;
         int calls = 0;
-        long held = 0;
-        try (var q = CountPackingDiagram.create(a, stock, value, wanted, x, price, cost, order, b, CAP)) {
+        long held = 0, spent = -1;
+        try (var q = CountPackingDiagram.create(a, stock, value, wanted, x, price, cost, order, b)) {
             check(q != null, "admission");
-            while (!q.advance(CAP - b.searchWork())) {}
-            check(q.reopen(different, order, CAP - b.searchWork()), "declined transfer");
+            while (!q.advance()) {}
+            check(q.reopen(different, order), "declined transfer");
             if (mode == Mode.PRESSURE) {
                 held = MEMORY - b.reservedBytes() - 1;
                 check(b.tryReserve(held), "could not hold workspace");
@@ -68,20 +68,29 @@ public final class CountPackingExchangeIndexTest {
             int search = 0;
             while (true) {
                 long before = b.searchWork();
-                boolean stop = !q.preparing() && ++search == 4;
-                final long room = stop && mode == Mode.SHORT ? 1 : CAP - before;
+                boolean stop = ++search == 4;
+                if (stop && mode == Mode.SHORT) {
+                    spent = before;
+                    CountPackingChecks.exhaust(b, q::advance);
+                    break;
+                }
                 if (stop && mode == Mode.CANCEL) b.cancel();
                 boolean done;
                 try {
                     done = worker != null && calls % 2 == 0 ?
-                            worker.submit(() -> q.advance(room)).get() : q.advance(room);
+                            worker.submit(q::advance).get() : q.advance();
                     check(!stop || mode != Mode.CANCEL, "ignored cancellation");
+                } catch (PlanningBudget.Exhausted | java.util.concurrent.ExecutionException stopAtLimit) {
+                    check(!feasible && CountPackingChecks.atLimit(stopAtLimit, b) && q.result() == null,
+                            "invalid exhaustion");
+                    spent = before;
+                    break;
                 } catch (CancellationException expected) {
                     check(stop && mode == Mode.CANCEL, "spurious cancellation");
                     break;
                 }
                 long paid = b.searchWork() - before;
-                check(paid >= 0 && paid <= Math.min(room, CountPortfolioPolicy.MIN_QUANTUM), "overdraw");
+                check(paid >= 0 && b.searchWork() <= CAP, "overdraw");
                 calls++;
                 if (done) break;
                 check(paid > 0 && calls < 100_000, "no progress");
@@ -101,14 +110,15 @@ public final class CountPackingExchangeIndexTest {
                         check(left[r] >= 0, "negative material balance");
                     }
                 }
-                check(total >= wanted && q.advance(0) && chosen == q.result(), "incomplete delivery");
+                check(total >= wanted && q.advance() && chosen == q.result(), "incomplete delivery");
             }
         } finally {
             if (held > 0) b.release(held);
             if (worker != null) worker.shutdownNow();
         }
-        check(b.reservedBytes() == 0 && b.searchWork() <= CAP, "account leak");
-        return new Costs(b.searchWork(), b.peakBytes(), calls);
+        long used = spent < 0 ? b.searchWork() : spent;
+        check(b.reservedBytes() == 0 && used <= CAP, "account leak");
+        return new Costs(used, b.peakBytes(), calls);
     }
 
     public static void main(String[] args) throws Exception {

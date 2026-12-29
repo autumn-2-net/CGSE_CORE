@@ -29,13 +29,13 @@ public final class CountPackingConsensusTest {
             return sum;
         }
 
-        CountPackingConsensus create(PlanningBudget ledger, long grant) {
+        CountPackingConsensus create(PlanningBudget ledger) {
             int[] incidence = new int[c.length];
             for (long[] parent : parents)
                 for (int j = 0; j < c.length; j++)
                     if ((parent[j >>> 6] & (1L << j)) != 0) incidence[order[j]]++;
             return CountPackingConsensus.create(a, b, c, demand, z, 512, parents.length,
-                    incidence, ledger, grant);
+                    incidence, ledger);
         }
     }
 
@@ -87,11 +87,10 @@ public final class CountPackingConsensusTest {
         var ledger = new PlanningBudget(0, GRANT, MEMORY, () -> false, System::nanoTime);
         long squeeze = 0;
         String bits = "";
-        check(x.create(ledger, 0) == null, "unfunded");
         check(ledger.tryReserve(MEMORY - 1), "initial pressure");
-        check(x.create(ledger, GRANT) == null, "overcommit");
+        check(x.create(ledger) == null, "overcommit");
         ledger.release(MEMORY - 1);
-        try (var q = x.create(ledger, GRANT)) {
+        try (var q = x.create(ledger)) {
             check(q != null, "admission");
             if (mode == Run.PRESSURE) {
                 squeeze = MEMORY - ledger.reservedBytes() - 1;
@@ -99,13 +98,16 @@ public final class CountPackingConsensusTest {
             }
             int calls = 0;
             for (;;) {
-                long mark = ledger.searchWork(), room = GRANT - mark;
-                if (mode == Run.EMPTY) room = 0;
-                final long grant = room;
+                long mark = ledger.searchWork();
+                if (mode == Run.EMPTY) {
+                    CountPackingChecks.exhaust(ledger, q::advance);
+                    check(q.result() == null, "exhausted trial produced a result");
+                    break;
+                }
                 boolean done = mode == Run.MIGRATE && (++calls & 1) != 0
-                        ? other.submit(() -> q.advance(grant)).get() : q.advance(grant);
+                        ? other.submit(() -> q.advance()).get() : q.advance();
                 long spent = ledger.searchWork() - mark;
-                check(spent <= Math.min(CountPortfolioPolicy.MIN_QUANTUM, room), "burst");
+                check(ledger.searchWork() <= GRANT, "Exceeded global budget");
                 if (done) {
                     boolean expected = positive && (mode == Run.ORDINARY || mode == Run.MIGRATE);
                     boolean[] y = q.result();
@@ -114,14 +116,14 @@ public final class CountPackingConsensusTest {
                         check(x.available(y) >= x.demand, "delivery");
                         bits = Arrays.toString(y);
                     }
-                    check(q.advance(0) && y == q.result(), "consumed result");
+                    check(q.advance() && y == q.result(), "consumed result");
                     break;
                 }
                 check(spent > 0, "empty yield");
                 if (mode == Run.INTERRUPT) {
                     ledger.cancel();
                     try {
-                        q.advance(room);
+                        q.advance();
                         throw new AssertionError("ignored cancellation");
                     } catch (CancellationException expected) {
                         check(q.result() == null, "cancelled result");

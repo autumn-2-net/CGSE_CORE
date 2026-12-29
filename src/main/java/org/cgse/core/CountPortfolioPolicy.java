@@ -7,8 +7,6 @@ package org.cgse.core;
 final class CountPortfolioPolicy {
     private CountPortfolioPolicy() {}
 
-    static final long MIN_QUANTUM = 4096, MAX_QUANTUM = 32768;
-
     enum Mode {
         FIRST_WITNESS,
         PROOF,

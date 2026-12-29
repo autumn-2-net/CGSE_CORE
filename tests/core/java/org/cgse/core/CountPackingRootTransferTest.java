@@ -10,7 +10,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A borrowed turn may end between any two projection or integer checks. */
+/** A worker handoff may occur between projection and exact checks. */
 public final class CountPackingRootTransferTest {
     private static final long MEMORY = 16L << 20;
     private static final long GRANT = 2_000_000;
@@ -110,10 +110,10 @@ public final class CountPackingRootTransferTest {
         var meter = new PlanningBudget(0, GRANT, MEMORY, () -> false, System::nanoTime);
         int calls = 0;
         String bits = "";
-        long held = 0;
+        long held = 0, spent = -1;
         boolean crossed = false;
         try (var q = CountPackingDiagram.create(b.a, b.stock, b.gain, b.target, x.point,
-                x.price, x.cost, x.rank, meter, GRANT)) {
+                x.price, x.cost, x.rank, meter)) {
             if (q == null) return new Receipt(false, meter.searchWork(), meter.peakBytes(), "");
             q.observe(x.parent);
             // A pool of all admissible singletons and the empty selection.
@@ -124,22 +124,22 @@ public final class CountPackingRootTransferTest {
             diff[diff.length - 1] >>>= 64 * diff.length - order.length;
             boolean opened = false;
             for (;;) {
-                long before = meter.searchWork(), allowance = GRANT - before;
-                if (opened && !q.preparing()) {
+                long before = meter.searchWork();
+                if (opened) {
                     boolean first = !crossed;
                     crossed = true;
-                    if (mode == Mode.PARK || mode == Mode.CANCEL || mode == Mode.END) {
-                        check(!q.advance(0, true) && q.parked(), "borrowed turn swallowed frontier");
-                        check(!q.advance(0, true) && q.parked() && before == meter.searchWork(), "idle re-entry");
-                    }
+                    if (q.result() != null || meter.searchWork() != before)
+                        throw new AssertionError("Polling an interrupted frontier changed its state");
                     if (mode == Mode.END) {
-                        check(q.advance(0) && !q.parked() && q.result() == null, "hard stop");
+                        spent = before;
+                        CountPackingChecks.exhaust(meter, q::advance);
+                        check(q.result() == null, "hard stop");
                         break;
                     }
                     if (mode == Mode.CANCEL) {
                         meter.cancel();
                         try {
-                            q.advance(allowance);
+                            q.advance();
                             throw new AssertionError("cancellation ignored");
                         } catch (CancellationException expected) {
                             break;
@@ -150,22 +150,29 @@ public final class CountPackingRootTransferTest {
                         check(meter.tryReserve(held), "pressure");
                     }
                 }
-                boolean done = mode == Mode.PARK && (++calls & 1) != 0
-                        ? worker.submit(() -> q.advance(allowance)).get() : q.advance(allowance);
+                boolean done;
+                try {
+                    done = mode == Mode.PARK && (++calls & 1) != 0
+                            ? worker.submit(q::advance).get() : q.advance();
+                } catch (PlanningBudget.Exhausted | java.util.concurrent.ExecutionException limit) {
+                    check(opened && CountPackingChecks.atLimit(limit, meter) && q.result() == null, "invalid exhaustion");
+                    spent = before;
+                    break;
+                }
                 long paid = meter.searchWork() - before;
-                check(!q.parked() && paid <= Math.min(CountPortfolioPolicy.MIN_QUANTUM, allowance), "visit");
+                check(meter.searchWork() <= GRANT, "overdraw");
                 if (!done) {
                     check(paid > 0, "empty visit");
                     continue;
                 }
-                if (!opened && q.reopen(diff, order, GRANT - meter.searchWork())) {
+                if (!opened && q.reopen(diff, order)) {
                     opened = true;
                     continue;
                 }
                 boolean[] y = q.result();
                 if (y != null) {
                     check(positive && b.produce(y) >= b.target, "bad physical proposal");
-                    check(q.advance(0, true) && q.result() == y && !q.parked(), "lost proposal");
+                    check(q.advance() && q.result() == y, "lost proposal");
                     bits = Arrays.toString(y);
                 }
                 break;
@@ -173,8 +180,9 @@ public final class CountPackingRootTransferTest {
         } finally {
             if (held != 0) meter.release(held);
         }
-        check(meter.reservedBytes() == 0 && meter.searchWork() <= GRANT, "accounting");
-        return new Receipt(crossed, meter.searchWork(), meter.peakBytes(), bits);
+        long used = spent < 0 ? meter.searchWork() : spent;
+        check(meter.reservedBytes() == 0 && used <= GRANT, "accounting");
+        return new Receipt(crossed, used, meter.peakBytes(), bits);
     }
 
     public static void main(String[] args) throws Exception {

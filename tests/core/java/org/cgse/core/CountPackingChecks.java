@@ -40,4 +40,21 @@ final class CountPackingChecks {
         offer.publish(structure);
         return offer.start(budget);
     }
+
+    static boolean atLimit(Throwable error, PlanningBudget budget) {
+        Throwable cause = error instanceof java.util.concurrent.ExecutionException ? error.getCause() : error;
+        return cause instanceof PlanningBudget.Exhausted exhausted &&
+                exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.remainingWork() == 0;
+    }
+
+    /** The rejected operation is recorded as attempted work. It must not deliver a proposal. */
+    static void exhaust(PlanningBudget budget, Runnable next) {
+        budget.charge(budget.remainingWork());
+        try {
+            next.run();
+            throw new AssertionError("Ignored the actual request boundary");
+        } catch (PlanningBudget.Exhausted exhausted) {
+            if (!atLimit(exhausted, budget)) throw exhausted;
+        }
+    }
 }

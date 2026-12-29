@@ -20,7 +20,8 @@ final class CountPackingWalk implements AutoCloseable {
     private final long[][] load;
     private final long[] value, bits, slack;
     private final long target;
-    private final int[] columns, recent, blocked, offsets, order, opposite, lead;
+    private final int[] columns, offsets, order, opposite, lead;
+    private final long[] recent, blocked;
     private final Integer[] rank;
     private final int[] incidence;
     private final CountPackingVolume.Prior prior;
@@ -28,7 +29,8 @@ final class CountPackingWalk implements AutoCloseable {
     private final double[][] vectors;
     private final SplittableRandom random;
     private final int radius, extent;
-    private int steps, improve, expiry, candidate, mates, prefix;
+    private long steps, improve, expiry;
+    private int candidate, mates, prefix;
     private int key, left, right, cursor, arithmetic, scans, round;
     private double gap, strongest, record, total;
     private long memory;
@@ -38,18 +40,13 @@ final class CountPackingWalk implements AutoCloseable {
     private Stage stage = Stage.ROW;
     private CountPackingPairs pairs;
 
-    static long setupWork(int n, int size, int rows) {
-        return (long) n * (size + 6L * (rows + 1) + 12);
-    }
-
     static CountPackingWalk create(CountPackingPopulation.Member[] parents, int size, long[][] load, long[] value,
-            long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior, PlanningBudget budget,
-            long grant) {
-        if (prior == null || size < 2 || parents[0].amount != null || grant <= 0) return null;
+            long target, int[] columns, int[] byLoss, CountPackingVolume.Prior prior,
+            PlanningBudget budget) {
+        if (prior == null || size < 2 || parents[0].amount != null) return null;
         int n = value.length, d = prior.price.length + 1;
-        long bytes = 8192L + 24 + 132L * n + 8L * n * d + 128L * d + 4L * HISTORY;
-        if (Math.min(grant, budget.remainingWork()) < setupWork(n, size, prior.price.length) || !budget.tryReserveSpare(bytes))
-            return null;
+        long bytes = 8192L + 24 + 136L * n + 8L * n * d + 128L * d + 8L * HISTORY;
+        if (!budget.tryReserveSpare(bytes)) return null;
         try {
             var walk = new CountPackingWalk(parents, size, load, value, target, columns, byLoss, prior, budget, bytes);
             bytes = 0;
@@ -77,9 +74,9 @@ final class CountPackingWalk implements AutoCloseable {
         random = new SplittableRandom(0x9e3779b97f4a7c15L ^ ((long) n << 32) ^ d);
         rank = new Integer[n];
         incidence = new int[n];
-        recent = new int[HISTORY];
+        recent = new long[HISTORY];
         offsets = new int[n];
-        blocked = new int[n];
+        blocked = new long[n];
         bits = new long[parents[0].bits.length];
         slack = new long[d];
         lead = new int[width];
@@ -110,8 +107,7 @@ final class CountPackingWalk implements AutoCloseable {
         budget.wordOperations(4 * n, 2 * n);
     }
 
-    // A different ranking for the paid tail. Earlier centers go to the
-    // paired search first, including when this small matrix cannot fit.
+    // Retry the parent sweep with a covariance metric after harvesting pair candidates.
     private Metric metric;
     boolean prepareMetric() {
         if (stage == Stage.ROW || stage == Stage.COLUMN || stage == Stage.ORDER || radius < 2) return false;
@@ -149,7 +145,8 @@ final class CountPackingWalk implements AutoCloseable {
             scans += 3 * radius;
         }
 
-        void build(long limit) {
+        void build() {
+            int left = Long.SIZE;
             do {
                 if (second == 0) {
                     distance[first] = new double[radius];
@@ -170,7 +167,7 @@ final class CountPackingWalk implements AutoCloseable {
                         return;
                     }
                 }
-            } while (2L * arithmetic + scans < 4L * limit);
+            } while (--left > 0);
         }
 
         void refresh() {
@@ -186,7 +183,8 @@ final class CountPackingWalk implements AutoCloseable {
             stage = Stage.GRADIENT;
         }
 
-        void rebase(long limit) {
+        void rebase() {
+            int left = Long.SIZE;
             do {
                 int u = rank[cursor];
                 double dot = 0.;
@@ -194,7 +192,7 @@ final class CountPackingWalk implements AutoCloseable {
                 gradient[cursor++] = dot;
                 arithmetic += 2 * d + 3;
                 if (cursor == radius) { stage = Stage.SELECT; return; }
-            } while (arithmetic < 2 * limit);
+            } while (--left > 0);
         }
 
         void select() {
@@ -218,7 +216,7 @@ final class CountPackingWalk implements AutoCloseable {
                     double loss = score[a] + (drop ? -gradient[other] : gradient[other]) + distance[one][other];
                     arithmetic += 3;
                     if (loss >= strongest) continue;
-                    int last = recent[(label ^ offsets[rank[other]]) & (recent.length - 1)];
+                    long last = recent[(label ^ offsets[rank[other]]) & (recent.length - 1)];
                     arithmetic += 3;
                     if (last != 0 && steps - last < radius) continue;
                     strongest = loss;
@@ -237,22 +235,9 @@ final class CountPackingWalk implements AutoCloseable {
         }
     }
 
-    boolean advance(long grant) {
-        long room = Math.min(grant, budget.remainingWork());
-        long need = switch (stage) {
-            case METRIC -> (long) radius * radius * (d + 2) + 4L * radius * d + 8L * n;
-            case DISTANCE -> 3L * d + radius + 4;
-            case GRADIENT -> 2L * d + 4;
-            case SELECT -> 18L * radius + 32;
-            case ROW -> 4L * n + 16;
-            case COLUMN -> 2L * size + 24;
-            case ORDER -> 8L * n + 6L * d;
-            case START -> 3L * n + 4L * d;
-            case PRICE -> 24L * extent + 24L * d + bits.length + 64;
-            case NEIGHBOR -> 4L * d + 16;
-            case APPLY -> 8L * d + 32;
-        };
-        if (room < need || !(gap > 0.) || !Double.isFinite(gap)) return true;
+    boolean advance() {
+        if (found || !(gap > 0.) || !Double.isFinite(gap)) return true;
+        if (stage == Stage.START && round == size) return true;
         budget.checkpoint();
         arithmetic = scans = 0;
         switch (stage) {
@@ -260,7 +245,7 @@ final class CountPackingWalk implements AutoCloseable {
             case COLUMN -> column();
             case ORDER -> {
                 prepare();
-                pairs = CountPackingPairs.create(budget, load, value, target, rank, scale, radius, bits.length, room);
+                pairs = CountPackingPairs.create(budget, load, value, target, rank, scale, radius, bits.length);
             }
             case METRIC -> {
                 long bytes = 512L + radius * (40L + 8L * radius) + 16L * d;
@@ -271,14 +256,20 @@ final class CountPackingWalk implements AutoCloseable {
                 stage = Stage.DISTANCE;
             }
             case START -> start();
-            case DISTANCE -> metric.build(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
-            case GRADIENT -> metric.rebase(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
+            case DISTANCE -> metric.build();
+            case GRADIENT -> metric.rebase();
             case SELECT -> metric.select();
             case PRICE -> price();
-            case NEIGHBOR -> evaluate(Math.min(CountPortfolioPolicy.MIN_QUANTUM, room - need));
+            case NEIGHBOR -> evaluate();
             case APPLY -> apply();
         }
-        budget.wordOperations(arithmetic, scans);
+        try {
+            budget.wordOperations(arithmetic, scans);
+        } catch (RuntimeException failure) {
+            found = false;
+            close();
+            throw failure;
+        }
         return found;
     }
 
@@ -336,7 +327,7 @@ final class CountPackingWalk implements AutoCloseable {
     }
 
     private void start() {
-        var parent = parents[round++ == 0 ? 0 : random.nextInt(size)];
+        var parent = parents[round++];
         System.arraycopy(parent.bits, 0, bits, 0, bits.length);
         System.arraycopy(parent.free, 0, slack, 0, d - 1);
         slack[d - 1] = parent.gain - target;
@@ -434,13 +425,13 @@ final class CountPackingWalk implements AutoCloseable {
         }
     }
 
-    // Evaluate only whole exchanges. The caller has already held back
-    // the cost of one worst-case pair from the remaining grant.
-    private void evaluate(long room) {
+    // Yield between whole exchanges. Keep the current row and rank cursors.
+    private void evaluate() {
+        int remaining = Long.SIZE;
         int sign = (steps & 1) != 0 ? -1 : 1;
         do {
             int u = lead[candidate], v = opposite[cursor++];
-            int last = recent[(key ^ offsets[u] ^ offsets[v]) & (recent.length - 1)];
+            long last = recent[(key ^ offsets[u] ^ offsets[v]) & (recent.length - 1)];
             arithmetic += 6;
             // Reduced-cost loss of the exchange plus nonnegative
             // normalized deficits for the capacities and demand row.
@@ -478,7 +469,7 @@ final class CountPackingWalk implements AutoCloseable {
                 }
                 cursor = 0;
             }
-        } while (2L * arithmetic + scans < 4L * room);
+        } while (--remaining > 0);
     }
 
     private void apply() {

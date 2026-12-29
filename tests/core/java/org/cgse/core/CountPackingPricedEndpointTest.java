@@ -92,31 +92,36 @@ public final class CountPackingPricedEndpointTest {
     }
 
     private static Ledger run(Order x, Mode mode, ExecutorService worker, boolean positive) throws Exception {
-        var b = new PlanningBudget(0, 2 * CAP, MEMORY, () -> false, System::nanoTime);
+        var b = new PlanningBudget(0, CAP, MEMORY, () -> false, System::nanoTime);
         long[] unanimous = new long[(x.value.length + 63) >>> 6];
         int calls = 0, active = 0;
-        long held = 0;
+        long held = 0, spent = -1;
         boolean hit = false;
         try (var q = CountPackingDiagram.create(x.a, x.stock, x.value, x.target, x.point, x.price,
-                x.loss, x.rank, b, CAP)) {
+                x.loss, x.rank, b)) {
             check(q != null, "startup");
             boolean opened = false;
             for (;;) {
                 long before = b.searchWork();
-                boolean interrupt = opened && !q.preparing() && ++active == 3;
+                boolean interrupt = opened && ++active == 3;
                 if (interrupt && mode == Mode.CANCEL) b.cancel();
-                long allowance = interrupt && mode == Mode.SHORT ? 1 : CAP - before;
+                if (interrupt && mode == Mode.SHORT) {
+                    spent = before;
+                    CountPackingChecks.exhaust(b, q::advance);
+                    check(q.result() == null, "unpaid transfer");
+                    break;
+                }
                 boolean done;
                 try {
                     done = mode == Mode.MIGRATE && (calls & 1) == 0 ?
-                            worker.submit(() -> q.advance(allowance)).get() : q.advance(allowance);
+                            worker.submit(q::advance).get() : q.advance();
                     check(!interrupt || mode != Mode.CANCEL, "ignored cancellation");
                 } catch (CancellationException expected) {
                     check(interrupt && mode == Mode.CANCEL, "unexpected cancellation");
                     break;
                 }
                 long paid = b.searchWork() - before;
-                check(paid >= 0 && paid <= Math.min(allowance, CountPortfolioPolicy.MIN_QUANTUM), "overdraw");
+                check(paid >= 0 && b.searchWork() <= CAP, "overdraw");
                 calls++;
                 if (!done) {
                     check(paid > 0, "stalled");
@@ -124,7 +129,7 @@ public final class CountPackingPricedEndpointTest {
                 }
                 if (opened) break;
                 check(q.result() == null, "required exterior was omitted");
-                opened = q.reopen(unanimous, x.rank, CAP - b.searchWork());
+                opened = q.reopen(unanimous, x.rank);
                 check(opened, "unanimity hid priced exterior");
                 if (mode == Mode.PRESSURE) {
                     held = MEMORY - b.reservedBytes() - 1;
@@ -136,14 +141,15 @@ public final class CountPackingPricedEndpointTest {
             if (y != null) {
                 check(positive, "false witness");
                 x.replay(y);
-                check(q.advance(0) && y == q.result(), "lost result");
+                check(q.advance() && y == q.result(), "lost result");
                 hit = true;
             }
         } finally {
             if (held != 0) b.release(held);
         }
-        check(b.reservedBytes() == 0 && b.searchWork() <= CAP, "account leak");
-        return new Ledger(b.searchWork(), b.peakBytes(), calls, hit);
+        long used = spent < 0 ? b.searchWork() : spent;
+        check(b.reservedBytes() == 0 && used <= CAP, "account leak");
+        return new Ledger(used, b.peakBytes(), calls, hit);
     }
 
     public static void main(String[] args) throws Exception {
@@ -164,7 +170,7 @@ public final class CountPackingPricedEndpointTest {
                     check(full.equals(run(negative, Mode.MIGRATE, worker, false)), "cost drift");
                     run(negative, Mode.CANCEL, worker, false);
                     check(run(negative, Mode.PRESSURE, worker, false).work < full.work, "memory refusal");
-                    check(run(negative, Mode.SHORT, worker, false).work < full.work, "local stop");
+                    check(run(negative, Mode.SHORT, worker, false).work < full.work, "request stop");
                 }
             }
             check(hits > 0, "no unanimous priced transfer");

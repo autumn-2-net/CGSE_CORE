@@ -22,7 +22,7 @@ public final class CountPackingSectionTest {
         Order target(long amount) { return new Order(use, stock, yield, count, amount, prices); }
 
         CountPackingSection open(PlanningBudget b) {
-            return CountPackingSection.create(use, stock, yield, wanted, count, prices, b, b.remainingWork());
+            return CountPackingSection.create(use, stock, yield, wanted, count, prices, b);
         }
 
         // Check the physical stock and the output directly, without trusting a
@@ -83,12 +83,10 @@ public final class CountPackingSectionTest {
             if (stage != null) {
                 while (true) {
                     long before = b.searchWork();
-                    long remaining = b.remainingWork();
                     boolean done = worker != null && (calls & 1) != 0
-                            ? worker.submit(() -> stage.advance(remaining)).get() : stage.advance(remaining);
+                            ? worker.submit(() -> stage.advance()).get() : stage.advance();
                     calls++;
-                    check(b.searchWork() <= work && b.searchWork() - before <= CountPortfolioPolicy.MIN_QUANTUM,
-                            "local or atomic budget overrun");
+                    check(b.searchWork() <= work, "Budget overrun");
                     if (done) break;
                     check(b.searchWork() > before && stage.result() == null, "spinning or early delivery");
                 }
@@ -98,8 +96,11 @@ public final class CountPackingSectionTest {
                     delivered = Arrays.toString(pick);
                 }
                 long spent = b.searchWork();
-                check(stage.advance(0) && stage.result() == pick && b.searchWork() == spent, "reopened trial");
+                check(stage.advance() && stage.result() == pick && b.searchWork() == spent, "reopened trial");
             }
+        } catch (PlanningBudget.Exhausted | java.util.concurrent.ExecutionException stop) {
+            check(work < LIMIT && CountPackingChecks.atLimit(stop, b) &&
+                    delivered.isEmpty(), "Invalid boundary receipt");
         }
         check(Arrays.equals(prices, o.prices), "borrowed prices mutated");
         check(b.reservedBytes() == 0, "section retained storage");
@@ -115,10 +116,10 @@ public final class CountPackingSectionTest {
             b.release(MEMORY - 1024);
         }
         try (var stage = o.open(b)) {
-            check(stage != null && !stage.advance(LIMIT), "expected an active frontier");
+            check(stage != null && !stage.advance(), "expected an active frontier");
             b.cancel();
             try {
-                stage.advance(LIMIT);
+                stage.advance();
                 throw new AssertionError("cancel ignored");
             } catch (CancellationException expected) {
                 check(stage.result() == null, "interrupted result");
@@ -148,7 +149,7 @@ public final class CountPackingSectionTest {
                 for (int i = 0; i < count - 1; i++) ledger += order.use[0][i];
                 check(ledger <= order.stock[0], "no feasible alternative count");
                 var receipt = run(blocked, LIMIT, null);
-                check(receipt.delivered.isEmpty() && receipt.calls == 1, "ignored cardinality floor");
+                check(receipt.delivered.isEmpty() && receipt.work < 4_096, "ignored cardinality floor");
                 order.stock[0] = floor;
                 check(!run(order, LIMIT, null).delivered.isEmpty(), "rejected equality at floor");
             }
@@ -160,7 +161,7 @@ public final class CountPackingSectionTest {
         var budget = new PlanningBudget(0, LIMIT, MEMORY, () -> probes.incrementAndGet() == stop, System::nanoTime);
         try (var section = order.open(budget)) {
             try {
-                while (!section.advance(budget.remainingWork())) {}
+                while (!section.advance()) {}
                 check(stop < 0 && section.result() != null, "expected cancellation on final debit");
             } catch (CancellationException e) {
                 check(stop > 0 && section.result() == null, "unpaid result escaped");
@@ -180,8 +181,8 @@ public final class CountPackingSectionTest {
             var first = run(exact, LIMIT, null);
             check(!first.delivered.isEmpty() && first.calls > 2, "uniform stock could not be consumed");
             check(first.equals(run(exact, LIMIT, worker)), "worker changed integer or physical result");
-            for (long cap : new long[]{1, 4096, CountPackingSection.setup(72, 9) - 1,
-                    CountPackingSection.setup(72, 9), first.work / 2, first.work - 1, first.work, first.work + 1}) {
+            for (long cap : new long[]{1, 4096, first.work / 4, first.work / 2,
+                    first.work - 1, first.work, first.work + 1}) {
                 check(run(exact, cap, null).equals(run(exact, cap, worker)), "budget edge drift");
             }
             for (double bad : new double[]{0., -1., Double.NaN, Double.POSITIVE_INFINITY}) {

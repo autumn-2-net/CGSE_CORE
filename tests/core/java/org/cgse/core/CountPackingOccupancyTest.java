@@ -115,9 +115,9 @@ public final class CountPackingOccupancyTest {
         var b = new PlanningBudget(0, GRANT, MEMORY, () -> false, System::nanoTime);
         int calls = 0;
         boolean delivered = false;
-        long charged = 0;
+        long charged = 0, spent = -1;
         try (var q = CountPackingDiagram.create(x.a, x.b, x.c, x.demand, x.x, x.price,
-                x.loss, x.rank, b, GRANT)) {
+                x.loss, x.rank, b)) {
             check(q != null, "setup");
             long[] hint = x.partial();
             q.observe(hint);
@@ -131,24 +131,29 @@ public final class CountPackingOccupancyTest {
                 }
                 if (trigger && mode == Mode.CANCEL) b.cancel();
                 long before = b.searchWork();
-                long allowance = trigger && mode == Mode.SHORT ? 1 : GRANT - before;
+                if (trigger && mode == Mode.SHORT) {
+                    spent = before;
+                    CountPackingChecks.exhaust(b, q::advance);
+                    check(q.result() == null, "unpaid endpoint");
+                    break;
+                }
                 boolean done;
                 try {
                     done = mode == Mode.MIGRATE && (calls & 1) == 0 ?
-                            worker.submit(() -> q.advance(allowance)).get() : q.advance(allowance);
+                            worker.submit(q::advance).get() : q.advance();
                     check(!trigger || mode != Mode.CANCEL, "ignored cancellation");
                 } catch (CancellationException ex) {
                     check(trigger && mode == Mode.CANCEL, "unexpected cancellation");
                     break;
                 }
                 long cost = b.searchWork() - before;
-                check(cost >= 0 && cost <= Math.min(allowance, CountPortfolioPolicy.MIN_QUANTUM), "slice");
+                check(cost >= 0 && b.searchWork() <= GRANT, "overdraw");
                 if (!done) {
                     check(cost > 0, "no progress");
                     continue;
                 }
                 if (!opened) {
-                    opened = q.reopen(hint, x.rank, GRANT - b.searchWork());
+                    opened = q.reopen(hint, x.rank);
                     if (opened) continue;
                 }
                 break;
@@ -156,14 +161,15 @@ public final class CountPackingOccupancyTest {
             boolean[] y = q.result();
             if (y != null) {
                 check(feasible && x.value(y) >= x.demand, "physical replay");
-                check(q.advance(0) && q.result() == y, "lost result");
+                check(q.advance() && q.result() == y, "lost result");
                 delivered = true;
             }
         } finally {
             if (charged > 0) b.release(charged);
         }
-        check(b.reservedBytes() == 0 && b.searchWork() <= GRANT, "accounting");
-        return new Ledger(b.searchWork(), b.peakBytes(), calls, delivered);
+        long used = spent < 0 ? b.searchWork() : spent;
+        check(b.reservedBytes() == 0 && used <= GRANT, "accounting");
+        return new Ledger(used, b.peakBytes(), calls, delivered);
     }
 
     public static void main(String[] args) throws Exception {
@@ -182,7 +188,7 @@ public final class CountPackingOccupancyTest {
                     check(normal.equals(run(model, feasible, Mode.MIGRATE, worker)), "migration");
                     check(run(model, feasible, Mode.PRESSURE, worker).peak == MEMORY - 1, "memory refusal setup");
                     check(run(model, feasible, Mode.CANCEL, worker).calls == 4, "early cancellation");
-                    check(run(model, feasible, Mode.SHORT, worker).work < normal.work, "short grant");
+                    check(run(model, feasible, Mode.SHORT, worker).work < normal.work, "global interruption");
                 }
             }
             check(hits > 0, "no positive receipt");

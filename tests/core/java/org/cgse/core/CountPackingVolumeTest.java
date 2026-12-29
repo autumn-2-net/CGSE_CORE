@@ -75,21 +75,19 @@ public final class CountPackingVolumeTest {
             var lp = price(s, b);
             var prior = new CountPackingVolume.Prior(lp, order(n));
             long retained = b.reservedBytes();
-            check(CountPackingVolume.create(s, prior, b, 1, epoch) == null, "tiny lease");
-            check(b.reservedBytes() == retained, "refused lease leaked");
             var blocked = b.availableBytes();
             b.reserve(blocked);
             var parked = b.parked(bytes -> { throw new AssertionError("sample reclaimed a parked search"); });
             try {
-                check(CountPackingVolume.create(s, prior, b, b.remainingWork(), epoch) == null, "overcommitted");
+                check(CountPackingVolume.create(s, prior, b, epoch) == null, "overcommitted");
             } finally {
                 b.parked(parked);
                 b.release(blocked);
             }
-            try (var sample = CountPackingVolume.create(s, prior, b, b.remainingWork(), epoch)) {
+            try (var sample = CountPackingVolume.create(s, prior, b, epoch)) {
                 check(sample != null, "capacity release did not recover");
                 Arrays.fill(lp.point, Double.NaN); Arrays.fill(lp.cost, Double.NaN);
-                for (int i = 0; i < 512 + n * n && !sample.advance(b.remainingWork()); i++) {}
+                for (int i = 0; i < 512 + n * n && !sample.advance(); i++) {}
                 if (target == 10) check(sample.result() != null && box.valid(sample.result()), "lost lifted witness n=" + n + ", epoch=" + epoch);
                 else check(sample.result() == null, "nonintegral LP point accepted");
             }
@@ -128,17 +126,15 @@ public final class CountPackingVolumeTest {
                 }
                 var left = pool.new Member();
                 long before = b.reservedBytes();
-                check(CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b, 1) == null,
-                        "unfunded exchange");
                 var held = b.availableBytes();
                 b.reserve(held);
                 try {
                     check(CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids,
-                            prior, b, 10000) == null, "memory limit");
+                            prior, b) == null, "memory limit");
                 } finally { b.release(held); }
-                try (var walk = CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b, 10000)) {
+                try (var walk = CountPackingWalk.create(parents, 2, load, s.profit, s.target, ids, ids, prior, b)) {
                     check(walk != null && !walk.supply(left), "unverified prefix");
-                    while (!walk.advance(b.remainingWork())) {}
+                    while (!walk.advance()) {}
                     check(walk.supply(left), "missed exchange");
                     var x = box.lower.clone();
                     for (int i : ids) if ((left.bits[0] & (1L << i)) != 0) x[s.columns[i]] = ONE;
@@ -159,41 +155,26 @@ public final class CountPackingVolumeTest {
         var b = new PlanningBudget(0, 6000000, 16L << 20, () -> false, System::nanoTime);
         Receipt receipt;
         try (var s = box.open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
-            pool.resume(Long.MAX_VALUE);
-            check(!pool.offerWalk(12345, 12345), "started without parents");
             long retained = b.reservedBytes();
             while (b.reservedBytes() == retained) check(!pool.step(), "ended before trial");
-            check(!pool.offerWalk(0, 0), "empty grant spent");
-            check(!pool.offerWalk(1, 12345), "undersized prefix consumed the follow-up");
-            check(pool.offerWalk(prefix, 12345), "waiting exchange");
-            pool.resume(59);
             long begin = pool.work();
-            int turns = 0;
-            boolean observed = false;
-            while (pool.offerWalk(0, 0)) {
-                if (cancelState != 0 && turns > 0 && pool.paused() == (cancelState == 2)) {
+            for (int turn = 0; turn < 16; turn++) {
+                if (worker != null) b.wordOperations(1, 16);
+                boolean ended = worker != null && (turn & 1) != 0
+                        ? worker.submit(() -> CountFrontierChecks.visit(b, prefix, pool::step)).get()
+                        : CountFrontierChecks.visit(b, prefix, pool::step);
+                check(!ended && pool.counts() == null, "false integer witness");
+                if (turn == cancelState - 1) {
                     b.cancel();
                     try {
-                        // A paused step is idempotent. Cancellation must be
-                        // observed before a new grant can become usable.
-                        if (pool.paused()) pool.resume(59);
-                        else pool.step();
+                        pool.step();
                         throw new AssertionError("ignored cancellation");
-                    } catch (CancellationException expected) { observed = true; break; }
+                    } catch (CancellationException expected) {
+                        break;
+                    }
                 }
-                if (pool.paused()) pool.resume(59);
-                if (worker != null) b.wordOperations(1, 16);
-                turns++;
-                boolean ended = worker != null && (turns & 1) != 0
-                        ? worker.submit(pool::step).get() : pool.step();
-                check(!ended || pool.paused(), "false integer witness");
-                check(pool.work() - begin <= 13000, "exchange credit refilled");
             }
-            check(cancelState == 0 || observed, "missed cancellation point");
-            if (cancelState == 0) {
-                check(pool.counts() == null && !pool.offerWalk(9999999, 9999999), "trial restarted");
-                check(pool.work() > begin, "no paid service");
-            }
+            check(pool.work() > begin, "no paid service");
             receipt = new Receipt(pool.work(), b.searchWork(), b.peakBytes());
         }
         check(b.reservedBytes() == 0, "retained pool after close");
@@ -207,7 +188,6 @@ public final class CountPackingVolumeTest {
         Receipt receipt;
         try (var s = box.open(b); var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
             long retained = b.reservedBytes();
-            pool.resume(Long.MAX_VALUE);
             while (b.reservedBytes() == retained) check(!pool.step(), "premature finish");
             if (cancel) {
                 b.cancel();
@@ -225,7 +205,29 @@ public final class CountPackingVolumeTest {
         return receipt;
     }
 
+    // A restarted population can rotate its pricing sampler while the
+    // other proposal owners are suspended. All live and superseded
+    // samples must be discharged on an actual search limit.
+    private static void lifetime() {
+        int n = 129;
+        var b = new PlanningBudget(0, 6_000_000, 16L << 20, () -> false, System::nanoTime);
+        try (var s = fixture(n, 11).open(b);
+             var pool = CountPackingPopulation.create(s, price(s, b), order(n), b)) {
+            long retained = b.reservedBytes();
+            boolean admitted = false;
+            try {
+                while (!pool.step()) admitted |= b.reservedBytes() > retained;
+                throw new AssertionError("Infeasible integer target claimed a solution or proof");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(CountPackingChecks.atLimit(expected, b) && admitted && pool.counts() == null,
+                        "Missing suspended owner or incorrect limit result");
+            }
+        }
+        check(b.reservedBytes() == 0, "Sampler leaked across a generation");
+    }
+
     public static void main(String[] args) throws Exception {
+        lifetime();
         for (int n : new int[]{5, 8, 9, 16, 63, 65, 129})
             for (int epoch = 0; epoch < 2; epoch++)
                 for (int target = 10; target <= 11; target++) faces(n, target, epoch);

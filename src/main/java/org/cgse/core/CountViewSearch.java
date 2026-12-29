@@ -158,15 +158,11 @@ final class CountViewSearch implements AutoCloseable {
         }
 
         void resume(BigInteger[] initial) {
-            if (proposal != null || probe != null) return;
-            long quantum = Math.max(1, view.shape().cost());
+            if (proposal != null || probe != null || specialist != null) return;
             var domains = started() ? null : models.domains(view);
             if (domains != null && domains.version() > 0)
                 budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; imported_version=" + domains.version());
-            if (specialist != null) {
-                if (specialist.paused()) specialist.resume(quantum);
-            }
-            else if (engine == Engine.TRANSPORT) {
+            if (engine == Engine.TRANSPORT) {
                 specialist = new CountTransit(view.rows(), domains.lower(), domains.upper(), view.shape().terms(), budget);
             }
             else if (engine == Engine.RESOURCE_FLOW) {
@@ -302,8 +298,7 @@ final class CountViewSearch implements AutoCloseable {
 
         boolean infeasible() {
             if (specialist != null)
-                return covering && specialist instanceof CountContinuation.WithProof proof &&
-                        !proof.paused() && proof.infeasible();
+                return covering && specialist instanceof CountContinuation.WithProof proof && proof.infeasible();
             return cdcl != null ? cdcl.infeasible() : solver != null && solver.infeasible();
         }
     }
@@ -686,8 +681,6 @@ final class CountViewSearch implements AutoCloseable {
         var initial = hint != null && hint.view == search.view ? hint.point : null;
         search.resume(initial);
         if (hint != null) dropJumpStart();
-        if (search.specialist instanceof CountPackingPopulation population)
-            population.offerWalk(Math.max(1, search.work), Math.max(1, search.work));
         boolean finished;
         do {
             finished = search.step();
@@ -695,7 +688,6 @@ final class CountViewSearch implements AutoCloseable {
         long progress = search.progress();
         if (progress > search.progress) turn.progress();
         search.progress = progress;
-        if (finished && search.specialist != null && search.specialist.paused()) finished = false;
         if (finished) {
             BigInteger[] candidate = search.counts();
             infeasible = search.infeasible() && search.view.semantics().transfersProof();

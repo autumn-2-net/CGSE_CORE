@@ -67,19 +67,11 @@ final class CountPackingSection implements AutoCloseable {
     private int route, width, kept;
     private boolean corrected, found;
 
-    // A successful tight-row fill skips the fit. Center and audit cost
-    // 16n + 27 quarters per row, marking and filling at least 20n + 18
-    // more. Building a gradient and pricing all items is no cheaper.
-    static long setup(int items, int rows) {
-        return ((rows + 1L) * (16L * items + 27) + 20L * items + 18 + 3) / 4;
-    }
-
     static CountPackingSection create(long[][] a, long[] b, long[] profit, long target, int seats, double[] price,
-            PlanningBudget budget, long room) {
+            PlanningBudget budget) {
         int n = profit.length, d = b.length + 2;
-        if (b.length == 0 || seats <= 0 || seats >= n || price == null || price.length != d
-                || Math.min(room, budget.remainingWork()) < setup(n, b.length))
-            return null;
+        if (b.length == 0 || seats <= 0 || seats >= n || price == null || price.length != d ||
+                (n + BLOCK - 1L) / BLOCK > Integer.MAX_VALUE / MASKS) return null;
         int words = (n + BLOCK - 1) / BLOCK;
         // Three column tables, one small Hessian, block sums, two prefix
         // buffers and rank scratch. The marginal correction needs at most
@@ -783,49 +775,13 @@ final class CountPackingSection implements AutoCloseable {
         stage = Stage.DONE;
     }
 
-    // allowance is the remaining local lifetime, not a new grant or a
-    // scheduler time slice. A call runs at most one charged quantum.
-    boolean advance(long allowance) {
+    boolean advance() {
         if (stage == Stage.DONE) return true;
         budget.checkpoint();
-        long left = Math.min(allowance, budget.remainingWork());
         ops = scans = 0;
-        while (stage != Stage.DONE) {
-            int need = switch (stage) {
-                case CENTER -> 6 * n + 16;
-                case FILL -> 2 * n + 4;
-                case AUDIT -> (5 * n + 7) / 4;
-                case MODEL, FACTOR, NEWTON -> d * (d + 14) + 16;
-                case TERMS -> d * (d + 10) + 20;
-                case UNIT -> 6 * d + 22;
-                case INIT -> n + 32;
-                case CHOOSE, ORDER -> 4 * n + d + 8;
-                case FIX -> 4 * d + (i + 1 == n ? (d * d + 3) / 4 : 0) + 8;
-                case SUFFIX -> (9 * d * d + 16 * d + 28) / 4;
-                case PROJECT -> corrected ? (j == 0 ? (3 * d * d + 1) / 2 : 0)
-                        : 4 * d + BLOCK * (2 * d + 3) + 2 * MASKS;
-                case RANK -> (corrected ? 28 * d : cells + 1) + 48;
-                case SELECT -> 2 * layer.span() + 8;
-                case COPY -> (corrected ? 2 * d : 0) + cells + 20 +
-                        (j + 2 == choices ? 3 * Math.min(width, 2 * kept) : 0);
-                case ROW -> 3 * MASKS;
-                case CHECK -> 2 * cells + 16;
-                case POINT -> kept + 3 * n + 16;
-                case BALANCE -> (5 * choices + 5) / 4;
-                case MOVE -> 3 * d + 8;
-                case DONE -> 0;
-            };
-            int paid = (2 * ops + scans + 3) >>> 2;
-            if (left - paid < need) {
-                stage = Stage.DONE;
-                break;
-            }
-            if (paid + need > CountPortfolioPolicy.MIN_QUANTUM) {
-                // CountPackingStructure currently admits n <= 512, d <= 34.
-                // A wider future domain cannot spin on a zero-progress call.
-                if (paid == 0) stage = Stage.DONE;
-                break;
-            }
+        Stage before = stage;
+        for (int item = 0; item < Long.SIZE && stage != Stage.DONE; item++) {
+            if (stage != before && 2L * ops + scans >= 4) break;
             switch (stage) {
                 case CENTER -> center();
                 case FILL -> fill();
@@ -860,8 +816,6 @@ final class CountPackingSection implements AutoCloseable {
         }
         return stage == Stage.DONE;
     }
-
-    boolean preparing() { return choices == 0; }
 
     boolean[] result() { return found ? pick : null; }
 
