@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -140,54 +139,49 @@ public final class CountLatticePotentialTest {
         return new Factors(gram.mu(), gram.norms());
     }
 
-    @SuppressWarnings("unchecked")
     private static Reduced reduce(List<BigInteger[]> input, long quantum, ExecutorService executor) throws Exception {
-        int n = input.size(), pauses = 0, swaps = 0;
-        var low = new BigInteger[n]; Arrays.fill(low, BigInteger.ZERO);
-        var high = new BigInteger[n]; Arrays.fill(high, BigInteger.TEN);
         var budget = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 2L << 20, () -> false, System::nanoTime);
-        var basis = input.stream().map(BigInteger[]::clone).toList();
-        var factors = factors(basis);
-        BigInteger insertionPotential = null;
-        // Isolate the reduction boundary with a known integer lattice. Real
-        // original-coordinate witnesses are separately pinned in the corpus.
-        try (var search = new CountAffineLattice(List.of(), low, high, budget)) {
-            ((List<BigInteger[]>) get(search, "basis")).addAll(basis);
-            injectSupports(search, basis);
-            set(search, "point", low.clone()); set(search, "mu", factors.mu); set(search, "norms", factors.norms);
-            set(search, "deep", true); set(search, "strengthened", true); set(search, "phase", 2);
-            long next = quantum;
-            while ((int) get(search, "phase") != 3) {
-                int from = (int) get(search, "insertionFrom");
-                if (from >= 0 && from == (int) get(search, "pivot"))
-                    insertionPotential = potential((List<BigInteger[]>) get(search, "basis"));
-                long progress = search.progress();
-                if (executor == null) search.step();
-                else executor.submit(search::step).get();
-                if (from >= 0) {
-                    swaps++;
-                    var current = (List<BigInteger[]>) get(search, "basis");
-                    var rebuilt = factors(current);
-                    check(Arrays.deepEquals(rebuilt.mu, (ExactRational[][]) get(search, "mu")) &&
-                            Arrays.equals(rebuilt.norms, (ExactRational[]) get(search, "norms")), "Insertion corrupted Gram factors");
-                    boolean finished = (int) get(search, "insertionFrom") < 0;
-                    check(search.progress() - progress == (finished ? 1 : 0), "Partial insertion earned progress");
-                    if (finished) check(potential(current).shiftLeft(2).compareTo(insertionPotential.multiply(BigInteger.valueOf(3))) < 0,
-                            "Completed insertion did not certify its potential decrease");
-                }
+        int pauses = 0, swaps = 0;
+        long next = quantum;
+        Reduced result;
+        try (var basis = reduced(input, budget)) {
+            basis.strengthen();
+            BigInteger pending = null;
+            for (;;) {
+                var previous = List.copyOf(basis.columns);
+                long progress = basis.progress();
+                var status = executor == null ? basis.step() : executor.submit(basis::step).get();
+                check(status != CountLatticeBasis.Status.DECLINED, "Unexpected reduction refusal");
+                if (!previous.equals(basis.columns)) {
+                    // After ordinary LLL the first change of order is a
+                    // stronger insertion. A partial permutation must neither
+                    // earn progress nor leave a stale factorization.
+                    boolean inProgress = pending != null;
+                    if (inProgress || progress == basis.progress()) swaps++;
+                    if (!inProgress) pending = potential(previous);
+                    var rebuilt = factors(basis.columns);
+                    check(Arrays.deepEquals(rebuilt.mu, basis.mu) && Arrays.equals(rebuilt.norms, basis.norms),
+                            "Insertion corrupted Gram factors");
+                    if (basis.progress() != progress) {
+                        if (inProgress) check(basis.progress() == progress + 1, "Multiple credits for one insertion");
+                        check(potential(basis.columns).shiftLeft(2).compareTo(pending.multiply(BigInteger.valueOf(3))) < 0,
+                                "Completed insertion did not certify its potential decrease");
+                        pending = null;
+                    }
+                } else check(pending == null, "Yield lost a partial permutation");
+                if (status == CountLatticeBasis.Status.READY) break;
                 if (budget.nodes() >= next) {
                     next = budget.nodes() + quantum;
                     long work = budget.nodes(), memory = budget.reservedBytes();
-                    check(search.counts() == null && work == budget.nodes() && memory == budget.reservedBytes(),
+                    check(basis.progress() >= progress && work == budget.nodes() && memory == budget.reservedBytes(),
                             "Paused poll changed state");
                     check(++pauses < 50000, "Reduction stalled");
                 }
             }
-            var result = new Reduced(new ArrayList<>((List<BigInteger[]>) get(search, "basis")), budget.nodes(), search.progress(), pauses, swaps);
-            search.close();
-            check(budget.reservedBytes() == 0, "Retained scan leaked");
-            return result;
+            result = new Reduced(List.copyOf(basis.columns), budget.nodes(), basis.progress(), pauses, swaps);
         }
+        check(budget.reservedBytes() == 0, "Retained scan leaked");
+        return result;
     }
 
     private static void limits() throws Exception {
@@ -239,7 +233,6 @@ public final class CountLatticePotentialTest {
                     new ExactRational[] {norm, norm.multiply(ratio.subtract(coefficient.multiply(coefficient)))}, 1, budget)) {
                 while (!scan.step()) {}
                 check(!scan.declined() && scan.insertion() == (offset < 0 ? 0 : -1), "Strict boundary rounded: " + offset);
-                if (offset < 0) check((boolean) get(scan, "exact"), "Ambiguous interval did not use exact arithmetic");
             }
             check(budget.reservedBytes() == 0, "Boundary comparison leaked");
         }
@@ -254,48 +247,42 @@ public final class CountLatticePotentialTest {
         check(budget.reservedBytes() == 0, "Wide product refusal leaked");
     }
 
-    @SuppressWarnings("unchecked")
-    private static CountAffineLattice injected(List<BigInteger[]> input, PlanningBudget budget) throws Exception {
-        var low = new BigInteger[input.get(0).length]; Arrays.fill(low, BigInteger.ZERO);
-        var high = new BigInteger[input.get(0).length]; Arrays.fill(high, BigInteger.TEN);
-        var basis = input.stream().map(BigInteger[]::clone).toList();
-        var factors = factors(basis);
-        var search = new CountAffineLattice(List.of(), low, high, budget);
-        ((List<BigInteger[]>) get(search, "basis")).addAll(basis);
-        injectSupports(search, basis);
-        set(search, "point", low.clone()); set(search, "repairPoint", low.clone());
-        set(search, "mu", factors.mu); set(search, "norms", factors.norms);
-        set(search, "deep", true); set(search, "strengthened", true); set(search, "phase", 2);
-        return search;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void injectSupports(CountAffineLattice search, List<BigInteger[]> basis) throws Exception {
-        for (var row : basis) {
-            var support = new long[(row.length + 63) / 64];
-            for (int i = 0; i < row.length; i++) if (row[i].signum() != 0) support[i >>> 6] |= 1L << (i & 63);
-            ((List<long[]>) get(search, "supports")).add(support);
+    private static CountLatticeBasis reduced(List<BigInteger[]> input, PlanningBudget budget) {
+        var basis = new CountLatticeBasis(budget);
+        try {
+            for (var row : input) {
+                var support = new long[(row.length + 63) / 64];
+                for (int i = 0; i < row.length; i++) if (row[i].signum() != 0) support[i >>> 6] |= 1L << (i & 63);
+                basis.append(row.clone(), support);
+            }
+            basis.begin();
+            while (basis.step() != CountLatticeBasis.Status.READY) {}
+            return basis;
+        } catch (RuntimeException | Error e) {
+            basis.close();
+            throw e;
         }
     }
 
-    private static void ownerLimits() throws Exception {
-        int interrupted = 0;
+    private static void ownerLimits() {
         for (boolean duringInsertion : new boolean[] {false, true}) {
             boolean found = false;
             for (int seed = 0; seed < 24 && !found; seed++) {
                 var cancelled = new AtomicBoolean();
                 var budget = new PlanningBudget(0, 8_000_000, 1L << 20, cancelled::get, System::nanoTime);
-                try (var search = injected(basis(9, 1000 + seed), budget)) {
-                    while ((int) get(search, "phase") != 3) {
-                        search.step();
-                    if ((int) get(search, "phase") == 7 &&
-                                (duringInsertion ? (int) get(search, "insertionFrom") > (int) get(search, "insertionTo") + 1 :
-                                        get(search, "potential") != null)) {
+                try (var basis = reduced(basis(9, 1000 + seed), budget)) {
+                    long retained = budget.reservedBytes();
+                    basis.strengthen();
+                    for (;;) {
+                        var before = List.copyOf(basis.columns);
+                        long prior = basis.progress();
+                        if (basis.step() != CountLatticeBasis.Status.REDUCING) break;
+                        if (duringInsertion ? !before.equals(basis.columns) && prior == basis.progress()
+                                : budget.reservedBytes() > retained) {
                             cancelled.set(true);
-                            boolean rejected = false;
-                            try { search.step(); } catch (CancellationException expected) { rejected = true; }
-                            check(rejected, "Owner ignored cancellation during refinement");
-                            found = true; interrupted++; break;
+                            try { basis.step(); throw new AssertionError("Cancelled refinement continued"); }
+                            catch (CancellationException expected) { found = true; }
+                            break;
                         }
                     }
                 }
@@ -303,18 +290,29 @@ public final class CountLatticePotentialTest {
             }
             check(found, "Did not reach cancellation boundary: " + duringInsertion);
         }
+
+        // The corner required by the final inequality lies outside every
+        // interior target. Exhaust spare space after the ordinary projection.
         var budget = budget(1_000_000, 1L << 20);
-        long held = budget.availableBytes() - 32768;
-        check(budget.tryReserve(held), "Test did not saturate potential workspace");
-        try (var search = injected(basis(6, 101).subList(0, 5), budget)) {
-            while ((int) get(search, "phase") != 4) {
-                check(!search.step(), "Optional refusal terminated the owner");
-            }
-            budget.release(held);
-            check(!(boolean) get(search, "deep") && !search.step() && get(search, "kernel") != null,
-                    "Memory refusal lost the ordinary kernel path");
+        var low = new BigInteger[5]; Arrays.fill(low, BigInteger.ZERO);
+        var high = new BigInteger[5]; Arrays.fill(high, BigInteger.TEN);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i : new int[]{0, 2}) for (int sign : new int[]{-1, 1})
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.valueOf(sign),
+                    i + 1, BigInteger.valueOf(2L * sign)), BigInteger.valueOf(6L * sign)));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(4, BigInteger.ONE.negate()), BigInteger.TEN.negate()));
+        try (var search = new CountAffineLattice(rows, low, high, budget)) {
+            while (!search.lattice.projected()) check(!search.step(), "Projection declined");
+            long held = budget.availableBytes() - 32768;
+            check(budget.tryReserve(held), "Test did not saturate potential workspace");
+            try {
+                while (!search.recovering()) check(!search.step(), "Optional refusal terminated the owner");
+            } finally { budget.release(held); }
+            check(!search.step() && search.enumerating(), "Memory refusal lost the ordinary kernel path");
+            CountFrontierChecks.finish(budget, 512, search::step);
+            check(search.counts() != null && search.counts()[4].equals(BigInteger.TEN), "Kernel lost boundary witness");
         }
-        check(budget.reservedBytes() == 0 && interrupted == 2, "Owner limit coverage failed");
+        check(budget.reservedBytes() == 0, "Owner limit coverage failed");
     }
 
     private static void reuse() {
@@ -352,37 +350,27 @@ public final class CountLatticePotentialTest {
                 freshBudget.nodes() + "->" + sharedBudget.nodes());
     }
 
-    private static void rounding() throws Exception {
-        var nearest = CountAffineLattice.class.getDeclaredMethod("nearestInteger", ExactRational.class);
-        nearest.setAccessible(true);
+    private static void rounding() {
         var half = new ExactRational(BigInteger.ONE, BigInteger.TWO);
         for (int d = 1; d <= 32; d++) for (int n = -128; n <= 128; n++) {
             var value = new ExactRational(BigInteger.valueOf(n), BigInteger.valueOf(d));
-            check(nearest.invoke(null, value).equals(value.add(half).floor()), "Rounding differs on " + n + "/" + d);
+            check(CountLatticeBasis.nearestInteger(value).equals(value.add(half).floor()), "Rounding differs on " + n + "/" + d);
         }
         var factors = factors(basis(3, 15));
         var budget = budget(100000, 1L << 20);
-        var up = CountLatticePotential.class.getDeclaredMethod("up", BigInteger.class);
-        var down = CountLatticePotential.class.getDeclaredMethod("down", BigInteger.class);
-        up.setAccessible(true); down.setAccessible(true);
         BigInteger unit = BigInteger.ONE.shiftLeft(128);
         try (var scan = new CountLatticePotential(factors.mu, factors.norms, 2, budget)) {
             for (int bit : new int[] {0, 63, 127, 128, 129, 2048, 16383}) for (int offset : new int[] {-1, 0, 1}) {
                 var input = BigInteger.ONE.shiftLeft(bit).add(BigInteger.valueOf(offset));
                 var quotient = input.divideAndRemainder(unit);
                 var ceil = quotient[1].signum() == 0 ? quotient[0] : quotient[0].add(BigInteger.ONE);
-                check(up.invoke(scan, input).equals(ceil) && down.invoke(scan, input).equals(quotient[0]),
+                check(scan.up(input).equals(ceil) && scan.down(input).equals(quotient[0]),
                         "Outward rounding lost a discarded bit: " + bit + "/" + offset);
             }
         }
         check(budget.reservedBytes() == 0, "Rounding check leaked");
     }
 
-    private static Field field(Object object, String name) throws Exception {
-        var field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field;
-    }
-    private static Object get(Object object, String name) throws Exception { return field(object, name).get(object); }
-    private static void set(Object object, String name, Object value) throws Exception { field(object, name).set(object, value); }
     private static PlanningBudget budget(long work, long memory) { return new PlanningBudget(0, work, memory, () -> false, System::nanoTime); }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
 }

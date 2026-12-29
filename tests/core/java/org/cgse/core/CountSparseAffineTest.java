@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -13,8 +12,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CountSparseAffineTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
     private record Result(BigInteger[] counts, long work, long progress, int pauses) {}
-    private static final Field BASIS = field("basis"), SUPPORTS = field("supports"), PHASE = field("phase");
-    private static final Field EQUATIONS = field("equations"), EQUATION = field("equation"), EXACT = field("exactEquations"), POINT = field("point");
     private static long audits;
     private static int cancellations, sizeReductions, swaps;
 
@@ -107,39 +104,19 @@ public final class CountSparseAffineTest {
         var budget = new PlanningBudget(0, 20_000_000, 128L << 20, () -> false, System::nanoTime);
         Result result;
         try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
+            var audit = new Observer(model);
             int pauses = 0;
-            long next = first;
             while (true) {
-                int phase = PHASE.getInt(search);
-                int equation = EQUATION.getInt(search);
-                long previousProgress = search.progress();
-                List<BigInteger[]> before = new ArrayList<>(basis(search));
-                long[][] oldSupports = supports(search).stream().map(long[]::clone).toArray(long[][]::new);
-                boolean done = pool == null ? search.step() : pool.submit(search::step).get(30, TimeUnit.SECONDS);
-                audit(search, model.low.length);
-                if (equation != EQUATION.getInt(search) ||
-                        ((phase == 2 || phase == 6 || phase == 7) && search.progress() > previousProgress)) auditKernel(search);
-                var after = basis(search);
-                if (before.size() == after.size() && !before.isEmpty()) {
-                    boolean moved = false;
-                    for (int j = 0; j < after.size(); j++) {
-                        moved |= before.get(j) != after.get(j);
-                        int old = identityIndex(before, after.get(j));
-                        if (old < 0) continue; // A fresh trial face resets the whole basis.
-                        long[] now = supports(search).get(j);
-                        for (int w = 0; w < now.length; w++)
-                            cancellations += Long.bitCount(oldSupports[old][w] & ~now[w]);
-                    }
-                    if (moved) swaps++;
-                    if ((phase == 2 || phase == 6) && !moved && search.progress() > previousProgress) sizeReductions++;
-                }
-                if (done) break;
-                if (budget.searchWork() >= next) {
-                    pauses++;
-                    next = budget.searchWork() + quantum;
-                    long work = budget.searchWork();
-                    check(search.counts() == null && budget.searchWork() == work, "Paused solver changed state");
-                }
+                long units = pauses == 0 ? first : quantum;
+                var turn = (Callable<Boolean>) () -> CountFrontierChecks.visit(budget, units, () -> {
+                    boolean done = search.step();
+                    audit.observe(search.lattice);
+                    return done;
+                });
+                if (pool == null ? turn.call() : pool.submit(turn).get(30, TimeUnit.SECONDS)) break;
+                pauses++;
+                long work = budget.searchWork();
+                check(search.counts() == null && budget.searchWork() == work, "Paused solver changed state");
             }
             BigInteger[] counts = search.counts();
             if (counts != null) valid(model, counts);
@@ -149,20 +126,90 @@ public final class CountSparseAffineTest {
         return result;
     }
 
-    private static void audit(CountAffineLattice search, int n) throws Exception {
-        var basis = basis(search);
-        var support = supports(search);
-        check(basis.size() == support.size(), "Unaligned support rows");
-        var seen = Collections.newSetFromMap(new IdentityHashMap<BigInteger[], Boolean>());
-        for (int j = 0; j < basis.size(); j++) {
-            BigInteger[] row = basis.get(j);
-            check(seen.add(row), "Aliased mutable basis rows");
-            for (int i = 0; i < support.get(j).length * 64; i++) {
-                boolean bit = (support.get(j)[i >>> 6] & (1L << (i & 63))) != 0;
-                check(bit == (i < n && row[i].signum() != 0), "Stale support at " + j + ":" + i);
-            }
+    // Do not depend on the elimination order. Discover mathematical
+    // equalities from the original paired rows and a particular point + span.
+    // Every equality once implied must survive every later basis operation.
+    static final class Kernel {
+        private final List<ExactLinearProgram.Constraint> rows;
+        private final BitSet fixed = new BitSet();
+        private int rank = -1;
+        long checks;
+
+        Kernel(List<ExactLinearProgram.Constraint> rows) {
+            this.rows = rows.stream().filter(row -> !row.terms().isEmpty() &&
+                    row.terms().values().iterator().next().signum() > 0).toList();
         }
-        audits++;
+
+        void audit(CountLatticeBasis basis) {
+            if (basis.point == null) return;
+            int next = basis.point.length - basis.columns.size();
+            for (int r = 0; r < rows.size(); r++) {
+                if (next == rank && !fixed.get(r)) continue;
+                var row = rows.get(r);
+                checks++;
+                boolean implied = value(row, basis.point).equals(row.upper());
+                if (implied) for (var direction : basis.columns) {
+                    checks++;
+                    if (value(row, direction).signum() != 0) { implied = false; break; }
+                }
+                if (implied) fixed.set(r);
+                else check(!fixed.get(r), "Previously exact equality left the integer kernel");
+            }
+            check(fixed.cardinality() >= next, "A dimension disappeared without an equality");
+            rank = next;
+        }
+
+        private static BigInteger value(ExactLinearProgram.Constraint row, BigInteger[] vector) {
+            BigInteger sum = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) {
+                var x = vector[term.getKey()];
+                if (x.signum() != 0) sum = sum.add(term.getValue().multiply(x));
+            }
+            return sum;
+        }
+    }
+
+    private static final class Observer {
+        private final Kernel kernel;
+        private final IdentityHashMap<BigInteger[], long[]> previous = new IdentityHashMap<>();
+        private final Set<BigInteger[]> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        private List<BigInteger[]> order = List.of();
+        private BigInteger[][] projected;
+        private long progress;
+
+        Observer(Model model) { kernel = new Kernel(model.rows); }
+
+        void observe(CountLatticeBasis basis) {
+            int size = basis.columns.size();
+            check(size == basis.supports.size(), "Unaligned support rows");
+            boolean reordered = !order.equals(basis.columns);
+            if (reordered && size == order.size()) swaps++;
+            if (reordered || progress != basis.progress()) kernel.audit(basis);
+            if (reordered) order = List.copyOf(basis.columns);
+            if (basis.mu != null && progress != basis.progress()) {
+                if (!reordered && projected != null && projected.length == size && !Arrays.deepEquals(projected, basis.columns.toArray()))
+                    sizeReductions++;
+                projected = basis.columns.stream().map(BigInteger[]::clone).toArray(BigInteger[][]::new);
+            }
+            progress = basis.progress();
+            seen.clear();
+            for (int j = 0; j < size; j++) {
+                var row = basis.columns.get(j);
+                var support = basis.supports.get(j);
+                check(seen.add(row), "Aliased mutable basis rows");
+                check(support.length == (row.length + 63) / 64, "Incomplete support words");
+                long[] last = previous.computeIfAbsent(row, key -> new long[support.length]);
+                for (int w = 0; w < support.length; w++) {
+                    long expected = 0;
+                    for (int i = 64 * w; i < Math.min(row.length, 64 * (w + 1)); i++)
+                        if (row[i].signum() != 0) expected |= 1L << (i & 63);
+                    if (expected != support[w]) throw new AssertionError("Stale support at " + j + ":" + w);
+                    cancellations += Long.bitCount(last[w] & ~expected);
+                    last[w] = expected;
+                }
+            }
+            audits++;
+        }
     }
 
     private static void limits() {
@@ -187,24 +234,7 @@ public final class CountSparseAffineTest {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static void auditKernel(CountAffineLattice search) throws Exception {
-        var equations = (List<ExactLinearProgram.Constraint>) EQUATIONS.get(search);
-        var point = (BigInteger[]) POINT.get(search);
-        for (int r = 0; r < Math.min(EQUATION.getInt(search), EXACT.getInt(search)); r++) {
-            var row = equations.get(r);
-            BigInteger value = BigInteger.ZERO;
-            for (var term : row.terms().entrySet()) value = value.add(term.getValue().multiply(point[term.getKey()]));
-            check(value.equals(row.upper()), "Elimination point lost an exact equation");
-            for (var direction : basis(search)) {
-                value = BigInteger.ZERO;
-                for (var term : row.terms().entrySet()) value = value.add(term.getValue().multiply(direction[term.getKey()]));
-                check(value.signum() == 0, "Direction left the exact integer kernel");
-            }
-        }
-    }
-
-    private static void sparseWork() throws Exception {
+    private static void sparseWork() {
         var low = new BigInteger[128]; Arrays.fill(low, BigInteger.ZERO);
         var high = new BigInteger[128]; Arrays.fill(high, BigInteger.TEN);
         var u = low.clone(); var v = low.clone();
@@ -214,23 +244,21 @@ public final class CountSparseAffineTest {
         v[64] = BigInteger.valueOf(3); v[127] = BigInteger.valueOf(-7);
         var unchanged = v.clone();
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-        var subtract = CountAffineLattice.class.getDeclaredMethod("subtractBasis", int.class, int.class, BigInteger.class);
-        subtract.setAccessible(true);
-        try (var search = new CountAffineLattice(List.of(), low, high, budget)) {
+        try (var basis = new CountLatticeBasis(budget)) {
+            var observer = new Observer(new Model(List.of(), low, high));
             for (var row : List.of(u, v)) {
-                basis(search).add(row);
                 var bits = new long[2];
                 for (int i = 0; i < row.length; i++) if (row[i].signum() != 0) bits[i >>> 6] |= 1L << (i & 63);
-                supports(search).add(bits);
+                basis.append(row, bits);
             }
             for (int q : new int[] {7, -3}) {
                 var expected = u.clone();
                 for (int i = 0; i < expected.length; i++) expected[i] = expected[i].subtract(BigInteger.valueOf(q).multiply(v[i]));
                 long before = budget.searchWork();
-                subtract.invoke(search, 0, 1, BigInteger.valueOf(q));
+                basis.subtractBasis(0, 1, BigInteger.valueOf(q));
                 check(budget.searchWork() - before == 6, "Expected two support words and four changed coordinates");
                 check(Arrays.equals(u, expected) && Arrays.equals(v, unchanged), "Sparse subtraction changed dense arithmetic");
-                audit(search, 128);
+                observer.observe(basis);
             }
         }
         check(budget.reservedBytes() == 0, "Isolated arithmetic retained memory");
@@ -248,19 +276,6 @@ public final class CountSparseAffineTest {
 
     private static void same(Result a, Result b) {
         check(Arrays.equals(a.counts, b.counts) && a.work == b.work && a.progress == b.progress, "Continuation changed witness/work/progress");
-    }
-    private static int identityIndex(List<BigInteger[]> rows, BigInteger[] row) {
-        for (int i = 0; i < rows.size(); i++) if (rows.get(i) == row) return i;
-        return -1;
-    }
-    @SuppressWarnings("unchecked") private static List<BigInteger[]> basis(CountAffineLattice search) throws Exception { return (List<BigInteger[]>) BASIS.get(search); }
-    @SuppressWarnings("unchecked") private static List<long[]> supports(CountAffineLattice search) throws Exception { return (List<long[]>) SUPPORTS.get(search); }
-    private static Field field(String name) {
-        try {
-            var field = CountAffineLattice.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return field;
-        } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
 }
