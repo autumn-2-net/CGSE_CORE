@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** An auxiliary tool count cannot hide its funded manufacturing source. */
 public final class CapturedStateManufacturingSupportTest {
@@ -38,8 +37,10 @@ public final class CapturedStateManufacturingSupportTest {
         solve(with(f, entries, f.stock()), true, Map.of("a", 3L), false);
         long wide = Long.MAX_VALUE / 8;
         solve(fixture(2, 0, wide, 0), false, Map.of("a", wide), false);
-        failures(); limits(); workspaceRefusal(); cancelled(); handoff();
-        check(manufactured > 0, "Manufacturing support was not exercised");
+        failures(); limits(); handoff();
+        for (boolean pressure : List.of(false, true))
+            CapturedStateMatchingCostsTest.interrupts(fixture(2, 0, 3, 0), pressure);
+        check(manufactured == cases, "Executed an order without manufacturing the missing tool");
         System.out.println("CapturedStateManufacturingSupportTest: cases=" + cases + "; assertions=" + checks + "; manufactured=" + manufactured +
                 "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
@@ -66,11 +67,12 @@ public final class CapturedStateManufacturingSupportTest {
         }
         CapturedStateMatchingCostsTest.verify(plan, f, seeds); PlanningCostTraceTest.conserved(budget);
         check(budget.reservedBytes() == 0 && budget.searchWork() < 600_000 && budget.peakBytes() < (48L << 20), "Manufacturing repair leaked / inflated work");
-        if (budget.diagnostics().contains("candidate_state_manufacture@")) manufactured++;
+        if (plan.patternTimesExact().keySet().stream().anyMatch(id ->
+                plan.recipes().get(id).binding().equals("build"))) manufactured++;
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++; return plan;
     }
 
-    private static void failures() throws Exception {
+    private static void failures() {
         var f = fixture(2, 0, 3, 0);
         var empty = new LinkedHashMap<>(f.stock()); empty.remove("metal");
         rejects(with(f, f.entries(), empty), Map.of("a", 3L)); // No manufacture funding.
@@ -82,19 +84,17 @@ public final class CapturedStateManufacturingSupportTest {
         rejects(f, Map.of("c", 4L)); // Only three c can exist; exact seed verification is mandatory.
     }
 
-    private static void rejects(CapturedStateMatchingCostsTest.Fixture f, Map<String, Long> seeds) throws Exception {
+    private static void rejects(CapturedStateMatchingCostsTest.Fixture f, Map<String, Long> seeds) {
         var budget = budget(40_000_000, 64L << 20); budget.enableMetrics();
-        boolean retained = false, proposed = false; var attempts = new java.util.HashSet<String>();
-        var pattern = java.util.regex.Pattern.compile("candidate_state_manufacture@[0-9]+: propose;[^|]*");
         try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), seeds, false, false, budget)) {
-            while (!work.step()) {
-                proposed |= field(work, "supportRepair") != null;
-                String notes = budget.diagnostics(); retained |= notes.contains("original_prefix_retained=true");
-                var matches = pattern.matcher(notes); while (matches.find()) attempts.add(matches.group().strip());
-            }
+            while (!work.step()) {}
             check(work.result() == null, "Manufactured unowned tools / accepted an invalid seed");
+            long before = budget.threadTicks();
+            var outcome = work.outcome();
+            check(outcome.status() == CapturedStatePlanning.Status.DECLINED, "Missing physical refusal");
+            check(work.step() && work.result() == null && outcome.equals(work.outcome()) &&
+                    before == budget.threadTicks(), "Reopened an exhausted manufacturing continuation");
         }
-        check(proposed && retained && attempts.size() == 1, "Lost failure continuation / renewed optional manufacturing trial");
         PlanningCostTraceTest.conserved(budget);
         check(budget.reservedBytes() == 0 && budget.searchWork() < 600_000, "Rejected manufacture leaked / inflated work");
     }
@@ -112,32 +112,6 @@ public final class CapturedStateManufacturingSupportTest {
             if (work.result() != null) CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of("a", 3L));
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() <= cap + 1 && budget.peakBytes() <= bytes, "Repair renewed work / leaked a refused workspace");
-    }
-
-    private static void cancelled() throws Exception {
-        var f = fixture(2, 0, 3, 0);
-        for (boolean restoring : List.of(false, true)) {
-            var cancel = new AtomicBoolean(); var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime);
-            try (var work = new CapturedStatePlanning<>(f.entries(), "product", 2, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-                while (!work.step()) if (restoring ? (boolean) field(work, "manufacturingReplay") : field(work, "supportRepair") != null) { cancel.set(true); break; }
-                check(cancel.get(), "No retained manufacturing continuation to cancel");
-                try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
-            }
-            check(budget.reservedBytes() == 0, "Cancelled manufacturing continuation leaked");
-        }
-    }
-
-    private static void workspaceRefusal() throws Exception {
-        var f = fixture(2, 0, 3, 0); var budget = budget(40_000_000, 64L << 20); long held = 0;
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", 2, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step() && field(work, "supportRepair") == null) {}
-            check(field(work, "supportRepair") != null, "No count repair to refuse workspace");
-            held = budget.availableBytes() - 128; check(budget.tryReserve(held), "Could not inject workspace refusal");
-            try { while (!work.step() && field(work, "supportRepair") != null) {} }
-            catch (PlanningBudget.Exhausted expected) { /* Shared request workspace is exhausted too. */ }
-            check(work.result() == null, "Workspace refusal fabricated a positive witness");
-        } finally { budget.release(held); }
-        check(budget.reservedBytes() == 0, "Refused count repair retained its view / failed matching / child");
     }
 
     private static void handoff() throws Exception {
@@ -158,7 +132,6 @@ public final class CapturedStateManufacturingSupportTest {
     private static CapturedCatalog.Entry<String> entry(String id, List<CapturedRecipe.Input<String>> inputs, String output, long count) {
         return new CapturedCatalog.Entry<>(id, id, new CapturedRecipe<>(inputs, List.of(new CapturedRecipe.Amount<>(output, count)), false, false));
     }
-    private static Object field(Object owner, String name) throws Exception { var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner); }
     private static PlanningBudget budget(long work, long bytes) { return new PlanningBudget(0, work, bytes, () -> false, System::nanoTime); }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
 }

@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Whole-word recovery must be able to reroute simultaneous entity assignments. */
 public final class CapturedStateMatchingCostsTest {
-    private static int checks, cases, optimizedCases, combinedCases;
+    private static int checks, cases, reroutedCases, combinedCases;
     private static long maxWork, maxBytes;
     record Fixture(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                            int n, int mode, long cohort, long amount, boolean manufactured) {}
@@ -59,8 +59,8 @@ public final class CapturedStateMatchingCostsTest {
         var stocked = new LinkedHashMap<>(f.stock()); stocked.put("product", f.amount());
         solve(new Fixture(f.entries(), stocked, f.n(), f.mode(), f.cohort(), f.amount(), f.manufactured()), true, Map.of("a", 1L), true);
         boundaries(); handoff(); cancelled();
-        check(optimizedCases > 0 && combinedCases > 0, "Joint / quantitative compound recovery was not exercised");
-        System.out.println("CapturedStateMatchingCostsTest: cases=" + cases + "; assertions=" + checks + "; optimized_cases=" + optimizedCases +
+        check(reroutedCases == cases && combinedCases > 0, "No physically rerouted or shared durability examples");
+        System.out.println("CapturedStateMatchingCostsTest: cases=" + cases + "; assertions=" + checks + "; rerouted_cases=" + reroutedCases +
                 "; combined_cases=" + combinedCases + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
@@ -78,7 +78,19 @@ public final class CapturedStateMatchingCostsTest {
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 500_000 && budget.peakBytes() < (48L << 20), "Joint optimization leaked / inflated cost");
         PlanningCostTraceTest.conserved(budget);
-        if (budget.diagnostics().contains("state_matching@")) { optimizedCases++; if (budget.diagnostics().contains("feedback=quantified_uses")) combinedCases++; }
+        boolean fromC = false, readA = false, readB = false;
+        for (var id : plan.patternTimesExact().keySet()) {
+            var recipe = plan.recipes().get(id);
+            if (recipe.binding().equals("pair")) fromC |= recipe.inputs().containsKey("c");
+            if (recipe.binding().equals("read")) for (var key : recipe.inputs().keySet()) {
+                readA |= key.startsWith("a:");
+                readB |= key.startsWith("b:");
+            }
+        }
+        check(fromC, "Last paired use cannot spend a reserved tool twice");
+        if (f.mode() == 2) check(readA && readB, "Insufficient durability without both sources");
+        if (fromC) reroutedCases++;
+        if (readA && readB) combinedCases++;
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
         verify(plan, f, seeds); return plan;
     }
@@ -202,13 +214,57 @@ public final class CapturedStateMatchingCostsTest {
         check(budget.reservedBytes() == 0, "Worker handoff leaked");
     }
     private static void cancelled() {
-        var f = fixture(2, 0, 1, true, 0, false); var cancel = new AtomicBoolean(); var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("state_matching@")) { cancel.set(true); break; }
-            check(cancel.get(), "No joint optimization to cancel"); try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled joint optimization leaked");
+        interrupts(fixture(2, 0, 1, true, 0, false), false);
     }
+
+    // Take progressively later cuts on the reference trajectory. This
+    // exercises recovery and replay even if the chosen algorithm changes.
+    static void interrupts(Fixture f, boolean pressure) {
+        var full = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
+        try (var reference = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(),
+                Set.of(), Map.of(), false, false, full)) {
+            while (!reference.step()) {}
+            check(reference.result() != null, "Missing funded reference");
+            verify(reference.result(), f, Map.of());
+        }
+        check(full.reservedBytes() == 0, "Reference leaked");
+        long charged = full.threadTicks();
+        int stopped = 0;
+        for (long span = charged / 2; span > 0; span /= 2) {
+            var cancel = new AtomicBoolean();
+            var b = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime);
+            long held = 0;
+            try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(),
+                    Set.of(), Map.of(), false, false, b)) {
+                while (b.threadTicks() < charged - span && !work.step()) {}
+                if (work.result() != null) continue;
+                if (pressure) {
+                    long requested = b.availableBytes() - 128;
+                    check(requested > 0 && b.tryReserve(requested), "Insufficient test workspace");
+                    held = requested;
+                } else cancel.set(true);
+                try {
+                    while (!work.step()) {}
+                    check(pressure, "Ignored cancellation");
+                    if (work.result() != null) verify(work.result(), f, Map.of());
+                    else stopped++;
+                } catch (java.util.concurrent.CancellationException expected) {
+                    if (!cancel.get()) throw expected;
+                    check(work.result() == null, "Cancelled recovery published");
+                    stopped++;
+                } catch (PlanningBudget.Exhausted limited) {
+                    if (!pressure || limited.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limited;
+                    check(work.result() == null, "Refused workspace published an unchecked word");
+                    stopped++;
+                }
+            } finally {
+                b.release(held);
+                check(b.reservedBytes() == 0, "Interrupted continuation leaked");
+            }
+        }
+        check(stopped > 0, "No recovery interruption exercised");
+    }
+
     private static long durability(String key) { return Long.parseLong(key.substring(2)); }
     private static CapturedRecipe.Input<String> ordinary(String key, long count) { return new CapturedRecipe.Input<>(count, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false))); }
     private static CapturedRecipe.Input<String> tool(String id, String key, long count, boolean mixed, int mode) { var rule = new Rule(id, mode); return new CapturedRecipe.Input<>(count, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), rule.nominalAfterOne(key), false, false, rule)), mixed ? CapturedRecipe.InputMode.MIXED : CapturedRecipe.InputMode.INDIVISIBLE); }
