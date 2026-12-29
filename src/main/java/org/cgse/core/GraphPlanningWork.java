@@ -2838,8 +2838,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 completeDomain() && inventoryBlocked() && (result == null || !result.feasible());
     }
 
+    // A bootstrap or a restricted recipe domain may close its own inventory
+    // while sharing the outer order's budget. Keep the actual stop visible.
+    private void inventoryFailure(String detail) {
+        if (originalProofComplete()) budget.failureDetail("PROVEN_INFEASIBLE: " + detail);
+        else budget.note("restricted_inventory", "mode=" + graphMode + "; nesting=" + nesting +
+                "; excluded=" + excluded.size() + "; " + detail);
+    }
+
     private GraphPlan<K> withoutMissingPreview(String detail) {
-        budget.failureDetail("PROVEN_INFEASIBLE: captured inventory cannot fulfill order; MISSING_PREVIEW_UNAVAILABLE: " + detail);
+        inventoryFailure("captured inventory cannot fulfill order; MISSING_PREVIEW_UNAVAILABLE: " + detail);
         return failure(GraphPlan.Result.INFEASIBLE);
     }
 
@@ -3732,9 +3740,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         discardQuantityAnalysis();
         if (reason == GraphPlan.Result.UNKNOWN && inventoryBlocked()) {
             reason = GraphPlan.Result.INFEASIBLE;
-            budget.failureDetail("PROVEN_INFEASIBLE: inventory blocked; no verified preview");
+            inventoryFailure("inventory blocked; no verified preview");
         } else if (reason == GraphPlan.Result.UNKNOWN && frontierTruncated) {
-            budget.failureDetail("candidate_frontier=4096; remaining strategies exhausted");
+            budget.failureDetail("candidate_frontier=truncated; remaining strategies exhausted");
             reason = GraphPlan.Result.SEARCH_LIMIT;
         }
         budget.note("planning_result", reason + "; phase=" + phase + "; choices=" + seen.size() + "; pending=" + pending.size() +

@@ -48,10 +48,63 @@ public final class MissingExpansionLimitTest {
     }
     public static void main(String[] args) throws Exception {
         rootProofs(); activationBoundary(false); activationBoundary(true); ordinaryChainCutoff(); completedPublication(); capturedScope();
+        bootstrapScope();
         ordinaryOwner(CatalystPolicy.STOCK);
         ordinaryOwner(CatalystPolicy.MINIMAL);
         cancelled();
         System.out.println("MissingExpansionLimitTest: assertions=" + checks);
+    }
+    private static void bootstrapScope() throws Exception {
+        // Two splits and a shipment pay the whole request, including the last
+        // B and fuel. A bootstrap that excludes the cyclic region cannot use
+        // that execution to make its proposed starter.
+        var recipes = List.of(
+                new GraphRecipe<>("return", "return", List.of(new GraphRecipe.Slot<>("Fuel", 1),
+                        new GraphRecipe.Slot<>("A", 2), new GraphRecipe.Slot<>("Target", 1)), Map.of("C", 1L, "Target", 1L)),
+                new GraphRecipe<>("convert", "convert", List.of(new GraphRecipe.Slot<>("Fuel", 1),
+                        new GraphRecipe.Slot<>("Target", 2)), Map.of("A", 1L, "Target", 1L)),
+                new GraphRecipe<>("split", "split", List.of(new GraphRecipe.Slot<>("Fuel", 1),
+                        new GraphRecipe.Slot<>("A", 1)), Map.of("A", 1L, "B", 1L, "C", 1L)),
+                new GraphRecipe<>("ship", "ship", List.of(new GraphRecipe.Slot<>("Fuel", 1),
+                        new GraphRecipe.Slot<>("B", 1), new GraphRecipe.Slot<>("C", 1)), Map.of("Target", 2L)));
+        var stock = Map.of("Fuel", 5L, "A", 2L, "C", 2L, "Target", 2L);
+        var required = Map.of("Fuel", 1L, "B", 1L);
+        var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("split", 2), new PlanStep.Batch("ship", 1)));
+        MissingMaterialExpansionTest.verify(new GraphPlan<>("Target", 3, false, word,
+                MissingMaterialExpansionTest.index(recipes), stock, required, Map.of(), GraphPlan.Result.FEASIBLE, 0, 0), stock);
+        for (var limit : LIMITS) {
+            var limits = new Limits(64L << 20, 1200);
+            var b = limits.budget;
+            var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "Target", 3,
+                    stock, Set.of(), required, false, false, b);
+            try {
+                GraphPlanningWork<?> child;
+                while (true) {
+                    var bootstrap = read(work, "bootstrap");
+                    child = bootstrap == null ? null : (GraphPlanningWork<?>) read(bootstrap, "seedWork");
+                    if (child != null && read(child, "missingExpansion") != null) break;
+                    check(!work.step(), "Bootstrap never reached its local refill");
+                }
+                check(!child.originalProofComplete() && Boolean.TRUE.equals(read(child, "quantityBlocked")),
+                        "Expected a restricted quantity proof");
+                limits.arm(limit);
+                try {
+                    if (limit == PlanningBudget.Limit.MEMORY_LIMIT) b.reserve(1);
+                    else b.check();
+                    throw new AssertionError("Expected " + limit);
+                } catch (PlanningBudget.Exhausted exhausted) {
+                    String stopped = b.failureDetail();
+                    check(exhausted.limit() == limit && !stopped.isEmpty(), "Wrong interruption");
+                    check(child.limited(exhausted).result() == GraphPlan.Result.INFEASIBLE, "Lost local proof");
+                    check(work.limited(exhausted).result() == GraphPlan.Result.valueOf(limit.name()) &&
+                            !work.latest().originalInfeasible(), "Local proof escaped to the original inventory");
+                    check(b.failureDetail().equals(stopped), "Bootstrap replaced the order limit with " + b.failureDetail());
+                    check(b.diagnostics().contains("restricted_inventory") &&
+                            b.diagnostics().contains("MISSING_EXPANSION_INCOMPLETE: " + limit), "No local failure trace");
+                }
+            } finally { limits.close(); work.close(); }
+            check(b.reservedBytes() == 0, "Bootstrap limit handoff leaked");
+        }
     }
     private static void rootProofs() throws Exception {
         for (var limit : LIMITS) {
