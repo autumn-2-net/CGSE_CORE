@@ -373,7 +373,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             var origin = nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null;
             try (var costs = budget.trace(origin, PlanningCostTrace.Stage.OTHER)) {
                 while (true) {
-                    boolean done = step(slice, costs);
+                    boolean done;
+                    // Keep shared proof caches reclaimable even while a different
+                    // strategy is running. The scope follows the active worker.
+                    try (var shared = proofs == null ? null : budget.retained(proofs)) {
+                        done = step(slice, costs);
+                    }
                     // Children can record a denial in a paused integer branch
                     // or turn it into a local preview. Neither completes the
                     // parent order. Let the parent recover its own evidence.
