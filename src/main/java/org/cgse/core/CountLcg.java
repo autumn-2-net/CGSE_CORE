@@ -453,6 +453,16 @@ final class CountLcg implements AutoCloseable {
     }
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+             PlanningBudget budget) {
+        this(rows, lower, upper, budget, Long.MAX_VALUE, false);
+    }
+
+    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+             PlanningBudget budget, boolean retainProof) {
+        this(rows, lower, upper, budget, Long.MAX_VALUE, retainProof);
+    }
+
+    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget, long maximumWork) {
         this(rows, lower, upper, budget, maximumWork, false);
     }
@@ -469,6 +479,11 @@ final class CountLcg implements AutoCloseable {
 
     // Only the owning search may bind a covering domain. Proposals and
     // conditional subproblems keep their roots private.
+    CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
+             CountProof.Source source, boolean originalVisit) {
+        this(view, scope, budget, Long.MAX_VALUE, source, originalVisit);
+    }
+
     CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
              long maximumWork, CountProof.Source source, boolean originalVisit) {
         this(view.rows(), scope, budget, maximumWork, false,
@@ -490,7 +505,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     static long searchAllowance(PlanningBudget budget) {
-        return budget.remainingWork() / 8;
+        return budget.remainingWork();
     }
 
     // Keep the small-domain admission rules of capturedFlow even when
@@ -503,6 +518,13 @@ final class CountLcg implements AutoCloseable {
     // that are not consequences of a count matrix. Its sole export is a
     // candidate for the independent physical verifier, never a count proof.
     private enum Purpose { COUNT, ORIGINAL, ALTERNATIVE, PROPOSAL, FLOW_PROPOSAL }
+
+    static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                             PlanningBudget budget, boolean flow) {
+        // The owner selects every visit. There is no proposal sub-budget.
+        return new CountLcg(rows, lower, upper, budget, Long.MAX_VALUE, false,
+                flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null);
+    }
 
     static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                              PlanningBudget budget, long maximumWork, boolean flow) {
@@ -527,19 +549,10 @@ final class CountLcg implements AutoCloseable {
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
         if (source != null && source.journal() != journal) source = null;
-        allowance = Math.min(maximumWork, searchAllowance(budget));
+        allowance = maximumWork;
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        // Preserve the ordinary quota for all secondary/alternative arms.
-        // A sparse first visit can pause just after indexing. Only a
-        // retained original view can rely on its already funded handoff.
-        boolean ordinary = CountModelViews.admissible(box.size(), rows.size(), terms, budget);
-        long visit = rootVisit(box.size(), rows.size(), terms);
-        boolean sparse = !ordinary && (purpose == Purpose.COUNT || purpose == Purpose.ORIGINAL) &&
-                maximumWork >= visit && CountModelViews.fitsSparseRoot(box.size(), rows.size(), terms, budget.remainingWork());
-        boolean fits = flowBranching && allowance > box.size() + (long) rows.size() + terms ||
-                purpose == Purpose.ORIGINAL && (sparse || visit <= allowance);
-        admissionWorkLimited = !fits && allowance < 1024;
-        boolean admitted = !admissionWorkLimited && (ordinary || sparse);
+        boolean admitted = CountModelViews.representable(box.size(), rows.size(), terms);
+        admissionWorkLimited = false;
         long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
         admissionMemoryLimited = admitted && !budget.tryReserve(bytes);
         admitted &= !admissionMemoryLimited;

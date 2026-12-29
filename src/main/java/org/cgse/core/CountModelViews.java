@@ -74,7 +74,7 @@ final class CountModelViews implements AutoCloseable {
     private long waitingBytes;
     private InitialBounds initialStride, initialReduced;
     private CountReduction waitingView;
-    private long registrationBytes, registrationWork;
+    private long registrationBytes;
 
     private static final class InitialBounds {
         final View view;
@@ -182,14 +182,7 @@ final class CountModelViews implements AutoCloseable {
                                   PlanningBudget budget) {
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         long bytes = 1024L + 32L * low.length + 16L * rows.size();
-        if (!admissible(low.length, rows.size(), terms, budget)) {
-            // Include shape collection and the possible Boolean domain
-            // scan before paying the first visit and the original checks.
-            long scan = CountCdcl.supportsShape(low.length, rows.size(), terms) ? low.length : 0;
-            long remaining = budget.remainingWork() - terms - scan;
-            if (!fitsSparseRoot(low.length, rows.size(), terms, remaining) ||
-                    bytes + CountLcg.workspaceBytes(low.length, rows.size(), terms) > budget.availableBytes()) return null;
-        }
+        if (!representable(low.length, rows.size(), terms)) return null;
         if (!budget.tryReserve(bytes)) return null;
         try {
             return new CountModelViews(rows, low, high, budget, bytes);
@@ -201,22 +194,11 @@ final class CountModelViews implements AutoCloseable {
 
     /** Optional search admission, never an infeasibility test. */
     static boolean admissible(int variables, int rows, long terms, PlanningBudget budget) {
-        // Permit large sparse models when their actual indexing work fits.
-        // Outer limits bound Java allocations even with an enormous caller
-        // budget; each representation separately reserves its real workspace.
-        return representable(variables, rows, terms) && 4L * variables + rows + terms <= budget.remainingWork();
+        return representable(variables, rows, terms);
     }
 
     static boolean representable(int variables, int rows, long terms) {
         return variables <= 8192 && rows <= 32768 && terms <= 1_048_576;
-    }
-
-    static boolean fitsSparseRoot(int variables, int rows, long terms, long remaining) {
-        if (!representable(variables, rows, terms)) return false;
-        long first = CountLcg.rootVisit(variables, rows, terms);
-        // Leave the original-coordinate checks funded. The view owner
-        // offers up to one quarter; the lazy solver can pause inside it.
-        return first <= remaining / 4 && first + variables + terms <= remaining;
     }
 
     List<View> available() {
@@ -327,17 +309,11 @@ final class CountModelViews implements AutoCloseable {
         if (!reduction.matchesScope(original.rows, original.lower, original.upper))
             throw new IllegalArgumentException("Count view belongs to another assumption scope");
         if (waitingView != reduction) register(reduction);
-        resumeInitialBounds(0);
+        resumeInitialBounds();
     }
 
     // Do not let an optional fact page displace the other view's metadata.
-    private void defer(CountReduction reduction, long bytes, int variables, List<ExactLinearProgram.Constraint> rows) {
-        // Estimate an inverse map, a Boolean domain scan and shape collection.
-        // A deferred view must also fit a later continuation grant.
-        if (rows.size() > budget.remainingWork()) return;
-        budget.operations(PlanningBudget.Operation.SCAN, 0, rows.size());
-        long cost = (long) original.lower.length + variables + rows.stream().mapToLong(r -> r.terms().size()).sum();
-        registrationWork = waitingView == null ? cost : registrationWork + cost;
+    private void defer(CountReduction reduction, long bytes) {
         registrationBytes = waitingView == null ? bytes : Math.min(registrationBytes, bytes);
         waitingView = reduction;
     }
@@ -355,7 +331,7 @@ final class CountModelViews implements AutoCloseable {
                 var view = new View("stride", rows, low, high, shape(rows, low, high, budget), stride::expand, Semantics.EQUIVALENT, stride.substitution());
                 views.add(view);
                 initialStride = new InitialBounds(view);
-            } else defer(reduction, bytes, low.length, rows);
+            } else defer(reduction, bytes);
         }
         var rows = reduction.rows();
         var low = reduction.lower();
@@ -364,7 +340,7 @@ final class CountModelViews implements AutoCloseable {
         if (reduced != null) return;
         long bytes = 256L + 32L * low.length + 384L * original.lower.length;
         if (!budget.tryReserve(bytes)) {
-            defer(reduction, bytes, low.length, rows);
+            defer(reduction, bytes);
             return;
         }
         memory += bytes;
@@ -376,8 +352,12 @@ final class CountModelViews implements AutoCloseable {
 
     /** Registration happens once. A temporary workspace or journal refusal
      * must not lose its fixed columns or keep rereading the accepted prefix. */
-    void resumeInitialBounds(long allowance) {
-        if (waitingView != null && registrationWork <= allowance && registrationBytes <= budget.availableBytes())
+    void resumeInitialBounds(long ignored) {
+        resumeInitialBounds();
+    }
+
+    void resumeInitialBounds() {
+        if (waitingView != null && registrationBytes <= budget.availableBytes())
             register(waitingView);
         if (initialStride != null) initialStride = flush(initialStride);
         if (initialReduced != null) initialReduced = flush(initialReduced);
