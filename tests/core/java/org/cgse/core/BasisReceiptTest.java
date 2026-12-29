@@ -14,20 +14,20 @@ public final class BasisReceiptTest {
     private static final class Fatal extends Error {}
     private static final class Clock implements LongSupplier {
         final String mode;
+        ExactLinearProgram active;
         boolean reached;
         boolean timedOut;
         Clock(String mode) { this.mode = mode; }
         public long getAsLong() {
-            if (!reached) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(ExactRevisedProgram.class.getName()) &&
-                        frame.getMethodName().equals("snapshot")) {
-                    reached = true;
-                    switch (mode) {
-                        case "cancel" -> throw new CompletionException(new CancellationException());
-                        case "fatal" -> throw new CompletionException(new Fatal());
-                        case "fault" -> throw new Fault();
-                        case "time" -> timedOut = true;
-                    }
+            // Optional retention can fail after the exact primal and dual
+            // have become the solver's answer. Observe that boundary directly.
+            if (!reached && active != null && active.result() == ExactLinearProgram.Result.OPTIMAL) {
+                reached = true;
+                switch (mode) {
+                    case "cancel" -> throw new CompletionException(new CancellationException());
+                    case "fatal" -> throw new CompletionException(new Fatal());
+                    case "fault" -> throw new Fault();
+                    case "time" -> timedOut = true;
                 }
             }
             return timedOut ? 1_000_002 : 1;
@@ -43,6 +43,7 @@ public final class BasisReceiptTest {
         Arrays.fill(weights, BigInteger.ONE);
         for (int i = 0; i < n; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), BigInteger.ONE));
         try (var lp = new ExactLinearProgram(n, rows, weights, budget, null, true)) {
+            clock.active = lp;
             try {
                 while (!lp.step()) {}
             } catch (RuntimeException | Fatal e) {

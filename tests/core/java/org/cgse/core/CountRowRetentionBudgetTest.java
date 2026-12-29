@@ -42,10 +42,14 @@ public final class CountRowRetentionBudgetTest {
                 "Saving a template consumed current solver or continuation work");
         check(b.reservedBytes() == 0 && b.peakBytes() == peak, "Saving a template borrowed solver memory");
         check(b.cachePreparationWork() > 0, "Optional proof validation was not accounted");
-        var duplicate = new PlanningBudget(0, 1, 1, () -> Arrays.stream(Thread.currentThread().getStackTrace()).anyMatch(frame ->
-                frame.getClassName().equals(CountRowTemplates.class.getName()) && frame.getMethodName().equals("rebuild")), System::nanoTime);
+        var duplicate = new PlanningBudget(0, 1, 1, () -> false, System::nanoTime);
+        var resident = cache.cacheMetrics().estimatedBytes();
         remember(cache, model, duplicate);
-        check(cache.cacheMetrics().entries() == 1 && duplicate.cachePreparationWork() > 0, "Duplicate changed retained derivations");
+        check(cache.cacheMetrics().entries() == 1 && resident == cache.cacheMetrics().estimatedBytes(),
+                "Duplicate changed retained derivations");
+        check(duplicate.cachePreparationWork() > 0 && duplicate.cachePreparationWork() < b.cachePreparationWork(),
+                "Duplicate did not avoid the cost of a fresh derivation");
+        check(duplicate.searchWork() == 0 && duplicate.peakBytes() == 0, "Duplicate borrowed solver accounts");
         b.operations(PlanningBudget.Operation.SCAN, 0, 3);
         check(b.searchWork() == 1 && b.compilationWork() == 1, "Cache cost contaminated fractional clocks");
         long before = b.searchWork(), cacheWork = b.cachePreparationWork();
@@ -120,14 +124,18 @@ public final class CountRowRetentionBudgetTest {
     }
 
     private static void interruptions(RecipeCountModel<?> model) {
-        for (int stop = 1; stop <= 100; stop++) {
+        var points = new AtomicInteger();
+        remember(new CountRowTemplates(), model,
+                new PlanningBudget(0, 1, 1, () -> { points.incrementAndGet(); return false; }, System::nanoTime));
+        check(points.get() > 0, "No caller interruption checks");
+        for (int stop = 1; stop <= points.get(); stop++) {
             var cache = new CountRowTemplates(); var calls = new AtomicInteger(); int limit = stop;
             var b = new PlanningBudget(0, 1, 1, () -> calls.incrementAndGet() >= limit, System::nanoTime);
             boolean cancelled = false;
             try { remember(cache, model, b); }
             catch (CancellationException expected) { cancelled = true; }
             check(b.searchWork() == 0 && b.peakBytes() == 0, "Interrupted capture used solver budget");
-            if (cancelled) check(cache.cacheMetrics().entries() == 0 && cache.cacheMetrics().estimatedBytes() == 0,
+            check(cancelled && cache.cacheMetrics().entries() == 0 && cache.cacheMetrics().estimatedBytes() == 0,
                     "Interrupted derivation was published or pinned");
             remember(cache, model, budget());
             check(cache.cacheMetrics().entries() == 1, "Interrupted capture blocked retry");
