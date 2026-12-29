@@ -33,20 +33,15 @@ public final class CountTightFaceTest {
     private static long recover(List<Constraint> rows, int marked, BigInteger[] lo, BigInteger[] hi,
                                 BigInteger[] expected, ExecutorService executor) throws Exception {
         var budget = new PlanningBudget(0,1_000_000,() -> false);
-        long quantum = executor == null ? 1_000_000 : 1;
-        try (var arm = CountTightFace.open(rows,prefix(marked),lo,hi,budget,budget.remainingWork(),quantum)) {
+        try (var arm = CountTightFace.open(rows,prefix(marked),lo,hi,budget)) {
             check(arm != null && arm.matches(rows,lo.clone(),hi.clone()));
-            int pauses = 0;
-            for (;;) {
-                if (executor != null && (pauses & 1) == 0)
-                    executor.submit(() -> { while (!arm.step()) {} }).get();
-                else while (!arm.step()) {}
-                if (!arm.paused()) break;
-                check(arm.counts() == null && ++pauses <= budget.searchWork());
+            int visits = 0;
+            while (!(executor != null && (visits & 1) == 0 ? executor.submit(arm::step).get() : arm.step())) {
+                check(arm.counts() == null);
+                visits++;
                 budget.check(); // Unrelated service between visits.
-                arm.resume(quantum);
             }
-            check(arm.work() + pauses == budget.searchWork());
+            check(arm.work() + visits == budget.searchWork());
             var point = arm.counts();
             check(Arrays.equals(point,expected));
             if (point != null) {
@@ -107,9 +102,9 @@ public final class CountTightFaceTest {
         recover(rows,rows.size(),lo,hi,null,null);
         var b = new PlanningBudget(0,10000,() -> false);
         var wide = new BigInteger[]{p,TEN};
-        check(CountTightFace.open(rows,prefix(2),lo,wide,b,10000,1) == null);
-        check(CountTightFace.open(rows,prefix(2),lo,new BigInteger[]{TEN,null},b,10000,1) == null);
-        try (var arm = CountTightFace.open(rows,prefix(2),lo,hi,b,10000,1)) {
+        check(CountTightFace.open(rows,prefix(2),lo,wide,b) == null);
+        check(CountTightFace.open(rows,prefix(2),lo,new BigInteger[]{TEN,null},b) == null);
+        try (var arm = CountTightFace.open(rows,prefix(2),lo,hi,b)) {
             check(arm != null && !arm.step());
             b.cancel();
             try { arm.step(); throw new AssertionError(); }
@@ -117,28 +112,47 @@ public final class CountTightFaceTest {
         }
         check(b.reservedBytes() == 0);
         var tiny = new PlanningBudget(0,10000,64,() -> false,System::nanoTime);
-        check(CountTightFace.open(rows,prefix(2),lo,hi,tiny,10000,1) == null && tiny.reservedBytes() == 0);
+        check(CountTightFace.open(rows,prefix(2),lo,hi,tiny) == null && tiny.reservedBytes() == 0);
     }
 
-    private static void handoff() {
+    private static void handoff(ExecutorService worker) throws Exception {
         BigInteger[] lo = {ZERO,ZERO}, hi = {TEN,TEN};
         var rows = new ArrayList<Constraint>();
         equation(rows,Map.of(0,ONE,1,ONE),valueOf(4));
         equation(rows,Map.of(0,TWO,1,valueOf(5)),valueOf(17));
         rows.add(new Constraint(Map.of(0,ONE),ONE));
-        var b = new PlanningBudget(0,1_000_000,() -> false);
-        try (var views = CountModelViews.create(rows,lo,hi,b); var search = new CountViewSearch(views,b)) {
-            // A capacity proposal that declines a nonredundant singleton
-            // must yield to the other original-coordinate frontier.
-            check(search.startPricedSearch(null));
-            while (!search.step()) {}
-            check(search.counts() == null && !search.infeasible());
-            check(search.startPricedSearch(prefix(4)));
-            while (!search.step()) {}
-            check(Arrays.equals(search.counts(),new BigInteger[]{ONE,valueOf(3)}));
-            check(!search.infeasible() && !search.startPricedSearch(prefix(4)));
+        var solution = new BigInteger[]{ONE,valueOf(3)};
+        recover(rows, 4, lo, hi, solution, worker);
+        // A separate original inequality can reject that same candidate.
+        rows.add(new Constraint(Map.of(1, ONE), TWO));
+        recover(rows, 4, lo, hi, null, worker);
+    }
+
+    private static void largeProduct(ExecutorService worker) throws Exception {
+        // The product of the 69 independent two-value domains overflows
+        // a long. The first change of free digit already permits a witness.
+        int n = 70;
+        BigInteger[] lo = new BigInteger[n], hi = new BigInteger[n];
+        Arrays.fill(lo, ZERO);
+        Arrays.fill(hi, ONE);
+        var rows = new ArrayList<Constraint>();
+        equation(rows, Map.of(0, ONE), ONE);
+        rows.add(new Constraint(Map.of(1, ONE.negate()), ONE.negate()));
+        BigInteger[] expected = lo.clone();
+        expected[0] = expected[1] = ONE;
+        recover(rows, 2, lo, hi, expected, worker);
+
+        var budget = new PlanningBudget(0, 10000, () -> false);
+        var mask = prefix(2);
+        try (var face = CountTightFace.open(rows, mask, lo, hi, budget)) {
+            check(face != null && !face.step());
+            mask.clear();
+            hi[1] = ZERO;
+            check(!face.matches(rows, lo, hi));
+            while (!face.step()) {}
+            check(Arrays.equals(face.counts(), expected));
         }
-        check(b.reservedBytes() == 0);
+        check(budget.reservedBytes() == 0);
     }
 
     public static void main(String[] args) throws Exception {
@@ -146,7 +160,8 @@ public final class CountTightFaceTest {
         try {
             for (int seed = 0; seed < 72; seed++) triangular(seed, seed % 7 == 0 ? executor : null);
             unpriced(executor);
-            handoff();
+            handoff(executor);
+            largeProduct(executor);
         } finally {
             executor.shutdownNow();
         }

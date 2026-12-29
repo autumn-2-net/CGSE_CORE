@@ -122,7 +122,7 @@ public final class CountResidualPriceTest {
         check(b.reservedBytes() == 0);
     }
 
-    private static long propagate(long quantum, ExecutorService worker) throws Exception {
+    private static long propagate(ExecutorService worker) throws Exception {
         var b = new PlanningBudget(0,100000,() -> false);
         var k = ONE.shiftLeft(93);
         var rows = List.of(new Constraint(Map.of(0,ONE.negate(),1,ONE,2,ONE),k.add(TEN)),
@@ -130,23 +130,17 @@ public final class CountResidualPriceTest {
         BigInteger[] lo = {valueOf(-3),ZERO,k}, hi = {ONE,valueOf(7),k};
         var mask = new BitSet();
         mask.set(0);
-        try (var arm = CountTightBox.open(rows,mask,lo,hi,b,100000,quantum)) {
+        try (var arm = CountTightBox.open(rows,mask,lo,hi,b)) {
             check(arm != null && arm.matches(rows,lo,hi));
             mask.clear();
             hi[1] = ZERO;
             check(!arm.matches(rows,lo,hi));
-            int pauses = 0;
-            for (;;) {
-                if (worker != null && (pauses&1) == 1)
-                    worker.submit(() -> { while (!arm.step()) {} }).get();
-                else while (!arm.step()) {}
-                if (!arm.paused()) break;
-                check(++pauses < 1000);
+            int visits = 0;
+            while (!(worker != null && (visits & 1) == 1 ? worker.submit(arm::step).get() : arm.step())) {
+                check(++visits < 1000 && arm.counts() == null);
                 b.charge(1);
-                arm.resume(quantum);
             }
-            check(quantum > 1 || pauses > 0);
-            check(arm.work()+pauses == b.searchWork());
+            check(visits > 0 && arm.work() + visits == b.searchWork());
             check(Arrays.equals(arm.counts(),new BigInteger[]{valueOf(-3),valueOf(7),k}));
             return arm.work();
         } finally {
@@ -161,20 +155,20 @@ public final class CountResidualPriceTest {
         BigInteger[] lo = {ZERO,ZERO}, hi = {TWO,TWO};
         // Mistaken equality hint. The original box contains a feasible point.
         var b = new PlanningBudget(0,10000,() -> false);
-        try (var a = CountTightBox.open(rows,m,lo,hi,b,10000,10000)) {
+        try (var a = CountTightBox.open(rows,m,lo,hi,b)) {
             check(a != null);
             while (!a.step()) {}
             check(a.counts() == null);
         }
         check(b.reservedBytes() == 0);
         var tiny = new PlanningBudget(0,10000,64,() -> false,System::nanoTime);
-        check(CountTightBox.open(rows,m,lo,hi,tiny,10000,1) == null && tiny.reservedBytes() == 0);
+        check(CountTightBox.open(rows,m,lo,hi,tiny) == null && tiny.reservedBytes() == 0);
         check(CountRowBalance.physical(pair(-1),3,tiny) == null && tiny.reservedBytes() == 0);
         hi[0] = valueOf(8);
-        try (var a = CountTightBox.open(rows,m,lo,hi,b,10000,1)) {
-            check(a != null && !a.step() && a.step() && a.paused());
+        try (var a = CountTightBox.open(rows,m,lo,hi,b)) {
+            check(a != null && !a.step() && a.counts() == null);
             b.cancel();
-            try { a.resume(1); throw new AssertionError(); }
+            try { a.step(); throw new AssertionError(); }
             catch (CancellationException expected) { check(a.counts() == null && b.reservedBytes() == 0); }
         }
         check(b.reservedBytes() == 0);
@@ -185,7 +179,7 @@ public final class CountResidualPriceTest {
         try {
             scope(worker);
             slack(worker);
-            check(propagate(1,worker) == propagate(100000,null));
+            check(propagate(worker) == propagate(null));
             interrupted();
         } finally {
             worker.shutdownNow();
