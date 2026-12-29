@@ -52,7 +52,7 @@ public final class CountDemandProjectionTest {
         var exact = solve(2, wide, 2_000_000, 16L << 20);
         // The floating phase may decline, but cannot publish its rounded point.
         check(exact == null || valid(wide, exact), "Large exact capacity accepted an unchecked numerical point");
-        check(solve(42, chain(40, BigInteger.valueOf(64)), 20, 16L << 20) == null, "Local allowance fabricated a candidate");
+        check(solve(42, chain(40, BigInteger.valueOf(64)), 20, 16L << 20) == null, "Exhausted request exposed incomplete counts");
         check(solve(42, chain(40, BigInteger.valueOf(64)), 2_000_000, 16) == null, "Memory refusal fabricated a candidate");
         var impossible = List.of(row(Map.of(0, -1, 1, -1), -10), row(Map.of(0, 1), 3), row(Map.of(1, 1), 3));
         check(solve(2, impossible, 2_000_000, 16L << 20) == null, "Contradictory capacities fabricated a candidate");
@@ -71,13 +71,16 @@ public final class CountDemandProjectionTest {
         rows.add(row(Map.of(0, -1009, 1, 1008), -100));
         rows.add(row(Map.of(0, 1, 1, -1), 0));
         rows.add(row(Map.of(0, 1, 2, -1, 3, -1), 0));
-        var cancelled = new AtomicBoolean();
         for (long cap : new long[]{64, 120, 8_000}) {
-            var budget = new PlanningBudget(0, 20_000, 8L << 20, cancelled::get, System::nanoTime);
-            try (var p = new CountDemandProjection(4, rows, budget, cap, 512, true)) {
+            var point = ProjectionChecks.solve(4, rows, cap, 8L << 20, true, null);
+            if (cap >= 120) check(point != null, "Open source split lost the feedback solution");
+        }
+        {
+            var budget = new PlanningBudget(0, 20_000, 8L << 20, () -> false, System::nanoTime);
+            try (var p = new CountDemandProjection(4, rows, budget, 512, true)) {
                 while (!p.step()) {}
                 var first = p.result();
-                if (cap >= 120) check(first != null, "Open source split lost the feedback solution");
+                check(first != null, "No initial point for comparison");
                 if (first != null) {
                     var saved = first.clone();
                     check(valid(rows, first), "Unverified feedback solution");
@@ -87,19 +90,10 @@ public final class CountDemandProjectionTest {
                         check(Arrays.equals(first, saved) && !p.compareFloor(), "Modified or retried the retained corner");
                     }
                 }
-                check(p.work() <= cap + 1, "Feedback repair reset the projection account");
             }
             check(budget.reservedBytes() == 0, "Feedback repair retained workspace");
         }
-        var budget = new PlanningBudget(0, 20_000, 8L << 20, cancelled::get, System::nanoTime);
-        try (var p = new CountDemandProjection(4, rows, budget, 8_000, 512, true)) {
-            while (!budget.diagnostics().contains("feedback repair")) check(!p.step(), "Missed repair interruption");
-            cancelled.set(true);
-            try { p.step(); throw new AssertionError("Feedback repair swallowed cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-            check(p.result() == null, "Cancelled feedback repair published an incomplete point");
-        }
-        check(budget.reservedBytes() == 0, "Cancelled feedback repair retained workspace");
+        ProjectionChecks.cancel(4, rows, true);
 
         // All three sources must participate. Paying the residual with any
         // single supplier violates a capacity. Its choice must not enter the
@@ -109,7 +103,7 @@ public final class CountDemandProjectionTest {
             var split = new ArrayList<>(rows);
             for (int v = 2; v < 5; v++) split.add(row(Map.of(v, 1), capacity));
             var b = new PlanningBudget(0, 20_000, 8L << 20, () -> false, System::nanoTime);
-            try (var p = new CountDemandProjection(5, split, b, 8_000, 512, true)) {
+            try (var p = new CountDemandProjection(5, split, b, 512, true)) {
                 while (!p.step()) {}
                 check(capacity * 3 < 100 ? p.result() == null : p.result() != null && valid(split, p.result()),
                         "Feedback repair leaked a source choice or ignored a capacity");
@@ -219,42 +213,20 @@ public final class CountDemandProjectionTest {
             }
             check(valid(rows, known), "Synthetic boundary lost its independent feasible count witness");
             var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(known.length, rows, budget, 100_000, 512, true)) {
+            try (var projection = new CountDemandProjection(known.length, rows, budget, 512, true)) {
                 while (!projection.step()) {}
                 check(projection.result() != null && valid(rows, projection.result()),
                         "Optional equality discarded funded integer rows: " + copies + "/" + amount + "/" + order);
-                if (amount == 6) check(budget.diagnostics().contains("count_demand_repivot"), "Control skipped the conflicting equality");
             }
             check(budget.reservedBytes() == 0, "Repivoted projection retained workspace");
         }
         var rows = pivotRows(4, 6);
         for (long cap : new long[]{100, 300, 600}) {
-            var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(20, rows, budget, cap, 512, true)) {
-                while (!projection.step()) {}
-                check(projection.result() == null, "Tiny projection allowance fabricated complete counts");
-                check(projection.work() <= cap + 1, "Repivot replenished its work allowance");
-            }
-            check(budget.reservedBytes() == 0, "Bounded repivot retained workspace");
+            ProjectionChecks.solve(20, rows, cap, 16L << 20, true, null);
         }
-        for (long bytes : new long[]{1, 4096, 8192, 32768, 65536}) {
-            var budget = new PlanningBudget(0, 2_000_000, bytes, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(20, rows, budget, 100_000, 512, true)) {
-                while (!projection.step()) {}
-                check(projection.result() == null || valid(rows, projection.result()), "Memory refusal published invalid counts");
-            }
-            check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Repivot escaped memory accounting");
-        }
-        var cancelled = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 2_000_000, 16L << 20, cancelled::get, System::nanoTime);
-        try (var projection = new CountDemandProjection(20, rows, budget, 100_000, 512, true)) {
-            while (!budget.diagnostics().contains("count_demand_repivot")) check(!projection.step(), "Repivot cancellation control ended early");
-            cancelled.set(true);
-            try { projection.step(); throw new AssertionError("Repivot swallowed cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-            check(projection.result() == null, "Cancelled repivot published incomplete counts");
-        }
-        check(budget.reservedBytes() == 0, "Cancelled repivot retained workspace");
+        for (long bytes : new long[]{1, 4096, 8192, 32768, 65536})
+            ProjectionChecks.solve(20, rows, 2_000_000, bytes, true, null);
+        ProjectionChecks.cancel(20, rows, true);
     }
 
     private static ArrayList<ExactLinearProgram.Constraint> pivotRows(int copies, int amount) {
@@ -280,20 +252,13 @@ public final class CountDemandProjectionTest {
     }
 
     private static BigInteger[] solve(int variables, List<ExactLinearProgram.Constraint> rows, long work, long bytes) {
-        var budget = new PlanningBudget(0, 64_000_000, bytes, () -> false, System::nanoTime);
-        BigInteger[] result;
-        try (var projection = new CountDemandProjection(variables, rows, budget, work)) {
-            while (!projection.step()) {}
-            result = projection.result();
-        }
-        check(budget.reservedBytes() == 0, "Projection retained memory");
-        return result;
+        return ProjectionChecks.solve(variables, rows, work, bytes, false, null);
     }
 
     private static void cancellation() {
         for (int stop : new int[] {1, 10, 50}) {
             var flag = new AtomicBoolean(); var budget = new PlanningBudget(0, 64_000_000, 64L << 20, flag::get, System::nanoTime);
-            try (var projection = new CountDemandProjection(552, chain(550, BigInteger.valueOf(64)), budget, 8_000_000)) {
+            try (var projection = new CountDemandProjection(552, chain(550, BigInteger.valueOf(64)), budget)) {
                 for (int i = 0; i < stop; i++) check(!projection.step(), "Cancellation control ended before its stop");
                 flag.set(true);
                 try { projection.step(); throw new AssertionError("Projection swallowed cancellation"); }

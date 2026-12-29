@@ -16,7 +16,7 @@ public final class CountProjectionReservationTest {
             try (var owner = RecipeCountModel.forProofs(new GraphCompiler<>(List.of(rule)), "T", 1, Map.of("R", 1L),
                     Map.of(), Set.of(), Set.of(), true, budget)) {
                 long held = budget.reservedBytes();
-                try (var projection = new CountRefinedProjection<>(Objects.requireNonNull(owner), budget, 50_000, 128, false)) {
+                try (var projection = new CountRefinedProjection<>(Objects.requireNonNull(owner), budget, 128, false)) {
                     remaining[0] = cut;
                     try {
                         projection.step();

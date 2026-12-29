@@ -202,7 +202,7 @@ final class RefillOpening<K> implements AutoCloseable {
                 return false;
             }
         } else if (counts != null) {
-            if (!counts.step(searchAllowed)) return false;
+            if (!counts.step()) return false;
             word = counts.result();
         } else {
             // A verified word is taken on the same step that produced it.

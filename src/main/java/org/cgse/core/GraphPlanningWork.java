@@ -137,6 +137,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean allocationAttempted, countAttempted, frontierTruncated;
     private boolean bootstrapTooLarge;
     private boolean triedTargetSeedConsumption;
+    private GraphSourceScout<K> sourceScout;
     private boolean sourceScoutTried, initialSourcesChecked;
     private Iterator<K> alternatives;
     private Set<K> preferredAlternatives = Set.of();
@@ -459,13 +460,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
      * search states and borrow the current worker for one resumable step.
      * No elapsed service from another cursor can expire a parked search. */
     private boolean dispatch(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-        if (countSearch != null && countSearch.waitingFor() != null)
+        // A child may publish an exact proof before its final owner visit.
+        // Drain that handoff before testing whether stock search is blocked.
+        if (countSearch != null && (countSearch.waitingFor() != null || countSearch.confirmedInfeasible())) {
+            if (dispatch == null) dispatch = new SearchDispatch();
             return dispatch.counts(slice, costs);
+        }
         if (waves != null || phase == 4 || phase == 8 || phase == 10 || phase == 17 ||
                 phase == 3 && candidate.feasible() || inventoryBlocked())
             return stepSource(slice, costs);
-        boolean waitingStock = stockViewDelayed || stockView != null && stockView.paused() && phase != 19;
-        if (countSearch == null && allocating == null && !waitingStock && !quantityDeferred)
+        boolean waitingStock = stockViewDelayed || stockView != null && phase != 19;
+        if (countSearch == null && allocating == null && !waitingStock && !quantityDeferred && sourceScout == null)
             return stepSource(slice, costs);
         if (dispatch == null) dispatch = new SearchDispatch();
         return dispatch.next(slice, costs, waitingStock);
@@ -474,13 +479,14 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean stepSource(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
         if (costs != null) costs.select(nesting == 0 ? costOrigin() : null,
                 phase == 0 || phase == 1 ? PlanningCostTrace.Stage.PREPARE : PlanningCostTrace.Stage.SEARCH);
-        if (stockView == null || !stockView.paused() && !validatingStockProposal) return stepPhase(slice);
+        if (stockView == null || phase == 19) return stepPhase(slice);
         try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
     }
 
     private final class SearchDispatch {
         private final AnytimeQueue queue = new AnytimeQueue(budget);
         private final AnytimeQueue.Ticket source = queue.add("source");
+        private final AnytimeQueue.Ticket scout = queue.add("source assignments");
         private final AnytimeQueue.Ticket integer = queue.add("counts");
         private final AnytimeQueue.Ticket allocation = queue.add("allocation");
         private final AnytimeQueue.Ticket views = queue.add("stock");
@@ -492,6 +498,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             boolean terminal = phase == 9 || phase == 0 && pending.isEmpty() &&
                     (allocationAttempted || best == null || singleSourceBill(best));
             source.ready(!terminal && phase != 19);
+            scout.ready(sourceScout != null);
             integer.ready(countSearch != null);
             allocation.ready(allocating != null);
             views.ready(phase == 19 || waitingStock);
@@ -500,6 +507,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (chosen == null) return stepSource(slice, costs);
             try (var turn = chosen.begin()) {
                 if (chosen == integer) return counts(slice, costs);
+                if (chosen == scout) {
+                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.SOURCE_GRAPH : null,
+                            PlanningCostTrace.Stage.SEARCH);
+                    boolean complete = sourceScout.step();
+                    var proposal = sourceScout.poll();
+                    if (proposal != null) queueChoice(proposal, true);
+                    if (complete) closeScout();
+                    return false;
+                }
                 if (chosen == allocation) {
                     if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.ALLOCATION : null,
                             PlanningCostTrace.Stage.SEARCH);
@@ -510,7 +526,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     if (stockView == null) {
                         if (!startStockView()) { stockViewDelayed = false; return false; }
                     } else {
-                        stockView.resume(budget.remainingWork());
                         phase = 19;
                     }
                     stockResumePhase = resume;
@@ -2044,7 +2059,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean stepStockView() {
-        if (!stockView.step()) return false;
+        if (!stockView.step()) {
+            resumeSource();
+            return false;
+        }
         if (stockView.confirmedInfeasible()) {
             blockInventory();
             stockView.close();
@@ -2054,7 +2072,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return true;
         }
         var proposal = stockView.result();
-        if (!stockView.paused() && proposal == null) {
+        if (proposal == null) {
             stockView.close();
             stockView = null;
         }
@@ -2069,11 +2087,15 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 beginVerification(PlanningBudget.CandidateOrigin.STOCK_VIEW);
             }
             phase = 4;
-        } else if (stockResumePhase >= 0) {
+        } else resumeSource();
+        return true;
+    }
+
+    private void resumeSource() {
+        if (stockResumePhase >= 0) {
             phase = stockResumePhase;
             stockResumePhase = -1;
         } else afterSolve();
-        return true;
     }
 
     private boolean stepOutputView() {
@@ -2828,9 +2850,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // when several stock-backed sources need to change together. These
         // assignments only propose candidates: the original frontier remains,
         // and every proposal uses the same cycle solve and exact verification.
-        var proposals = GraphSourceScout.choices(compiler, target, stock, external, requiredSeeds.keySet(), forceCraft, budget);
-        for (var proposal : proposals) queueChoice(proposal, true);
-        budget.note("source_scout", "grouped_assignments=" + proposals.size());
+        sourceScout = new GraphSourceScout<>(compiler, target, stock, external, requiredSeeds.keySet(), forceCraft, budget);
+    }
+
+    private void closeScout() {
+        if (sourceScout != null) sourceScout.close();
+        sourceScout = null;
     }
 
     private void queueChoice(Map<K, Integer> changed) {
@@ -2839,10 +2864,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private void queueChoice(Map<K, Integer> changed, boolean preferred) {
         if (seen.contains(changed) || queued.contains(changed)) return;
-        if (pending.size() >= 4096) {
-            frontierTruncated = true;
-            return;
-        }
         var retained = GraphSourceChoices.retain(changed);
         long bytes = retained.retainedBytes();
         if (!budget.tryReserve(bytes)) {
@@ -3508,6 +3529,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private void closeMeasured() {
+        closeScout();
         if (sourceBill != null) { sourceBill.reset(); sourceBill = null; }
         dropSupply();
         closeOpening();

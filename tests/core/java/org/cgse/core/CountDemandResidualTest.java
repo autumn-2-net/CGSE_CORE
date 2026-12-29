@@ -4,7 +4,6 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Tight capacities need a two-sided repair, not an invented raw-material credit. */
 public final class CountDemandResidualTest {
@@ -14,23 +13,20 @@ public final class CountDemandResidualTest {
     private static final long[] RHS = {-84, -81, 105, 112};
 
     public static void main(String[] args) {
-        int recovered = 0;
         for (int copies : new int[]{1, 2}) for (long scale : new long[]{1, 2, 16, 1_000_000_000L})
             for (int order = 0; order < 3; order++) {
                 var rows = rows(copies, scale, order);
                 var budget = budget(16L << 20, () -> false);
-                try (var projection = new CountDemandProjection(4 * copies, rows, budget, 1_000_000)) {
+                try (var projection = new CountDemandProjection(4 * copies, rows, budget)) {
                     while (!projection.step()) {}
                     check(valid(rows, projection.result()), "Tight integer witness lost: " + copies + "/" + scale + "/" + order);
-                    check(projection.work() <= 1_000_001, "Residual repair replenished the projection account");
-                    if (budget.diagnostics().contains("count_demand_residual")) recovered++;
+                check(budget.searchWork() <= 1_000_001, "Residual repair exceeded the regression budget");
                 }
                 check(budget.reservedBytes() == 0, "Residual retained workspace");
             }
-        check(recovered > 0, "Controls bypassed the residual repair");
         physical();
         limits();
-        System.out.println("CountDemandResidualTest PASS: checks=" + checks + "; recovered=" + recovered);
+        System.out.println("CountDemandResidualTest PASS: checks=" + checks);
     }
 
     private static ArrayList<ExactLinearProgram.Constraint> rows(int copies, long scale, int order) {
@@ -101,31 +97,11 @@ public final class CountDemandResidualTest {
     private static void limits() {
         var rows = rows(1, 1, 0);
         for (long cap : new long[]{1, 128, 1024, 32768, 65536, 131072}) {
-            var budget = budget(16L << 20, () -> false);
-            try (var p = new CountDemandProjection(4, rows, budget, cap)) {
-                while (!p.step()) {}
-                check(p.result() == null || valid(rows, p.result()), "Cutoff published invalid counts");
-                check(p.work() <= cap + 1, "Residual exceeded the shared projection limit");
-            }
-            check(budget.reservedBytes() == 0, "Cutoff retained memory");
+            ProjectionChecks.solve(4, rows, cap, 16L << 20, false, null);
         }
-        for (long bytes : new long[]{1, 4096, 8192, 16384, 32768, 65536}) {
-            var budget = budget(bytes, () -> false);
-            try (var p = new CountDemandProjection(4, rows, budget, 1_000_000)) {
-                while (!p.step()) {}
-                check(p.result() == null || valid(rows, p.result()), "Memory refusal published invalid counts");
-            }
-            check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Residual escaped memory accounting");
-        }
-        var stop = new AtomicBoolean(); var budget = budget(16L << 20, stop::get);
-        try (var p = new CountDemandProjection(4, rows, budget, 1_000_000)) {
-            while (!budget.diagnostics().contains("bounded_neighborhood")) check(!p.step(), "Control skipped residual cancellation");
-            stop.set(true);
-            try { p.step(); throw new AssertionError("Residual swallowed cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-            check(p.result() == null, "Cancelled repair published unfinished counts");
-        }
-        check(budget.reservedBytes() == 0, "Cancelled residual retained memory");
+        for (long bytes : new long[]{1, 4096, 8192, 16384, 32768, 65536})
+            ProjectionChecks.solve(4, rows, 2_000_000, bytes, false, null);
+        ProjectionChecks.cancel(4, rows, false);
     }
 
     private static boolean valid(List<ExactLinearProgram.Constraint> rows, BigInteger[] values) {

@@ -73,7 +73,7 @@ final class RefillTerminalSearch<K> implements AutoCloseable {
                 }
                 search = new CountDemandSearch<>(compiler, original.target(), original.amount(), stock,
                         supplied, requestedSeeds, excluded, original.preserveSeeds(), force, budget, System.nanoTime())
-                        .terminalBoundary(external, allowance - service.work());
+                        .terminalBoundary(external);
                 return false;
             }
             if (search != null) {

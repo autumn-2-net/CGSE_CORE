@@ -67,7 +67,7 @@ public final class CountClosedDemandTest {
         verify(rows, new BigInteger[]{n, n}, 4_000, true);
         rows.add(row(n.subtract(ONE), Map.of(1, ONE)));
         var b = budget(8L << 20, new AtomicBoolean());
-        try (var p = new CountDemandProjection(2, rows, b, 4_000)) {
+        try (var p = new CountDemandProjection(2, rows, b)) {
             while (!p.step()) {}
             require(p.result() == null, "Crossed the stock ceiling");
         }
@@ -103,7 +103,7 @@ public final class CountClosedDemandTest {
     private static void verify(List<ExactLinearProgram.Constraint> rows, BigInteger[] expected,
                                int allowance, boolean jump) {
         var b = budget(16L << 20, new AtomicBoolean());
-        try (var p = new CountDemandProjection(expected.length, rows, b, allowance)) {
+        try (var p = new CountDemandProjection(expected.length, rows, b)) {
             while (!p.step()) {}
             var x = p.result();
             require(Arrays.equals(x, expected), "Wrong fixed point at " + expected.length + ", work " + p.work());
@@ -127,7 +127,7 @@ public final class CountClosedDemandTest {
         for (int when : new int[]{1, 50, 200, 280, 430}) {
             var cancel = new AtomicBoolean();
             var b = budget(8L << 20, cancel);
-            try (var p = new CountDemandProjection(size, rows, b, 70_000)) {
+            try (var p = new CountDemandProjection(size, rows, b)) {
                 for (int i = 0; i < when; i++) if (p.step()) break;
                 if (p.result() == null) {
                     cancel.set(true);

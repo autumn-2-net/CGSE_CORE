@@ -130,7 +130,7 @@ public final class CountPropagationDivisionTest {
         var budget = new PlanningBudget(0, 8_000_000, 16L << 20, stop::get, System::nanoTime);
         budget.threadWork();
         List<ExactLinearProgram.Constraint> rows = List.of(row);
-        AutoCloseable search = projection ? new CountDemandProjection(low.length, rows, budget, 64_000_000) :
+        AutoCloseable search = projection ? new CountDemandProjection(low.length, rows, budget) :
                 new CountDemandAllocation(low.length, rows, List.of(row.terms().entrySet().stream()
                         .filter(e -> e.getValue().signum() < 0).mapToInt(Map.Entry::getKey).toArray()), budget);
         try {

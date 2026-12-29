@@ -25,7 +25,7 @@ public final class CountDemandPublicationTest {
 
     private static long trial(boolean residual, boolean reverse, long allowance, long timeout, boolean expected) {
         var owner = new PlanningBudget[1];
-        var budget = new PlanningBudget(1, 1_000_000, 16L << 20, () -> false, () ->
+        var budget = new PlanningBudget(1, allowance, 16L << 20, () -> false, () ->
                 owner[0] != null && owner[0].nodes() >= timeout ? 1_000_000L : 0L);
         owner[0] = budget;
         var rows = rows(reverse);
@@ -33,19 +33,19 @@ public final class CountDemandPublicationTest {
         long preceding = 0;
         try {
             if (residual) {
-                try (var search = new CountDemandResidual(rows, CENTER, budget, allowance)) {
+                try (var search = new CountDemandResidual(rows, CENTER, budget)) {
                     while (!search.step()) preceding = budget.nodes();
                     point = search.result();
                 }
             } else {
-                try (var search = new CountDemandProjection(2, rows, budget, allowance).repairFrom(CENTER)) {
+                try (var search = new CountDemandProjection(2, rows, budget).repairFrom(CENTER)) {
                     while (!search.step()) preceding = budget.nodes();
                     point = search.result();
-                    check(search.work() <= allowance, "Local allowance exceeded");
                 }
             }
         } catch (PlanningBudget.Exhausted exhausted) {
-            if (exhausted.limit() != PlanningBudget.Limit.TIMEOUT || expected) throw exhausted;
+            var expectedLimit = timeout == Long.MAX_VALUE ? PlanningBudget.Limit.SEARCH_LIMIT : PlanningBudget.Limit.TIMEOUT;
+            if (exhausted.limit() != expectedLimit || expected) throw exhausted;
         }
         check(budget.reservedBytes() == 0, "Leaked projection memory");
         check(expected ? Arrays.equals(CENTER, point) : point == null, "Unexpected point at " + budget.nodes());
@@ -60,7 +60,7 @@ public final class CountDemandPublicationTest {
                 new ExactLinearProgram.Constraint(Map.of(0, ONE.negate()), huge.negate()),
                 new ExactLinearProgram.Constraint(Map.of(0, huge, 1, ONE.negate()), BigInteger.ZERO)));
         if (reverse) Collections.reverse(rows);
-        try (var projection = new CountDemandProjection(2, rows, budget, 500_000)) {
+        try (var projection = new CountDemandProjection(2, rows, budget)) {
             while (!projection.step()) {}
             check(projection.result() == null, "A 2047-bit bound escaped the projection precision guard");
         }
@@ -74,10 +74,8 @@ public final class CountDemandPublicationTest {
                 long work = trial(residual, reverse, 500_000, Long.MAX_VALUE, true);
                 trial(residual, reverse, 500_000, work, true);
                 trial(residual, reverse, 500_000, work - 1, false);
-                if (!residual) {
-                    check(trial(false, reverse, work, Long.MAX_VALUE, true) == work, "Unstable exact payment");
-                    trial(false, reverse, work - 1, Long.MAX_VALUE, false);
-                }
+                check(trial(residual, reverse, work, Long.MAX_VALUE, true) == work, "Unstable exact payment");
+                trial(residual, reverse, work - 1, Long.MAX_VALUE, false);
             }
         }
         System.out.println("CountDemandPublicationTest PASS");

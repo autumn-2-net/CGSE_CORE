@@ -69,15 +69,8 @@ public final class CountRepairFeedbackTest {
     }
 
     private static BigInteger[] repair(List<Constraint> rows, BigInteger[] seed, long allowance, long memory) {
-        var budget = new PlanningBudget(0, 100_000, memory, () -> false, System::nanoTime);
         var prior = seed.clone();
-        BigInteger[] answer;
-        try (var work = new CountDemandProjection(seed.length, rows, budget, allowance).repairFrom(seed)) {
-            while (!work.step()) {}
-            answer = work.result();
-            check(work.work() <= allowance, "Uncharged work");
-        }
-        check(budget.reservedBytes() == 0 && budget.peakBytes() <= memory, "Workspace leak");
+        var answer = ProjectionChecks.solve(seed.length, rows, allowance, memory, false, seed);
         check(Arrays.equals(seed, prior), "Changed the earlier count vector");
         if (answer != null) check(valid(rows, answer), "Unverified point");
         return answer;
@@ -91,7 +84,7 @@ public final class CountRepairFeedbackTest {
                 repair(rows, new BigInteger[]{ZERO, ZERO}, cap, memory);
         var stop = new AtomicBoolean();
         var budget = new PlanningBudget(0, 100_000, 1L << 20, stop::get, System::nanoTime);
-        try (var work = new CountDemandProjection(2, rows, budget, 8192).repairFrom(new BigInteger[]{ZERO, ZERO})) {
+        try (var work = new CountDemandProjection(2, rows, budget).repairFrom(new BigInteger[]{ZERO, ZERO})) {
             stop.set(true);
             while (!work.step()) {}
             throw new AssertionError("Cancellation lost");

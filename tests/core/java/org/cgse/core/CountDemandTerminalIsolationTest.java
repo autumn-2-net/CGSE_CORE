@@ -95,7 +95,7 @@ public final class CountDemandTerminalIsolationTest {
     private static CountDemandSearch<String> arm(GraphCompiler<String> compiler, PlanningBudget budget,
                                                   RecipeCountModel<String> parent, GraphRecipe<String> omit) {
         var search = new CountDemandSearch<>(compiler, "T", 4, STOCK, TERMS, Map.of(), Set.of(),
-                true, true, budget, System.nanoTime()).terminalBoundary(Set.of(), 200_000);
+                true, true, budget, System.nanoTime()).terminalBoundary(Set.of());
         if (omit != null) search.avoidConversion(omit);
         if (parent != null) search.borrow(parent);
         return search;

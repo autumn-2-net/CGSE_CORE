@@ -77,7 +77,7 @@ public final class CountLowerCycleTest {
                 demand.negate()));
         Collections.shuffle(rows, rnd);
         var b = new PlanningBudget(0, 20_000, 64L << 10, () -> false, System::nanoTime);
-        try (var p = new CountDemandProjection(size, rows, b, 20_000)) {
+        try (var p = new CountDemandProjection(size, rows, b)) {
             while (!p.step()) {}
             if (offset < 0) {
                 check(p.result() != null, "Missed integer fixed point");

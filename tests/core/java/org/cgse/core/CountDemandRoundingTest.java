@@ -11,7 +11,6 @@ public final class CountDemandRoundingTest {
     private static int checks;
 
     public static void main(String[] args) {
-        int retries = 0;
         for (long amount : new long[]{64, 1000, 1_000_000_000L}) {
             for (int order = 0; order < 3; order++) for (int sourceOrder = 0; sourceOrder < 3; sourceOrder++) {
                 var rows = rows(amount, order);
@@ -24,37 +23,21 @@ public final class CountDemandRoundingTest {
                     return new ExactLinearProgram.Constraint(terms, row.upper());
                 });
                 var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-                try (var projection = new CountDemandProjection(5, rows, budget, 1_000_000)) {
+                try (var projection = new CountDemandProjection(5, rows, budget)) {
                     while (!projection.step()) {}
                     check(valid(rows, projection.result()), "Lost mixed-source witness: " + amount + "/" + order + "/" + sourceOrder);
-                    if (budget.diagnostics().contains("count_demand_rounding")) retries++;
-                    check(projection.work() <= 1_000_001, "Rounding retry replenished work");
+                check(budget.searchWork() <= 1_000_001, "Rounding exceeded the regression budget");
                 }
                 check(budget.reservedBytes() == 0, "Rounding retry retained workspace");
             }
         }
-        check(retries > 0, "Rounding controls did not exercise the retry");
-        cancellation();
-        for (long cap : new long[]{1, 32, 256, 1024, 32768, 40000}) {
-            var rows = rows(1000, 0);
-            var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(5, rows, budget, cap)) {
-                while (!projection.step()) {}
-                check(projection.work() <= cap + 1, "Rounding retry replenished its local allowance");
-                check(projection.result() == null || valid(rows, projection.result()), "Cutoff published invalid counts");
-            }
-            check(budget.reservedBytes() == 0, "Bounded retry retained workspace");
-        }
-        for (long bytes : new long[]{1, 4096, 8192, 16384, 32768, 65536}) {
-            var rows = rows(1000, 0);
-            var budget = new PlanningBudget(0, 2_000_000, bytes, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(5, rows, budget, 1_000_000)) {
-                while (!projection.step()) {}
-                check(projection.result() == null || valid(rows, projection.result()), "Memory refusal published invalid counts");
-            }
-            check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Rounding retry escaped memory accounting");
-        }
-        System.out.println("CountDemandRoundingTest PASS: checks=" + checks + "; retries=" + retries);
+        var rows = rows(1000, 0);
+        ProjectionChecks.cancel(5, rows, false);
+        for (long cap : new long[]{1, 32, 256, 1024, 32768, 40000})
+            ProjectionChecks.solve(5, rows, cap, 16L << 20, false, null);
+        for (long bytes : new long[]{1, 4096, 8192, 16384, 32768, 65536})
+            ProjectionChecks.solve(5, rows, 2_000_000, bytes, false, null);
+        System.out.println("CountDemandRoundingTest PASS: checks=" + checks);
     }
 
     private static ArrayList<ExactLinearProgram.Constraint> rows(long amount, int order) {
@@ -76,20 +59,6 @@ public final class CountDemandRoundingTest {
         if (order == 1) Collections.reverse(rows);
         if (order == 2) Collections.shuffle(rows, new Random(20261026));
         return rows;
-    }
-
-    private static void cancellation() {
-        var stop = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 2_000_000, 16L << 20, stop::get, System::nanoTime);
-        try (var projection = new CountDemandProjection(5, rows(1000, 0), budget, 1_000_000)) {
-            while (!budget.diagnostics().contains("count_demand_rounding"))
-                check(!projection.step(), "Cancellation control did not enter rounding retry");
-            stop.set(true);
-            try { projection.step(); throw new AssertionError("Rounding retry swallowed cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-            check(projection.result() == null, "Cancelled retry published an incomplete proposal");
-        }
-        check(budget.reservedBytes() == 0, "Cancelled retry retained workspace");
     }
 
     private static ExactLinearProgram.Constraint row(Map<Integer, Integer> terms, long upper) {

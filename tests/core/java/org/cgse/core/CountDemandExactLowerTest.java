@@ -15,7 +15,7 @@ public final class CountDemandExactLowerTest {
     private static GraphPlan<String> run(GraphCompiler<String> compiler, long amount, Map<String, Long> stock,
                                           Map<String, Long> reserve, PlanningBudget budget) {
         try (var work = new CountDemandSearch<>(compiler, "T", amount, stock, Set.of(), reserve, Set.of(), false, true,
-                budget, System.nanoTime()).structuralOnly(1_000_000)) {
+                budget, System.nanoTime()).structuralOnly()) {
             while (!work.step()) {}
             var plan = work.result();
             check(plan != null && plan.feasible(), "Structural candidate missing: " + budget.diagnostics());
@@ -88,7 +88,7 @@ public final class CountDemandExactLowerTest {
         var recipes = List.of(r("finish", Map.of("raw", 1L), Map.of("T", 1L)));
         var budget = budget(); budget.failureDetail("prior owner conclusion");
         try (var work = new CountDemandSearch<>(new GraphCompiler<>(recipes), "T", 1, Map.of(), Set.of(), Map.of(),
-                Set.of(), false, true, budget, System.nanoTime()).structuralOnly(1_000_000)) {
+                Set.of(), false, true, budget, System.nanoTime()).structuralOnly()) {
             int steps = 0;
             while (!work.step()) check(++steps < 10_000, "Blocked bounds did not hand off to the old projection");
             check(work.result() == null, "Infeasible net model invented an executable word");

@@ -30,7 +30,7 @@ public final class CountDemandTerminalStartupTest {
         var expected = preserve && ore == 0 ? Map.of("ore", BigInteger.ONE) : Map.of();
         var budget = new PlanningBudget(0, 800_000, 64L << 20, () -> false, System::nanoTime);
         try (var search = new CountDemandSearch<>(compiler, "T", 1, stock, Set.of("ore"), Map.of(),
-                Set.of(), preserve, true, budget, System.nanoTime()).terminalBoundary(Set.of(), 800_000)) {
+                Set.of(), preserve, true, budget, System.nanoTime()).terminalBoundary(Set.of())) {
             while (!search.step()) {}
             var plan = search.result();
             if (plan == null || !expected.equals(plan.missingExact()) || plan.feasible() != expected.isEmpty())

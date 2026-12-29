@@ -76,7 +76,7 @@ public final class CountSignedFeedbackTest {
 
     private static void checkProjection(List<ExactLinearProgram.Constraint> rows, int n, int sign, int allowance) {
         var budget = budget(25_000);
-        try (var p = new CountDemandProjection(n, rows, budget, allowance)) {
+        try (var p = new CountDemandProjection(n, rows, budget)) {
             while (!p.step()) {}
             var point = p.result();
             if (sign < 0) {

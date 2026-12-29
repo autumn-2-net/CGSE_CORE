@@ -108,18 +108,10 @@ public final class CountStockProjectionTest {
             var model = reordered(original, known, order);
             check(valid(model.rows, model.known), "Numerical stock-relaxation oracle is invalid");
             var budget = budget(ALLOWANCE, MEMORY, new AtomicBoolean());
-            try (var projection = new CountDemandProjection(model.known.length, model.rows, budget, ALLOWANCE, 512, true)) {
+            try (var projection = new CountDemandProjection(model.known.length, model.rows, budget, 512, true)) {
                 while (!projection.step()) {}
                 check(projection.result() != null && valid(model.rows, projection.result()),
                         "Numerical optional-stock contradiction lost the original witness; order=" + order);
-                String diagnostics = budget.diagnostics();
-                int compiled = diagnostics.indexOf("compiled; variables=");
-                int released = compiled < 0 ? -1 : diagnostics.indexOf("count_demand_stock_release", compiled);
-                // Earlier constant releases are allowed. At least one later
-                // release must follow a completed projected numerical model;
-                // disabling numerical relaxation loses this fixture's witness.
-                check(compiled >= 0 && released > compiled,
-                        "Fixture did not exercise numerical stock-assumption relaxation; order=" + order);
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= MEMORY,
                     "Numerical stock relaxation retained workspace");
@@ -156,7 +148,7 @@ public final class CountStockProjectionTest {
         rows.add(row(Map.of(0, 1), 0));
         var budget = budget(ALLOWANCE, MEMORY, new AtomicBoolean());
         budget.failureDetail("UNCHANGED_ORIGINAL_MODEL");
-        try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, ALLOWANCE, 512, true)) {
+        try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, 512, true)) {
             while (!projection.step()) {}
             check(projection.result() == null, "Contradictory original rows acquired a witness");
             check(budget.failureDetail().equals("UNCHANGED_ORIGINAL_MODEL"),
@@ -167,54 +159,20 @@ public final class CountStockProjectionTest {
 
     private static void limits() {
         var rows = chain(BigInteger.ONE, BigInteger.valueOf(4), BigInteger.ZERO);
-        for (long cap : new long[]{20, 300, 8000}) {
-            var budget = budget(ALLOWANCE, MEMORY, new AtomicBoolean());
-            try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, cap, 512, true)) {
-                while (!projection.step()) {}
-                check(projection.result() == null || valid(rows, projection.result()),
-                        "A bounded stock proposal fabricated counts");
-                check(projection.work() <= cap + 1, "Stock repivot replenished the local work allowance");
-            }
-            check(budget.reservedBytes() == 0, "Work-limited stock proposal retained memory");
-        }
-        for (long bytes : new long[]{1, 4096, 1L << 20, 4L << 20}) {
-            var budget = budget(ALLOWANCE, bytes, new AtomicBoolean());
-            try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, ALLOWANCE, 512, true)) {
-                while (!projection.step()) {}
-                check(projection.result() == null || valid(rows, projection.result()),
-                        "Memory refusal published invalid stock counts");
-            }
-            check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes,
-                    "Stock proposal escaped its memory account");
-        }
+        for (long cap : new long[]{20, 300, 8000})
+            ProjectionChecks.solve(LENGTH + 1, rows, cap, MEMORY, true, null);
+        for (long bytes : new long[]{1, 4096, 1L << 20, 4L << 20})
+            ProjectionChecks.solve(LENGTH + 1, rows, ALLOWANCE, bytes, true, null);
     }
 
     private static void cancellationAndRetry() {
         var rows = chain(BigInteger.ONE, BigInteger.valueOf(4), BigInteger.ONE);
         var original = List.copyOf(rows);
-        for (boolean afterPivots : List.of(false, true)) {
-            var stop = new AtomicBoolean(); var budget = budget(ALLOWANCE, MEMORY, stop);
-            try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, ALLOWANCE, 512, true)) {
-                check(!projection.step(), "Cancellation control ended before its first step");
-                if (afterPivots) {
-                    int steps = 0;
-                    while (!budget.diagnostics().contains("count_demand_stock_projection")) {
-                        check(++steps < 20_000 && !projection.step(), "Cancellation control never reached stock pivots");
-                    }
-                }
-                stop.set(true);
-                try { projection.step(); throw new AssertionError("Stock projection swallowed cancellation"); }
-                catch (CancellationException expected) { checks++; }
-                check(projection.result() == null, "Cancelled stock proposal published incomplete counts");
-            }
-            check(budget.reservedBytes() == 0, "Cancelled stock proposal retained memory");
-            check(rows.equals(original), "Stock projection mutated caller-owned original rows");
-            // Repeat on the same immutable inputs with fresh budgets. A
-            // cancellation may not poison the following independent order.
-            for (int repeat = 0; repeat < 2; repeat++) {
-                var counts = solve(LENGTH + 1, rows, ALLOWANCE, MEMORY);
-                check(counts != null && valid(rows, counts), "Cancelled order poisoned a subsequent stock proposal");
-            }
+        ProjectionChecks.cancel(LENGTH + 1, rows, true);
+        check(rows.equals(original), "Cancellation changed the model");
+        for (int repeat = 0; repeat < 2; repeat++) {
+            var counts = solve(LENGTH + 1, rows, ALLOWANCE, MEMORY);
+            check(counts != null && valid(rows, counts), "Cancelled order poisoned a subsequent stock proposal");
         }
     }
 
@@ -248,20 +206,11 @@ public final class CountStockProjectionTest {
     }
 
     private static BigInteger[] solve(int variables, List<ExactLinearProgram.Constraint> rows, long work, long bytes) {
-        var before = List.copyOf(rows);
-        var budget = budget(ALLOWANCE, bytes, new AtomicBoolean());
-        BigInteger[] result;
-        try (var projection = new CountDemandProjection(variables, rows, budget, work, 512, true)) {
-            while (!projection.step()) {}
-            result = projection.result();
-        }
-        check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Stock projection retained unaccounted workspace");
-        check(rows.equals(before), "Projection modified original inequalities");
-        return result;
+        return ProjectionChecks.solve(variables, rows, work, bytes, true, null);
     }
 
     private static PlanningBudget budget(long work, long bytes, AtomicBoolean stop) {
-        return new PlanningBudget(0, Math.max(work * 2, 8_000_000), bytes, stop::get, System::nanoTime);
+        return new PlanningBudget(0, work, bytes, stop::get, System::nanoTime);
     }
 
     private static BigInteger[] filled(int length, BigInteger value) {

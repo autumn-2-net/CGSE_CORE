@@ -12,7 +12,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final GraphCompiler<K> compiler;
     private final K target;
-    private final long amount, started, allowance;
+    private final long amount, started;
     private final Map<K, Long> stock, seeds;
     private final Set<K> external;
     private Set<K> physicalSupply;
@@ -59,15 +59,6 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         this.compiler = compiler; this.target = target; this.amount = amount; this.stock = stock;
         this.external = external; this.seeds = seeds; this.excluded = excluded;
         this.preserve = preserve; this.force = force; this.budget = budget; this.started = started;
-        // Leave at least half of the remaining account for the ordinary
-        // portfolio. This candidate has no independent or replenished budget.
-        allowance = Math.min(8_388_608, budget.remainingWork() / 2);
-    }
-
-    // An unsuccessful payment probe can yield its unused service to
-    // the next payment strategy. Never transfer a funded stock turn.
-    long unspentPaymentWork() {
-        return done && physicalSupply != null && result == null ? Math.max(0L, allowance - work) : 0L;
     }
 
     void borrow(RecipeCountModel<K> owner) {
@@ -108,26 +99,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
 
     AllocationSearch.Candidate<K> assembly() { return candidate; }
 
-    boolean step() { return step(true); }
-
-    // A slice can revoke permission to search while the scheduled
-    // word still needs its stock, production and seed checks. Only
-    // that word may finish. Its work stays on the request account.
-    boolean step(boolean searchAllowed) {
+    boolean step() {
         if (done) return true;
         long before = budget.threadTicks();
         String detail = budget.failureDetail();
         try {
             budget.checkpoint();
-            if (!searchAllowed || work >= allowance) {
-                if (candidate == null) return finish();
-                return checkWord(false);
-            }
             if (phase == 0) {
-                // A floor probe already borrows the complete row model.
-                // It cannot restart a fresh projection. Keep its paid
-                // turn even when a full cold build would not qualify.
-                if (allowance < 65536 && !floorProbe) return finish();
                 model = parent != null ? parent.terminalView(external) :
                         RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
                 if (model == null) return finish();
@@ -192,7 +170,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 var attempt = completion;
                 completion = null;
                 if (attempt.result() != null) return order(attempt.result());
-                return adjust(attempt.seed(), attempt.remaining());
+                return adjust(attempt.seed());
             }
             if (adjustment != null) {
                 if (!adjustment.step()) return false;
@@ -253,12 +231,12 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                 // the original projection and unmodified counts available.
                 if (physicalSupply == null) {
                     budget.note("count_cyclic_stock", "restore_existing_balances");
-                    return adjust(originalCounts, Math.max(0, allowance - work) / 8);
+                return adjust(originalCounts);
                 }
                 return project();
             }
             if (reverse != null) return stepReverse();
-            if (candidate != null) return checkWord(true);
+            if (candidate != null) return checkWord();
             if (schedule != null) {
                 // A long balanced scan can make tiny progress on a large
                 // shared-input cycle. Try the other endpoint before spending
@@ -276,7 +254,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
             return finish();
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
-            if (searchAllowed && work < allowance && reverseCandidate && schedule != null) {
+            if (reverseCandidate && schedule != null) {
                 // Assembly and seed/production checking belong to the optional
                 // reverse attempt too. Its workspace must not discard the
                 // suspended forward scan after the reverse scheduler exits.
@@ -289,13 +267,12 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         } finally { work += charges.add(budget, before); }
     }
 
-    private boolean checkWord(boolean retry) {
+    private boolean checkWord() {
         if (!candidate.step()) return false;
         if (candidate.plan != null && (candidate.plan.feasible() || physicalSupply != null)) {
             result = candidate.plan;
             return finish();
         }
-        if (!retry) return finish();
         rememberStartup();
         candidate.close(); candidate = null;
         if (reverseCandidate) return afterReverse();
@@ -313,14 +290,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         // A relaxed purchase domain changes the rows. Recompute every debt
         // on that model before attempting either physical order.
         fromFloors = true;
-        long share = Math.max(0, allowance - work) / 8;
-        if (deferredReachability) completion = floors.complete(parent, seed, external, share);
+        if (deferredReachability) completion = floors.complete(parent, seed, external);
         if (completion != null) return false;
-        return adjust(seed, share);
+        return adjust(seed);
     }
 
-    private boolean adjust(BigInteger[] seed, long share) {
-        adjustment = new CountDemandProjection(seed.length, model.constraints, budget, share).repairFrom(seed);
+    private boolean adjust(BigInteger[] seed) {
+        adjustment = new CountDemandProjection(seed.length, model.constraints, budget).repairFrom(seed);
         return false;
     }
 
@@ -354,13 +330,13 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     }
 
     private boolean project() {
-        if (floorProbe || allowance - work < 32768) return finish();
+        if (floorProbe) return finish();
         // Abundant stock leaves optional producers free during propagation.
         // Use a bounded wider projection here so a smaller order does not lose
         // this candidate solely because its exact lower bounds fix fewer runs.
         if (projection != null) projection.close();
         projection = new CountRefinedProjection<>(model, budget,
-                Math.max(0, allowance - work) * 3 / 4, 512, true);
+                512, true);
         if (physicalSupply == null) projection.reuseStockChoices();
         projectionPending = true; projectionScheduled = false;
         return false;
@@ -440,7 +416,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         // can still reveal a much smaller startup obligation. Try completing
         // that obligation only after both original orderings have had their
         // turn; do not replace a suspended physical scan with this proposal.
-        if (startupTried || startupLoans.isEmpty() || allowance - work < 32768) return finish();
+        if (startupTried || startupLoans.isEmpty()) return finish();
         startupTried = true;
         restore();
         startupSeeds = new LinkedHashMap<>(seeds);
@@ -470,8 +446,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         // obligations from the previous counts before redoing elimination.
         // A repaired point still has to be ordered and physically checked.
         if (projection != null) { projection.close(); projection = null; }
-        adjustment = new CountDemandProjection(counts.length, model.constraints, budget,
-                (allowance - work) / 8).repairFrom(counts);
+        adjustment = new CountDemandProjection(counts.length, model.constraints, budget).repairFrom(counts);
         return false;
     }
 

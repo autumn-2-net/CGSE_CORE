@@ -78,7 +78,7 @@ public final class CountLastOutputTest {
         try (var model = RecipeCountModel.region(actions(), Map.of("T", BigInteger.valueOf(6), "A", ONE),
                      Map.of(), Set.of("R"), budget);
              var topology = new CountScheduleTopology<>(model, proposed, budget, true).forOrdering();
-             var trial = new CountRefinedProjection<>(model, budget, 500_000, 512, true, proposed)) {
+             var trial = new CountRefinedProjection<>(model, budget, 512, true, proposed)) {
             while (!topology.step()) {}
             while (!trial.step()) {}
             check(topology.largestGroup() > 1 && trial.result() != null, "not a balanced cycle");

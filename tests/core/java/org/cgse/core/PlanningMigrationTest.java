@@ -123,7 +123,7 @@ public final class PlanningMigrationTest {
         try {
             worker.submit(() -> { b.threadWork(); b.charge(65536); }).get();
             try (var search = new CountDemandSearch<>(new GraphCompiler<>(rules), "T", q, Map.of(), Set.of(),
-                    Map.of("A", 1L), Set.of(), false, true, b, System.nanoTime()).structuralOnly(1_000_000)) {
+                    Map.of("A", 1L), Set.of(), false, true, b, System.nanoTime()).structuralOnly()) {
                 for (int turn = 0; ; turn++) {
                     if (turn == 5000) throw new AssertionError("stalled lower");
                     boolean hot = hotFirst ^ (turn != 0 && migrate);

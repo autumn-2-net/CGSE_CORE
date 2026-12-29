@@ -61,7 +61,7 @@ public final class CountDemandCornerTest {
     private static void compare(boolean next) {
         var rows = constraints(MIX, 3, 7, 7, 1, 5);
         var budget = budget(new AtomicBoolean(), next);
-        try (var p = new CountDemandProjection(5, rows, budget, WORK, 512, true)) {
+        try (var p = new CountDemandProjection(5, rows, budget, 512, true)) {
             while (!p.step()) {}
             var first = p.result();
             var before = checked(rows, first);
@@ -81,7 +81,7 @@ public final class CountDemandCornerTest {
         var rows = constraints(TIGHT, 4, 1, 2, 2, 3, 6);
         var stop = new AtomicBoolean();
         var budget = budget(stop, next);
-        try (var p = new CountDemandProjection(6, rows, budget, WORK, 512, true)) {
+        try (var p = new CountDemandProjection(6, rows, budget, 512, true)) {
             while (!budget.diagnostics().contains("retry_floor;"))
                 if (p.step()) throw new AssertionError("Raw shortage did not trigger repair");
             stop.set(cancel);
@@ -105,7 +105,7 @@ public final class CountDemandCornerTest {
         var budget = budget(new AtomicBoolean(), next);
         try (var search = new CountDemandSearch<>(new GraphCompiler<>(recipes), "goal", 1, Map.of(),
                 Set.of("a", "b"), Map.of(), Set.of(), true, true, budget, System.nanoTime())
-                .terminalBoundary(Set.of(), WORK)) {
+                .terminalBoundary(Set.of())) {
             search.keepCorner();
             while (!search.step()) {}
             var first = search.result();

@@ -13,7 +13,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private final GraphCompiler<K> compiler;
     private final K target;
     private final long amount, started;
-    private long allowance;
     private final Map<K, Long> stock, seeds;
     private final Set<K> external;
     private final Set<String> excluded;
@@ -40,7 +39,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private Iterator<Map.Entry<Integer, BigInteger>> lowerTerms;
     private BigInteger lowerTotal;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private long lowerStarted, lowerAllowance;
     private CountRefinedProjection<K> projection;
     private CountReverseSchedule<K> reverse;
     private CountScheduleTopology<K> topology;
@@ -48,7 +46,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private boolean projectedCounts, reverseTried, structuralOnly, projectionPending;
     private boolean refinementTried, rejectInitial, scheduledCounts;
     private GraphPlan<K> result;
-    private long work, attemptStarted, memory;
+    private long work, memory;
     private int attempt, phase;
     private boolean done;
     private Map<K, Long> startupSeeds;
@@ -68,36 +66,27 @@ final class CountDemandSearch<K> implements AutoCloseable {
         this.compiler = compiler; this.target = target; this.amount = amount; this.stock = stock;
         this.external = external; this.seeds = seeds; this.excluded = excluded;
         this.preserve = preserve; this.force = force; this.budget = budget; this.started = started;
-        allowance = Math.min(2_000_000, budget.remainingWork() / 8);
     }
 
-    /** A separately bounded terminal-boundary proposal, without repeating the
-     * ordinary source portfolio. The caller retains its verified incumbent. */
-    CountDemandSearch<K> structuralOnly(long maximumWork) {
+    CountDemandSearch<K> structuralOnly() {
         if (phase != 0) throw new IllegalStateException("Search already started");
         structuralOnly = true;
-        allowance = Math.max(0, Math.min(maximumWork, budget.remainingWork()));
         return this;
     }
 
     /** The proposal may purchase only the additional supplied ports.
      * Physical assembly still uses the original stock, bindings and emitters. */
-    CountDemandSearch<K> terminalBoundary(Set<K> physicalSupply, long maximumWork) {
-        structuralOnly(maximumWork);
+    CountDemandSearch<K> terminalBoundary(Set<K> physicalSupply) {
+        structuralOnly();
         this.physicalSupply = Objects.requireNonNull(physicalSupply);
         return this;
     }
 
-    boolean step() { return advanceProposal(false); }
-
-    boolean advanceProposal(boolean settleWord) {
+    boolean step() {
         if (done) return true;
         String previous = budget.failureDetail();
         try (var turn = service.enter(budget)) {
             budget.checkpoint();
-            // A terminal promotion can have a smaller turn than its caller.
-            // Complete only this physical word. Do not retry, rescale or repair.
-            if (work >= allowance && (!settleWord || candidate == null)) return finish();
             if (phase == 0) {
                 if (!prepare()) return finish();
                 if (structuralOnly) { phase = 1; return beginExactLower(); }
@@ -111,10 +100,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 budget.note("count_demand_split", "found=" + proposed);
                 if (!proposed) { counts = null; return beginProjection(); }
                 lowerRow = 0; lowerTerms = null; validatingLower = true;
-                // Use the original time account, and recheck all projected
-                // rows from the beginning before building a firing word.
-                lowerStarted = service.work();
-                lowerAllowance = allowance - lowerStarted;
                 return false;
             }
             if (exactLower != null || validatingLower) return stepExactLower();
@@ -124,7 +109,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
                     result = candidate.plan;
                     return finish();
                 }
-                if (work >= allowance) return finish();
                 if (!tryingLower && completeStartup()) return false;
                 return nextAttempt();
             }
@@ -171,8 +155,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 counts = proposed;
                 projectedCounts |= projection.refined();
                 if (physicalSupply != null) {
-                    long remaining = Math.max(0, allowance - service.work());
-                    trimming = new CountDemandTrim(model.constraints, counts, budget, remaining / 4);
+                    trimming = new CountDemandTrim(model.constraints, counts, budget);
                 } else scheduleVerifiedCounts();
                 return false;
             }
@@ -215,12 +198,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
                 scheduleCounts();
                 return false;
             }
-            // Reserve half the shared scout quota for reversible allocation.
-            // Two stalled feedback closures must not consume that strategy's
-            // entire turn. Completed counts still reach physical verification.
-            // Existing source search tries the preferred order, so scout its
-            // opposite first; unused propagation quota remains available later.
-            if (work - attemptStarted >= allowance / 4) return nextAttempt();
             for (int visit = 0; visit < 32; visit++) {
                 budget.check();
                 if (pending.isEmpty()) {
@@ -280,16 +257,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
         omittedConversion = conversion.id();
     }
 
-    // Standalone terminal proposals budget construction against their actual
-    // reachable incidence count. Do not charge a second minimum after the
-    // owner has already spent part of the grant preparing the purchase set.
-    private boolean terminalProposal() { return physicalSupply != null && parent == null; }
-
     private boolean prepare() {
-        if (allowance < 32768 && !terminalProposal()) return false;
         model = parent != null ? parent.terminalView(external) :
                 physicalSupply != null ? RecipeCountModel.terminalProposal(compiler, target, amount, stock,
-                        seeds, external, excluded, force, budget, allowance) :
+                        seeds, external, excluded, force, budget) :
                 RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
         if (model == null) return false;
         long terms = 0;
@@ -352,7 +323,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
             budget.check(); deficits[i] = model.constraints.get(i).upper().negate();
             if (deficits[i].signum() > 0) { queued.set(i); pending.addLast(i); }
         }
-        attemptStarted = work;
     }
 
     private boolean nextAttempt() {
@@ -393,10 +363,10 @@ final class CountDemandSearch<K> implements AutoCloseable {
             return false;
         }
         if (projection != null) projection.close(); projection = null;
-        if (!refinementTried && scheduledCounts && allowance - work >= 32768) {
+        if (!refinementTried && scheduledCounts) {
             refinementTried = true; rejectInitial = true; projectionPending = true;
             projection = new CountRefinedProjection<>(model, budget,
-                    Math.max(0, allowance - work) * 3 / 4, 128, false, counts).omit(omittedColumn);
+                    128, false, counts).omit(omittedColumn);
             return false;
         }
         if (projectedCounts) {
@@ -421,7 +391,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
      * propagation; a failed repair restores the original model and portfolio. */
     private boolean completeStartup() {
         if (compiler.mode() != GraphMode.FULL || startupSeeds != null || candidate.startupLoans.isEmpty() ||
-                (structuralOnly && (physicalSupply == null || existingBill != null)) || allowance - work < 32768)
+                (structuralOnly && (physicalSupply == null || existingBill != null)))
             return false;
         long bytes = 256L + 16L * counts.length + 192L * (seeds.size() + candidate.startupLoans.size());
         if (structuralOnly ? !budget.tryReserveSpare(bytes) : !budget.tryReserve(bytes)) return false;
@@ -463,8 +433,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (structuralOnly) {
             // A terminal proposal has no incidence allocator. Increase the
             // checked point under its own goals, never weaken physical debits.
-            startupRepair = new CountDemandProjection(counts.length, model.constraints, budget,
-                    (allowance - work) / 8).repairFrom(counts);
+        startupRepair = new CountDemandProjection(counts.length, model.constraints, budget).repairFrom(counts);
             budget.note("count_startup", "terminal_counts; loans=" + oldStartupRows.size());
             return true;
         }
@@ -479,7 +448,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
             deficits[i] = deficit;
             if (deficit.signum() > 0) { pending.addLast(i); queued.set(i); }
         }
-        attemptStarted = work;
         budget.note("count_startup", "complete_existing_counts; loans=" + oldStartupRows.size());
         return true;
     }
@@ -510,9 +478,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
      * A material balance is not an execution: rejection resumes the unchanged
      * numerical projection, with only this attempt's real work spent. */
     private boolean beginExactLower() {
-        if (allowance - work < 33792) return beginProjection();
-        lowerStarted = service.work();
-        lowerAllowance = Math.min(8192, (allowance - work - 32768) / 4);
         validatingLower = true; // Also covers a constructor refused before assignment.
         exactLower = CountBounds.propagationOnly(model.recipes.size(), model.constraints, budget);
         return false;
@@ -520,7 +485,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
 
     private boolean stepExactLower() {
         if (exactLower != null) {
-            if (service.work() - lowerStarted < lowerAllowance && !exactLower.step()) return false;
+            if (!exactLower.step()) return false;
             boolean blocked = exactLower.blocked();
             counts = blocked ? null : exactLower.lowerBounds();
             exactLower.close(); exactLower = null;
@@ -529,10 +494,6 @@ final class CountDemandSearch<K> implements AutoCloseable {
         }
         // Validate original rows even if optional propagation stopped early.
         for (int visited = 0; visited < 32; visited++) {
-            if (service.work() - lowerStarted >= lowerAllowance) {
-                validatingLower = false; lowerTerms = null; counts = null;
-                return beginProjection();
-            }
             budget.check();
             if (lowerRow == model.constraints.size()) {
                 validatingLower = false; tryingLower = true;
@@ -576,7 +537,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
     private Map<K, BigInteger> existingBill;
 
     boolean compareFloor(Map<K, BigInteger> bill) {
-        if (!keepCorner || projection == null || result == null || work >= allowance ||
+        if (!keepCorner || projection == null || result == null ||
                 !projection.compareFloor()) return false;
         candidate.close();
         candidate = null;
@@ -613,17 +574,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private boolean beginProjection() {
-        // A blocked/unfinished exact proposal hands ownership back to the
-        // projection even when there is too little work to start it. Never
-        // re-enter lower-row validation with its discarded counts vector.
+        // The projection takes ownership of the candidate cursor.
         validatingLower = false;
         lowerTerms = null;
-        long left = allowance - service.work();
-        if (left <= 0 || left < 32768 && !terminalProposal()) return finish();
-        // Keep scheduling/physical verification room; numerical suggestions
-        // cannot publish a count vector as if it were an execution.
         projection = new CountRefinedProjection<>(model, budget,
-                left * 3 / 4, physicalSupply != null ? 512 : 128, physicalSupply != null)
+                physicalSupply != null ? 512 : 128, physicalSupply != null)
                 .omit(omittedColumn);
         if (keepCorner) projection.keepCorner();
         projectionPending = true; projectedCounts = true; refinementTried = true;
@@ -631,14 +586,13 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private boolean beginAllocation() {
-        if (allowance - work < 32768) return finish();
         allocation = new CountDemandAllocation(model.recipes.size(), model.constraints, producers, budget);
         return false;
     }
 
     private void scheduleCounts() {
         // Original counters get their ordinary executable attempts without
-        // requiring optional refinement workspace or spending its allowance.
+        // requiring optional refinement workspace .
         if (projection != null) projection.close(); projection = null;
         projectionPending = refinementTried = rejectInitial = false;
         scheduleVerifiedCounts();

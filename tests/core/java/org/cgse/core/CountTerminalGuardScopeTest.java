@@ -49,7 +49,7 @@ public final class CountTerminalGuardScopeTest {
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var proof = RecipeCountModel.forProofs(compiler, "T", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
              var trial = new CountDemandSearch<>(compiler, "T", 1, stock, Set.of(raw), Map.of(), Set.of(),
-                     true, true, budget, System.nanoTime()).terminalBoundary(Set.of(), 2_000_000)) {
+                     true, true, budget, System.nanoTime()).terminalBoundary(Set.of())) {
             trial.avoidConversion(omit);
             if (borrow) trial.borrow(Objects.requireNonNull(proof));
             while (!trial.step()) {}

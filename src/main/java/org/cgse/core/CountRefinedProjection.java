@@ -10,14 +10,11 @@ import java.util.*;
  * implication. Neither a failed projection nor a rejected execution proves that
  * either alternative is empty. The ordinary owner retains its original domain. */
 final class CountRefinedProjection<K> implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private record Path(List<ExactLinearProgram.Constraint> extra, long bytes) {}
 
     private static final int MAX_BRANCHES = 64;
-    private static final int PROJECTION_START = 1024;
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
-    private final long allowance;
     private final int expressionLimit;
     private final boolean wide;
     private boolean reuseStockChoices, keepCorner;
@@ -25,7 +22,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     void keepCorner() { keepCorner = true; }
 
     boolean compareFloor() {
-        if (!keepCorner || result == null || projection == null || work >= allowance ||
+        if (!keepCorner || result == null || projection == null ||
                 !projection.compareFloor()) return false;
         keepCorner = false;
         result = null;
@@ -39,23 +36,20 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private CountDemandProjection projection;
     private CountExecution<K> execution;
     private BigInteger[] checking, result;
-    private long memory, rowMemory, pointMemory, work;
+    private long memory, rowMemory, pointMemory;
     private int branches;
     private boolean done, rejected, refinePools, refined, validateInitial, evidenceEnabled, bare;
 
-    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget, long allowance,
+    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget,
                            int expressionLimit, boolean wide) {
-        this(model, budget, allowance, expressionLimit, wide, null);
+        this(model, budget, expressionLimit, wide, null);
     }
 
-    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget, long allowance,
+    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget,
                            int expressionLimit, boolean wide, BigInteger[] initialCounts) {
-        this.model = model; this.budget = budget; this.allowance = Math.max(0, allowance);
+        this.model = model; this.budget = budget;
         this.expressionLimit = expressionLimit; this.wide = wide;
         long bytes = 512L + 16L * model.constraints.size() + 256L * model.recipes.size();
-        if (allowance <= 0) {
-            original = List.of(); done = true; result = initialCounts; bare = true; return;
-        }
         if (!budget.tryReserve(bytes)) {
             // Refinement is optional. Its bookkeeping cannot deny the old
             // projection or a previously completed original count candidate.
@@ -97,72 +91,66 @@ final class CountRefinedProjection<K> implements AutoCloseable {
 
     boolean step() {
         if (done) return true;
-        long before = budget.threadTicks();
-        try {
-            budget.checkpoint();
-            if (work >= allowance) return finish();
-            if (bare) return stepBare();
-            if (checking != null) {
-                if (validateInitial) {
-                    validateInitial = false;
-                    if (!valid(checking)) return finish();
-                }
-                // Preserve the original executable fast path. A count vector
-                // is only a proposal: the caller tries its ordinary physical
-                // orders before requesting this more expensive separation.
-                if (!evidenceEnabled) {
-                    result = checking; checking = null;
-                    return done = true;
-                }
-                if (execution == null) execution = new CountExecution<>(model, budget);
-                if (refinePools) {
-                    if (!execution.refine(model)) return false;
-                    refinePools = false;
-                }
-                CountGuard guard = condition(checking);
-                if (guard != null) {
-                    refined = true;
-                    branch(guard);
-                    checking = null; rejected = false;
-                    return false;
-                }
-                if (rejected) {
-                    // An ordering/assembly failure alone is not an execution
-                    // conflict. Only already retained alternatives may follow.
-                    checking = null; rejected = false;
-                    releasePath();
-                    return nextPath();
-                }
+        budget.checkpoint();
+        if (bare) return stepBare();
+        if (checking != null) {
+            if (validateInitial) {
+                validateInitial = false;
+                if (!valid(checking)) return finish();
+            }
+            // Preserve the original executable fast path. A count vector
+            // is only a proposal: the caller tries its ordinary physical
+            // orders before requesting this more expensive separation.
+            if (!evidenceEnabled) {
                 result = checking; checking = null;
                 return done = true;
             }
-            if (projection != null) {
-                if (!projection.step()) return false;
-                checking = projection.result();
-                if (keepCorner && checking != null) {
-                    result = checking;
-                    checking = null;
-                    return done = true;
-                }
-                projection.close(); projection = null;
-                releaseRows();
-                if (checking != null) return false;
+            if (execution == null) execution = new CountExecution<>(model, budget);
+            if (refinePools) {
+                if (!execution.refine(model)) return false;
+                refinePools = false;
+            }
+            CountGuard guard = condition(checking);
+            if (guard != null) {
+                refined = true;
+                branch(guard);
+                checking = null; rejected = false;
+                return false;
+            }
+            if (rejected) {
+                // An ordering/assembly failure alone is not an execution
+                // conflict. Only already retained alternatives may follow.
+                checking = null; rejected = false;
                 releasePath();
                 return nextPath();
             }
-            if (path == null && nextPath()) return true;
-            long remaining = allowance - work;
-            if (remaining < PROJECTION_START) return finish();
-            long bytes = 128L + 16L * (original.size() + path.extra().size());
-            if (!budget.tryReserve(bytes)) return finish();
-            rowMemory = bytes;
-            rows = new ArrayList<>(original);
-            rows.addAll(path.extra());
-            projection = new CountDemandProjection(model.recipes.size(), rows, budget,
-                    remaining, expressionLimit, wide);
-            if (reuseStockChoices) projection.reuseStockChoices();
-            return false;
-        } finally { work += charges.add(budget, before); }
+            result = checking; checking = null;
+            return done = true;
+        }
+        if (projection != null) {
+            if (!projection.step()) return false;
+            checking = projection.result();
+            if (keepCorner && checking != null) {
+                result = checking;
+                checking = null;
+                return done = true;
+            }
+            projection.close(); projection = null;
+            releaseRows();
+            if (checking != null) return false;
+            releasePath();
+            return nextPath();
+        }
+        if (path == null && nextPath()) return true;
+        long bytes = 128L + 16L * (original.size() + path.extra().size());
+        if (!budget.tryReserve(bytes)) return finish();
+        rowMemory = bytes;
+        rows = new ArrayList<>(original);
+        rows.addAll(path.extra());
+        projection = new CountDemandProjection(model.recipes.size(), rows, budget,
+                expressionLimit, wide);
+        if (reuseStockChoices) projection.reuseStockChoices();
+        return false;
     }
 
     private boolean stepBare() {
@@ -172,7 +160,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         }
         if (projection == null) {
             projection = new CountDemandProjection(model.recipes.size(), original, budget,
-                    allowance - work, expressionLimit, wide);
+                    expressionLimit, wide);
             if (reuseStockChoices) projection.reuseStockChoices();
             return false;
         }
@@ -274,7 +262,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     /** Continue only after the caller has tried its executable orders. A
      * timeout/failed order is not published as a count exclusion or a proof. */
     boolean reject() {
-        if (bare || result == null || work >= allowance) return false;
+        if (bare || result == null) return false;
         if (keepCorner && projection != null) {
             projection.close();
             projection = null;
@@ -291,19 +279,13 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     // fail the same implication. Omitted coordinates need their own lift.
     boolean refineClosed(CountScheduleTopology<K> topology, BigInteger[] scheduled) {
         if (bare || result == null || path == null || projection != null ||
-                branches != 0 || omittedColumn >= 0 || model.graphMode != GraphMode.FULL ||
-                allowance - work < PROJECTION_START + (long) model.rowKeys.size()) return false;
-        long before = budget.threadTicks();
-        try {
-            return CountLastOutput.separate(model, topology, result, scheduled, budget, guard -> {
-                refined = true;
-                result = null;
-                done = false;
-                branch(guard);
-            });
-        } finally {
-            work += charges.add(budget, before);
-        }
+                branches != 0 || omittedColumn >= 0 || model.graphMode != GraphMode.FULL) return false;
+        return CountLastOutput.separate(model, topology, result, scheduled, budget, guard -> {
+            refined = true;
+            result = null;
+            done = false;
+            branch(guard);
+        });
     }
 
     boolean refined() { return refined; }
