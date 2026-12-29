@@ -43,7 +43,8 @@ final class CountRecoveryFuel<K> {
         Set<K> catalysts = new HashSet<>(), fuels = new HashSet<>();
         for (var returned : programs) {
             budget.check();
-            if (!ordinary(returned) || taken.contains(returned.id())) continue;
+            if (!ordinary(returned) || taken.contains(returned.id()) ||
+                    Collections.disjoint(returned.inputs().keySet(), returned.outputs().keySet())) continue;
             for (K cost : returned.inputs().keySet()) {
                 budget.check();
                 if (produced.contains(cost) || original.external.contains(cost)) continue;

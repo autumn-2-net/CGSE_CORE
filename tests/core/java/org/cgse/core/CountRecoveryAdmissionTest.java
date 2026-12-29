@@ -8,16 +8,16 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Private-chain admission keeps real boundary ports, domains and optional-aid lifetime. */
+/** Replay lifted results at the original boundary, including unfunded and interrupted trials. */
 public final class CountRecoveryAdmissionTest {
     public static void main(String[] args) {
         for (int order = 0; order < 8; order++) {
             var recipes = chains(8, 32, 3, false);
             Collections.shuffle(recipes, new Random(9307 + order));
-            check(shape(recipes, inventory(8, 2), false, false), "finite private chains missed");
-            check(shape(recipes, inventory(8, Long.MAX_VALUE), false, false), "large finite domains missed");
-            check(!shape(recipes, inventory(8, 2), true, false), "unbounded domain recruited");
-            check(!shape(recipes, inventory(8, 2), false, true), "optional workspace refusal ignored");
+            check(recover(recipes, inventory(8, 2), Set.of(), false, Long.MAX_VALUE), "finite private chains missed");
+            check(recover(recipes, inventory(8, Long.MAX_VALUE), Set.of(), false, Long.MAX_VALUE), "large finite domains missed");
+            check(recover(recipes, inventory(8, 0), Set.of("F0"), false, Long.MAX_VALUE), "external supply missed");
+            check(!recover(recipes, inventory(8, 2), Set.of(), true, Long.MAX_VALUE), "optional workspace refusal ignored");
 
             var compiler = new GraphCompiler<>(recipes);
             for (long available : new long[] {2, 0, 2}) {
@@ -31,51 +31,59 @@ public final class CountRecoveryAdmissionTest {
                 check(budget.reservedBytes() == 0, "planning workspace leaked");
             }
         }
-        check(!shape(chains(1, 256, 1, false), inventory(1, 2), false, false), "a long deterministic chain became a choice kernel");
-        check(!shape(chains(8, 32, 1, true), inventory(8, 2), false, false), "per-dispatch inputs contracted as ordinary seams");
+        check(recover(chains(1, 256, 1, false), inventory(1, 2), Set.of(), false, Long.MAX_VALUE), "single chain lost");
+        check(!recover(chains(8, 32, 1, true), inventory(8, 2), Set.of(), false, Long.MAX_VALUE), "per-dispatch inputs contracted as ordinary seams");
+        var exits = new ArrayList<GraphRecipe<String>>();
+        exits.add(CountChainScheduleTest.recipe("start", Map.of("F0", 1L), Map.of("pending", 1L)));
+        for (int i = 0; i < 37; i++)
+            exits.add(CountChainScheduleTest.recipe("exit" + i, Map.of("pending",1L), Map.of("G",1L,"waste" + i,1L)));
+        check(recover(exits, inventory(1, 1), Set.of(), false, Long.MAX_VALUE), "private fanout was skipped");
         cancellation();
         System.out.println("Recovery admission: finite domains, aliases, boundary byproducts, stock updates, long chains, configuration, memory and cancellation passed");
     }
 
-    private static boolean shape(List<GraphRecipe<String>> recipes, Map<String, Long> stock, boolean unbounded, boolean memoryDenied) {
-        var budget = budget(() -> false);
-        try (var model = RecipeCountModel.forBounds(new GraphCompiler<>(recipes), "G", 1, stock, Map.of(), Set.of(), Set.of(), budget);
-             var bounds = new CountBounds(model.recipes.size(), model.constraints, budget)) {
-            while (!bounds.step()) {}
-            check(!bounds.blocked(), "funded network rejected by propagation");
-            // A real recipe may return byproducts outside the backward count
-            // closure. They remain in primitive verification, without row IDs.
-            check(!model.ids.containsKey("waste0"), "test did not retain an unmodeled boundary port");
-            BigInteger[] lower = bounds.lowerBounds(), upper = bounds.upperBounds();
-            if (unbounded) upper[upper.length / 2] = null;
+    private static boolean recover(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
+                                   Set<String> external, boolean denyWorkspace, long cancelAfter) {
+        var cut = new AtomicLong(Long.MAX_VALUE);
+        var ref = new PlanningBudget[1];
+        var budget = budget(() -> ref[0].searchWork() >= cut.get());
+        ref[0] = budget;
+        try (var model = RecipeCountModel.create(new GraphCompiler<>(recipes), "G", 1, stock, Map.of(), external, Set.of(), false, budget);
+             var execution = CountExecution.deferred(model, budget);
+             var branch = new IntegerCountBranch<>(model, execution, "G", 1, stock, Map.of(), external,
+                     false, false, budget, 0, List.of())) {
             long retained = budget.reservedBytes();
-            long denied = memoryDenied ? budget.availableBytes() : 0;
-            budget.reserve(denied);
-            try {
-                boolean compact = CountRecoveryShape.compact(model, lower, upper, budget);
-                check(budget.reservedBytes() == retained + denied, "shape observation leaked");
-                return compact;
-            } finally { budget.release(denied); }
+            long pressure = denyWorkspace ? budget.availableBytes() : 0;
+            budget.reserve(pressure);
+            if (cancelAfter != Long.MAX_VALUE) cut.set(budget.searchWork() + cancelAfter);
+            try (var recovery = new CountRecovery<>(branch)) {
+                while (!recovery.step()) {}
+                var plan = recovery.witness();
+                if (plan == null) return false;
+                var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
+                for (var recipe : recipes) bindings.put(recipe.id(), recipe);
+                var proof = GraphFixtureRegression.summary(plan, bindings, new IdentityHashMap<>());
+                for (var term : proof.need().entrySet()) if (!external.contains(term.getKey()))
+                    check(term.getValue().compareTo(BigInteger.valueOf(stock.getOrDefault(term.getKey(), 0L))) <= 0, "unfunded macro");
+                check(BigInteger.ONE.equals(proof.delta().get("G")), "delivery mismatch");
+                var waste = proof.delta().entrySet().stream().filter(e -> e.getKey().startsWith("waste"))
+                        .map(Map.Entry::getValue).reduce(BigInteger.ZERO, BigInteger::add);
+                check(waste.equals(BigInteger.ONE), "lost unmodeled boundary port");
+                return true;
+            } finally {
+                budget.release(pressure);
+                check(budget.reservedBytes() == retained, "recovery leaked");
+            }
         } finally { check(budget.reservedBytes() == 0, "model lifetime leaked"); }
     }
 
     private static void cancellation() {
+        var recipes = chains(8, 32, 3, false);
         for (long offset : new long[] {0, 300, 1600, 3300, 7000}) {
-            var cut = new AtomicLong(Long.MAX_VALUE);
-            var ref = new PlanningBudget[1];
-            var budget = budget(() -> ref[0].searchWork() >= cut.get());
-            ref[0] = budget;
-            try (var model = RecipeCountModel.forBounds(new GraphCompiler<>(chains(8, 32, 3, false)), "G", 1,
-                    inventory(8, 2), Map.of(), Set.of(), Set.of(), budget);
-                 var bounds = new CountBounds(model.recipes.size(), model.constraints, budget)) {
-                while (!bounds.step()) {}
-                long retained = budget.reservedBytes();
-                cut.set(budget.searchWork() + offset);
-                try { CountRecoveryShape.compact(model, bounds.lowerBounds(), bounds.upperBounds(), budget); }
-                catch (CancellationException expected) { /* the caller cancels the order */ }
-                check(budget.reservedBytes() == retained, "cancelled shape observation leaked");
-            }
-            check(budget.reservedBytes() == 0, "cancelled model leaked");
+            try {
+                recover(recipes, inventory(8, 2), Set.of(), false, offset);
+                check(offset != 0, "pre-cancelled discovery ran");
+            } catch (CancellationException expected) { /* checked cleanup on both sides of the workspace */ }
         }
     }
 
