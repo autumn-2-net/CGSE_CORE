@@ -11,11 +11,12 @@ import static java.math.BigInteger.*;
 /** An LP retains its own point coordinates, never another pool's cut cursor. */
 public final class CountLpDetachTest {
     public static void main(String[] args) throws Exception {
-        checkHandoff(false);
-        checkHandoff(true);
+        checkHandoff(false, false);
+        checkHandoff(true, false);
+        checkHandoff(true, true);
     }
 
-    private static void checkHandoff(boolean tighten) throws Exception {
+    private static void checkHandoff(boolean detach, boolean tighten) throws Exception {
         var budget = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, System::nanoTime);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         var random = new Random(17);
@@ -45,8 +46,15 @@ public final class CountLpDetachTest {
                 if (lp == null) throw new AssertionError("Missing weighted LP");
                 try (var first = CountModelViews.create(rows, lo, hi, budget)) {
                     blockWriter(lp, first, original, budget);
-                    lp.detachView();
+                    if (detach) lp.detachView();
+                    else {
+                        long prior = first.cutVersion();
+                        while (!lp.step()) {}
+                        lp.publishCuts(first, original);
+                        if (first.cutVersion() <= prior) throw new AssertionError("Missing control transfer");
+                    }
                 }
+                if (!detach) return;
                 if (tighten) {
                     original.close();
                     lo = lo.clone();
@@ -59,10 +67,8 @@ public final class CountLpDetachTest {
                     if (next == null || tighten && scope.variables() >= n - 1)
                         throw new AssertionError("Expected a new view pool and a smaller tightened domain");
                     lp.publishCuts(next, scope);
-                    var writer = cursor(lp);
-                    if (next.cutVersion() != 0 || writer != null && (writer.waiting() || writer.next != 0))
+                    if (next.cutVersion() != 0)
                         throw new AssertionError("Detached writer retained a transfer from the old pool");
-                    lp.resume(1_000_000);
                     while (!lp.step()) {}
                     var x = lp.counts();
                     if (x == null || x.length != n || !x[0].equals(TWO))
@@ -78,29 +84,23 @@ public final class CountLpDetachTest {
                     if (next.cutVersion() != 0) throw new AssertionError("Published to a foreign pool");
                 }
             }
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("Leaked LP workspace");
         }
-        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked LP workspace");
     }
 
     private static void blockWriter(CountLpSearch lp, CountModelViews views, CountReduction reduction,
-                                    PlanningBudget budget) throws ReflectiveOperationException {
+                                    PlanningBudget budget) {
         lp.shareRows();
         // Require a real certified publication before blocking the next transfer.
         while (lp.retained() && budget.remainingWork() > 0) {
-            lp.resume(1024);
-            while (!lp.step()) {}
+            lp.step();
             long held = views.cutVersion() == 0 ? 0 : budget.availableBytes();
             budget.reserve(held);
             try { lp.publishCuts(views, reduction); }
             finally { budget.release(held); }
-            if (lp.retained() && held > 0 && cursor(lp).waiting()) return;
+            if (lp.retained() && held > 0) return;
         }
         throw new AssertionError("No blocked transfer after a paid cut");
-    }
-
-    private static CountFactCursor cursor(CountLpSearch lp) throws ReflectiveOperationException {
-        var field = CountLpSearch.class.getDeclaredField("publishedCuts");
-        field.setAccessible(true);
-        return (CountFactCursor) field.get(lp);
     }
 }

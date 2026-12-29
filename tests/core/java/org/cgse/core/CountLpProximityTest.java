@@ -21,7 +21,6 @@ public final class CountLpProximityTest {
         limits();
         changedScope();
         handoffs();
-        sharedAdmission();
         check(witnesses > 300 && exhausted > 200, "Insufficient oracle coverage");
         System.out.println("LP proximity: 1800 exact Boolean oracles, row orders, scaled rows, equality collisions, three-flip joins, " +
                 "scope changes, worker handoffs, limits and cleanup; witnesses=" + witnesses + "; exhausted=" + exhausted);
@@ -219,6 +218,8 @@ public final class CountLpProximityTest {
                     while (!search.step()) {}
                     check(search.counts() == null, "Infeasible integer parity accepted");
                 }
+            } catch (PlanningBudget.Exhausted expected) {
+                check(work == 1 && expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected global stop");
             }
             check(budget.reservedBytes() == 0, "Refused optional workspace leaked");
         }
@@ -245,8 +246,7 @@ public final class CountLpProximityTest {
             check(CountLpProximity.create(rows, filled(3, 0), filled(3, 1), new double[] {bad, 0, 0}, budget) == null, "Nonfinite proposal");
         check(budget.reservedBytes() == 0, "Invalid proposal leaked");
 
-        // A large admissible neighborhood must stop at its private allowance,
-        // leave the global search alive and release its partially built table.
+        // Interrupt the actual construction on the shared work account.
         var dense = new ArrayList<ExactLinearProgram.Constraint>();
         for (int r = 0; r < 16; r++) {
             var terms = new TreeMap<Integer, BigInteger>();
@@ -254,12 +254,14 @@ public final class CountLpProximityTest {
             dense.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(-13)));
         }
         var point = new double[128]; Arrays.fill(point, 0, 8, .5);
+        budget = budget(32_768, 64L << 20);
         try (var search = CountLpProximity.create(dense, filled(128, 0), filled(128, 1), point, budget)) {
             check(search != null, "Large bounded neighborhood was not admitted");
             while (!search.step()) {}
-            check(search.counts() == null && budget.diagnostics().contains("local_work_limit"), "Private cap not respected");
+            throw new AssertionError("Expected a shared limit before all candidates");
+        } catch (PlanningBudget.Exhausted expected) {
+            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong interruption");
         }
-        check(budget.nodes() < 200000 && budget.remainingWork() > 7_000_000, "Optional scout exhausted the request");
         check(budget.reservedBytes() == 0, "Partial neighborhood leaked");
     }
 
@@ -314,21 +316,6 @@ public final class CountLpProximityTest {
                 check(budget.reservedBytes() == 0, "Handoff leaked");
             }
         } finally { worker.shutdownNow(); }
-    }
-
-    private static void sharedAdmission() throws Exception {
-        var workers = Executors.newFixedThreadPool(4);
-        try {
-            for (int request = 0; request < 8; request++) {
-                var budget = budget(8_000_000, 64L << 20);
-                var calls = new ArrayList<Callable<Boolean>>();
-                for (int i = 0; i < 32; i++) calls.add(budget::claimLpProximity);
-                int admitted = 0;
-                for (var result : workers.invokeAll(calls)) if (result.get()) admitted++;
-                check(admitted == 1, "Equivalent workers multiplied the root scout allowance");
-                check(!budget.claimLpProximity(), "Repeated root view reclaimed a probe");
-            }
-        } finally { workers.shutdownNow(); }
     }
 
     private static boolean inNeighborhood(BigInteger[] value, BigInteger[] low, BigInteger[] high, double[] point) {

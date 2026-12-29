@@ -19,9 +19,6 @@ final class CountLpProximity implements AutoCloseable {
 
     private static final int MAX_STATES = 32768, LEAF_SIZE = 8;
 
-    private static final class Stop extends RuntimeException {
-        Stop() { super(null, null, false, false); }
-    }
 
     private static final class Node {
         final int from, to;
@@ -38,7 +35,6 @@ final class CountLpProximity implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper, seed;
     private final PlanningBudget budget;
-    private final long allowance;
     private final int[] fractional, integral;
     private final int dimensions, states, stride;
     private final long[][] coefficients;
@@ -80,8 +76,6 @@ final class CountLpProximity implements AutoCloseable {
         if (point == null || n < 2 || n > 128 || upper.length != n || point.length != n ||
                 rows.isEmpty() || rows.size() > 16 || priceOrdered && preference == null) return null;
         long started = budget.threadTicks();
-        long allowance = Math.min(priceOrdered ? 524288 : 131072, budget.remainingWork() / (priceOrdered ? 32 : 16));
-        if (allowance < 4096) return null;
         long bytes = 2048L + 192L * n + 128L * rows.size();
         if (!budget.tryReserve(bytes)) return null;
         try {
@@ -160,7 +154,6 @@ final class CountLpProximity implements AutoCloseable {
                     prices[i] = a.abs().shiftRight(shift).longValueExact();
                 }
             }
-            if (budget.workSince(started) >= allowance) return null;
             int states = (1 << fractional.size()) * (integral.size() + 1);
             if (states > MAX_STATES) return null;
             int leaves = 1;
@@ -169,11 +162,11 @@ final class CountLpProximity implements AutoCloseable {
             // bounded tree nodes/minima, stack and exact row conversion scratch.
             long workspace = 4096L + 8L * n * rows.size() + 32L * rows.size() +
                     states * (24L + 8L * rows.size()) + (2L * leaves - 1) * (160L + 8L * rows.size());
-            if (workspace > budget.availableBytes() / 4 || !budget.tryReserve(workspace)) return null;
+            if (!budget.tryReserve(workspace)) return null;
             bytes += workspace;
             var result = new CountLpProximity(rows, lower, upper, seed, fractional, integral,
-                    states, budget, started, allowance, bytes);
-            if (priceOrdered) result.priced = new CountLpPriceQueue(prices, priceCapacity, budget, result::check);
+                    states, budget, started, bytes);
+            if (priceOrdered) result.priced = new CountLpPriceQueue(prices, priceCapacity, budget);
             bytes = 0;
             return result;
         } finally {
@@ -183,7 +176,7 @@ final class CountLpProximity implements AutoCloseable {
 
     private CountLpProximity(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                              BigInteger[] seed, List<Integer> fractional, List<Integer> integral, int states,
-                             PlanningBudget budget, long started, long allowance, long bytes) {
+                             PlanningBudget budget, long started, long bytes) {
         this.rows = List.copyOf(rows);
         this.lower = lower.clone();
         this.upper = upper.clone();
@@ -194,7 +187,6 @@ final class CountLpProximity implements AutoCloseable {
         stride = integral.size() + 1;
         this.budget = budget;
         work = charges.add(budget, started);
-        this.allowance = allowance;
         memory = bytes;
         dimensions = rows.size();
         coefficients = new long[lower.length][dimensions];
@@ -222,9 +214,9 @@ final class CountLpProximity implements AutoCloseable {
                 phase++;
             }
             if (phase == 1) {
-                // Bound a cooperative visit even when the point table is large.
-                int until = Math.min(states, entryCursor + 128);
-                while (entryCursor < until) enumerate(entryCursor++);
+                do {
+                    enumerate(entryCursor++);
+                } while (entryCursor < states && !budget.yieldRequested());
                 if (entryCursor < states) return false;
                 if (buckets != null) {
                     phase = 3;
@@ -281,8 +273,6 @@ final class CountLpProximity implements AutoCloseable {
                 if (second >= integral.length) first = integral.length;
             }
             return false;
-        } catch (Stop stopped) {
-            return finish("local_work_limit");
         } finally {
             work += charges.add(budget, visitStarted);
         }
@@ -527,22 +517,15 @@ final class CountLpProximity implements AutoCloseable {
     }
 
     private void scan() {
-        check();
         budget.operation(PlanningBudget.Operation.SCAN, 0);
     }
 
     private void scalar() {
-        check();
         budget.operation(PlanningBudget.Operation.INTEGER, 63);
     }
 
     private void integer(BigInteger a, BigInteger b) {
-        check();
         budget.operation(PlanningBudget.Operation.INTEGER, Math.max(a.bitLength(), b.bitLength()));
-    }
-
-    private void check() {
-        if (work + charges.pending(budget, visitStarted) >= allowance) throw new Stop();
     }
 
     private boolean finish(String detail) {

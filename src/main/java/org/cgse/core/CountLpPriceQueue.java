@@ -7,7 +7,6 @@ package org.cgse.core;
 final class CountLpPriceQueue implements AutoCloseable {
     private static final int MAX_PENDING = 32768, MAX_CHANGES = 4;
     private final PlanningBudget budget;
-    private final Runnable check;
     private final long[] prices;
     private final long capacity;
     private int[] parts = new int[0];
@@ -16,11 +15,10 @@ final class CountLpPriceQueue implements AutoCloseable {
     private long cost, memory;
     private boolean complete, limited;
 
-    CountLpPriceQueue(long[] prices, long capacity, PlanningBudget budget, Runnable check) {
+    CountLpPriceQueue(long[] prices, long capacity, PlanningBudget budget) {
         this.prices = prices;
         this.capacity = capacity;
         this.budget = budget;
-        this.check = check;
     }
 
     int length() { return length; }
@@ -118,7 +116,6 @@ final class CountLpPriceQueue implements AutoCloseable {
     }
 
     private void charge() {
-        check.run();
         budget.operation(PlanningBudget.Operation.INTEGER, 63);
     }
 

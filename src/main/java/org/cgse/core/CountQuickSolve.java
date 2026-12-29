@@ -8,13 +8,11 @@ import java.util.*;
 
 /** Small quantity subproblem portfolio. A stopped backend is never an infeasibility proof. */
 final class CountQuickSolve implements AutoCloseable {
-    private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private final PlanningBudget budget;
     private final List<ExactLinearProgram.Constraint> rows;
     private final int variables;
     private final boolean factor;
-    private final long matchingAllowance;
     private CountBounds bounds;
     private BigInteger[] initialLower, initialUpper;
     private CountReduction reduction;
@@ -36,8 +34,8 @@ final class CountQuickSolve implements AutoCloseable {
     private CountCongruence congruence;
     private boolean congruenceAttempted;
     private CountLpSearch lpScout;
-    private boolean lpAttempted, lpActive;
-    private long matchingSinceLp;
+    private AnytimeQueue portfolio;
+    private AnytimeQueue.Ticket ordinary, lp, table, domains;
     private boolean equationAttempted;
     private ExactRational[] point;
     private BigInteger[] counts;
@@ -72,7 +70,7 @@ final class CountQuickSolve implements AutoCloseable {
             row.terms().keySet().forEach(used::set);
         }
         if (candidate.size() == rows.size()) return null;
-        var solving = new CountQuickSolve(candidate, lower, upper, budget, false, true, 65536);
+        var solving = new CountQuickSolve(candidate, lower, upper, budget, false, true);
         solving.trial = true;
         budget.note("count_source_face", "candidate_equalities=" + (candidate.size() - rows.size()) + "; upper=" + upperFace + "; original_domain_retained");
         return solving;
@@ -87,13 +85,7 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     CountQuickSolve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget, boolean saturate, boolean factor) {
-        this(rows, lower, upper, budget, saturate, factor, 262144);
-    }
-
-    CountQuickSolve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget,
-                    boolean saturate, boolean factor, long matchingAllowance) {
         this.factor = factor;
-        this.matchingAllowance = matchingAllowance;
         this.budget = budget;
         variables = lower.length;
         this.rows = new ArrayList<>(rows);
@@ -163,6 +155,48 @@ final class CountQuickSolve implements AutoCloseable {
     boolean step() {
         if (complete) return true;
         budget.check();
+        if (portfolio == null) return advance();
+        var ticket = portfolio.select();
+        if (ticket == null) return complete = true;
+        try (var turn = ticket.begin()) {
+            if (ticket == lp) {
+                if (!lpScout.step()) return false;
+                ticket.finish();
+                var value = lpScout.counts();
+                boolean impossible = lpScout.infeasible();
+                lpScout.close();
+                lpScout = null;
+                // LP restores the original coordinates of this subproblem.
+                // Expanding this point through reduction again is invalid.
+                if (value == null && !impossible) return false;
+                counts = value;
+                infeasible = impossible && !trial;
+                return complete = true;
+            }
+            if (ticket == table) {
+                if (!matching.step()) return false;
+                ticket.finish();
+                var value = matching.counts();
+                boolean impossible = matching.infeasible();
+                matching.close();
+                matching = null;
+                return (value != null || impossible) && finish(value, impossible);
+            }
+            if (ticket == domains) {
+                if (!domainSearch.step()) return false;
+                ticket.finish();
+                var value = domainSearch.counts();
+                boolean impossible = domainSearch.infeasible();
+                if (value == null && !trial && !impossible) collect(domainSearch.learnedConflicts());
+                domainSearch.close();
+                domainSearch = null;
+                return (value != null || impossible) && finish(value, impossible);
+            }
+            return advance();
+        }
+    }
+
+    private boolean advance() {
         if (phase == 0) {
             if (bounds == null) bounds = CountBounds.propagateInto(initialLower, initialUpper, rows, budget);
             if (!bounds.step()) return false;
@@ -185,25 +219,12 @@ final class CountQuickSolve implements AutoCloseable {
                 congruenceAttempted = true;
                 if (impossible) return finish(null, true);
             }
-            if (!lpAttempted) {
-                if (lpScout == null) lpScout = CountLpSearch.create(reduction, variables, budget);
-                if (lpScout != null) {
-                    if (!lpScout.step()) return false;
-                    var value = lpScout.counts();
-                    boolean impossible = lpScout.infeasible();
-                    if (!lpScout.retained()) {
-                        lpScout.close();
-                        lpScout = null;
-                    }
-                    // CountLpSearch already restores the original coordinates
-                    // of this subproblem; do not expand through reduction twice.
-                    if (value != null || impossible) {
-                        counts = value;
-                        infeasible = impossible && !trial;
-                        return complete = true;
-                    }
-                }
-                lpAttempted = true;
+            if (portfolio == null) {
+                portfolio = new AnytimeQueue(budget);
+                lpScout = CountLpSearch.create(reduction, variables, budget);
+                if (lpScout != null) lp = portfolio.add(CountLpSearch.class);
+                ordinary = portfolio.add(CountQuickSolve.class);
+                return false;
             }
             if (!equationAttempted) {
                 if (diophantine == null) diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -215,10 +236,7 @@ final class CountQuickSolve implements AutoCloseable {
                 if (value != null) return finish(value, false);
             }
             if (!structureAttempted) {
-                // A quick witness attempt has a shared local quota. Leave room
-                // for matching/Boolean search after the first structural visit.
-                if (structural == null) structural = new CountStructureSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget,
-                        Math.min(65536, matchingAllowance / 4));
+                if (structural == null) structural = new CountStructureSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);
                 if (!structural.step()) return false;
                 var value = structural.counts();
                 boolean impossible = structural.infeasible();
@@ -267,50 +285,14 @@ final class CountQuickSolve implements AutoCloseable {
             partition = null;
             if (value != null) return finish(value, false);
             boolean weighted = reduction.rows().stream().flatMap(row -> row.terms().values().stream()).anyMatch(v -> v.abs().compareTo(BigInteger.ONE) > 0);
-            // A quick subproblem must leave room for propagation and simplex.
-            // The full branch strategy retains its larger, resumable matching
-            // table; this local cutoff establishes no infeasibility result.
-            if (weighted) matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget, matchingAllowance);
+            if (weighted) {
+                matching = new CountMeetInMiddle(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                table = portfolio.add(CountMeetInMiddle.class);
+            }
             phase++;
+            return false;
         }
         if (phase == 3) {
-            if (matching != null) {
-                // Keep the small weighted LP alive alongside the finite table.
-                // Scaling can expose either structure; table enumeration must
-                // not silently discard an unfinished, reusable LP basis.
-                if (lpScout != null && (lpActive || matchingSinceLp >= 65536)) {
-                    if (!lpActive) {
-                        lpScout.resume(32768);
-                        lpActive = true;
-                        matchingSinceLp = 0;
-                        charges.reset();
-                    }
-                    if (!lpScout.step()) return false;
-                    var value = lpScout.counts();
-                    boolean impossible = lpScout.infeasible();
-                    if (!lpScout.retained()) {
-                        lpScout.close();
-                        lpScout = null;
-                    }
-                    lpActive = false;
-                    if (value != null || impossible) {
-                        counts = value;
-                        infeasible = impossible && !trial;
-                        return complete = true;
-                    }
-                    return false;
-                }
-                long before = budget.threadTicks();
-                boolean done;
-                try { done = matching.step(); }
-                finally { matchingSinceLp += charges.add(budget, before); }
-                if (!done) return false;
-                var value = matching.counts();
-                boolean impossible = matching.infeasible();
-                matching.close();
-                matching = null;
-                if (value != null || impossible) return finish(value, impossible);
-            }
             binary = new CountBoolean(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             phase++;
         }
@@ -350,15 +332,9 @@ final class CountQuickSolve implements AutoCloseable {
             phase++;
         }
         if (phase == 7) {
-            if (domainSearch == null) domainSearch = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget, 65536);
-            if (!domainSearch.step()) return false;
-            var value = domainSearch.counts();
-            boolean impossible = domainSearch.infeasible();
-            if (value == null && !trial && !impossible) collect(domainSearch.learnedConflicts());
-            domainSearch.close();
-            domainSearch = null;
-            if (value != null || impossible) return finish(value, impossible);
-            diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget, 32768);
+            domainSearch = new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+            domains = portfolio.add(CountDomainSearch.class);
+            diagram = new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             phase = 10;
             return false;
         }
@@ -368,7 +344,8 @@ final class CountQuickSolve implements AutoCloseable {
             boolean impossible = diagram.infeasible();
             diagram.close();
             diagram = null;
-            return finish(value, impossible);
+            ordinary.finish();
+            return (value != null || impossible) && finish(value, impossible);
         }
         if (!divingAttempted) {
             if (diving == null) diving = new CountDiving(reduction.rows(), reduction.lower(), reduction.upper(), point, budget);
@@ -404,12 +381,6 @@ final class CountQuickSolve implements AutoCloseable {
 
     BigInteger[] counts() {
         return counts;
-    }
-
-    long finiteContinuationWork() {
-        long estimate = matching == null ? 0 : matching.continuationWork();
-        // LP gets one short turn per two matching turns while both remain live.
-        return lpScout == null ? estimate : estimate + estimate / 2;
     }
 
     boolean finiteProbing() {

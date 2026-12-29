@@ -89,7 +89,7 @@ public final class CountLpPricedTest {
         }
         var budget = budget(40_000_000, 64L << 20);
         var actual = new HashSet<Integer>(); long previous = -1;
-        try (var queue = new CountLpPriceQueue(prices, capacity, budget, () -> {})) {
+        try (var queue = new CountLpPriceQueue(prices, capacity, budget)) {
             while (!queue.complete()) {
                 int mask = 0, last = -1; long sum = 0;
                 for (int k = 0; k < queue.length(); k++) {
@@ -164,7 +164,7 @@ public final class CountLpPricedTest {
     private static void limits() {
         for (long bytes : new long[] {1, 100, 10000, 1L << 20}) {
             var budget = budget(40_000_000, bytes);
-            try (var queue = new CountLpPriceQueue(new long[128], 0, budget, () -> {})) {
+            try (var queue = new CountLpPriceQueue(new long[128], 0, budget)) {
                 while (!queue.complete()) queue.advance();
                 check(queue.limited(), "Unbounded queue grew past its memory/state allowance");
             }
@@ -180,11 +180,13 @@ public final class CountLpPricedTest {
             } catch (CancellationException expected) {}
             check(budget.reservedBytes() == 0, "Partial priced construction/query leaked on cancellation");
         }
-        var budget = budget(40_000_000, 64L << 20);
+        var budget = budget(32_768, 64L << 20);
         try (var search = CountLpProximity.createPriced(List.of(sumRow(128, -1, -6)), filled(128, 0), filled(128, 1),
                 new double[128], sumRow(128, 1, 128), budget)) {
             while (!search.step()) {}
-            check(search.counts() == null && budget.nodes() < 530000, "Priced neighborhood exhausted the request");
+            throw new AssertionError("Expected a shared limit before all candidates");
+        } catch (PlanningBudget.Exhausted expected) {
+            check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong interruption");
         }
         check(budget.reservedBytes() == 0, "Priced work stop leaked");
     }

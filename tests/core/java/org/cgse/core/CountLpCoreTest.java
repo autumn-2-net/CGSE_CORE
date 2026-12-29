@@ -16,8 +16,7 @@ public final class CountLpCoreTest {
         outsideCore();
         exhaustive();
         limits();
-        claims();
-        System.out.println("LP cores: eight integral changes, widened fixings, 64 exhaustive models, exact wide arithmetic, worker handoffs, limits and request claims passed");
+        System.out.println("LP cores: eight integral changes, widened fixings, 64 exhaustive models, exact wide arithmetic, worker handoffs, limits and restricted proof scope passed");
     }
 
     private static void expansion(boolean huge) throws Exception {
@@ -63,7 +62,7 @@ public final class CountLpCoreTest {
             while (!core.step()) {}
             check(core.counts() == null, "unreleased coordinate changed");
         }
-        try (var original = new CountLcg(rows, low, high, budget, 131072)) {
+        try (var original = new CountLcg(rows, low, high, budget)) {
             while (!original.step()) {}
             check(original.counts() != null && valid(rows, low, high, original.counts()), "restricted failure closed the parent");
         }
@@ -131,18 +130,6 @@ public final class CountLpCoreTest {
         point[0] = 0.5; high[1] = BigInteger.TWO;
         check(CountLpCoreSearch.create(rows, low, high, point, prices(24), declined) == null, "nonboolean domain accepted");
         check(declined.reservedBytes() == 0, "admission leaked memory");
-    }
-
-    private static void claims() throws Exception {
-        var budget = budget();
-        var workers = Executors.newFixedThreadPool(4);
-        try {
-            var attempts = new ArrayList<Callable<Boolean>>();
-            for (int i = 0; i < 32; i++) attempts.add(budget::claimLpCore);
-            int wins = 0;
-            for (var result : workers.invokeAll(attempts)) if (result.get()) wins++;
-            check(wins == 1 && budget().claimLpCore(), "claim leaked across requests or workers");
-        } finally { workers.shutdownNow(); }
     }
 
     private static boolean valid(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, BigInteger[] value) {

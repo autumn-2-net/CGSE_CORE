@@ -62,20 +62,24 @@ public final class RootPortfolioTest {
             while (!reduction.step()) {}
             try (var search = CountLpSearch.create(reduction, lower.length, budget)) {
                 check(search != null, "Weighted LP view was not admitted");
-                long before = budget.searchWork();
-                while (!search.step()) {}
-                check(budget.searchWork() - before < 1_000_000, "First LP visit monopolized the root budget");
+                long before = budget.serviceTicks();
+                var queue = new AnytimeQueue(budget);
+                queue.add(search);
+                try (var turn = queue.select().begin()) {
+                    while (!search.step() && !budget.yieldRequested()) {}
+                }
+                check(budget.serviceTicks() > before, "No service on initial LP turn");
                 check(search.retained() && search.counts() == null && !search.infeasible(), "Expected a retained, undecided LP frontier");
-                before = budget.searchWork();
-                search.resume(32768);
-                while (!search.step()) {}
-                check(budget.searchWork() > before, "Retained LP made no further progress");
+                before = budget.serviceTicks();
+                try (var turn = queue.select().begin()) {
+                    while (!search.step() && !budget.yieldRequested()) {}
+                }
+                check(budget.serviceTicks() > before, "Retained LP made no further progress");
                 if (search.counts() != null) verifyRows(rows, lower, upper, search.counts());
                 if (search.retained()) {
                     budget.cancel();
                     boolean cancelled = false;
                     try {
-                        search.resume(4096);
                         while (!search.step()) {}
                     } catch (CancellationException expected) { cancelled = true; }
                     check(cancelled, "Retained LP ignored cancellation");
