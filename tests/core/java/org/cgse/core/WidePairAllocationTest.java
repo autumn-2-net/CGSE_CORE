@@ -14,7 +14,7 @@ public final class WidePairAllocationTest {
 
     public static void main(String[] args) {
         for (boolean reversed : new boolean[] {false, true}) allocation(reversed);
-        limitedScout();
+        resumeEquation();
         System.out.println("WidePairAllocationTest PASS");
     }
 
@@ -52,9 +52,8 @@ public final class WidePairAllocationTest {
         System.out.println("reversed=" + reversed + " work=" + budget.nodes() + " runs=" + runs);
     }
 
-    private static void limitedScout() {
-        // x+y must be 100, so z=9000-16y starts at 7400. Exhausting the scout must
-        // leave the same reduced model usable by the normal retained search.
+    private static void resumeEquation() {
+        // Keep the reduced coordinates across a handoff before the first feasible residue.
         var low = new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
         var high = new BigInteger[] {BigInteger.valueOf(50_000), BigInteger.valueOf(50_000), BigInteger.valueOf(10_000)};
         var weights = Map.of(0, BigInteger.valueOf(100_003), 1, BigInteger.valueOf(100_019), 2, BigInteger.ONE);
@@ -66,30 +65,18 @@ public final class WidePairAllocationTest {
         var budget = budget();
         try (var reduction = new CountReduction(rows, low, high, budget)) {
             while (!reduction.step()) {}
-            var shortGrant = new PlanningBudget(0, CountPortfolioPolicy.MAX_QUANTUM - 1, () -> false);
-            try (var scout = CountDiophantine.wideBalanceScout(reduction, shortGrant)) {
-                if (scout != null) throw new AssertionError("Scout entered below the admission threshold");
-            }
-            if (shortGrant.reservedBytes() != 0) throw new AssertionError("Declined scout leaked");
             long owner = budget.reservedBytes();
-            try (var scout = CountDiophantine.wideBalanceScout(reduction, budget)) {
-                if (scout == null) throw new AssertionError("Expected bounded residue search");
-                while (!scout.step()) {}
-                if (scout.counts() != null) throw new AssertionError("Unexpected early candidate");
-            }
-            if (budget.reservedBytes() != owner) throw new AssertionError("Scout changed the owner reservation");
-            try (var full = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained()) {
-                for (;;) {
-                    while (!full.step()) {}
-                    if (!full.paused()) break;
-                    full.resume(4096);
-                }
+            try (var full = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget)) {
+                if (CountFrontierChecks.visit(budget, 1, full::step) || full.counts() != null)
+                    throw new AssertionError("Expected an unfinished interval");
+                CountFrontierChecks.finish(budget, 4096, full::step);
                 var point = reduction.expand(full.counts());
                 if (!Arrays.equals(point, new BigInteger[] {
                         BigInteger.ZERO, BigInteger.valueOf(100), BigInteger.valueOf(7400)}))
                     throw new AssertionError("Lost later candidate " + Arrays.toString(point));
             }
+            if (budget.reservedBytes() != owner) throw new AssertionError("Equation changed parent reservation");
         }
-        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked scout");
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked interval");
     }
 }

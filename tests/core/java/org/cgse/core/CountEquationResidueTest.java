@@ -42,12 +42,11 @@ public final class CountEquationResidueTest {
             long wholeWork = 0;
             for (boolean sliced : new boolean[] {false, true}) {
                 var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
-                try (var search = new CountDiophantine(rows, low, high, budget, sliced ? 256 : 131072).retained()) {
-                    for (;;) {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        search.resume(sliced ? 37 : 131072);
-                    }
+                try (var search = new CountDiophantine(rows, low, high, budget)) {
+                    if (sliced) {
+                        if (CountFrontierChecks.finish(budget, 37, search::step) == 0)
+                            throw new AssertionError("No handoff");
+                    } else while (!search.step()) {}
                     if (!Arrays.equals(expected, search.counts())) throw new AssertionError("Missed unique original witness");
                     for (var row : rows) {
                         BigInteger sum = BigInteger.ZERO;
@@ -58,10 +57,10 @@ public final class CountEquationResidueTest {
                 if (budget.reservedBytes() != 0) throw new AssertionError("Retained workspace leaked");
                 if (budget.nodes() > 80000) throw new AssertionError("Repeated equation work: " + budget.nodes());
                 if (!sliced) wholeWork = budget.nodes();
-                else if (budget.nodes() != wholeWork) throw new AssertionError("Grant size changed the work");
+                else if (budget.nodes() != wholeWork) throw new AssertionError("Owner handoffs changed the work");
             }
             if (order == 0) originalWork = wholeWork;
         }
-        System.out.println("Equation residue: unique 9000th witness, four row orders and paired grants passed; work=" + originalWork);
+        System.out.println("Equation residue: unique 9000th witness, four row orders and real handoffs passed; work=" + originalWork);
     }
 }

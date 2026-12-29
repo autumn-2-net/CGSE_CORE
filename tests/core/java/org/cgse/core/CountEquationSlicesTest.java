@@ -21,8 +21,8 @@ public final class CountEquationSlicesTest {
             boolean possible = brute(model, model.low.clone(), 0);
             for (int order = 0; order < 2; order++) {
                 Collections.shuffle(model.rows, random);
-                var whole = solve(model, 131072, 131072);
-                var sliced = solve(model, 256, 13);
+                var whole = solve(model, 0);
+                var sliced = solve(model, 13);
                 check((whole.counts != null) == possible, "Exhaustive oracle mismatch " + seed + "/" + order);
                 check(Arrays.equals(whole.counts, sliced.counts), "Continuation changed the witness " + seed);
                 check(whole.work == sliced.work, "Continuation repeated preparation " + seed);
@@ -33,7 +33,7 @@ public final class CountEquationSlicesTest {
         }
         check(sat > 50 && unsat > 50 && pauses > 20, "Insufficient oracle/continuation coverage");
         var gap = gap();
-        var result = solve(gap, 256, 17);
+        var result = solve(gap, 17);
         check(result.counts != null && valid(gap, result.counts), "Missed projected interval witness");
         check(result.work < 12000, "Rescanned fixed terms or enumerated an excluded interval: " + result.work);
         limits(gap);
@@ -97,19 +97,20 @@ public final class CountEquationSlicesTest {
         return new Model(rows, low, high);
     }
 
-    private static Result solve(Model model, long first, long quantum) {
+    private static Result solve(Model model, long quantum) {
         var budget = budget(8_000_000, 64L << 20, new AtomicBoolean());
         int pauses = 0;
         BigInteger[] result;
-        try (var search = new CountDiophantine(model.rows, model.low, model.high, budget, first).retained()) {
-            for (;;) {
+        try (var search = new CountDiophantine(model.rows, model.low, model.high, budget)) {
+            if (quantum == 0) {
                 while (!search.step()) {}
-                if (!search.paused()) break;
-                long work = budget.nodes(), bytes = budget.reservedBytes();
-                for (int i = 0; i < 3; i++) check(search.step(), "Paused search resumed itself");
-                check(work == budget.nodes() && bytes == budget.reservedBytes(), "Paused poll consumed resources");
-                search.resume(quantum);
-                check(++pauses < 20000, "Continuation stalled");
+            } else {
+                while (!CountFrontierChecks.visit(budget, quantum, search::step)) {
+                    long work = budget.nodes(), bytes = budget.reservedBytes();
+                    check(search.counts() == null, "Partial frontier published a point");
+                    check(work == budget.nodes() && bytes == budget.reservedBytes(), "Result polling consumed resources");
+                    pauses++;
+                }
             }
             result = search.counts();
         }
@@ -128,21 +129,21 @@ public final class CountEquationSlicesTest {
         }
         AtomicBoolean cancelled = new AtomicBoolean();
         var budget = budget(1_000_000, 64L << 20, cancelled);
-        try (var search = new CountDiophantine(model.rows, model.low, model.high, budget, 256).retained()) {
-            while (!search.step()) {}
-            check(search.paused(), "Cancellation test needs retained state");
+        try (var search = new CountDiophantine(model.rows, model.low, model.high, budget)) {
+            check(!CountFrontierChecks.visit(budget, 1, search::step), "Cancellation test needs retained state");
             cancelled.set(true);
-            try { search.resume(17); search.step(); throw new AssertionError("Ignored cancellation"); }
+            try { search.step(); throw new AssertionError("Ignored cancellation"); }
             catch (CancellationException expected) { }
         }
         check(budget.reservedBytes() == 0, "Cancelled slices leaked");
         for (long work : new long[] {1, 64, 128}) {
             var limited = budget(work, 64L << 20, new AtomicBoolean());
             try (var search = new CountDiophantine(model.rows, model.low, model.high, limited)) {
-                // Admission may decline when too little request work remains.
                 while (!search.step()) {}
-                check(search.counts() == null, "Tiny quota unexpectedly completed the case");
-            } catch (PlanningBudget.Exhausted expected) { }
+                throw new AssertionError("Expected a global work stop");
+            } catch (PlanningBudget.Exhausted expected) {
+                check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource stop");
+            }
             check(limited.reservedBytes() == 0, "Request limit leaked");
         }
     }
