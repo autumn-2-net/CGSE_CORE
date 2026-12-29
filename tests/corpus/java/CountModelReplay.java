@@ -19,57 +19,40 @@ final class CountModelReplay {
         // They keep the original rows and domains, and the caller independently
         // checks every returned witness. A local admission refusal stays UNKNOWN.
         if (engine.equals("pb-retained")) {
-            try (var search = new CountCdcl(rows, low, high, budget, 262144).retained()) {
-                while (true) {
-                    long before = budget.nodes();
-                    while (!search.step()) {}
-                    if (!search.paused() || search.counts() != null || search.infeasible() ||
-                            budget.remainingWork() < 1024 || before == budget.nodes())
-                        return new Result(search.counts(), search.infeasible());
-                    search.resume(Math.min(262144, budget.remainingWork()));
-                }
+            try (var search = new CountCdcl(rows, low, high, budget)) {
+                while (!search.step()) {}
+                return new Result(search.counts(), search.infeasible());
             }
         }
         if (engine.equals("affine-retained")) {
-            try (var search = new CountAffineLattice(rows, low, high, budget, 262144).retained()) {
-                while (true) {
-                    long before = budget.nodes();
-                    while (!search.step()) {}
-                    if (!search.paused() || search.counts() != null ||
-                            budget.remainingWork() < 1024 || before == budget.nodes())
-                        return new Result(search.counts(), false);
-                    search.resume(Math.min(262144, budget.remainingWork()));
-                }
+            try (var search = new CountAffineLattice(rows, low, high, budget, maximumWork)) {
+                while (!search.step()) {}
+                return new Result(search.counts(), false);
             }
         }
         if (engine.equals("mitm-retained")) {
-            try (var search = new CountMeetInMiddle(rows, low, high, budget, 262144).retained()) {
-                while (true) {
-                    long before = budget.nodes();
-                    while (!search.step()) {}
-                    if (!search.paused() || search.counts() != null || search.infeasible() ||
-                            budget.remainingWork() < 1024 || before == budget.nodes())
-                        return new Result(search.counts(), search.infeasible());
-                    search.resume(Math.min(262144, budget.remainingWork()));
-                }
+            try (var search = new CountMeetInMiddle(rows, low, high, budget)) {
+                while (!search.step()) {}
+                return new Result(search.counts(), search.infeasible());
             }
         }
         if (engine.equals("lcg-first") || engine.equals("lcg-retained") || engine.equals("lp-retained") || engine.equals("integer-lp-retained")) {
             boolean retained = !engine.equals("lcg-first");
-            try (var search = new CountLcg(rows, low, high, budget, retained ? 262144 : maximumWork)) {
+            try (var search = new CountLcg(rows, low, high, budget)) {
                 if (engine.equals("lp-retained") || engine.equals("integer-lp-retained")) {
-                    if (engine.equals("integer-lp-retained")) enableIntegerLp(search);
+                    if (engine.equals("integer-lp-retained")) search.integerRelaxation();
                     else search.learnedRelaxation();
                     if (!search.learnedRelaxationEnabled()) return new Result(null, false);
                 }
-                do {
-                    long before = budget.nodes();
-                    while (!search.step()) {}
-                    if (!retained || search.counts() != null || search.infeasible() || !search.paused() ||
-                            budget.remainingWork() < 1024 || before == budget.nodes())
-                        return new Result(search.counts(), search.infeasible());
-                    search.resume(Math.min(262144, budget.remainingWork()));
-                } while (true);
+                var queue = new AnytimeQueue(budget);
+                if (retained) queue.add(search);
+                while (true) {
+                    try (var turn = retained ? queue.select().begin() : null) {
+                        do {
+                            if (search.step()) return new Result(search.counts(), search.infeasible());
+                        } while (turn == null || !turn.yielded());
+                    }
+                }
             }
         }
         if (engine.equals("views")) {
@@ -77,12 +60,14 @@ final class CountModelReplay {
                 if (models == null) return new Result(null, false);
                 models.compileLight();
                 try (var search = new CountViewSearch(models, budget)) {
+                    var queue = new AnytimeQueue(budget);
+                    queue.add(search);
                     do {
-                        long before = budget.nodes();
-                        search.resume(Math.min(262144, budget.remainingWork()));
-                        while (!search.step()) {}
-                        if (search.counts() != null || search.infeasible() || !search.retained() ||
-                                budget.remainingWork() < 8192 || before == budget.nodes())
+                        try (var turn = queue.select().begin()) {
+                            search.resume();
+                            while (!search.step()) {}
+                        }
+                        if (search.counts() != null || search.infeasible() || !search.retained())
                             return new Result(search.counts(), search.infeasible());
                     } while (true);
                 }
@@ -92,47 +77,27 @@ final class CountModelReplay {
         var embedded = new Embedding(rows, low, high);
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(embedded.recipes), "target", 1,
                 embedded.stock, Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            do {
-                long before = budget.nodes();
-                while (!search.step()) {}
-                var plan = search.result();
-                if (plan != null && plan.feasible()) {
-                    // Check the execution against the original primitive arcs,
-                    // independently of SequenceSummary and the solver verifier.
-                    var primitives = new HashMap<String, GraphRecipe<String>>();
-                    embedded.recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
-                    var summary = PrimitivePlanOracle.summary(plan.steps(), primitives, new IdentityHashMap<>());
-                    for (var need : summary.need().entrySet()) {
-                        if (BigInteger.valueOf(embedded.stock.getOrDefault(need.getKey(), 0L)).compareTo(need.getValue()) < 0 ||
-                                plan.initialExact().getOrDefault(need.getKey(), BigInteger.ZERO).compareTo(need.getValue()) < 0)
-                            throw new AssertionError("Unfunded original model prefix: " + need);
-                    }
-                    if (summary.delta().getOrDefault("target", BigInteger.ZERO).compareTo(BigInteger.ONE) < 0)
-                        throw new AssertionError("Main count plan did not produce the target");
-                    var witness = new BigInteger[low.length];
-                    for (int i = 0; i < low.length; i++)
-                        witness[i] = plan.patternTimesExact().getOrDefault("var" + i, BigInteger.ZERO).add(low[i]);
-                    return new Result(witness, false);
+            while (!search.step()) {}
+            var plan = search.result();
+            if (plan != null && plan.feasible()) {
+                // Check the execution against the original primitive arcs,
+                // independently of SequenceSummary and the solver verifier.
+                var primitives = new HashMap<String, GraphRecipe<String>>();
+                embedded.recipes.forEach(recipe -> primitives.put(recipe.id(), recipe));
+                var summary = PrimitivePlanOracle.summary(plan.steps(), primitives, new IdentityHashMap<>());
+                for (var need : summary.need().entrySet()) {
+                    if (BigInteger.valueOf(embedded.stock.getOrDefault(need.getKey(), 0L)).compareTo(need.getValue()) < 0 ||
+                            plan.initialExact().getOrDefault(need.getKey(), BigInteger.ZERO).compareTo(need.getValue()) < 0)
+                        throw new AssertionError("Unfunded original model prefix: " + need);
                 }
-                if (search.infeasible() || !search.paused() || budget.remainingWork() < 8192 || before == budget.nodes())
-                    return new Result(null, search.infeasible());
-                search.resume();
-            } while (true);
-        }
-    }
-
-    /** Keep the same replay harness compilable against pre-channel baseline commits. */
-    private static void enableIntegerLp(CountLcg search) {
-        try {
-            CountLcg.class.getDeclaredMethod("integerRelaxation").invoke(search);
-        } catch (NoSuchMethodException absent) {
-            throw new Unsupported("bounded integer LP learning is absent from this baseline");
-        } catch (java.lang.reflect.InvocationTargetException failed) {
-            if (failed.getCause() instanceof RuntimeException error) throw error;
-            if (failed.getCause() instanceof Error error) throw error;
-            throw new IllegalStateException(failed.getCause());
-        } catch (ReflectiveOperationException failed) {
-            throw new IllegalStateException(failed);
+                if (summary.delta().getOrDefault("target", BigInteger.ZERO).compareTo(BigInteger.ONE) < 0)
+                    throw new AssertionError("Main count plan did not produce the target");
+                var witness = new BigInteger[low.length];
+                for (int i = 0; i < low.length; i++)
+                    witness[i] = plan.patternTimesExact().getOrDefault("var" + i, BigInteger.ZERO).add(low[i]);
+                return new Result(witness, false);
+            }
+            return new Result(null, search.infeasible());
         }
     }
 
