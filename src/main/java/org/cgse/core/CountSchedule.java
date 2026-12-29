@@ -83,8 +83,6 @@ final class CountSchedule<K> implements AutoCloseable {
     private boolean preferredOnly, unitRound;
     private long deferred, witnessBytes;
     private boolean declinedPause;
-    private static final int PASS_LIMIT = 512;
-    private int preferredPassLimit = 8;
     private ReverseRepair reverseRepair;
 
     private enum WitnessSource {
@@ -310,7 +308,7 @@ final class CountSchedule<K> implements AutoCloseable {
         return this;
     }
 
-    /** One bounded, positive-only scan requested by downstream state feedback.
+    /** One positive-only order requested by downstream state feedback.
      * Its owner retains the ordinary schedule continuation separately. */
     static <K> CountSchedule<K> preferred(CountScheduleInput<K> model, BigInteger[] counts,
                                         int[] order, PlanningBudget budget) {
@@ -351,42 +349,29 @@ final class CountSchedule<K> implements AutoCloseable {
      * is an optional ordering of fixed counts, never an execution restriction. */
     static <K> CountSchedule<K> componentOrdered(CountScheduleInput<K> model, BigInteger[] counts,
                                                 int[] components, PlanningBudget budget) {
-        return componentOrdered(model, counts, components, budget, 8);
-    }
-
-    /** An independent bounded candidate can use the ordinary scan's pass limit
-     * while retaining component ordering. The existing short hint is unchanged. */
-    static <K> CountSchedule<K> componentOrdered(CountScheduleInput<K> model, BigInteger[] counts,
-                                                int[] components, PlanningBudget budget, int passLimit) {
-        return ordered(model, counts, components, budget, passLimit, false, null);
+        return ordered(model, counts, components, budget, false, null);
     }
 
     /** Independent candidate: share competing cyclic inputs instead of
      * exporting their entire available batch through the first enabled rule. */
     static <K> CountSchedule<K> componentBalanced(CountScheduleInput<K> model, BigInteger[] counts,
-                                                 int[] components, PlanningBudget budget, int passLimit) {
-        return ordered(model, counts, components, budget, passLimit, true, null);
+                                                 int[] components, PlanningBudget budget) {
+        return ordered(model, counts, components, budget, true, null);
     }
 
     static <K> CountSchedule<K> componentOrdered(CountScheduleInput<K> model, BigInteger[] counts,
                                                   CountScheduleTopology<K> topology, PlanningBudget budget) {
-        return componentOrdered(model, counts, topology, budget, 8);
-    }
-
-    static <K> CountSchedule<K> componentOrdered(CountScheduleInput<K> model, BigInteger[] counts,
-                                                  CountScheduleTopology<K> topology, PlanningBudget budget, int passLimit) {
-        return ordered(model, counts, topology.membership(), budget, passLimit, false, topology);
+        return ordered(model, counts, topology.membership(), budget, false, topology);
     }
 
     static <K> CountSchedule<K> componentBalanced(CountScheduleInput<K> model, BigInteger[] counts,
-                                                  CountScheduleTopology<K> topology, PlanningBudget budget, int passLimit) {
-        return ordered(model, counts, topology.membership(), budget, passLimit, true, topology);
+                                                  CountScheduleTopology<K> topology, PlanningBudget budget) {
+        return ordered(model, counts, topology.membership(), budget, true, topology);
     }
 
     private static <K> CountSchedule<K> ordered(CountScheduleInput<K> model, BigInteger[] counts,
-                                                int[] components, PlanningBudget budget, int passLimit,
+                                                int[] components, PlanningBudget budget,
                                                 boolean balanced, CountScheduleTopology<K> topology) {
-        if (passLimit < 1 || passLimit > PASS_LIMIT) throw new IllegalArgumentException("Invalid scan limit");
         long bytes = 64L * counts.length;
         if (!budget.tryReserve(bytes)) return new CountSchedule<>(model, counts, budget, true);
         try {
@@ -394,7 +379,6 @@ final class CountSchedule<K> implements AutoCloseable {
             work.preferredOnly = true;
             work.startupChecked = true;
             work.repairingOrder = true;
-            work.preferredPassLimit = passLimit;
             if (work.result == null) {
                 work.componentOrder = components;
                 work.memory += bytes; bytes = 0;
@@ -798,8 +782,9 @@ final class CountSchedule<K> implements AutoCloseable {
             witnessSource = WitnessSource.GREEDY;
             return finish(Result.WITNESS);
         }
+        // A nonempty scan strictly decreased at least one remaining count.
+        // Notify the owner of slow progress without discarding this prefix.
         passes++;
-        if (!unitRound && passes >= (repairingOrder || guiding ? preferredPassLimit : PASS_LIMIT)) return nextAttempt();
         if (stalled && !wordApplied) {
             stalledOrder = true;
             probeWindow();
@@ -1237,7 +1222,7 @@ final class CountSchedule<K> implements AutoCloseable {
                     budget.note("count_schedule_repair", "reverse_sweep_witness");
                     return finish(Result.WITNESS);
                 }
-                if (last == program.size() || ++passes >= PASS_LIMIT) return decline();
+                if (last == program.size()) return decline();
                 // Do not unroll a stationary word. Leave it to the existing
                 // forward / period machinery, which can represent repeats.
                 int length = program.size() - last;

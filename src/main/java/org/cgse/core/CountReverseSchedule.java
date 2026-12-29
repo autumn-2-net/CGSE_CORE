@@ -62,6 +62,10 @@ final class CountReverseSchedule<K> implements AutoCloseable {
         memory = bytes;
     }
 
+    /** Reversing and checking an already constructed word takes precedence
+     * over further attempts to find an order for these same counts. */
+    boolean checkingOrder() { return backwards != null; }
+
     boolean step() {
         if (done) return true;
         try {
@@ -82,8 +86,7 @@ final class CountReverseSchedule<K> implements AutoCloseable {
             if (phase == 1) {
                 if (!topology.step()) return false;
                 if (!topology.available()) return stop();
-                // Give the reverse order the complete structural pass sequence.
-                schedule = CountSchedule.componentOrdered(model, values, topology, budget, 512);
+                schedule = CountSchedule.componentOrdered(model, values, topology, budget);
                 topology.close(); topology = null;
                 phase = 2;
                 return false;

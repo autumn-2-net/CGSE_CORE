@@ -18,15 +18,20 @@ public final class CountScheduleRoundTest {
     }
 
     private static void recover(List<GraphRecipe<String>> actions, Map<String, Long> stock,
-                                Map<String, Long> counts, long target, int passes, int... components) {
-        var budget = new PlanningBudget(0, 100_000, () -> false);
+                                Map<String, Long> counts, long target, int... components) {
+        recoverUnder(100_000, actions, stock, counts, target, components);
+    }
+
+    private static void recoverUnder(long limit, List<GraphRecipe<String>> actions, Map<String, Long> stock,
+                                     Map<String, Long> counts, long target, int... components) {
+        var budget = new PlanningBudget(0, limit, () -> false);
         var recipes = new LinkedHashMap<String, GraphRecipe<String>>();
         actions.forEach(r -> recipes.put(r.id(), r));
         var runs = actions.stream().map(r -> BigInteger.valueOf(counts.get(r.id()))).toArray(BigInteger[]::new);
         if (components.length == 0) components = new int[runs.length];
         PlanStep word;
         try (var model = CountScheduleInput.fixed(actions, Map.of("T", BigInteger.valueOf(target)), stock, Set.of(), budget);
-             var schedule = CountSchedule.componentBalanced(model, runs, components, budget, passes)) {
+             var schedule = CountSchedule.componentBalanced(model, runs, components, budget)) {
             while (!schedule.step()) {}
             word = schedule.witness();
             if (word == null) throw new AssertionError("Lost balanced round " + counts);
@@ -57,7 +62,7 @@ public final class CountScheduleRoundTest {
         for (int i = 0; i < (tail == 0 ? order.size() : 1); i++) {
             recover(order, Map.of("X", 1L, "L", a - 1L, "R", (long) b),
                     Map.of("make", n, "left", n * a, "right", n * b, "first", n * a + tail, "second", n * b),
-                    n * spare - tail, tail == 0 ? 3 : 512);
+                    n * spare - tail);
             Collections.rotate(order, 1);
         }
     }
@@ -70,7 +75,7 @@ public final class CountScheduleRoundTest {
                 action("join", Map.of("Z", 1L, "A", 2L), port("X", 1), port("Y", 1)),
                 action("finish", Map.of("T", 1L, "A", 1L), port("X", 1), port("Z", 1)));
         recover(actions, Map.of("ore", 1L), Map.of("start", 1L, "x", 2 * n, "y", n, "join", n, "finish", n),
-                n, 512, 0, 1, 1, 1, 1);
+                n, 0, 1, 1, 1, 1);
     }
 
     private static void tight(long n) {
@@ -81,10 +86,27 @@ public final class CountScheduleRoundTest {
                 action("split", Map.of("C", 2L, "M", 8L), port("B", 1)),
                 action("turn", Map.of("D", 2L), port("C", 1), port("M", 1)));
         recover(actions, Map.of("A", 1L, "B", 1L, "D", 2L),
-                Map.of("join", n, "sell", 4 * n, "split", n, "turn", 2 * n), 4 * n, 512);
+                Map.of("join", n, "sell", 4 * n, "split", n, "turn", 2 * n), 4 * n);
+    }
+
+    // The common transfer has to fire again between adjacent distinct
+    // selectors. No scan or compressed repeated word covers both selectors.
+    private static void serialSelectors(int stages) {
+        var actions = new ArrayList<GraphRecipe<String>>();
+        var counts = new LinkedHashMap<String, Long>();
+        actions.add(action("transfer", Map.of("A", 1L), port("B", 1)));
+        counts.put("transfer", (long) stages);
+        for (int i = 0; i < stages; i++) {
+            String id = "select" + i;
+            String next = i + 1 == stages ? "T" : "key" + (i + 1);
+            actions.add(action(id, Map.of("B", 1L, next, 1L), port("A", 1), port("key" + i, 1)));
+            counts.put(id, 1L);
+        }
+        recoverUnder(4_000_000, actions, Map.of("key0", 1L, "B", 1L), counts, 1);
     }
 
     public static void main(String[] args) {
+        serialSelectors(513);
         scarce(1_003);
         tight(79);
         funded(1_000_003, 6, 4, 4, 0);

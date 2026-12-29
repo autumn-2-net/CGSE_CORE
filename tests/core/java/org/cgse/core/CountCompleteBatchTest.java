@@ -63,7 +63,7 @@ public final class CountCompleteBatchTest {
         try (var input = CountScheduleInput.fixed(recipes, goal, stock, Set.of(), budget);
              var topology = new CountScheduleTopology<>(input, quantities, budget, true)) {
             while (!topology.step()) {}
-            try (var order = CountSchedule.componentBalanced(input, quantities, topology.result(), budget, 8)) {
+            try (var order = CountSchedule.componentBalanced(input, quantities, topology.result(), budget)) {
                 while (!order.step()) {}
                 if (order.witness() == null || order.completedPasses() != 0)
                     throw new AssertionError("Missed a fully paid pass for " + recipes.size() + " recipes");

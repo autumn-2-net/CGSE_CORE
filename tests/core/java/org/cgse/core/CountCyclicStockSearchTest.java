@@ -10,13 +10,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Physical prefix and terminal-stock oracles for optional coupled-cycle proposals. */
 public final class CountCyclicStockSearchTest {
     private static int checks, witnesses;
-    private record Handoff(List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount) {}
-    private static Handoff handoff;
-
-    public static void main(String[] args) throws ReflectiveOperationException {
+    public static void main(String[] args) {
         coupled();
         asymmetricReturns();
-        reverseContinuation();
         actualShortage();
         retentionIsOptional();
         largeCyclePrecheck();
@@ -109,7 +105,6 @@ public final class CountCyclicStockSearchTest {
                 {7, 7, 3, 7, 1, 5, 10, 17}, {6, 7, 4, 4, 2, 4, 12, 13},
                 {2, 5, 2, 4, 6, 4, 11, 11}, {6, 5, 3, 3, 2, 2, 9, 15},
                 {4, 2, 2, 6, 2, 7, 7, 10}, {2, 3, 5, 7, 6, 4, 5, 10}};
-        int reversed = 0, interleaved = 0;
         for (long[] f : fixtures) for (long amount : new long[]{10_000, 1_000_000_000})
             for (int order = 0; order < 4; order++) {
                 var inputs = new LinkedHashMap<String, Long>();
@@ -128,53 +123,11 @@ public final class CountCyclicStockSearchTest {
                     check(search.result() != null, "Asymmetric return failed: " + Arrays.toString(f) + "/" + order + "/" + amount);
                     verify(search.result(), recipes, stock, Set.of());
                     witnesses++;
-                    if (budget.diagnostics().contains("count_cyclic_stock_reverse")) reversed++;
-                    if (budget.diagnostics().contains("forward_passes=64")) {
-                        interleaved++;
-                        if (handoff == null) handoff = new Handoff(List.copyOf(recipes), stock, amount);
-                    }
-                }
-                check(budget.reservedBytes() == 0, "Reverse proposal retained workspace");
             }
-        check(reversed > 0, "Asymmetric return fixtures stopped exercising reverse proposals");
-        check(interleaved > 0, "No long forward scan interleaved a reverse proposal");
-    }
-
-    private static void reverseContinuation() throws ReflectiveOperationException {
-        check(handoff != null, "No independently verified return path reached the handoff");
-        var recipes = handoff.recipes();
-        var stock = handoff.stock();
-        // Fault injection at the handoff: refusing the extra workspace must
-        // resume the physical forward prefix; cancellation must close both.
-        var reverseField = CountCyclicStockSearch.class.getDeclaredField("reverse"); reverseField.setAccessible(true);
-        var forwardField = CountCyclicStockSearch.class.getDeclaredField("schedule"); forwardField.setAccessible(true);
-        for (boolean cancel : new boolean[]{false, true}) {
-            var cancelled = new AtomicBoolean();
-            var budget = new PlanningBudget(0, 2_000_000, 64L << 20, cancelled::get, System::nanoTime);
-            try (var search = new CountCyclicStockSearch<>(new GraphCompiler<>(recipes), "goal", handoff.amount(), stock,
-                    Set.of(), Map.of(), Set.of(), true, true, budget, System.nanoTime())) {
-                while (reverseField.get(search) == null) check(!search.step(), "Fixture did not reach the reverse handoff");
-                var forward = (CountSchedule<?>) forwardField.get(search);
-                check(forward != null && forward.completedPasses() == 64, "Forward continuation was discarded at handoff");
-                if (cancel) {
-                    cancelled.set(true);
-                    try { search.step(); throw new AssertionError("Interleaved cancellation was swallowed"); }
-                    catch (CancellationException expected) { checks++; }
-                    check(search.result() == null, "Cancelled interleaved search published a plan");
-                } else {
-                    long denied = budget.availableBytes(); budget.reserve(denied);
-                    try {
-                        while (reverseField.get(search) != null) check(!search.step(), "Memory refusal ended the whole proposal");
-                    } finally { budget.release(denied); }
-                    check(forwardField.get(search) == forward, "Reverse memory refusal replaced the forward prefix");
-                    while (forward.completedPasses() == 64) check(!search.step(), "Forward continuation was lost after refusal");
-                    check(forward.completedPasses() > 64, "Forward scan restarted instead of resuming");
-                    while (!search.step()) {}
-                    if (search.result() != null) verify(search.result(), recipes, stock, Set.of());
-                }
-            }
-            check(budget.reservedBytes() == 0, "Interleaved cancellation/refusal retained workspace");
+            check(budget.reservedBytes() == 0, "Reverse proposal retained workspace");
         }
+        // Simultaneous endpoint pressure, cancellation and handoff are
+        // checked using the paid assembly in CountCyclicContinuationTest.
     }
 
     private static void retentionIsOptional() {

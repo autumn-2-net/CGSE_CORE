@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -13,68 +11,74 @@ public final class CountCyclicContinuationTest {
     private static final long MEMORY = 64L << 20;
     private static int checks;
 
-    public static void main(String[] args) throws Exception {
-        for (String exit : List.of("resume", "cancel", "ceiling", "forward_memory")) reverseMemory(exit);
+    public static void main(String[] args) {
+        for (String exit : List.of("resume", "cancel", "ceiling", "pressure")) endpointMemory(exit);
         for (String exit : List.of("finish", "cancel", "ceiling")) startupOverlay(exit);
         System.out.println("CountCyclicContinuationTest PASS: checks=" + checks);
     }
 
-    private static void reverseMemory(String exit) throws Exception {
-        var recipe = r("craft", Map.of("raw", 1L), Map.of("goal", 1L));
+    // A and its two derivatives compete for the original starter. Both
+    // orderings have an executable witness. Refuse the first assembly after
+    // it reaches the actual startup guard, not at an assumed pass number.
+    private static void endpointMemory(String exit) {
+        var demand = new LinkedHashMap<String, Long>();
+        demand.put("b", 2L);
+        demand.put("c", 2L);
+        demand.put("feed", 1L);
+        var recipes = List.of(r("left", Map.of("a", 6L), Map.of("b", 3L)),
+                r("right", Map.of("a", 5L), Map.of("c", 3L)),
+                r("return", demand, Map.of("a", 9L, "goal", 1L)));
+        var stock = Map.of("a", 15L, "feed", 122L);
         var budget = budget();
-        var search = new CountCyclicStockSearch<>(new GraphCompiler<>(List.of(recipe)), "goal", 1,
-                Map.of("raw", 1L), Set.of(), Map.of(), Set.of(), true, true, budget, System.nanoTime());
+        var search = new CountCyclicStockSearch<>(new GraphCompiler<>(recipes), "goal", 61,
+                stock, Set.of(), Map.of(), Set.of(), true, true, budget, System.nanoTime());
         long held = 0;
         try {
-            until(search, () -> get(search, "schedule") != null);
-            Object forward = get(search, "schedule");
-            // The production trigger is pass 64. Enter that exact transition
-            // early; the actual count vector and both schedulers stay intact.
-            invoke(search, "tryReverse");
-            until(search, () -> {
-                Object candidate = get(search, "candidate");
-                return candidate != null && (int) get(candidate, "stage") == 7;
-            });
-            check(get(search, "schedule") == forward, "Reverse computation replaced the forward scan");
-            long allowance = (long) get(search, "allowance");
-            long work = (long) get(search, "work");
+            while (search.assembly() == null || search.assembly().startupGuard == null)
+                check(!search.step(), "No live startup check for the proposed word");
+            long work = budget.searchWork();
             budget.failureDetail("prior detail");
-            held = MEMORY - budget.reservedBytes() - 32;
+            held = budget.availableBytes();
             budget.reserve(held);
-            check(!search.step(), "Reverse candidate memory ended the entire count proposal");
-            check(get(search, "schedule") == forward, "Reverse candidate memory discarded the forward scan");
-            check(get(search, "candidate") == null && !(boolean) get(search, "reverseCandidate"),
-                    "Reverse candidate state survived its failed workspace");
+            check(!search.step() && search.assembly() == null && search.result() == null,
+                    "Workspace refusal did not preserve the competing order");
             check(budget.failureDetail().equals("prior detail"), "Optional memory failure replaced request evidence");
-            check((long) get(search, "allowance") == allowance && (long) get(search, "work") >= work,
-                    "Continuation replenished its account");
-            if (!exit.equals("forward_memory")) { budget.release(held); held = 0; }
-            if (exit.equals("cancel")) {
-                budget.cancel();
-                boolean cancelled = false;
-                try { search.step(); } catch (CancellationException expected) { cancelled = true; }
-                check(cancelled, "Reverse recovery bypassed cancellation");
-            } else if (exit.equals("ceiling")) {
-                set(search, "work", allowance);
-                check(search.step() && search.result() == null, "Reverse recovery bypassed its fixed ceiling");
+            check(budget.searchWork() >= work, "Continuation replenished its account");
+            if (!exit.equals("pressure")) { budget.release(held); held = 0; }
+            if (interrupt(search, budget, exit)) return;
+            finish(search);
+            if (exit.equals("pressure")) {
+                check(search.result() == null, "An unverified word escaped under memory pressure");
             } else {
-                finish(search);
-                if (exit.equals("forward_memory"))
-                    check(search.result() == null, "An unverified forward word escaped under memory pressure");
-                else {
-                    check(search.result() != null, "Preserved forward continuation lost a funded witness");
-                    verify(search.result(), Map.of("raw", 1L));
-                    check(search.result().patternTimesExact().get("craft").equals(BigInteger.ONE), "Counts changed");
-                }
+                check(search.result() != null, "Preserved endpoint lost a funded witness");
+                verify(search.result(), stock);
+                check(search.result().patternTimesExact().get("return").equals(BigInteger.valueOf(61)), "Counts changed");
             }
         } finally {
-            if (held != 0) budget.release(held);
+            budget.release(held);
             search.close(); search.close();
+            check(budget.reservedBytes() == 0, "Endpoint continuation leaked a workspace");
         }
-        check(budget.reservedBytes() == 0, "Reverse continuation leaked a workspace");
     }
 
-    private static void startupOverlay(String exit) throws Exception {
+    private static boolean interrupt(CountCyclicStockSearch<?> search, PlanningBudget budget, String exit) {
+        if (exit.equals("cancel")) budget.cancel();
+        else if (exit.equals("ceiling")) budget.charge(budget.remainingWork());
+        else return false;
+        try {
+            finish(search);
+            throw new AssertionError("Continuation bypassed " + exit);
+        } catch (CancellationException stop) {
+            if (!exit.equals("cancel")) throw stop;
+        } catch (PlanningBudget.Exhausted stop) {
+            if (!exit.equals("ceiling") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !budget.workRejected())
+                throw stop;
+        }
+        check(search.result() == null, "Published an unchecked candidate after " + exit);
+        return true;
+    }
+
+    private static void startupOverlay(String exit) {
         var recipes = List.of(r("grow", Map.of("seed", 1L, "ore", 1L), Map.of("seed", 9L)),
                 r("finish", Map.of("seed", 144L), Map.of("goal", 1L)));
         var compiler = new GraphCompiler<>(recipes);
@@ -82,47 +86,30 @@ public final class CountCyclicContinuationTest {
         var budget = budget();
         var search = new CountCyclicStockSearch<>(compiler, "goal", 1, stock, Set.of(), Map.of(), Set.of(),
                 true, true, budget, System.nanoTime());
-        RecipeCountModel<?> model = null;
-        Map<?, ?> originalGoals = null;
-        List<?> originalRows = null;
-        try {
-            until(search, () -> get(search, "model") != null);
-            model = (RecipeCountModel<?>) get(search, "model");
-            originalGoals = new LinkedHashMap<>(model.goals);
-            originalRows = new ArrayList<>(model.constraints);
-            until(search, () -> get(search, "schedule") != null && (boolean) get(search, "originalTried"));
-            Object originalCounts = get(search, "originalCounts"), components = get(search, "originalComponents");
-            Object forward = get(search, "schedule");
-            invoke(search, "tryReverse");
-            until(search, () -> get(search, "candidate") != null);
-            until(search, () -> get(search, "candidate") == null);
-            check(get(search, "schedule") == forward && !(boolean) get(search, "reverseCandidate"),
-                    "Invalid reverse seed proposal discarded the original scan");
-            check(search.result() == null, "A startup debt was accepted as a funded witness");
-            until(search, () -> (boolean) get(search, "startupTried"));
-            check(get(search, "originalCounts") == originalCounts && get(search, "originalComponents") == components,
-                    "Startup completion replaced the saved original proposal");
-            check(model.goals.get("seed").equals(BigInteger.ONE), "Startup goal was not the minimum loan");
-            if (exit.equals("cancel")) {
-                budget.cancel();
-                boolean cancelled = false;
-                try { search.step(); } catch (CancellationException expected) { cancelled = true; }
-                check(cancelled, "Startup repair bypassed cancellation");
-            } else if (exit.equals("ceiling")) {
-                set(search, "work", get(search, "allowance"));
-                check(search.step() && search.result() == null, "Startup repair replenished the local ceiling");
-            } else {
-                finish(search);
-                var plan = search.result();
-                check(plan != null && plan.seeds().getOrDefault("seed", 0L) == 1, "Startup debt was not retained");
-                check(plan.patternTimesExact().get("grow").equals(BigInteger.ONE), "Startup repair overproduced");
-                verify(plan, stock);
+        try (var model = RecipeCountModel.create(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, budget)) {
+            check(model != null, "Missing owner model");
+            var originalGoals = Map.copyOf(model.goals);
+            var originalRows = List.copyOf(model.constraints);
+            try {
+                search.borrow(model);
+                while (search.assembly() == null || search.assembly().requiredSeeds.isEmpty()) {
+                    check(!search.step(), "Startup order stopped before checking the minimum loan");
+                    check(search.result() == null, "Accepted an unverified startup debt");
+                }
+                check(search.assembly().requiredSeeds.equals(Map.of("seed", 1L)), "Startup goal was not the minimum loan");
+                if (!interrupt(search, budget, exit)) {
+                    finish(search);
+                    var plan = search.result();
+                    check(plan != null && plan.seeds().getOrDefault("seed", 0L) == 1, "Startup debt was not retained");
+                    check(plan.patternTimesExact().get("grow").equals(BigInteger.ONE), "Startup repair overproduced");
+                    verify(plan, stock);
+                }
+            } finally {
+                search.close(); search.close();
             }
-        } finally {
-            search.close(); search.close();
+            check(model.goals.equals(originalGoals) && model.constraints.equals(originalRows),
+                    "Startup repair changed its owner's constraints or goals");
         }
-        check(model != null && model.goals.equals(originalGoals) && model.constraints.equals(originalRows),
-                "Closing startup repair did not restore original constraints and goals");
         check(budget.reservedBytes() == 0, "Startup repair leaked memory");
         // Reusing the exact compiler after success/cancellation/limits cannot
         // inherit this request's strengthened seed goal.
@@ -161,10 +148,6 @@ public final class CountCyclicContinuationTest {
             }
         }
     }
-    private interface Condition { boolean holds() throws Exception; }
-    private static void until(CountCyclicStockSearch<?> search, Condition condition) throws Exception {
-        for (int i = 0; !condition.holds(); i++) check(i < 100000 && !search.step(), "Count proposal ended before required transition");
-    }
     private static void finish(CountCyclicStockSearch<?> search) {
         for (int i = 0; !search.step(); i++) check(i < 100000, "Continuation failed to stop");
     }
@@ -172,8 +155,5 @@ public final class CountCyclicContinuationTest {
         return new GraphRecipe<>(id, id, inputs.entrySet().stream().map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), outputs);
     }
     private static PlanningBudget budget() { return new PlanningBudget(0, 16_000_000, MEMORY, () -> false, System::nanoTime); }
-    private static Object get(Object object, String name) throws Exception { Field f = object.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(object); }
-    private static void set(Object object, String name, Object value) throws Exception { Field f = object.getClass().getDeclaredField(name); f.setAccessible(true); f.set(object, value); }
-    private static void invoke(Object object, String name) throws Exception { Method m = object.getClass().getDeclaredMethod(name); m.setAccessible(true); m.invoke(object); }
     private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
 }

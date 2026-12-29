@@ -59,7 +59,7 @@ public final class CountScheduleShareTest {
              var topology = new CountScheduleTopology<>(Objects.requireNonNull(model), counts, budget, true)) {
             while (!topology.step()) {}
             if (!topology.available()) throw new AssertionError("No components");
-            try (var schedule = CountSchedule.componentBalanced(model, counts, topology.result(), budget, 512)) {
+            try (var schedule = CountSchedule.componentBalanced(model, counts, topology.result(), budget)) {
                 while (!schedule.step()) {}
                 word = schedule.witness();
                 if (word == null) throw new AssertionError("Rejected " + width + "/" + quantity + "/" + pool);
