@@ -3,8 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
@@ -24,11 +22,7 @@ public final class CountJumpTransfersTest {
         System.out.println("Group transfers: " + checked + " original-row delta checks, admission, retained frontier and cancellation passed");
     }
 
-    private static void scores() throws Exception {
-        Method transfer = CountJump.class.getDeclaredMethod("transferScore", int.class, int.class, int.class);
-        Method compound = CountJump.class.getDeclaredMethod("compoundTransferScore", int.class, int.class, int.class,
-                int.class, int.class, int.class);
-        transfer.setAccessible(true); compound.setAccessible(true);
+    private static void scores() {
         for (int seed = 0; seed < 96; seed++) {
             var random = new Random(8891 + seed);
             int groups = 2 + seed % 6, size = groups * 2;
@@ -56,25 +50,28 @@ public final class CountJumpTransfersTest {
             }
             Collections.shuffle(rows, random);
             var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, () -> 0L);
-            try (var jump = new CountJump(rows, lower, upper, budget, initial)) {
-                while ((int) field(jump, "initialized") < rows.size()) check(!jump.step(), "Initialization stopped");
-                var weights = (double[]) field(jump, "weights");
-                for (int r = 0; r < weights.length; r++) weights[r] = 1 + random.nextInt(4);
+            try (var index = new CountJumpActivity(rows, lower, upper, budget, initial)) {
+                while (index.indexing()) index.indexRow();
+                var weights = new double[rows.size()];
+                for (int r = 0; r < weights.length; r++) {
+                    weights[r] = 1 + random.nextInt(4);
+                    for (int j = 1; j < weights[r]; j++) index.penalize(r);
+                }
                 for (int a = 0; a < size; a += 2) for (int sign : new int[]{-1, 1}) {
                     BigInteger[] next = exchange(initial, a, a + 1, sign);
                     if (!within(next, lower, upper)) continue;
                     double expected = objective(rows, weights, next) - objective(rows, weights, initial);
-                    double actual = (double) transfer.invoke(jump, a, a + 1, sign);
+                    double actual = index.transferScore(a, a + 1, sign);
                     checkClose(expected, actual); checked++;
                     for (int c = a + 2; c < size; c += 2) for (int other : new int[]{-1, 1}) {
                         BigInteger[] both = exchange(next, c, c + 1, other);
                         if (!within(both, lower, upper)) continue;
                         expected = objective(rows, weights, both) - objective(rows, weights, initial);
-                        actual = (double) compound.invoke(jump, a, a + 1, sign, c, c + 1, other);
+                        actual = index.compoundTransferScore(a, a + 1, sign, c, c + 1, other);
                         checkClose(expected, actual); checked++;
                     }
                 }
-                check(Arrays.equals(initial, (BigInteger[]) field(jump, "values")), "Scoring changed the candidate");
+                check(Arrays.equals(initial, index.values), "Scoring changed the candidate");
             }
             check(budget.reservedBytes() == 0, "Delta workspace leaked");
         }
@@ -173,8 +170,9 @@ public final class CountJumpTransfersTest {
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, cancelled::get, () -> 0L);
         String snapshot;
         long held = 0, ordinaryBytes = 0;
-        try (var jump = new CountJump(rows, lower, upper, budget, initial)) {
-            while ((int) field(jump, "initialized") < rows.size()) check(!jump.step(), "Initialization stopped");
+        var index = new CountJumpActivity(rows, lower, upper, budget, initial);
+        try (var jump = new CountJump(index)) {
+            while (index.indexing()) check(!jump.step(), "Initialization stopped");
             ordinaryBytes = budget.reservedBytes();
             if (refuseScout) {
                 held = budget.availableBytes() - 4096;
@@ -201,7 +199,7 @@ public final class CountJumpTransfersTest {
                 }
             }
             check(jump.counts() == null, "Impossible neighborhood accepted");
-            check(Arrays.equals(initial, (BigInteger[]) field(jump, "values")), "Failed compound trial changed the point");
+            check(Arrays.equals(initial, index.values), "Failed compound trial changed the point");
             snapshot = budget.nodes() + ":" + budget.reservedBytes();
             var worker = Executors.newSingleThreadExecutor();
             try {
@@ -254,10 +252,6 @@ public final class CountJumpTransfersTest {
             result += weights[r] * activity(row.terms(), point).subtract(row.upper()).max(BigInteger.ZERO).doubleValue() / scale.doubleValue();
         }
         return result;
-    }
-
-    private static Object field(Object object, String name) throws Exception {
-        Field field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object);
     }
 
     private static void checkClose(double expected, double actual) {

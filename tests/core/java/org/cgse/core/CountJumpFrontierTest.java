@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 
@@ -10,12 +9,6 @@ import static java.math.BigInteger.*;
 
 /** Compare the incremental single-flip frontier to a fresh scan of the original rows. */
 public final class CountJumpFrontierTest {
-    private static Object read(Object instance, String name) throws Exception {
-        Field f = instance.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(instance);
-    }
-
     private static double[] oracle(List<ExactLinearProgram.Constraint> rows, BigInteger[] point,
                                    BigInteger[] low, double[] weights) {
         double[] costs = new double[point.length];
@@ -36,7 +29,7 @@ public final class CountJumpFrontierTest {
         return costs;
     }
 
-    private static int run(Random rng, int sample) throws Exception {
+    private static int run(Random rng, int sample) {
         int n = 129 + rng.nextInt(50);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         var low = new BigInteger[n];
@@ -65,35 +58,21 @@ public final class CountJumpFrontierTest {
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, TWO), ONE.shiftLeft(150).negate()));
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 16L << 20, () -> false, System::nanoTime);
         int checked = 0;
-        try (var jump = new CountJump(rows, low, high, b, initial)) {
-            while ((int) read(jump, "initialized") < rows.size()) {
-                if (jump.step()) {
-                    if (!jump.paused()) throw new AssertionError("initial coverage");
-                    jump.resume();
-                }
-            }
-            var frontier = read(jump, "frontier");
-            if (frontier == null) throw new AssertionError("missing binary frontier");
-            Method set = frontier.getClass().getDeclaredMethod("candidates");
-            Method score = frontier.getClass().getDeclaredMethod("combinedScore", int.class);
-            set.setAccessible(true);
-            score.setAccessible(true);
-            var dirty = (BitSet) read(jump, "dirty");
-            var point = (BigInteger[]) read(jump, "values");
-            var weights = (double[]) read(jump, "weights");
-            var movable = (BitSet) read(jump, "movable");
+        var index = new CountJumpActivity(rows, low, high, b, initial);
+        try (var jump = new CountJump(index)) {
+            var prices = new CountJumpChecks(index);
             for (int event = 0; event < 2000 && checked < 48; event++) {
-                if (dirty.isEmpty()) {
-                    var all = oracle(rows, point, low, weights);
-                    var actual = (BitSet) set.invoke(frontier);
+                if (!index.indexing() && !index.pendingScores()) {
+                    var all = oracle(rows, index.values, low, prices.weights);
+                    var actual = index.candidates();
                     for (int i = 0; i < n; i++) {
                         if (all[i] < -1e-10 && !actual.get(i)) throw new AssertionError("lost flip " + i);
-                        if (movable.get(i) && Math.abs(all[i] - (double) score.invoke(frontier, i)) > 1e-10)
+                        if (index.movable.get(i) && Math.abs(all[i] - index.gain(i)) > 1e-10)
                             throw new AssertionError("wrong gain " + i);
                     }
                     checked++;
                 }
-                if (jump.step()) {
+                if (prices.step(jump)) {
                     if (!jump.paused()) throw new AssertionError("unexpected termination");
                     jump.resume();
                 }
@@ -103,7 +82,7 @@ public final class CountJumpFrontierTest {
         return checked;
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         var rng = new Random(2203401);
         int count = 0;
         for (int i = 0; i < 32; i++) count += run(rng, i);

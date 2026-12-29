@@ -3,24 +3,12 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.util.*;
 
 /** Integer breakpoints must survive ties between rounded, very large move gains. */
 public final class CountJumpBoundaryTest {
-    private static final Method RECOMPUTE;
-    static {
-        try {
-            RECOMPUTE = CountJump.class.getDeclaredMethod("recompute", int.class);
-            RECOMPUTE.setAccessible(true);
-        } catch (ReflectiveOperationException failure) {
-            throw new ExceptionInInitializerError(failure);
-        }
-    }
-
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         int cases = 0;
         var random = new Random(107719);
         for (int sample = 0; sample < 160; sample++) {
@@ -42,16 +30,17 @@ public final class CountJumpBoundaryTest {
                 BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO};
                 BigInteger[] high = {mode == 2 ? minimum : null, BigInteger.ZERO};
                 BigInteger[] initial = {sample % 2 == 0 ? BigInteger.ZERO : minimum.divide(BigInteger.TWO), BigInteger.ZERO};
-                try (var jump = new CountJump(rows, low, high, budget, initial)) {
+                var point = new CountJumpActivity(rows, low, high, budget, initial);
+                try (var jump = new CountJump(point)) {
                     if (mode != 3) {
-                        while ((int) field(jump, "initialized") < rows.size())
+                        while (point.indexing())
                             check(!jump.step(), "initialization stopped");
                         long held = mode == 1 ? budget.availableBytes() : 0;
                         if (held != 0) check(budget.tryReserve(held), "memory guard");
                         try {
                             long before = budget.nodes();
-                            RECOMPUTE.invoke(jump, 0);
-                            var value = ((BigInteger[]) field(jump, "jumps"))[0];
+                            check(!jump.step(), "Stopped without pricing the only coordinate");
+                            var value = point.target(0);
                             check(value != null && value.compareTo(minimum) >= 0,
                                     "rounded gain stopped before boundary: " + value + " < " + minimum);
                             check(high[0] == null || value.compareTo(high[0]) <= 0, "jump exceeded domain");
@@ -99,12 +88,6 @@ public final class CountJumpBoundaryTest {
         BigInteger value = BigInteger.ZERO;
         for (var term : row.terms().entrySet()) value = value.add(term.getValue().multiply(point[term.getKey()]));
         return value;
-    }
-
-    private static Object field(Object object, String name) throws Exception {
-        Field field = object.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(object);
     }
 
     private static void check(boolean condition, String message) {

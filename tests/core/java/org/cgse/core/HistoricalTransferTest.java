@@ -20,42 +20,31 @@ public final class HistoricalTransferTest {
         return sum;
     }
 
-    private static Object field(Object owner, String name) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-
-    private static void scores(CountJump jump, List<ExactLinearProgram.Constraint> rows)
-            throws ReflectiveOperationException {
-        if ((int) field(jump, "initialized") != rows.size()) return;
-        var dirty = (BitSet) field(jump, "dirty");
-        var moves = (BigInteger[]) field(jump, "jumps");
-        var scores = (double[]) field(jump, "scores");
-        var weights = (double[]) field(jump, "weights");
-        var values = (BigInteger[]) field(jump, "values");
-        var index = field(jump, "frontier");
-        int deferred = index == null ? -1 : (int) field(index, "deferred");
-        for (int i = 0; i < moves.length; ++i) {
-            if (dirty.get(i) || moves[i] == null) continue;
+    private static void scores(CountJumpActivity index, double[] weights) {
+        if (index.indexing()) return;
+        var rows = index.rows;
+        var values = index.values;
+        for (int i = 0; i < values.length; ++i) {
+            var target = index.target(i);
+            if (target == null) continue;
             var candidate = values.clone();
-            candidate[i] = moves[i];
+            candidate[i] = target;
             double expected = 0;
             for (int r = 0; r < rows.size(); ++r) {
-                if (r == deferred) continue;
                 var row = rows.get(r);
                 BigInteger scale = ONE;
                 for (var weight : row.terms().values()) scale = scale.max(weight.abs());
                 var delta = activity(row, candidate).max(ZERO).subtract(activity(row, values).max(ZERO));
                 expected += weights[r] * delta.doubleValue() / scale.doubleValue();
             }
-            if (!Double.isFinite(scores[i]) || Math.abs(scores[i] - expected) > 1e-8 * Math.max(1, Math.abs(expected)))
-                throw new AssertionError("Stale score " + scores[i] + " vs " + expected);
+            double actual = index.gain(i);
+            if (!Double.isFinite(actual) || Math.abs(actual - expected) > 1e-8 * Math.max(1, Math.abs(expected)))
+                throw new AssertionError("Stale score " + actual + " vs " + expected);
             gains++;
         }
     }
 
-    private static void sample(Random random, int sample) throws Exception {
+    private static void sample(Random random, int sample) {
         int n = 2 + random.nextInt(5);
         var low = new BigInteger[n];
         var high = new BigInteger[n];
@@ -110,9 +99,11 @@ public final class HistoricalTransferTest {
                 certificates++;
             }
         }
-        try (var jump = new CountJump(rows, low, high, budget, null)) {
+        var index = new CountJumpActivity(rows, low, high, budget, null);
+        try (var jump = new CountJump(index)) {
+            var prices = new CountJumpChecks(index);
             int steps = 0;
-            while (!jump.step()) if (++steps % 10 == 0) scores(jump, rows);
+            while (!prices.step(jump)) if (++steps % 10 == 0) scores(index, prices.weights);
             if (jump.counts() != null) {
                 if (valid.isEmpty()) throw new AssertionError("witness in empty model " + sample);
                 verify(rows, low, high, jump.counts());
@@ -161,7 +152,7 @@ public final class HistoricalTransferTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         var random = new Random(928171);
         for (int sample = 0; sample < 2000; sample++) sample(random, sample);
         bounds();
