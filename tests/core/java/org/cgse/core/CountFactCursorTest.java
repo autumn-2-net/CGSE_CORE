@@ -100,7 +100,8 @@ public final class CountFactCursorTest {
         check(channel.receive(foreign) == 0 && reader.next == 0, "foreign recipient");
         pressure(budget, () -> {
             check(channel.receive(view) == 0 && reader.waiting(), "solver workspace not blocked");
-            check(reader.next == 0 && reader.recorded(budget.proofJournal()), "lost pending receipt");
+            check(reader.next == 0 && !reader.recorded(budget.proofJournal()),
+                    "Zero space cannot certify a transfer");
             long work = budget.searchWork();
             check(channel.receive(view) == 0 && work == budget.searchWork(), "busy retry under pressure");
         });
@@ -116,8 +117,52 @@ public final class CountFactCursorTest {
         check(channel.receive(view) == 0 && work == budget.searchWork(), "replayed stable stream");
     }
 
+    /** Hold all remaining space only after the journal has accepted the proof.
+     * The reader retries the destination without appending a duplicate certificate. */
+    private static void recorded(boolean cuts) {
+        var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        var rows = List.of(row(0, TWO, valueOf(3)));
+        var lo = new BigInteger[]{ZERO};
+        var hi = new BigInteger[]{TWO};
+        var cursor = new CountFactCursor();
+        try (var models = CountModelViews.create(rows, lo, hi, budget);
+             var solver = new CountLcg(rows, lo, hi, budget);
+             var linear = CountViewCuts.create(budget, models.original());
+             var conflicts = CountViewConflicts.create(budget, models.original())) {
+            var v = models.original();
+            int first;
+            if (cuts) {
+                linear.publish(v, List.of(new CountLpLearning.Cut(row(0, ONE, ONE), Map.of(0, ONE), TWO)), 0, v);
+                first = linear.transfer(v, cursor, solver, value -> {
+                    pressure(budget, () -> check(!solver.learn(value, cursor), "Unfunded cut"));
+                    return false;
+                });
+            } else {
+                var clause = new CountConflict(List.of(row(0, ONE.negate(), TWO.negate())));
+                conflicts.publish(v, lo, hi, List.of(clause), 0, v);
+                first = conflicts.transfer(v, cursor, solver, value -> {
+                    pressure(budget, () -> check(!solver.learn(value, cursor), "Unfunded clause"));
+                    return false;
+                });
+            }
+            check(first == 0 && cursor.waiting() && cursor.next == 0 && cursor.recorded(journal),
+                    "Lost pending certificate");
+            int copied = cuts ? linear.transfer(v, cursor, solver, item -> solver.learn(item, cursor)) :
+                    conflicts.transfer(v, cursor, solver, item -> solver.learn(item, cursor));
+            check(copied == 1 && cursor.next == 1 && !cursor.waiting(), "Lost certified fact");
+            check(journal.affine().size() + journal.affineConflicts().size() == 1, "Duplicate proof");
+            while (!solver.step()) {}
+            check(!solver.infeasible() && solver.counts() != null && solver.counts()[0].compareTo(ONE) <= 0,
+                    "Invalid destination witness");
+        }
+        check(budget.reservedBytes() == 0, "Leaked receipt workspace");
+    }
+
     private static void run(String mode) {
         boolean cuts = mode.equals("cuts");
+        if (!mode.equals("bounds")) recorded(cuts);
         var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(32L << 20);
         budget.proofJournal(journal);
