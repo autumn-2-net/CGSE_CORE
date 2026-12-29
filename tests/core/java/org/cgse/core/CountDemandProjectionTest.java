@@ -191,23 +191,17 @@ public final class CountDemandProjectionTest {
         for (int i = 0; i < variables; i++) rows.add(row(Map.of(i, 1), 3));
         for (int i = 0; i < variables; i++) rows.add(row(Map.of(i, -1), i == 0 ? -1 : 0));
         var objective = new BigInteger[variables]; Arrays.fill(objective, BigInteger.ZERO);
-        // More than a million cells, but below the separate wide projection's
-        // cap. Its immutable operands are borrowed until the last visit.
+        // A funded rectangle must be admitted from either the ordinary or the repair path.
         for (long bytes : new long[]{10L << 20, 32L << 20}) {
             var budget = new PlanningBudget(0, 8_000_000, bytes, () -> false, System::nanoTime);
-            check(CountNumericRelaxation.solve(variables, rows, objective, budget) == null,
-                    "Wide projection changed ordinary branch admission");
+            checkTableau(rows, variables, CountNumericRelaxation.solve(variables, rows, objective, budget));
             for (int demand : new int[]{1, 2}) {
                 rows.set(variables, row(Map.of(0, -1), -demand));
                 try (var projection = new CountNumericRelaxation.Projection(budget, true)) {
                     CountNumericRelaxation.Result proposal;
                     do { proposal = projection.solveDense(rows, objective); }
                     while (proposal == null && projection.pending());
-                    check(proposal != null && proposal.point() != null && !proposal.phaseOneInfeasible(),
-                            "Funded wide tableau was declined");
-                    var exact = new BigInteger[variables];
-                    for (int i = 0; i < variables; i++) exact[i] = java.math.BigDecimal.valueOf(proposal.point()[i]).toBigIntegerExact();
-                    check(valid(rows, exact), "Wide proposal failed the original exact integer rows");
+                    checkTableau(rows, variables, proposal);
                 }
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Wide tableau escaped its memory account");
@@ -218,15 +212,29 @@ public final class CountDemandProjectionTest {
                     "Memory refusal retained a wide numeric continuation");
         }
         check(denied.reservedBytes() == 0, "Refused wide tableau retained memory");
-        var oversized = new ArrayList<ExactLinearProgram.Constraint>();
-        for (int i = 0; i < 2048; i++) oversized.add(row(Map.of(i % 1024, 1), 3));
-        var largeObjective = new BigInteger[1024]; Arrays.fill(largeObjective, BigInteger.ZERO);
-        var cap = new PlanningBudget(0, 8_000_000, 128L << 20, () -> false, System::nanoTime);
-        try (var projection = new CountNumericRelaxation.Projection(cap, true)) {
-            check(projection.solveDense(oversized, largeObjective) == null && !projection.pending(),
-                    "Wide projection bypassed its total cell cap");
+        int width = 1163, height = 2089;
+        var large = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < height; i++) large.add(row(Map.of(i % width, 1), 3));
+        large.set(height - 1, row(Map.of(0, -1), -2));
+        var largeObjective = new BigInteger[width]; Arrays.fill(largeObjective, BigInteger.ZERO);
+        var required = CountNumericRelaxation.workspaceBytes(width, height);
+        for (long bytes : new long[]{required - 1, required}) {
+            var b = new PlanningBudget(0, 8_000_000, bytes, () -> false, System::nanoTime);
+            try (var projection = new CountNumericRelaxation.Projection(b, true)) {
+                CountNumericRelaxation.Result point;
+                do { point = projection.solveDense(large, largeObjective); }
+                while (point == null && projection.pending());
+                if (bytes == required) checkTableau(large, width, point);
+                else check(point == null && b.peakBytes() == 0, "Unfunded tableau allocated or returned a point");
+            }
+            check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "Dense allocation outside account");
         }
-        check(cap.peakBytes() == 0, "Rejected dimensions allocated a tableau");
+        check(CountNumericRelaxation.workspaceBytes(Integer.MAX_VALUE, 1) == Long.MAX_VALUE,
+                "Combined basis IDs wrapped");
+        check(CountNumericRelaxation.workspaceBytes(1_073_741_810, 1_073_741_810) == Long.MAX_VALUE,
+                "Dense memory estimate wrapped");
+        check(CountNumericRelaxation.retainedBytes(128, 1, Long.MAX_VALUE) == Long.MAX_VALUE,
+                "Retained term estimate wrapped");
 
         // A mutable branch that can afford only the tableau still gets a
         // one-shot solution, with no snapshot escaping the request.
@@ -243,6 +251,13 @@ public final class CountDemandProjectionTest {
             for (double x : answer.point()) check(x == 3, "Wrong box optimum");
             check(tight.reservedBytes() == 0, "One-shot tableau retained a continuation");
         }
+    }
+
+    private static void checkTableau(List<ExactLinearProgram.Constraint> rows, int n, CountNumericRelaxation.Result p) {
+        check(p != null && p.point() != null && !p.phaseOneInfeasible(), "Funded wide tableau was declined");
+        var exact = new BigInteger[n];
+        for (int i = 0; i < n; i++) exact[i] = java.math.BigDecimal.valueOf(p.point()[i]).toBigIntegerExact();
+        check(valid(rows, exact), "Wide proposal failed the original integer inequalities");
     }
 
     private static void pivotStockBoundary() {

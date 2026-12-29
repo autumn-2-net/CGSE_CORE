@@ -96,13 +96,17 @@ public final class CountDemandReuseTest {
     }
 
     private static void run(List<ExactLinearProgram.Constraint> rows, int n, long allowance, long memory, boolean required) {
-        var budget = new PlanningBudget(0, 20_000_000, memory, () -> false, System::nanoTime);
+        var budget = new PlanningBudget(0, allowance, memory, () -> false, System::nanoTime);
         try (var projection = new CountDemandProjection(n, rows, budget, true)) {
             while (!projection.step()) {}
             var result = projection.result();
             if (result != null) verify(rows, result);
             else if (required) throw new AssertionError("No witness for " + n + " variables in " + projection.work());
             work += projection.work();
+            checks++;
+        } catch (PlanningBudget.Exhausted limit) {
+            if (required || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT || budget.searchWork() <= allowance)
+                throw limit;
             checks++;
         }
         if (budget.reservedBytes() != 0 || budget.peakBytes() > memory)

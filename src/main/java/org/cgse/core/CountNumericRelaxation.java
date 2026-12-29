@@ -138,11 +138,11 @@ final class CountNumericRelaxation {
                 // A lift reads the caller's projection. Retain the new snapshot
                 // only after the previous snapshot and tableau are unlinked.
                 long extra = growing && previous != null ? Math.max(workspace, bytes - previous.memory()) : bytes;
-                boolean reserved = budget.tryReserve(extra);
+                boolean reserved = bytes != Long.MAX_VALUE && budget.tryReserve(extra);
                 if (!reserved && previous != null) {
                     clearPrevious();
                     extra = bytes;
-                    reserved = budget.tryReserve(bytes);
+                    reserved = bytes != Long.MAX_VALUE && budget.tryReserve(bytes);
                 }
                 if (!reserved) {
                     // Retaining a matrix is optional; its smaller cold workspace
@@ -291,20 +291,20 @@ final class CountNumericRelaxation {
     /**
      * One immutable projection. Its owner keeps the exact operands live
      * through the last visit, so no second RHS snapshot is needed here.
-     * Visits yield at complete pivots, but exhaustion of the enclosing
-     * search share discards an interrupted tableau at the scalar boundary.
+     * Visits yield at complete pivots. An exhausted request can still
+     * interrupt and discard an unfinished tableau at the scalar boundary.
      */
     static final class Projection implements AutoCloseable {
         private final PlanningBudget budget;
-        private final boolean wide;
+        private final boolean relaxTightRows;
         private CountSparseRelaxation sparse;
         private CountNumericRelaxation dense;
         private long memory;
         private boolean pending;
 
-        Projection(PlanningBudget budget, boolean wide) {
+        Projection(PlanningBudget budget, boolean relaxTightRows) {
             this.budget = budget;
-            this.wide = wide;
+            this.relaxTightRows = relaxTightRows;
         }
 
         boolean pending() { return pending; }
@@ -312,22 +312,19 @@ final class CountNumericRelaxation {
         Result solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] costs, long entries) {
             budget.checkpoint();
             int n = costs.length, m = rows.size();
-            boolean legacy = denseShape(n, m, wide);
-            if (!pending && (!legacy || CountSparseRelaxation.economical(n, m, entries)))
+            if (!pending && preferSparse(n, m, entries, budget))
                 sparse = new CountSparseRelaxation(true);
             pending = false;
             if (sparse != null) {
                 var proposal = sparse.solve(n, rows, costs, budget);
                 pending = sparse.pending();
                 if (pending || proposal != null) return proposal;
-                // Only an early refusal may switch representation, with
-                // the remaining share on the next visit.
+                // A refusal may switch representation on the next visit.
                 sparse.close();
                 sparse = null;
-                pending = legacy;
+                pending = fitsDense(n, m, budget.memoryLimitBytes());
                 return null;
             }
-            if (!legacy) return null;
             return solveDense(rows, costs);
         }
 
@@ -335,7 +332,7 @@ final class CountNumericRelaxation {
             budget.checkpoint();
             pending = false;
             int n = costs.length, m = rows.size();
-            if (!denseShape(n, m, wide)) return null;
+            if (!fitsDense(n, m, budget.memoryLimitBytes())) return null;
             boolean first = dense == null;
             if (first) {
                 long bytes = workspaceBytes(n, m);
@@ -344,7 +341,7 @@ final class CountNumericRelaxation {
                 dense = new CountNumericRelaxation(n, m, budget, true);
             }
             try {
-                if (first) dense.initialize(rows, costs, wide);
+                if (first) dense.initialize(rows, costs, relaxTightRows);
                 if (first && budget.yieldRequested()) {
                     pending = true;
                     return null;
@@ -405,8 +402,12 @@ final class CountNumericRelaxation {
     private double objectiveScale;
     private long operations;
     private int pivots;
-    private int coldPhase, coldRow, coldIterations;
-    private int warmPhase, warmRow, warmColumn, warmIterations;
+    private int coldPhase, coldRow;
+    private int warmPhase, warmRow, warmColumn;
+    private final long[] changedBasis;
+    private long lap, checkpoint;
+    private int changes;
+    private boolean bland;
     private double warmObjective;
     private Result warmResult;
     private final boolean resumable;
@@ -431,24 +432,34 @@ final class CountNumericRelaxation {
 
     private static boolean admissible(int variables, List<ExactLinearProgram.Constraint> rows,
                                       BigInteger[] objective) {
-        return denseShape(variables, rows.size(), false) && objective.length == variables;
+        return objective.length == variables && workspaceBytes(variables, rows.size()) != Long.MAX_VALUE;
     }
 
-    static int denseColumns(boolean wide) {
-        return wide ? 1024 : 512;
+    static boolean preferSparse(int variables, int rows, long entries, PlanningBudget budget) {
+        return !fitsDense(variables, rows, budget.availableBytes()) ||
+                CountSparseRelaxation.economical(variables, rows, entries);
     }
 
-    static boolean denseShape(int variables, int rows, boolean wide) {
-        return variables >= 1 && variables <= denseColumns(wide) && rows <= 2048 &&
-                (rows + 2L) * (variables + 2L) <= (wide ? 2_097_152 : 1_048_576);
+    static boolean fitsDense(int variables, int rows, long available) {
+        long bytes = workspaceBytes(variables, rows);
+        return bytes != Long.MAX_VALUE && bytes <= available;
     }
 
     static long workspaceBytes(int variables, int rows) {
-        return 4096L + (rows + 2L) * (variables + 2L) * Double.BYTES + 96L * (variables + rows);
+        // Basic and nonbasic IDs share an int namespace. Include both
+        // artificial columns and both objective rows in the rectangle.
+        long ids = (long) variables + rows;
+        if (variables < 1 || rows < 0 || ids > Integer.MAX_VALUE - 10) return Long.MAX_VALUE;
+        long base = 4096L + 96L * ids;
+        long cells = (rows + 2L) * (variables + 2L);
+        return cells > (Long.MAX_VALUE - base) / Double.BYTES ? Long.MAX_VALUE : base + cells * Double.BYTES;
     }
 
     static long retainedBytes(int variables, int rows, long terms) {
-        return workspaceBytes(variables, rows) + 256L * (rows + variables + terms);
+        long bytes = workspaceBytes(variables, rows);
+        if (terms < 0 || bytes == Long.MAX_VALUE || terms > (Long.MAX_VALUE - bytes) / 256L - rows - variables)
+            return Long.MAX_VALUE;
+        return bytes + 256L * (terms + variables + rows);
     }
 
     private CountNumericRelaxation(int variables, int rowCount, PlanningBudget budget, boolean resumable) {
@@ -457,6 +468,7 @@ final class CountNumericRelaxation {
         this.rowCount = rowCount;
         this.budget = budget;
         tableau = new double[rowCount + 2][variables + 2];
+        changedBasis = new long[variables + rowCount + 1];
         basic = new int[rowCount];
         nonbasic = new int[variables + 1];
         pivotColumns = new int[variables + 2];
@@ -472,7 +484,8 @@ final class CountNumericRelaxation {
         // the partly billed scalar batch so it cannot be rounded up twice.
         operations = 0;
         pivots = 0;
-        warmPhase = warmRow = warmColumn = warmIterations = 0;
+        warmPhase = warmRow = warmColumn = 0;
+        lap = 0;
         warmObjective = 0;
         warmResult = null;
     }
@@ -547,7 +560,7 @@ final class CountNumericRelaxation {
             Arrays.fill(tableau[rowCount + 1], 0);
             warmPhase = 5;
         }
-        while (warmPhase == 5 && warmIterations < 8192) {
+        while (warmPhase == 5) {
             int leaving = -1;
             for (int row = 0; row < rowCount; row++) {
                 operation();
@@ -589,10 +602,9 @@ final class CountNumericRelaxation {
                 budget.checkpoint();
                 return new Result(null, ray, true, scalarUnits(operations), pivots);
             }
-            warmIterations++;
+            observeBasis(leaving, entering, true);
             pivotThenYield(leaving, entering);
         }
-        if (warmPhase == 5) throw new Stop();
         // Validation also resumes. A large sparse matrix must not repeatedly
         // redo its entire scan after the dual solve has already finished.
         while (warmColumn < variables) {
@@ -740,7 +752,7 @@ final class CountNumericRelaxation {
                 tableau[row][term.getKey()] = finite(term.getValue().doubleValue() / scale);
             }
             basic[row] = variables + row;
-            // For a wide projection only relax violated or tight rows.
+            // A repair projection may relax only violated or tight rows.
             // At x=0 the other rows already have slack. The worst deficit
             // therefore still supplies a feasible initial artificial basis.
             // At zero artificial value all original inequalities are back.
@@ -786,7 +798,8 @@ final class CountNumericRelaxation {
             }
             if (Math.abs(tableau[rowCount + 1][variables + 1]) > EPSILON) return null;
             coldPhase = 2;
-            coldIterations = 0;
+            lap = 0;
+            bland = false;
         }
         if (coldPhase == 2) {
             while (coldRow < rowCount) {
@@ -810,14 +823,12 @@ final class CountNumericRelaxation {
     }
 
     private boolean simplex(int objectiveRow) {
-        while (coldIterations < 8192) {
+        while (true) {
             int entering = -1;
             for (int column = 0; column <= variables; column++) {
                 operation();
                 if (nonbasic[column] != -1 && tableau[objectiveRow][column] < -EPSILON &&
-                        (entering < 0 || tableau[objectiveRow][column] < tableau[objectiveRow][entering] - EPSILON ||
-                                Math.abs(tableau[objectiveRow][column] - tableau[objectiveRow][entering]) <= EPSILON &&
-                                        nonbasic[column] < nonbasic[entering])) entering = column;
+                        (entering < 0 || preferEntering(objectiveRow, column, entering))) entering = column;
             }
             if (entering < 0) return true;
             int leaving = -1;
@@ -833,10 +844,45 @@ final class CountNumericRelaxation {
                 }
             }
             if (leaving < 0) return false;
-            coldIterations++;
+            observeBasis(leaving, entering, bland);
             pivotThenYield(leaving, entering);
         }
-        return false;
+    }
+
+    private boolean preferEntering(int row, int a, int b) {
+        double left = tableau[row][a], right = tableau[row][b];
+        if (bland) return nonbasic[a] < nonbasic[b];
+        return left < right - EPSILON || Math.abs(left - right) <= EPSILON && nonbasic[a] < nonbasic[b];
+    }
+
+    // Detect a repeated basis without storing the visited tableaux. Relative
+    // to one checkpoint, each pivot toggles two memberships. Reset the
+    // checkpoint at doubling intervals and on a phase or RHS change.
+    // A recurrence switches pricing to Bland order. Recurrence under that
+    // order only retires the numerical candidate, never certifies a bound.
+    private void observeBasis(int leaving, int entering, boolean ordered) {
+        if ((lap & (lap + 1)) == 0) {
+            checkpoint++;
+            changes = 0;
+        }
+        lap++;
+        toggle(basic[leaving] + 1);
+        toggle(nonbasic[entering] + 1);
+        if (changes == 0) {
+            if (ordered) throw new Stop();
+            bland = true;
+            lap = 0;
+        }
+    }
+
+    private void toggle(int index) {
+        if (changedBasis[index] == checkpoint) {
+            changedBasis[index] = 0;
+            changes--;
+        } else {
+            changedBasis[index] = checkpoint;
+            changes++;
+        }
     }
 
     private void pivotThenYield(int row, int column) {

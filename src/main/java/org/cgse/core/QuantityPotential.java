@@ -43,8 +43,8 @@ final class QuantityPotential<K> implements AutoCloseable {
     static boolean prefer(RecipeCountModel<?> model) {
         int n = model.recipes.size(), m = model.constraints.size();
         long full = ExactLinearProgram.denseBytes(n, m);
-        return full == Long.MAX_VALUE || full > workspace(model, model.incidences)
-                + CountNumericRelaxation.retainedBytes(m, n + 2, model.incidences + 2);
+        return full == Long.MAX_VALUE || full - workspace(model, model.incidences)
+                > CountNumericRelaxation.retainedBytes(m, n + 2, model.incidences + 2);
     }
 
     QuantityPotential(RecipeCountModel<K> model, K target, List<GraphRecipe<K>> recipes, PlanningBudget budget) {
@@ -172,8 +172,8 @@ final class QuantityPotential<K> implements AutoCloseable {
             phase = 2;
         }
         if (phase == 2) {
-            if (projection == null && (!CountNumericRelaxation.denseShape(columns.length, rows.size(), false)
-                    || CountSparseRelaxation.economical(columns.length, rows.size(), terms))) {
+            if (projection == null && !numerical.pending() &&
+                    CountNumericRelaxation.preferSparse(columns.length, rows.size(), terms, budget)) {
                 numerical.close();
                 projection = new CountNumericRelaxation.Projection(budget, false);
             }

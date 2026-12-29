@@ -13,7 +13,6 @@ final class CountDemandProjection implements AutoCloseable {
     private record Edge(int row, BigInteger coefficient) {}
     private static final class Limit extends RuntimeException {}
     private final int variables;
-    private final int freeVariableLimit;
     private final boolean repairPivots;
     private final List<ExactLinearProgram.Constraint> original;
     private List<ExactLinearProgram.Constraint> proposal;
@@ -79,7 +78,6 @@ final class CountDemandProjection implements AutoCloseable {
 
     private CountDemandProjection(int variables, List<ExactLinearProgram.Constraint> rows,
                                   PlanningBudget budget, boolean wideProjection, BitSet active) {
-        freeVariableLimit = CountNumericRelaxation.denseColumns(wideProjection);
         repairPivots = wideProjection;
         numeric = new CountNumericRelaxation.Projection(budget, wideProjection);
         this.variables = variables; original = proposal = rows; roundingGuard = active != null;
@@ -667,27 +665,30 @@ final class CountDemandProjection implements AutoCloseable {
             free.add(v); var expression = new LinkedHashMap<Integer, ExactRational>(); put(expression, v, ExactRational.ONE);
             expressions.put(v, expression);
         }
-        boolean wide = free.size() > freeVariableLimit;
-        if (repairPivots && !stockPivoted && free.size() > freeVariableLimit / 4 && stockPivots(wide)) {
+        // Compare the unprojected rectangle to the workspace already used
+        // by this symbolic model. A larger rectangle warrants reducing
+        // single-producer stock coordinates before projecting the LP.
+        long rectangle = CountNumericRelaxation.workspaceBytes(free.size(), rows.size());
+        if (repairPivots && !stockPivoted && !free.isEmpty() && rectangle > neutralBytes() &&
+                stockPivots(rectangle > Math.min(projectionBase, budget.availableBytes()))) {
             buildExpressions();
             return;
         }
-        // A sparse free space can exceed the dense tableau's column count.
-        // Check the installation floor now and refine it as rows are emitted.
-        if (wide && !sparseFits()) throw new Limit();
         freeIndex = new int[variables]; Arrays.fill(freeIndex, -1);
         for (int i = 0; i < free.size(); i++) freeIndex[free.get(i)] = i;
     }
+
+    private long neutralBytes() { return 256L + 164L * variables; }
 
     private boolean stockPivots(boolean all) {
         // A reserve below the smallest consumption lot can still
         // introduce a free column in each layer. Try neutral production for
         // those rows first, using available stock at fixed demands. Only
-        // apply this to larger reserves if the LP would otherwise not fit.
+        // apply this to larger reserves when projection memory dominates.
         // These assumptions are releasable; validation uses the original rows.
         stockPivoted = true;
-        long bytes = 256L + 160L * variables + 4L * variables;
-        if (!budget.tryReserve(bytes)) throw new Limit();
+        long bytes = neutralBytes();
+        if (!budget.tryReserveSpare(bytes)) return false;
         neutralMemory = bytes;
         int[] produced = new int[variables];
         for (var row : rows) for (var term : row.terms().entrySet()) {
@@ -1134,11 +1135,11 @@ final class CountDemandProjection implements AutoCloseable {
     }
 
     private boolean denseFits() {
-        return CountNumericRelaxation.denseShape(free.size(), projected.size(), repairPivots);
+        return CountNumericRelaxation.fitsDense(free.size(), projected.size(), budget.memoryLimitBytes());
     }
 
     private boolean sparseFits() {
-        return CountSparseRelaxation.canStart(free.size(), projected.size(), entries, budget.availableBytes());
+        return CountSparseRelaxation.canStart(free.size(), projected.size(), entries, budget.memoryLimitBytes());
     }
 
     private void finishProjection() {
