@@ -8,11 +8,6 @@ import java.math.BigInteger;
 
 /** A two-recipe terminal bill is no less physical than a one-recipe bill. */
 public final class TerminalSequenceReceiptTest {
-    private static Object get(Object owner, String name) throws Exception {
-        var field=owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
     private static PlanningBudget fresh() {
         return new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime,false);
     }
@@ -43,18 +38,7 @@ public final class TerminalSequenceReceiptTest {
         }
         if (check.reservedBytes()!=0) throw new AssertionError("Checker leak "+check.reservedBytes());
     }
-    // Exercise the narrow handoff after the physical owner is ready and
-    // before the public step settles it. No solver state is manufactured.
-    private static boolean advance(GraphPlanningWork<String> work, boolean beforeSettlement) throws Exception {
-        if (!beforeSettlement) return work.step();
-        var drive = GraphPlanningWork.class.getDeclaredMethod("drive",
-                PlanningScheduler.Slice.class, PlanningCostTrace.Scope.class);
-        drive.setAccessible(true);
-        return (boolean)drive.invoke(work, null, null);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void run(String mode, boolean partial, boolean beforeSettlement) throws Exception {
+    private static void run(String mode, boolean partial, boolean completed) {
         var rules=List.of(
                 new GraphRecipe<>("source","source",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("middle",1L)),
                 new GraphRecipe<>("finish","finish",List.of(new GraphRecipe.Slot<>("middle",1)),Map.of("G",1L)));
@@ -67,27 +51,14 @@ public final class TerminalSequenceReceiptTest {
                 !mode.equals("omit"),force,b);
         try {
             boolean done = false;
-            while (!done && get(work,"missingExpansion")==null) done = advance(work, beforeSettlement);
-            var initial=(GraphPlan<String>)get(work,"verified");
-            var child=(CountPayments<String>)get(work,"missingExpansion");
-            verify(initial,rules,stock,mandatory,force,partial);
-            var receipt = work.latest().plan();
-            if (!PlanRetention.sameWitness(initial,receipt) ||
-                    !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"productionVerified")))
-                throw new AssertionError("No matching production receipt");
-            if (child != null) {
-                if (!PlanRetention.sameWitness(initial,(GraphPlan<String>)get(child,"original")))
-                    throw new AssertionError("Expansion without the verified terminal chain");
-            } else {
-                // The forced, single-output graph can meet its exact terminal
-                // bound in the same step as verification. There is no child.
-                if (!done || !work.originalProofComplete() ||
-                        !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"result")) ||
-                        !PlanRetention.sameWitness(initial,(GraphPlan<String>)get(work,"terminalMinimum")))
-                    throw new AssertionError("Missing direct terminal receipt: " + b.diagnostics());
-                if (beforeSettlement && get(work,"published") != null)
-                    throw new AssertionError("Already settled before the interruption");
-            }
+            GraphPlan<String> receipt;
+            do {
+                done = work.step();
+                receipt = work.latest().plan();
+            } while (!done && (completed || receipt == null || !receipt.missingExact().containsKey("raw")));
+            verify(receipt,rules,stock,mandatory,force,partial);
+            if (force && done && !work.originalProofComplete())
+                throw new AssertionError("Terminal bound not retained at completion");
             GraphPlan<String> p;
             if (mode.equals("full")) {
                 while (!done) done = work.step();
@@ -101,17 +72,18 @@ public final class TerminalSequenceReceiptTest {
                 if (before!=b.nodes()) throw new AssertionError("Unbudgeted resume");
             }
             verify(p,rules,stock,mandatory,force,partial);
+            if (!PlanRetention.sameWitness(receipt,p)) throw new AssertionError("Lost terminal witness");
         } finally {
             work.close();
             if (b.reservedBytes()!=0) throw new AssertionError("Leak "+b.reservedBytes());
         }
     }
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         if (args.length==0) args="full omit cut force memory mandatory".split(" ");
         for (String mode : args) {
             run(mode, false, false);
             if (!mode.equals("mandatory")) run(mode, true, false);
-            if (mode.equals("force")) {
+            if (!mode.equals("full") && !mode.equals("mandatory")) {
                 run(mode, false, true);
                 run(mode, true, true);
             }

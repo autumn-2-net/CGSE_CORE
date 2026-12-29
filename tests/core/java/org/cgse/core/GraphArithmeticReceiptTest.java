@@ -19,12 +19,6 @@ public final class GraphArithmeticReceiptTest {
         }
     }
 
-    private static Object read(Object owner, String name) throws Exception {
-        var f = owner.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f.get(owner);
-    }
-
     private static GraphRecipe<String> make(String id, Map<String,Long> in, Map<String,Long> out) {
         return new GraphRecipe<>(id, id, in.entrySet().stream().map(e ->
                 new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), out);
@@ -34,7 +28,6 @@ public final class GraphArithmeticReceiptTest {
         if (!value) throw new AssertionError(message);
     }
 
-    @SuppressWarnings("unchecked")
     private static void run(String mode) throws Exception {
         var clock = new Clock();
         var b = new PlanningBudget(1000, 4_000_000, 64L << 20, () -> false, clock);
@@ -50,32 +43,25 @@ public final class GraphArithmeticReceiptTest {
                         make("finish", Map.of("A", 1001L), Map.of("G", 1L)))),
                         "G", 1, Map.of(), false, false, b);
         try {
-            GraphPlan<String> witness = null;
-            if (positive) {
-                while ((witness = (GraphPlan<String>)read(work, "positiveRefillVerified")) == null)
-                    check(!work.step(), "fixture missed positive receipt");
-                PlanVerifier.verify(witness.fundedForVerification());
-            } else if (!mode.equals("empty")) {
-                while (read(work, "missingExpansion") == null) check(!work.step(), "fixture missed refill");
-                check(work.originalProofComplete(), "fixture missed inventory proof");
-                if (mode.equals("handoff")) {
-                    var child = (CountPayments<String>)read(work, "missingExpansion");
-                    while (!child.step()) {}
-                    witness = child.result();
-                    check(witness != null && !witness.missingExact().isEmpty(), "fixture missing handoff");
-                    PlanVerifier.verify(witness.fundedForVerification());
-                }
+            if (!mode.equals("empty")) {
+                while (mode.equals("proof") ? !work.latest().originalInfeasible() : work.latest().plan() == null)
+                    check(!work.step(), "No observable receipt before termination in " + mode);
             }
+            var snapshot = work.latest();
+            var witness = snapshot.plan();
+            if (witness != null) PlanVerifier.verify(witness.fundedForVerification());
             clock.armed = true;
             while (!work.step()) {}
             var plan = work.result();
             check(clock.fired, "clock not reached");
             check(work.domainStop() == null, "arithmetic relabelled resource exhaustion");
+            check(!snapshot.originalInfeasible() || work.originalProofComplete(), "Lost original proof");
             if (witness != null) {
                 check(!plan.feasible() && plan.missingExact().equals(witness.missingExact()) &&
                         plan.patternTimesExact().equals(witness.patternTimesExact()), "lost bill " + plan.result());
                 PlanVerifier.verify(plan.fundedForVerification());
-                if (positive) check(plan.conditionalPreview() && !work.originalProofComplete(), "scope promotion");
+                if (mode.equals("restricted"))
+                    check(plan.conditionalPreview() && !work.originalProofComplete(), "scope promotion");
             } else if (mode.equals("proof")) {
                 check(plan.result() == GraphPlan.Result.INFEASIBLE && work.originalProofComplete() &&
                         plan.missingExact().isEmpty() && b.failureDetail().contains("PROVEN_INFEASIBLE"),
