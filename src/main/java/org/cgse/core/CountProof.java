@@ -485,12 +485,19 @@ public final class CountProof {
         }
     }
 
+    static boolean supportsClique(int variables, int literals) {
+        return variables >= 0 && variables <= 16384 && literals >= 2 && literals <= 256;
+    }
+
     public static Verdict verify(Clique proof, long maximumWork) {
+        return verify(proof, maximumWork, ignored -> {});
+    }
+
+    static Verdict verify(Clique proof, long maximumWork, java.util.function.LongConsumer charged) {
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         if (proof == null) return Verdict.INVALID;
-        if (proof.variables < 0 || proof.variables > 16384 ||
+        if (!supportsClique(proof.variables, proof.literals.size()) ||
                 proof.lower.size() != proof.variables || proof.upper.size() != proof.variables ||
-                proof.literals.size() < 2 || proof.literals.size() > 256 ||
                 proof.witnesses.size() != proof.literals.size() * (proof.literals.size() - 1) / 2)
             return Verdict.INVALID;
         long[] work = { maximumWork };
@@ -553,6 +560,8 @@ public final class CountProof {
             return Verdict.VERIFIED;
         } catch (CheckLimit limit) {
             return Verdict.INCOMPLETE;
+        } finally {
+            charged.accept(maximumWork - work[0]);
         }
     }
 

@@ -21,7 +21,7 @@ public final class HallSupportTest {
             var result = solve(blocked, 40_000_000, 128L << 20, true);
             check(result.cuts.stream().anyMatch(HallSupportTest::contradiction), "Small Hall kernel declined: " + n + "/" + order);
             check(!result.journal.cliques().isEmpty(), "Pair capacities not proved on actual support");
-            deficits++;
+            if (deficits++ == 0) replayBoundary(result.journal.cliques().get(0));
             var relaxed = embed(HallCapacityTest.coloring(6, 5, true, order), n, order, false);
             var point = relaxed.low.clone();
             for (int g = 0; g < 6; g++) point[relaxed.ids[g * 5 + Math.max(0, g - 1)]] = BigInteger.ONE;
@@ -31,9 +31,23 @@ public final class HallSupportTest {
         exhaustive();
         unrelatedCapacities();
         crossing();
+        sparseChain();
         boundaries();
         System.out.println("Hall support: " + deficits + " padded deficits, 18 feasible neighbors; " + checked +
                 " independent finite assignments; complete boundary rows, original-coordinate archives and resource limits passed");
+    }
+
+    private static void replayBoundary(CountProof.Clique proof) {
+        long[] cost = {0};
+        check(CountProof.verify(proof, 1_000_000, n -> cost[0] += n) == CountProof.Verdict.VERIFIED,
+                "Cannot measure a full clique proof");
+        for (long limit : new long[]{cost[0] - 1, cost[0]}) {
+            var budget = budget(limit, 1L << 20);
+            var verdict = CountProof.replay(proof, budget, CountProof::verify);
+            check(verdict == (limit == cost[0] ? CountProof.Verdict.VERIFIED : CountProof.Verdict.INCOMPLETE),
+                    "Unpaid clique proof or lost exact final receipt");
+            check(budget.searchWork() == limit, "Replay undercharged");
+        }
     }
 
     private static void unrelatedCapacities() throws Exception {
@@ -42,14 +56,14 @@ public final class HallSupportTest {
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         // These 660 Boolean coordinates have capacities but no demands.
-        // They must not crowd the actual 30-coordinate conflict out of a
-        // 512-coordinate analysis simply because they occur first.
+        // Unit capacities unrelated to the demands must have no effect
+        // on the embedded conflict regardless of row order.
         for (int i = 30; i < 690; i += 2)
             rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE, i + 1, BigInteger.ONE), BigInteger.ONE));
         rows.addAll(base.rows());
         var model = new Model(rows, low, high, null);
         check(solve(model, 40_000_000, 64L << 20, true).cuts.stream().anyMatch(HallSupportTest::contradiction),
-                "Unrelated unit capacities consumed the matching support cap");
+                "Unrelated unit capacities obscured the matching support");
     }
 
     static Model embed(HallCapacityTest.Model base, int n, int seed, boolean signed) {
@@ -160,13 +174,45 @@ public final class HallSupportTest {
             } catch (CancellationException expected) {}
             check(owner[0].reservedBytes() == 0, "Cancellation leaked: " + threshold);
         }
-        // Discovery can stop midway through a row. Only complete previously
-        // admitted rows are ever used, including when the support cap is hit.
-        for (long grant : new long[]{0, 1, 5, 31, 200, 1000, 8192}) {
+        var full = solve(model, 40_000_000, 64L << 20, false);
+        for (long visit : new long[]{1, 5, 31, 200, 1000, 8192}) {
             var budget = budget(40_000_000, 64L << 20);
-            var selected = CountHallSupport.select(model.rows, model.low, model.high, budget, grant);
-            check(selected.work() <= grant && model.rows.containsAll(selected.rows()), "Discovery exceeded grant or projected a row");
+            budget.proofJournal(new CountProof.Journal(32L << 20));
+            try (var hall = new CountHall(model.rows, model.low, model.high, budget)) {
+                CountFrontierChecks.finish(budget, visit, hall::step);
+                check(full.cuts.equals(hall.cuts()) && budget.searchWork() == full.work,
+                        "Handoff changed supported rows or repeated work");
+            }
+            check(budget.reservedBytes() == 0, "Handed-off Hall workspace leaked");
         }
+    }
+
+    // Each resource covers x[g] and y[g+1]. Without the two outer
+    // choices there are fewer resources than required distinct groups.
+    private static void sparseChain() throws Exception {
+        int groups = 1025, n = 2 * groups;
+        var lo = new BigInteger[n];
+        var hi = new BigInteger[n];
+        var witness = new BigInteger[n];
+        Arrays.fill(lo, BigInteger.ZERO);
+        Arrays.fill(hi, BigInteger.ONE);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int g = 0; g < groups; g++) {
+            int x = 2 * g;
+            witness[x] = BigInteger.ZERO;
+            witness[x + 1] = BigInteger.ONE;
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, BigInteger.ONE, x + 1, BigInteger.ONE), BigInteger.ONE));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, BigInteger.ONE.negate(), x + 1, BigInteger.ONE.negate()),
+                    BigInteger.ONE.negate()));
+            if (g + 1 < groups)
+                rows.add(new ExactLinearProgram.Constraint(Map.of(x, BigInteger.ONE, x + 3, BigInteger.ONE), BigInteger.ONE));
+        }
+        var model = new Model(rows, lo, hi, null);
+        check(fits(rows, witness) && fits(solve(model, 500_000, 4L << 20, true).cuts, witness), "Free endpoint lost");
+        hi[1] = hi[n - 2] = BigInteger.ZERO;
+        var result = solve(model, 500_000, 4L << 20, true);
+        check(result.cuts.stream().anyMatch(HallSupportTest::contradiction), "Long alternating path lost Hall deficit");
+        System.out.println("Sparse Hall groups=" + groups + " work=" + result.work);
     }
 
     private static Result solve(Model model, long work, long bytes, boolean archive) throws Exception {
