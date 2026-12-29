@@ -113,7 +113,7 @@ final class CountCdcl implements AutoCloseable {
     private Row weightedConflict;
     private long weightedWork;
     private int repairedReasons;
-    private long allowance;
+    private Long allowance;
     private List<ExactLinearProgram.Constraint> proofScope;
     private CountProof.Source proofSource;
     private int[] conflict;
@@ -142,7 +142,7 @@ final class CountCdcl implements AutoCloseable {
 
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, Branching branching, CountProof.Source source) {
-        this(rows, lower, upper, budget, Long.MAX_VALUE, branching, source);
+        this(rows, lower, upper, budget, branching, source, null);
     }
 
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
@@ -162,6 +162,11 @@ final class CountCdcl implements AutoCloseable {
     /** Only an owner of the original coordinates may bind this particular Boolean model. */
     CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, long maxWork, Branching branching, CountProof.Source source) {
+        this(rows, lower, upper, budget, branching, source, maxWork);
+    }
+
+    private CountCdcl(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                       PlanningBudget budget, Branching branching, CountProof.Source source, Long maxWork) {
         this.original = rows;
         this.lower = lower.clone();
         this.upper = upper.clone();
@@ -183,7 +188,7 @@ final class CountCdcl implements AutoCloseable {
         Arrays.fill(values, -1);
         Arrays.fill(phase, -1);
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
-        if (!supportsShape(lower.length, rows.size(), terms) || allowance <= 0) {
+        if (!supportsShape(lower.length, rows.size(), terms) || allowance != null && allowance <= 0) {
             complete = true;
             return;
         }
@@ -267,7 +272,7 @@ final class CountCdcl implements AutoCloseable {
         // Local handoffs happen only between complete propagation/analysis
         // operations. Stopping inside a watched-list update would lose work
         // and make the retained continuation unsound.
-        if (retaining && work >= allowance) {
+        if (retaining && allowance != null && work >= allowance) {
             paused = true;
             return true;
         }
@@ -974,7 +979,8 @@ final class CountCdcl implements AutoCloseable {
 
     private void charge() {
         budget.check();
-        if (++work > allowance && !retaining) throw new Stop();
+        work++;
+        if (!retaining && allowance != null && work > allowance) throw new Stop();
     }
 
     private boolean finish(String detail) {

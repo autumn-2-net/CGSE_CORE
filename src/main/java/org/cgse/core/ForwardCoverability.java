@@ -8,7 +8,6 @@ import java.util.*;
 
 /** Bounded explicit coverability with persistent sets, visibility and the DFS cycle proviso. */
 final class ForwardCoverability<K> implements AutoCloseable {
-    static final long MINIMUM_WORK = 1024;
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
     private static final class Stop extends RuntimeException {
@@ -58,7 +57,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private int initialCoordinate;
     private boolean indexed;
     private long dominated;
-    private long allowance;
+    private Long allowance;
     private long work, memory, omitted, cycleExpansions;
     private long sliceStarted;
     private boolean retained, paused, closed;
@@ -69,16 +68,11 @@ final class ForwardCoverability<K> implements AutoCloseable {
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
                         List<BackwardCoverability.Action<K>> actions, PlanningBudget budget) {
-        this(recipes, keys, initial, goal, actions, budget, Long.MAX_VALUE, true);
+        this(recipes, keys, initial, goal, actions, budget, null, true);
     }
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
-                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, long maximumWork) {
-        this(recipes, keys, initial, goal, actions, budget, maximumWork, true);
-    }
-
-    ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
-                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, long maximumWork,
+                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, Long maximumWork,
                         boolean reduce) {
         this.recipes = recipes;
         this.keys = keys;
@@ -88,7 +82,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
         this.budget = budget;
         allowance = maximumWork;
         order = reduce ? new PartialOrder<>(actions.stream().map(BackwardCoverability.Action::summary).toList(), budget) : null;
-        if (keys.size() > 32 || actions.size() > 64 || allowance <= 0 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (keys.size() > 32 || actions.size() > 64 || allowance != null && allowance <= 0 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
@@ -315,7 +309,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
         }
         // A reduced traversal alone is never an absence certificate. Require
         // explicit closure under all original transitions before exporting DEAD.
-        long remaining = allowance - work - charges.pending(budget, sliceStarted);
+        long remaining = allowance == null ? budget.requireSearchRoom() : allowance - work - charges.pending(budget, sliceStarted);
         if (remaining <= 0) throw new Stop(true);
         if (!checking.stepWithin(remaining, budget::charge)) return false;
         if (checking.result() != CountProof.Verdict.VERIFIED)
@@ -325,7 +319,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
     }
 
     private void charge() {
-        if (work + charges.pending(budget, sliceStarted) >= allowance) throw new Stop(true);
+        if (allowance != null && work + charges.pending(budget, sliceStarted) >= allowance) throw new Stop(true);
         budget.check();
     }
 

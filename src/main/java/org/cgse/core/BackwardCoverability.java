@@ -46,7 +46,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private final List<BigInteger> initial, goal;
     private final Map<K, Integer> positions = new HashMap<>();
     private final BitSet unbounded = new BitSet();
-    private final long allowance;
+    private final Long allowance;
     private final boolean witnessOnly;
     private long work, stepStarted;
     private Node active;
@@ -74,7 +74,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, boolean witnessOnly) {
-        this(recipes, stock, goals, external, macros, budget, Long.MAX_VALUE, witnessOnly);
+        this(recipes, stock, goals, external, macros, budget, witnessOnly, null);
     }
 
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
@@ -85,6 +85,11 @@ final class BackwardCoverability<K> implements AutoCloseable {
     /** A caller-specified limit covers all active turns of this search. */
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, long allowance, boolean witnessOnly) {
+        this(recipes, stock, goals, external, macros, budget, witnessOnly, allowance);
+    }
+
+    private BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
+                                 Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, boolean witnessOnly, Long allowance) {
         this.recipes = List.copyOf(recipes);
         this.budget = budget;
         this.allowance = allowance;
@@ -148,7 +153,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         var other = scanInputs ? produced : consumed;
         for (var key : (scanInputs ? consumed : produced).keySet()) {
             budget.wordOperations(1, 2);
-            if (usedWork() >= allowance) throw new LocalLimit();
+            if (allowance != null && usedWork() >= allowance) throw new LocalLimit();
             if (!other.containsKey(key)) continue;
             budget.wordOperations(3, 2);
             var pos = positions.get(key);
@@ -188,7 +193,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         stepStarted = budget.threadTicks();
         try {
             if (result != null) return true;
-            if (work >= allowance) return finish(Result.UNKNOWN);
+            if (allowance != null && work >= allowance) return finish(Result.UNKNOWN);
             // First perform the startup check and the immediate predecessors.
             // A rejected marking or a witness-only model never opens proof arms.
             if (portfolio == null && !witnessOnly && !rejected && active == null &&
@@ -447,7 +452,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         budget.check();
         // Accumulate only active calls; parked time and other workers belong
         // to the request's global budget, not this algorithm's local quota.
-        if (usedWork() >= allowance) throw new LocalLimit();
+        if (allowance != null && usedWork() >= allowance) throw new LocalLimit();
     }
 
     private boolean finish(Result value) {
