@@ -117,7 +117,7 @@ public final class CountPeriodWindowTest {
             var b = budget(new AtomicBoolean());
             var stock = Map.of("wire", 7L, "coolant", coolant);
             try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
-                 var work = CountPeriodWindow.create(model, counts, 13, 8192, ONE, b)) {
+                 var work = CountPeriodWindow.create(model, counts, 13, ONE, b)) {
                 check(work != null, "fork admission");
                 while (!work.step()) b.check();
                 if (coolant == 0) check(work.result() == null, "borrowed from a future return");
@@ -280,7 +280,7 @@ public final class CountPeriodWindowTest {
         var b = budget(new AtomicBoolean());
         try (var model = CountScheduleInput.fixed(rules, Map.of(), stock, Set.of(), b);
              var work = CountPeriodWindow.create(model, new BigInteger[]{valueOf(3), valueOf(4), ONE, TWO},
-                     20, 8192, ONE, b)) {
+                     20, ONE, b)) {
             check(work != null, "credit guard admission");
             while (!work.step()) b.check();
             check(work.result() == null, "reclamation cannot fund its own startup stock");
@@ -356,7 +356,7 @@ public final class CountPeriodWindowTest {
             var counts = shuffled.stream().map(r -> expected.get(r.id())).toArray(BigInteger[]::new);
             var b = budget(new AtomicBoolean());
             try (var model = CountScheduleInput.fixed(shuffled, Map.of(), stock, Set.of(), b);
-                 var work = CountPeriodWindow.create(model, counts, ports, 8192, ONE, b)) {
+                 var work = CountPeriodWindow.create(model, counts, ports, ONE, b)) {
                 check(work != null, "window refused reduced block");
                 while (!work.step()) b.check();
                 check(work.result() != null, "lost reduced block " + shuffled);

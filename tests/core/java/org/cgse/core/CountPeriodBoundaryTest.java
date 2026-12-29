@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountPeriodBoundaryTest {
     public static void main(String[] args) throws Exception {
         gcdOne(); finiteConsumable(); cancellation();
-        candidateConsumable(); candidateLimit(); candidateCancellation(); hugeRepeat(); configurationSkip();
-        denseSkip(256,16,true); denseSkip(32,31,true); denseSkip(32,31,false); externalConsumable(); explicitFinalInventory();
+        candidateConsumable(); candidateLimit(); feedback(); candidateCancellation(); hugeRepeat(); configurationSkip();
+        densePeriod(256,16,true); densePeriod(32,31,true); densePeriod(32,31,false); externalConsumable(); explicitFinalInventory();
         periodFinalInventory();
         rejectedPeriodWitness();
         System.out.println("Period boundary checks passed");
@@ -70,25 +70,48 @@ public final class CountPeriodBoundaryTest {
         check(b.reservedBytes()==0,"Direct consumable leaked");
     }
     static void candidateLimit() throws Exception {
-        // The repeated-word shortcut now completes within the original
-        // cap. Exercise the local cutoff separately on the component arm.
-        for (long cap : new long[]{64_000, 24_000}) {
-            var f=CountPeriodPipelineTest.read(cap == 64_000?"ratio-16":"ratio-tight-128");
-            var b=new PlanningBudget(0,cap,64L<<20,()->false,System::nanoTime);
-            try(var model=RecipeCountModel.forShell(f.recipes(),Map.of("target",BigInteger.ONE),f.stock(),Set.of(),b)) {
-                long owner=b.reservedBytes();
-                try(var work=new CountPeriodSchedule<>(model,model.recipes.stream().map(r->f.counts().get(r.id())).toArray(BigInteger[]::new),b, cap != 64_000)) {
-                    while(!work.step()){}
-                    if (cap == 64_000) {
-                        check(work.witness()!=null,"Missed affordable period");
-                        CountPeriodPipelineTest.verify(f,work.witness(),f.stock(),f.counts(),true);
-                    } else check(work.witness()==null && work.reason().equals("local_work_limit"),
-                            "Local cap was not positive-only: "+work.reason() + " work=" + b.nodes());
-                    check(b.remainingWork()>0,"Local candidate exhausted parent budget");
+        for (boolean component : List.of(false, true)) {
+            var f=CountPeriodPipelineTest.read(component ? "ratio-tight-128" : "ratio-16");
+            long cap=component ? 24_000 : 64_000;
+            for (boolean interrupt : List.of(false, true)) {
+                var b=new PlanningBudget(0,cap,64L<<20,()->false,System::nanoTime);
+                try(var model=RecipeCountModel.forShell(f.recipes(),Map.of("target",BigInteger.ONE),f.stock(),Set.of(),b)) {
+                    long owner=b.reservedBytes(), start=b.searchWork();
+                    try(var work=new CountPeriodSchedule<>(model,model.recipes.stream().map(r->f.counts().get(r.id())).toArray(BigInteger[]::new),b,component)) {
+                        try {
+                            while(!work.step()){}
+                            check(!interrupt && work.witness()!=null,"Unexpected period completion: "+work.reason());
+                            CountPeriodPipelineTest.verify(f,work.witness(),f.stock(),f.counts(),true);
+                            check(b.remainingWork()>0,"Affordable period exhausted budget");
+                            cap=start+(b.searchWork()-start)/2;
+                        } catch (PlanningBudget.Exhausted ex) {
+                            if (!interrupt || ex.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
+                            check(work.witness()==null && work.fold()==null,"Published unchecked period at cutoff");
+                        }
+                    }
+                    check(b.reservedBytes()==owner,"Candidate workspace leaked into owner");
                 }
-                check(b.reservedBytes()==owner,"Local-limit workspace leaked into owner");
+                check(b.reservedBytes()==0,"Candidate model leaked");
             }
-            check(b.reservedBytes()==0,"Local-limit model leaked");
+        }
+    }
+    static void feedback() {
+        for (long yield : new long[]{1,2}) {
+            var a=CountPeriodPipelineTest.recipe("a",Map.of("B",1L),Map.of("A",yield));
+            var b=CountPeriodPipelineTest.recipe("b",Map.of("A",1L),Map.of("B",1L));
+            var stock=Map.of("B",1L);
+            var budget=new PlanningBudget(0,24_000,64L<<20,()->false,System::nanoTime);
+            try(var trial=new UniqueRegionPeriod<>(List.of(a,b),Map.of("a",a,"b",b),
+                    Map.of("A",BigInteger.valueOf(64)),stock,Set.of(),"A",64,false,false,budget)) {
+                while(!trial.step()){}
+                var choice=trial.result();
+                if (yield==1) check(choice==null,"Conserved token was duplicated");
+                else {
+                    check(choice!=null && choice.runs().equals(BigInteger.ONE),"Productive loop abandoned");
+                    replay(choice.body(),List.of(a,b),stock,Map.of("a",BigInteger.valueOf(63),"b",BigInteger.valueOf(62)));
+                }
+            }
+            check(budget.reservedBytes()==0,"Feedback detection leaked");
         }
     }
     static void candidateCancellation() throws Exception {
@@ -159,10 +182,9 @@ public final class CountPeriodBoundaryTest {
         }
         check(b.reservedBytes()==0,"Rejected period leaked");
     }
-    static void denseSkip(int n,int inputs,boolean funded) {
-        // Every recipe depends on its predecessor: one real SCC. The first
-        // family exceeds total ports; the second has dense affected scoring
-        // despite individually ordinary, narrow recipes and modest total ports.
+    static void densePeriod(int n,int inputs,boolean funded) {
+        // Every recipe depends on its predecessor. Verify the full component
+        // across both high port counts and densely shared scoring updates.
         var recipes=new ArrayList<GraphRecipe<String>>();var stock=new LinkedHashMap<String,Long>();
         var counts=new BigInteger[n];Arrays.fill(counts,BigInteger.valueOf(32));
         for(int i=0;i<n;i++) {
@@ -177,7 +199,7 @@ public final class CountPeriodBoundaryTest {
             for (boolean skipWindow : List.of(false, true))
             try(var work=new CountPeriodSchedule<>(model,counts,b,skipWindow)) {
                 int steps=0;while(!work.step())check(++steps<10_000,"Dense admission did not remain bounded");
-                if (!funded || n * (inputs+1) > 4096)
+                if (!funded)
                     check(work.witness()==null,"Ineligible dense candidate accepted");
                 else check(work.witness()!=null,"Lost verified dense period: "+work.reason());
                 if (work.witness()!=null) {
@@ -185,8 +207,7 @@ public final class CountPeriodBoundaryTest {
                     for(var r:recipes) expected.put(r.id(),BigInteger.valueOf(32));
                     replay(work.witness(),recipes,stock,expected);
                 }
-                check(!work.reason().equals("local_work_limit"),"Dense scoring admission relied on work exhaustion");
-                check(b.remainingWork()>500_000 && b.nodes()-before<200_000,"Dense skip exhausted parent scheduling budget");
+                check(b.remainingWork()>500_000 && b.nodes()-before<200_000,"Dense period exhausted parent scheduling budget");
             }
             check(b.reservedBytes()==owner,"Dense candidate leaked reserved workspace");
         }
