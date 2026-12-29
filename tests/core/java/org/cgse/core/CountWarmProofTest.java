@@ -9,16 +9,14 @@ import java.util.function.LongSupplier;
 public final class CountWarmProofTest {
     private static final int WIDE = 1_000_000;
     private static final class Clock implements LongSupplier {
-        PlanningBudget b;
-        boolean stop;
+        java.util.function.BooleanSupplier stop = () -> false;
         @Override public long getAsLong() {
-            if (b != null && b.diagnostics().contains("count_session@")) stop = true;
-            return stop ? 2_000_000_000L : 1L;
+            return stop.getAsBoolean() ? 2_000_000_000L : 1L;
         }
     }
 
-    private static PlanningBudget budget(long work, Clock timer, boolean next) {
-        return new PlanningBudget(50, work, WIDE, 8192, 16L << 20, () -> false, timer, next);
+    private static PlanningBudget budget(long work, Clock timer) {
+        return new PlanningBudget(50, work, WIDE, 8192, 16L << 20, () -> false, timer);
     }
 
     private static void solve(GraphCompiler<String> c, PlanningBudget b, boolean replenished) {
@@ -35,20 +33,18 @@ public final class CountWarmProofTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control work workold clock clockold short positive".split(" ") : args)
-            sample(mode);
+        for (String mode : List.of("control", "work", "clock", "short", "positive")) sample(mode);
     }
 
     private static void sample(String mode) {
-        boolean next = !mode.contains("old");
         var c = new GraphCompiler<>(List.of(new GraphRecipe<>("press", "press",
                 List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L))));
         // Actual production handoff, no insertion into the compiler's session table.
-        solve(c, budget(WIDE, new Clock(), next), false);
+        solve(c, budget(WIDE, new Clock()), false);
         if (c.countSessions.cacheMetrics().entries() == 0) throw new AssertionError("first search did not cache a proof");
         long paid = 0;
         for (int i = 0; i < 2; i++) {
-            var account = budget(WIDE, new Clock(), next);
+            var account = budget(WIDE, new Clock());
             try (var model = RecipeCountModel.create(c, "plate", 1, Map.of(), Map.of(), Set.of(), Set.of(), false, account)) {
                 var saved = c.countSessions.reuse(model, account);
                 if (saved.stream().noneMatch(f -> f.assumptions().isEmpty()))
@@ -63,16 +59,17 @@ public final class CountWarmProofTest {
         var timer = new Clock();
         boolean shortByOne = mode.startsWith("short"), positive = mode.startsWith("positive");
         long allowance = shortByOne ? paid - 1 : mode.startsWith("work") ? paid : WIDE;
-        var b = budget(allowance, timer, next);
-        if (mode.startsWith("clock")) timer.b = b;
+        var b = budget(allowance, timer);
+        long hits = c.countSessions.cacheMetrics().hits();
+        if (mode.equals("clock")) timer.stop = () -> c.countSessions.cacheMetrics().hits() > hits;
         try {
             solve(c, b, positive);
         } catch (PlanningBudget.Exhausted limit) {
             if (shortByOne && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
-                    !b.diagnostics().contains("count_session@")) return;
+                    c.countSessions.cacheMetrics().hits() == hits) return;
             throw limit;
         }
-        if (shortByOne || !positive && !b.diagnostics().contains("count_session@"))
+        if (shortByOne || !positive && c.countSessions.cacheMetrics().hits() != hits + 1)
             throw new AssertionError("missed the exact support boundary");
     }
 }

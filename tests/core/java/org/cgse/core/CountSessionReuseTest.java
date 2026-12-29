@@ -24,6 +24,8 @@ public final class CountSessionReuseTest {
         exhaustive(cache);
         journal(cache);
         readerEviction();
+        wideSupport();
+        changedProducer();
         System.out.println("Count sessions: checked sparse supports, reordered/superset/subset catalogs, changed targets/stocks/producers, exhaustive assignments and proof replay passed");
     }
 
@@ -141,6 +143,64 @@ public final class CountSessionReuseTest {
         check(b.reservedBytes() == 0, "Proof replay leaked");
     }
 
+    private static void wideSupport() {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        var forbidden = new LinkedHashMap<Integer, BigInteger>();
+        for (int i = 0; i < 25; i++) {
+            recipes.add(recipe("a" + i, Map.of("ore", 1L), Map.of("goal", 1L)));
+            forbidden.put(i, BigInteger.ONE.negate());
+        }
+        for (int i = 0; i < 300; i++)
+            recipes.add(recipe("side" + i, Map.of("in" + i, 1L), Map.of("out" + i, 1L)));
+        var owner = budget();
+        var cache = new CountSessions();
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE),
+                Map.of("ore", 1L), Set.of(), owner)) {
+            var candidates = new ArrayList<CountConflict>();
+            // These schedules are possible in the count relaxation and
+            // cannot be retained as arithmetic exclusions.
+            for (int i = 0; i < 10; i++) candidates.add(new CountConflict(List.of(
+                    CountConflict.bound(i, BigInteger.ONE, true))));
+            candidates.add(new CountConflict(List.of(CountConflict.bound(recipes.size(), BigInteger.ONE, true))));
+            var arithmetic = new CountConflict(List.of(new ExactLinearProgram.Constraint(forbidden,
+                    BigInteger.valueOf(-26))));
+            candidates.add(arithmetic);
+            var writer = new PlanningBudget(0, 1, 1, 1_000_000, 1, () -> false, System::nanoTime);
+            cache.remember(model, candidates, writer);
+            check(writer.searchWork() == 0 && writer.peakBytes() == 0, "Borrowed current owner");
+            var read = cache.reuse(model, owner);
+            check(read.equals(List.of(arithmetic)), "Lost valid wide conflict or accepted an invalid witness");
+            CountSessionBudgetTest.verified(model, read);
+        }
+        check(owner.reservedBytes() == 0, "Wide support failed to release");
+    }
+
+    private static void changedProducer() {
+        var cache = new CountSessions();
+        var owner = budget();
+        try (var original = CountSessionBudgetTest.model(owner, 2)) {
+            cache.remember(original, List.of(CountSessionBudgetTest.conflict(original)), owner);
+        }
+        var recipes = new ArrayList<>(CountSessionBudgetTest.RECIPES);
+        recipes.add(recipe("return", Map.of("raw", 1L), Map.of("ore", 2L)));
+        for (long raw : new long[]{0, 1}) {
+            try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE),
+                    Map.of("ore", 2L, "raw", raw), Set.of(), owner)) {
+                var product = new PlanningBudget(0, 1_000, 1_000, 8_192, 128L << 10,
+                        () -> false, System::nanoTime);
+                var result = cache.reuse(model, product);
+                check((raw == 0) == !result.isEmpty(), "Fresh row implication scope");
+                if (raw == 0) CountSessionBudgetTest.verified(model, result);
+                var restricted = new PlanningBudget(0, 1_000, 1_000, product.cachePreparationWork() - 1,
+                        128L << 10, () -> false, System::nanoTime);
+                check(cache.reuse(model, restricted).isEmpty(), "Partial replay published an assumption");
+                check(restricted.searchWork() == product.searchWork() &&
+                        restricted.reservedBytes() == 0 && product.reservedBytes() == 0, "Cache boundary charged search");
+            }
+        }
+        check(owner.reservedBytes() == 0, "Changed producer leaked");
+    }
+
     private static void readerEviction() throws Exception {
         var cache = new CountSessions(); var owner = budget();
         try (var original = CountSessionBudgetTest.model(owner, 2)) {
@@ -156,14 +216,17 @@ public final class CountSessionReuseTest {
             try {
                 var read = pool.submit(() -> cache.reuse(original, b));
                 check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS), "Reader did not acquire snapshot");
+                // Force real eviction by resident bytes, not a particular number of models.
+                String prefix = "replacement" + "\u8377".repeat(200_000);
                 for (int i = 0; i < 12; i++) {
-                    var next = budget(); var recipe = recipe("replacement" + i, Map.of("ore" + i, 2L), Map.of("goal", 1L));
+                    var next = budget(); var recipe = recipe(prefix + i, Map.of("ore" + i, 2L), Map.of("goal", 1L));
                     try (var model = RecipeCountModel.forShell(List.of(recipe), Map.of("goal", BigInteger.ONE), Map.of("ore" + i, 2L), Set.of(), next)) {
                         var conflict = new CountConflict(List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.valueOf(-2))));
                         cache.remember(model, List.of(conflict), next);
                     }
                 }
-                check(cache.cacheMetrics().entries() == 8 && cache.cacheMetrics().evictions() > 0, "Eviction fixture failed");
+                check(cache.cacheMetrics().entries() > 0 && cache.cacheMetrics().evictions() > 0 &&
+                        cache.cacheMetrics().estimatedBytes() <= 4L << 20, "Eviction fixture failed");
                 release.countDown(); check(!read.get(5, java.util.concurrent.TimeUnit.SECONDS).isEmpty(), "Pinned proof was corrupted");
                 check(cache.reuse(original, budget()).isEmpty(), "Old reader resurrected evicted proof");
             } finally { release.countDown(); pool.shutdownNow(); }
