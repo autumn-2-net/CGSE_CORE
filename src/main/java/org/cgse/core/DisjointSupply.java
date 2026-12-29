@@ -21,6 +21,7 @@ import java.util.function.Supplier;
  * a different supplier, upstream production or returns could still fund it.
  */
 final class DisjointSupply<K> implements AutoCloseable {
+    private static final int QUANTUM = 4096;
     private final List<GraphRecipe<K>> sources;
     private final Map<K, Long> stock;
     private final K target;
@@ -30,6 +31,7 @@ final class DisjointSupply<K> implements AutoCloseable {
     private final int[] keys;
     private final long[] support;
     private final List<Lane> lanes = new ArrayList<>();
+    private final List<Lane> idle = new ArrayList<>();
     private final long until, visitCost;
     private Map<K, Integer> ids = new HashMap<>();
     private Iterator<Map.Entry<K, Long>> inputs;
@@ -115,17 +117,17 @@ final class DisjointSupply<K> implements AutoCloseable {
         return true;
     }
 
-    // Share immutable masks. Lanes partition the first column's alternatives;
-    // their reversible stacks never cross worker boundaries within a wave.
+    // Each worker owns its reversible stack until the whole wave drains.
     private final class Lane {
         final long[] rows = new long[(batches + 1) * words];
         final boolean[] used = new boolean[columns];
         final int[] choice = new int[batches], column = new int[batches], cursor = new int[batches];
-        int depth;
+        int depth, floor, frontier, deepest;
+        long invested;
 
         Lane() {
             Arrays.fill(rows, 0, words, -1L);
-            Arrays.fill(column, -1);
+            column[0] = -1;
         }
 
         int select() {
@@ -147,7 +149,11 @@ final class DisjointSupply<K> implements AutoCloseable {
                 }
                 if (count < min) {
                     best = i;
-                    if (count <= 1) break;
+                    if (count <= 1) {
+                        // No sibling can be donated at this forced pivot.
+                        if (frontier == depth) frontier++;
+                        break;
+                    }
                     min = count;
                 }
             }
@@ -155,10 +161,10 @@ final class DisjointSupply<K> implements AutoCloseable {
             return best;
         }
 
-        int next(int key, int from) {
+        int next(int level, int key, int from) {
             for (int j = from >>> 6; j < words; j++) {
                 budget.operation(PlanningBudget.Operation.SCAN, 64);
-                long mask = rows[depth * words + j] & support[key * words + j];
+                long mask = rows[level * words + j] & support[key * words + j];
                 if (j == (from >>> 6)) mask &= -1L << from;
                 if (mask != 0) return (j << 6) + Long.numberOfTrailingZeros(mask);
             }
@@ -170,9 +176,12 @@ final class DisjointSupply<K> implements AutoCloseable {
                 column[depth] = select();
                 cursor[depth] = 0;
             }
-            int row = next(column[depth], cursor[depth]);
+            int row = next(depth, column[depth], cursor[depth]);
             if (row < 0) {
-                if (--depth >= 0) {
+                if (depth == floor) depth = -1;
+                else {
+                    depth--;
+                    frontier = Math.min(frontier, depth);
                     budget.operations(PlanningBudget.Operation.SCAN, 64, arity);
                     int first = choice[depth] * arity;
                     for (int i = first; i < first + arity; i++) used[keys[i]] = false;
@@ -196,25 +205,79 @@ final class DisjointSupply<K> implements AutoCloseable {
                 for (int j = 0; j < words; j++) rows[dest + j] &= ~support[key * words + j];
             }
             column[++depth] = -1;
+            deepest = Math.max(deepest, depth);
+        }
+
+        // A cursor partitions the pivot rows into a visited prefix and an
+        // untouched suffix. The donor keeps its current subtree. A receiver
+        // owns the entire suffix at this level, never the parent's siblings.
+        void share() {
+            while (frontier < depth) {
+                int at = frontier;
+                int row = next(at, column[at], cursor[at]);
+                if (row < 0) {
+                    frontier++;
+                    continue;
+                }
+                // Preserve continuity when the share of work already spent
+                // exceeds the fraction of this prefix still open in the last
+                // wave. The last batch needs only an existence check. Keep
+                // at least one open decision even after a failed leaf.
+                long remaining = (until - budget.searchWork()) / lanes.size();
+                int open = Math.max(1, batches - 1 - deepest);
+                if ((double) invested * (deepest - at) >= (double) remaining * open) return;
+                var receiver = workspace();
+                if (receiver == null) return;
+                // A single row mask suffices. Recreate the prefix marking
+                // from chosen rows instead of copying ancestor search frames.
+                budget.operations(PlanningBudget.Operation.SCAN, 64, words);
+                budget.operations(PlanningBudget.Operation.SCAN, 64, columns);
+                budget.operations(PlanningBudget.Operation.SCAN, 64, at);
+                budget.operations(PlanningBudget.Operation.SCAN, 64, at * arity);
+                System.arraycopy(rows, at * words, receiver.rows, at * words, words);
+                System.arraycopy(choice, 0, receiver.choice, 0, at);
+                Arrays.fill(receiver.used, false);
+                for (int i = 0; i < at; i++) {
+                    int first = choice[i] * arity;
+                    for (int j = first; j < first + arity; j++) receiver.used[keys[j]] = true;
+                }
+                receiver.depth = receiver.floor = receiver.frontier = at;
+                receiver.invested = 0;
+                receiver.column[at] = column[at];
+                receiver.cursor[at] = row;
+                cursor[at] = sources.size();
+                frontier++;
+                lanes.add(receiver);
+                return;
+            }
         }
 
         boolean run(long grant) {
+            deepest = depth;
             long mark = budget.threadTicks();
+            long paid;
             do {
                 if (witness.get() != null) return true;
                 visit();
-                long paid = budget.workSince(mark);
-                if (paid >= 4096 || paid + visitCost > grant) break;
+                paid = budget.workSince(mark);
+                if (paid >= QUANTUM || paid + visitCost > grant) break;
             } while (depth >= 0);
+            invested += paid;
             return depth < 0;
         }
     }
 
-    private void split(int parallelism) {
+    private Lane workspace() {
+        if (!idle.isEmpty()) return idle.remove(idle.size() - 1);
         long bytes = 1024L + columns + batches * 12L + (batches + 1L) * words * 8;
-        if (!budget.tryReserveSpare(bytes)) return;
+        if (!budget.tryReserveSpare(bytes)) return null;
         memory += bytes;
-        var first = new Lane();
+        return new Lane();
+    }
+
+    private void split(int parallelism) {
+        var first = workspace();
+        if (first == null) return;
         lanes.add(first);
         if (until - budget.searchWork() < 2 * visitCost + sources.size()) return;
         int key = first.select();
@@ -227,9 +290,10 @@ final class DisjointSupply<K> implements AutoCloseable {
         // A deep first choice must not monopolize the whole attempt.
         parallelism = (int) Math.min(Math.max(2, parallelism), remaining / (visitCost + words));
         if (alternatives <= 1 || parallelism <= 1) return;
-        while (lanes.size() < Math.min(alternatives, parallelism) && budget.tryReserveSpare(bytes)) {
-            memory += bytes;
-            lanes.add(new Lane());
+        while (lanes.size() < Math.min(alternatives, parallelism)) {
+            var next = workspace();
+            if (next == null) break;
+            lanes.add(next);
         }
         // Remove only competing choices of this root key. Non-incident
         // rows can be used below any of the children.
@@ -248,6 +312,20 @@ final class DisjointSupply<K> implements AutoCloseable {
         }
     }
 
+    private void rebalance(int width) {
+        long copy = PlanningBudget.units((2L * columns + words + batches) * PlanningBudget.Operation.SCAN.ticks);
+        // Donate at most one sibling range per active stack after a drain.
+        // Skip expansion if existing lanes can consume the remaining budget
+        // in one wave. Allow one scan of the ancestor masks (at most one
+        // pivot scan), a prefix copy and at least one visit by the receiver.
+        for (int i = 0, donors = lanes.size(); i < donors && lanes.size() < width; i++) {
+            var donor = lanes.get(i);
+            if (donor.frontier >= donor.depth) continue;
+            if (until - budget.searchWork() < lanes.size() * (QUANTUM + visitCost) + 2 * visitCost + copy) return;
+            donor.share();
+        }
+    }
+
     boolean step(PlanningScheduler.Slice slice) {
         if (ids != null) {
             if (!load()) return true;
@@ -258,14 +336,23 @@ final class DisjointSupply<K> implements AutoCloseable {
             wave.join();
             wave = null;
             owner = null;
-            lanes.removeIf(lane -> lane.depth < 0);
+            for (int i = lanes.size() - 1; i >= 0; i--)
+                if (lanes.get(i).depth < 0) idle.add(lanes.remove(i));
         } else if (lanes.isEmpty()) split(slice == null ? 1 : slice.parallelism());
+        int active = lanes.size();
+        if (slice != null && slice.parallelism() > active && witness.get() == null)
+            rebalance(slice.parallelism());
         long room = until - budget.searchWork();
         if (lanes.isEmpty() || witness.get() != null || room < visitCost) return true;
         long grant = room / lanes.size();
         if (slice != null && lanes.size() > 1 && lanes.size() <= slice.parallelism() && grant >= visitCost) {
             var tasks = new ArrayList<Supplier<Boolean>>(lanes.size());
-            for (var lane : lanes) tasks.add(() -> lane.run(grant));
+            for (var lane : lanes) {
+                // Give a new range one descent's upper bound before sharing
+                // whole quanta. Keep its stack if this first probe stalls.
+                long local = tasks.size() < active ? grant : Math.min(grant, visitCost * (batches - lane.floor));
+                tasks.add(() -> lane.run(local));
+            }
             owner = slice;
             wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
         } else {
