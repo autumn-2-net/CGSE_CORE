@@ -1060,7 +1060,7 @@ final class BalancedFlow<K> implements AutoCloseable {
         if (compiler != null && compiler.mode() == GraphMode.FULL &&
                 compiler.catalog() == compiler.verificationCatalog() && !coupled &&
                 order.size() - terminals > 1 && jointInputs && alternatives && purchaseDomain == null &&
-                returned == null && terminals > 1 && CountDiophantine.supportsSize((long) columns + terminals, 2L * order.size() + 2)) {
+                returned == null && terminals > 1) {
             if (!backEdge) beginTerminal(order);
             else if (reserve(160L + 8L * order.size())) {
                 sorted = new ArrayList<>(order.size());
