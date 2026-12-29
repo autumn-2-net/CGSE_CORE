@@ -147,8 +147,8 @@ final class CountAffineLattice implements AutoCloseable {
         } finally { work += charges.add(budget, before); }
     }
 
-    private Map<Map<Integer, BigInteger>, BigInteger> known;
-    private Set<Map<Integer, BigInteger>> used;
+    private Map<ExactLinearProgram.RowKey, BigInteger> known;
+    private Set<ExactLinearProgram.RowKey> used;
     private int scanning, scanned, free, weightedEquations;
     private boolean exactWeighted;
 
@@ -174,7 +174,7 @@ final class CountAffineLattice implements AutoCloseable {
         }
         if (scanned < rows.size()) {
             var row = rows.get(scanned++);
-            if (scanning == 1) known.merge(row.terms(), row.upper(), BigInteger::min);
+            if (scanning == 1) known.merge(row.key(), row.upper(), BigInteger::min);
             else indexEquation(row);
             return;
         }
@@ -207,7 +207,8 @@ final class CountAffineLattice implements AutoCloseable {
             if (row.upper().signum() < 0) complete = true;
             return;
         }
-        if (used.contains(terms)) return;
+        var key = row.key();
+        if (used.contains(key)) return;
         boolean weighted = weighted(row);
         if (scanning > 2 && (terms.size() < 2 || !weighted)) return;
         if (scanning == 4) {
@@ -224,14 +225,15 @@ final class CountAffineLattice implements AutoCloseable {
                     charge();
                     opposite.put(term.getKey(), term.getValue().negate());
                 }
-                var reverse = known.get(opposite);
+                var reverseKey = new ExactLinearProgram.RowKey(opposite);
+                var reverse = known.get(reverseKey);
                 if (reverse == null) return;
                 int gap = row.upper().compareTo(reverse.negate());
                 if (gap < 0) { complete = true; return; }
                 if (scanning == 2 ? gap != 0 : gap <= 0) return;
                 if (scanning == 3)
                     oppositeFaces.put(row, new ExactLinearProgram.Constraint(opposite, reverse));
-                used.add(opposite);
+                used.add(reverseKey);
                 memory += bytes;
                 bytes = 0;
             } finally { budget.release(bytes); }
@@ -239,7 +241,7 @@ final class CountAffineLattice implements AutoCloseable {
         // Ranged and one-sided faces are only proposal restrictions.
         if (scanning > 2) trialFaces++;
         if (weighted) weightedEquations++;
-        used.add(terms);
+        used.add(key);
         equations.add(row);
     }
 

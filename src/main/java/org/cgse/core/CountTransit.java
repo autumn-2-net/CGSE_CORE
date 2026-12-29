@@ -24,7 +24,7 @@ final class CountTransit implements CountContinuation {
     private final List<Constraint> pure = new ArrayList<>(), side = new ArrayList<>();
     private final List<List<Integer>> adjacency = new ArrayList<>();
     private final List<Constraint> core = new ArrayList<>();
-    private final Map<Map<Integer, BigInteger>, Integer> sideIndex = new HashMap<>();
+    private final Map<ExactLinearProgram.RowKey, Integer> sideIndex = new HashMap<>();
     private final List<List<Effect>> effects = new ArrayList<>();
     private final List<Integer> violations = new ArrayList<>();
     private CountCarrierPrices.Cover cover;
@@ -167,12 +167,12 @@ final class CountTransit implements CountContinuation {
         budget.wordOperations(row.terms().size(), row.terms().size());
         var opposite = new HashMap<Integer, BigInteger>();
         row.terms().forEach((i, a) -> opposite.put(i, a.negate()));
-        var other = sideIndex.get(opposite);
+        var other = sideIndex.get(new ExactLinearProgram.RowKey(opposite));
         if (other != null && row.upper().add(side.get(other).upper()).signum() < 0) return false;
         // Coalesce equal left sides before building the residual incidence.
         // Otherwise a fixed coordinate can turn a single move into thousands
         // of identical slope updates and distort the local violation metric.
-        var prior = sideIndex.putIfAbsent(row.terms(), side.size());
+        var prior = sideIndex.putIfAbsent(row.key(), side.size());
         if (prior == null) side.add(row);
         else if (row.upper().compareTo(side.get(prior).upper()) < 0) side.set(prior, row);
         return true;

@@ -238,12 +238,13 @@ final class CountModelViews implements AutoCloseable {
         long bytes = 1024L + 256L * original.rows.size() + 192L * original.shape.terms;
         if (!budget.tryReserve(bytes)) return;
         memory += bytes;
-        Map<Map<Integer, BigInteger>, ExactLinearProgram.Constraint> unique = new LinkedHashMap<>();
+        Map<ExactLinearProgram.RowKey, ExactLinearProgram.Constraint> unique = new LinkedHashMap<>();
         for (var row : original.rows) {
             var normalized = simplify(row);
             if (normalized == null) continue;
-            var previous = unique.get(normalized.terms());
-            if (previous == null || normalized.upper().compareTo(previous.upper()) < 0) unique.put(normalized.terms(), normalized);
+            var key = normalized.key();
+            var previous = unique.get(key);
+            if (previous == null || normalized.upper().compareTo(previous.upper()) < 0) unique.put(key, normalized);
         }
         var rows = List.copyOf(unique.values());
         if (!rows.equals(original.rows)) {

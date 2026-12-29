@@ -45,21 +45,22 @@ final class CountLatticeStructure implements AutoCloseable {
         result.memory = bytes;
         result.magnitudeBytes = magnitudeBytes;
         try {
-            var known = new HashMap<Map<Integer, BigInteger>, BigInteger>();
+            var known = new HashMap<ExactLinearProgram.RowKey, BigInteger>();
             for (var row : rows) {
                 budget.check();
                 budget.charge(row.terms().size());
-                known.merge(row.terms(), row.upper(), BigInteger::min);
+                known.merge(row.key(), row.upper(), BigInteger::min);
             }
-            Set<Map<Integer, BigInteger>> included = new HashSet<>();
+            Set<ExactLinearProgram.RowKey> included = new HashSet<>();
             for (var row : rows) {
                 budget.check();
                 budget.charge(row.terms().size());
-                if (row.terms().size() < 2 || included.contains(row.terms())) continue;
-                Map<Integer, BigInteger> opposite = opposite(row, budget);
+                var key = row.key();
+                if (row.terms().size() < 2 || included.contains(key)) continue;
+                var opposite = opposite(row, budget);
                 if (!row.upper().negate().equals(known.get(opposite))) continue;
                 result.equations.add(new Equation(row.terms(), row.upper()));
-                included.add(row.terms());
+                included.add(key);
                 included.add(opposite);
             }
             // Match the original ordering: exact equations first, then the
@@ -67,12 +68,13 @@ final class CountLatticeStructure implements AutoCloseable {
             if (result.equations.size() < 2) for (var row : rows) {
                 budget.check();
                 budget.charge(row.terms().size());
-                if (row.terms().size() < 2 || included.contains(row.terms())) continue;
-                Map<Integer, BigInteger> opposite = opposite(row, budget);
+                var key = row.key();
+                if (row.terms().size() < 2 || included.contains(key)) continue;
+                var opposite = opposite(row, budget);
                 BigInteger reverse = known.get(opposite);
                 if (reverse == null || row.upper().compareTo(reverse.negate()) < 0) continue;
                 result.intervals.add(new Interval(row, reverse.negate()));
-                included.add(row.terms());
+                included.add(key);
                 included.add(opposite);
             }
             long retained = 256L + 64L * (result.equations.size() + result.intervals.size());
@@ -89,13 +91,13 @@ final class CountLatticeStructure implements AutoCloseable {
         }
     }
 
-    private static Map<Integer, BigInteger> opposite(ExactLinearProgram.Constraint row, PlanningBudget budget) {
+    private static ExactLinearProgram.RowKey opposite(ExactLinearProgram.Constraint row, PlanningBudget budget) {
         Map<Integer, BigInteger> opposite = new HashMap<>();
         for (var term : row.terms().entrySet()) {
             budget.check();
             opposite.put(term.getKey(), term.getValue().negate());
         }
-        return opposite;
+        return new ExactLinearProgram.RowKey(opposite);
     }
 
     boolean matches(List<ExactLinearProgram.Constraint> candidate, PlanningBudget owner) {

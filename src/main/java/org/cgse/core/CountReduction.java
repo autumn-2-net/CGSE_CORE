@@ -20,7 +20,7 @@ final class CountReduction implements AutoCloseable {
     private final int[] root, nextAlias;
     private final BigInteger[] factor, offset;
     private final List<Equality> proof = new ArrayList<>();
-    private final Map<Map<Integer, BigInteger>, ExactLinearProgram.Constraint> known = new LinkedHashMap<>();
+    private final Map<ExactLinearProgram.RowKey, ExactLinearProgram.Constraint> known = new LinkedHashMap<>();
     private final int[] partners;
     private final BigInteger[] conserved;
     private BigInteger conservedUpper = BigInteger.ZERO;
@@ -251,9 +251,10 @@ final class CountReduction implements AutoCloseable {
         }
         var row = normalize(project(source.get(cursor++)));
         if (row.terms().isEmpty() && row.upper().signum() >= 0) return false;
-        var same = known.get(row.terms());
+        var identity = row.key();
+        var same = known.get(identity);
         if (same != null && same.upper().compareTo(row.upper()) <= 0) return false;
-        known.put(row.terms(), row);
+        known.put(identity, row);
         if (row.terms().size() == 1 && row.upper().signum() == 0) {
             var term = row.terms().entrySet().iterator().next();
             if (term.getValue().signum() > 0) fixZero(term.getKey());
@@ -261,7 +262,7 @@ final class CountReduction implements AutoCloseable {
         if (row.terms().size() != 2) return false;
         Map<Integer, BigInteger> opposite = new HashMap<>();
         row.terms().forEach((key, value) -> opposite.put(key, value.negate()));
-        var other = known.get(opposite);
+        var other = known.get(new ExactLinearProgram.RowKey(opposite));
         if (other == null || !row.upper().equals(other.upper().negate())) return false;
         var ids = row.terms().keySet().stream().sorted().toList();
         int keep = ids.get(0), remove = ids.get(1);
@@ -338,7 +339,7 @@ final class CountReduction implements AutoCloseable {
         private final int end = source.size();
         private final List<ExactLinearProgram.Constraint> needs = new ArrayList<>(), relaxed = new ArrayList<>();
         private final List<ExactLinearProgram.Constraint> capacities = new ArrayList<>();
-        private final Map<Map<Integer, BigInteger>, Integer> capacityIds = new LinkedHashMap<>();
+        private final Map<ExactLinearProgram.RowKey, Integer> capacityIds = new LinkedHashMap<>();
         private final Map<Integer, List<Integer>> resources = new HashMap<>(), positive = new HashMap<>(), negative = new HashMap<>();
         private final Set<ExactLinearProgram.Constraint> distinct = new HashSet<>();
         private final BitSet neighbours = new BitSet(), relevant = new BitSet(), both = new BitSet();
@@ -383,7 +384,7 @@ final class CountReduction implements AutoCloseable {
                 else limit = limit.subtract(term.getValue().multiply(sourceLower[term.getKey()]));
             }
             if (losses.isEmpty()) {
-                Integer id = capacityIds.putIfAbsent(row.terms(), capacities.size());
+                Integer id = capacityIds.putIfAbsent(row.key(), capacities.size());
                 if (id == null) {
                     for (int k : row.terms().keySet())
                         resources.computeIfAbsent(k, unused -> new ArrayList<>()).add(capacities.size());
@@ -553,7 +554,7 @@ final class CountReduction implements AutoCloseable {
             BigInteger divisor = gcd;
             Map<Integer, BigInteger> opposite = new LinkedHashMap<>();
             sum.forEach((id, value) -> opposite.put(id, value.divide(divisor).negate()));
-            var index = capacityIds.get(opposite);
+            var index = capacityIds.get(new ExactLinearProgram.RowKey(opposite));
             if (index == null) return;
             var third = capacities.get(index);
             if (!third.upper().equals(bound.divide(gcd).negate())) return;

@@ -237,7 +237,7 @@ final class CountComponents implements AutoCloseable {
             budget.check();
             columns.get(term.getKey()).put(r, term.getValue());
         }
-        Map<Map<Integer, BigInteger>, Integer> identical = new LinkedHashMap<>();
+        Map<ExactLinearProgram.RowKey, Integer> identical = new LinkedHashMap<>();
         int[] groupIds = new int[lower.length];
         Arrays.fill(groupIds, -1);
         int live = 0;
@@ -245,10 +245,11 @@ final class CountComponents implements AutoCloseable {
             budget.check();
             if (columns.get(i).isEmpty()) continue;
             live++;
-            Integer group = identical.get(columns.get(i));
+            var key = new ExactLinearProgram.RowKey(columns.get(i));
+            Integer group = identical.get(key);
             if (group == null) {
                 group = groups.size();
-                identical.put(columns.get(i), group);
+                identical.put(key, group);
                 groups.add(new ArrayList<>());
             }
             groups.get(group).add(i);

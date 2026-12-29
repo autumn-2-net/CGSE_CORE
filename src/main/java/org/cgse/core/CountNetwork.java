@@ -226,23 +226,24 @@ final class CountNetwork implements CountContinuation.WithProof {
             return;
         }
         // Identical rows are the same constraint, not parallel incidences.
-        Map<Map<Integer, BigInteger>, BigInteger> distinct = new LinkedHashMap<>();
-        for (var row : rows) distinct.merge(row.terms(), row.upper(), BigInteger::min);
+        Map<ExactLinearProgram.RowKey, BigInteger> distinct = new LinkedHashMap<>();
+        for (var row : rows) distinct.merge(row.key(), row.upper(), BigInteger::min);
         rows.clear();
-        Set<Map<Integer, BigInteger>> used = new HashSet<>();
+        Set<ExactLinearProgram.RowKey> used = new HashSet<>();
         for (var entry : distinct.entrySet()) {
             charge();
             if (!used.add(entry.getKey())) continue;
             Map<Integer, BigInteger> opposite = new LinkedHashMap<>();
-            for (var term : entry.getKey().entrySet()) {
+            for (var term : entry.getKey().terms().entrySet()) {
                 charge();
                 opposite.put(term.getKey(), term.getValue().negate());
             }
-            if (entry.getValue().negate().equals(distinct.get(opposite))) {
+            var reverse = new ExactLinearProgram.RowKey(opposite);
+            if (entry.getValue().negate().equals(distinct.get(reverse))) {
                 equalities.set(rows.size());
-                used.add(opposite);
+                used.add(reverse);
             }
-            rows.add(new ExactLinearProgram.Constraint(entry.getKey(), entry.getValue()));
+            rows.add(new ExactLinearProgram.Constraint(entry.getKey().terms(), entry.getValue()));
         }
         List<List<Integer>> incidence = new ArrayList<>();
         for (int i = 0; i < lower.length; i++) incidence.add(new ArrayList<>());
