@@ -266,6 +266,8 @@ public final class CapturedCatalog<K> {
         private boolean allocationView, coProducts, feedChoices;
         private CatalogIndex<K> indexing;
         private GraphPlanningWork<K> solving;
+        private GraphPlan<K> reuseCandidate;
+        private CapturedPlanReuse<K> replay;
         private boolean inventoryProof;
         private CapturedCertification<K> certification;
         // One release publishes the exact word, its bindings, and the bounds
@@ -337,6 +339,12 @@ public final class CapturedCatalog<K> {
         }
 
         public Coverage coverage() { return coverage; }
+
+        Work reuseCandidate(GraphPlan<K> previous) {
+            requireConfigurable();
+            reuseCandidate = previous;
+            return this;
+        }
 
         private boolean conditionalPreviews, previewConfigured;
 
@@ -453,6 +461,19 @@ public final class CapturedCatalog<K> {
             if (startupVerification != null) {
                 verifyStartup();
                 return result != null;
+            }
+            if (replay != null) {
+                if (!replay.step()) return false;
+                var checked = replay.result();
+                if (checked != null) coverage = new Coverage(++revision, replay.domains(), false);
+                replay.close();
+                replay = null;
+                // A failed proposal leaves discovery and all domain cursors untouched.
+                if (checked == null) return false;
+                allocationView = true;
+                finishUnchecked(checked, GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL);
+                budget.exportProof(sink -> sink.markIncomplete());
+                return true;
             }
             if (phase != 3) budget.phase(PlanningBudget.Phase.BUILD);
             if (phase == 13) { symbolic.step(); return result != null; }
@@ -590,6 +611,13 @@ public final class CapturedCatalog<K> {
                 }
                 discover(target);
                 for (K key : requiredSeeds.keySet()) discover(key);
+                if (reuseCandidate != null) {
+                    // Dynamic state plans do not carry stable capture ordinals.
+                    if (!stateFamilies && graphMode == GraphMode.FULL)
+                        replay = new CapturedPlanReuse<>(reuseCandidate, entries, producers, order(), preserve, budget, started);
+                    else budget.note("plan_reuse", "declined; reason=captured_scope");
+                    reuseCandidate = null;
+                }
                 if (stateFamilies && graphMode == GraphMode.FULL) {
                     stateStarted = budget.nodes(); stateAllowance = budget.remainingWork() / 2;
                     var hint = stateSupports == null ? null : stateSupports.select(target, requiredSeeds.keySet(), budget);
@@ -1946,6 +1974,9 @@ public final class CapturedCatalog<K> {
             outcomes.retire();
             if (closed) return;
             closed = true;
+            reuseCandidate = null;
+            if (replay != null) replay.close();
+            replay = null;
             if (certification != null) certification.close();
             certification = null;
             if (solving != null) solving.close();
