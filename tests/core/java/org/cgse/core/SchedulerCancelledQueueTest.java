@@ -52,7 +52,7 @@ public final class SchedulerCancelledQueueTest {
         int cancellations = mode.equals("control") ? 0 : capacity * 2;
         var memory = new PlanningMemory(64L << 20);
         var gate = new Gate();
-        var account = new PlanningBudget(0, 100_000, 100_000, 8192, 32L << 20, gate, System::nanoTime, true).memory(memory);
+        var account = new PlanningBudget(0, 100_000, 100_000, 8192, 32L << 20, gate, System::nanoTime).memory(memory);
         var closed = new AtomicInteger();
         var signal = new CompletableFuture<Void>();
         try (var scheduler = new PlanningScheduler(1, capacity, 1, 100_000_000)) {

@@ -38,7 +38,7 @@ public final class SchedulerWaveFaultTest {
                     f -> f.getClassName().equals(PlanningBudget.class.getName()) && f.getMethodName().equals("checkpoint"))) &&
                     checkpoint.compareAndSet(false,true)) throw limit;
             return 1L;
-        },true);
+        });
         List<Supplier<Integer>> parts = new ArrayList<>();
         if (!early && !retire && !outer) {
             parts.add(() -> {

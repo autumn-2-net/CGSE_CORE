@@ -20,7 +20,7 @@ public final class RequestRoundTripTest {
         boolean captured=mode.contains("Capture");
         long available=reduced?3:7;
         var callbacks=new AtomicInteger();
-        var b=new PlanningBudget(0,6_000_000,6_000_000,8192,128L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,6_000_000,6_000_000,8192,128L<<20,()->false,System::nanoTime);
         var r=new RequestPlanningWork<>(captured?null:compiler,captured?capture:null,"part",7,
                 Map.of("raw",available),Set.of(),null,true,reduced,reduced?"CRAFT_LESS":"REPORT_MISSING_ITEMS",
                 CatalystPolicy.MINIMAL,true,false,b,()->false,report->callbacks.incrementAndGet());

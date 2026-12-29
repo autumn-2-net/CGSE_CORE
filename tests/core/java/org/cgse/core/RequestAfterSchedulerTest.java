@@ -39,7 +39,7 @@ public final class RequestAfterSchedulerTest {
         var cancelled=new AtomicBoolean();
         boolean proof=mode.contains("proof"),fallback=mode.contains("fallback");
         long n=proof?1_000_000:1;
-        var b=new PlanningBudget(proof?1:0,n,n,0,64L<<20,cancelled::get,clock,true);
+        var b=new PlanningBudget(proof?1:0,n,n,0,64L<<20,cancelled::get,clock);
         if(proof)clock.budget=b;
         var r=new RequestPlanningWork<>(compiler,"part",1,Map.<String,Long>of(),Set.of(),null,true,
                 false,"DEFAULT",CatalystPolicy.MINIMAL,fallback,false,b,cancelled::get,report->{});

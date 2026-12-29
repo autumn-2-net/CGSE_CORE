@@ -24,11 +24,10 @@ public final class GraphFinalStepReceiptTest {
         final String mode;
         final boolean acyclic;
 
-        Trial(String test) {
-            boolean next = test.endsWith("Next");
-            mode = next ? test.substring(0, test.length() - 4) : test;
+        Trial(String mode) {
+            this.mode = mode;
             acyclic = mode.startsWith("dag");
-            budget = new PlanningBudget(1000L, 100000, 100000, 8192, 16L << 20, () -> false, clock, next);
+            budget = new PlanningBudget(1000L, 100000, 100000, 8192, 16L << 20, () -> false, clock);
             var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 2L)), Map.of("T", 1L));
             search = new GraphPlanningWork<>(new GraphCompiler<>(List.of(make)), "T", 4L,
                     Map.of("raw", 8L), Set.of(), Map.of(), false, true, budget,
@@ -71,8 +70,8 @@ public final class GraphFinalStepReceiptTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = new String[]{"control", "step", "stepNext", "dagStep", "dagStepNext",
-                "afterStop", "dagStop", "Slice", "SliceRead", "SliceCloseRead", "SliceReadNext",
+        if (args.length == 0) args = new String[]{"control", "step", "dagStep", "dagStepRead",
+                "afterStop", "dagStop", "Slice", "SliceRead", "SliceCloseRead", "SliceClose",
                 "dagSliceRead", "cancel", "cancelSlice"};
         for (String test : args) {
             var trial = new Trial(test);

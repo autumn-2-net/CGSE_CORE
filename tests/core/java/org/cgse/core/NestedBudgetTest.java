@@ -9,9 +9,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** A graph already queued by its owner must survive another catalyst factory returning it. */
 public final class NestedBudgetTest {
-    static PlanningBudget budget(boolean next) {
+    static PlanningBudget budget() {
         return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
     }
 
     static GraphPlanningWork<String> graph(GraphCompiler<String> compiler, PlanningBudget owner,
@@ -20,12 +20,11 @@ public final class NestedBudgetTest {
                 late, true, owner).catalysts(p);
     }
 
-    static void run(String arg) throws Exception {
-        String mode = arg.replace("old", "");
-        boolean next = !arg.endsWith("old"), full = mode.equals("full") || mode.equals("fullControl");
+    static void run(String mode) throws Exception {
+        boolean full = mode.equals("full") || mode.equals("fullControl");
         boolean fresh = mode.contains("resh"), control = mode.endsWith("Control"), late = mode.startsWith("late");
-        var real = budget(next);
-        var declared = control ? real : budget(next);
+        var real = budget();
+        var declared = control ? real : budget();
         var growth = new GraphRecipe<>("grow", "grow", List.of(
                 new GraphRecipe.Slot<>("C", 1), new GraphRecipe.Slot<>("R", 1)), Map.of("C", 2L));
         var rules = List.of(growth);
@@ -46,7 +45,7 @@ public final class NestedBudgetTest {
         };
         try (var first = new PlanningScheduler(1, 2, 32, 10_000_000L);
              var other = new PlanningScheduler(1, 1, 32, 10_000_000L)) {
-            var holding = first.submit(blocker, budget(next));
+            var holding = first.submit(blocker, budget());
             try {
                 entered.get(5, TimeUnit.SECONDS);
                 var owner = first.submit(original, real);
@@ -93,7 +92,7 @@ public final class NestedBudgetTest {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0)
-            args = "fresh lateFresh sameControl fullControl other full late otherold fullold lateold".split(" ");
+            args = "fresh lateFresh sameControl fullControl other full late".split(" ");
         for (String arg : args) run(arg);
     }
 }

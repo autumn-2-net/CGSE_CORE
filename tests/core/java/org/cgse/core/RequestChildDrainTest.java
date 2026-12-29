@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class RequestChildDrainTest {
     static final class Host implements PlanningScheduler.Work<Boolean> {
         final String mode;
-        final PlanningBudget b=new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime,true);
+        final PlanningBudget b=new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime);
         final AtomicInteger calls=new AtomicInteger();
         final RequestPlanningWork<String> request;
         final RuntimeException failure;

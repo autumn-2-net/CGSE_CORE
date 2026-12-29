@@ -16,16 +16,16 @@ public final class RequestReceiptMatrixTest {
     }
 
     private static RequestPlanningWork.ReuseCandidate<String> trial(GraphCompiler<String> compiler,
-            long unit, long raw, boolean next, Route route, boolean bounded, boolean reduce,
+            long unit, long raw, boolean cache, Route route, boolean bounded, boolean reduce,
             RequestPlanningWork.ReuseCandidate<String> old) {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20,
-                () -> false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, cache ? 8192 : 0, 32L << 20,
+                () -> false, System::nanoTime);
         var stock = raw == 0 ? Map.<String, Long>of() : Map.of("raw", raw);
         var r = new RequestPlanningWork<>(compiler, "T", 3, stock, Set.of(), null,
                 false, reduce, "DEFAULT", CatalystPolicy.MINIMAL, true, bounded, b, () -> false, ignored -> {});
         if (route == Route.ACYCLIC) r.graphMode(GraphMode.ACYCLIC);
         if (old != null) r.reuseCandidate(old);
-        String label = "next=" + next + " route=" + route + " bounded=" + bounded + " reduce=" + reduce +
+        String label = "cache=" + cache + " route=" + route + " bounded=" + bounded + " reduce=" + reduce +
                 " raw=" + raw + " unit=" + unit + " supplied=" + (old != null);
         try {
             if (route == Route.RECOVERY) r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
@@ -74,20 +74,20 @@ public final class RequestReceiptMatrixTest {
 
     public static void main(String[] args) {
         int runs = 0;
-        for (var next : new boolean[]{false, true}) for (var bounded : new boolean[]{false, true})
+        for (var cache : new boolean[]{false, true}) for (var bounded : new boolean[]{false, true})
             for (var reduce : new boolean[]{false, true}) {
                 var c = compiler(1);
                 var changed = compiler(2);
-                var paid = trial(c, 1, 3, next, Route.FULL, bounded, reduce, null);
+                var paid = trial(c, 1, 3, cache, Route.FULL, bounded, reduce, null);
                 runs++;
                 if (paid == null && !bounded) throw new AssertionError("complete handle");
                 for (var route : Route.values()) {
                     for (long raw : new long[]{3, 2, 0, 3}) {
-                        trial(c, 1, raw, next, route, bounded, reduce, paid);
+                        trial(c, 1, raw, cache, route, bounded, reduce, paid);
                         runs++;
                     }
                     // Rebinding changes the full-order deficit and the affordable partial quantity.
-                    trial(changed, 2, 3, next, route, bounded, reduce, paid);
+                    trial(changed, 2, 3, cache, route, bounded, reduce, paid);
                     runs++;
                 }
             }

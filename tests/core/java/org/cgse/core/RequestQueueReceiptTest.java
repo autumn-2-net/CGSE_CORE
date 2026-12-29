@@ -33,7 +33,7 @@ public final class RequestQueueReceiptTest {
     static void test(String mode) throws Exception {
         var make=new GraphRecipe<>("a","a",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("part",1L));
         var compiler=new GraphCompiler<>(List.of(make));
-        var b=new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime);
         var callbacks=new AtomicInteger();
         var r=new RequestPlanningWork<>(compiler,"part",1,Map.of("raw",1L),Set.of(),null,
                 false,false,"DEFAULT",CatalystPolicy.MINIMAL,!mode.contains("Single"),false,

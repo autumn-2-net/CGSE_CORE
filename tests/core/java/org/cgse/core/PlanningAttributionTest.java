@@ -15,7 +15,9 @@ import java.util.function.Supplier;
 /** An independent trace separates worker, branch and scheduler accounting. */
 public final class PlanningAttributionTest {
     static PlanningBudget account() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L);
+        b.enableMetrics();
+        return b;
     }
     static long ticks(PlanningBudget b, boolean compilation) {
         return b.pipelineMetrics().costs().values().stream()
@@ -151,7 +153,8 @@ public final class PlanningAttributionTest {
         }
     }
     static void combined() {
-        var b = new PlanningBudget(0, Long.MAX_VALUE, Long.MAX_VALUE, 0, 64L << 20, () -> false, () -> 0L, true);
+        var b = new PlanningBudget(0, Long.MAX_VALUE, Long.MAX_VALUE, 0, 64L << 20, () -> false, () -> 0L);
+        b.enableMetrics();
         var m = new PlanningBudget.Meter();
         long part = Long.MAX_VALUE / PlanningBudget.WORK_SCALE;
         try (var visit = m.enter(b)) {

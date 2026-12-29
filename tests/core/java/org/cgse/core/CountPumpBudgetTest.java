@@ -13,7 +13,8 @@ import java.util.*;
 public final class CountPumpBudgetTest {
     static final BigInteger Z = BigInteger.ZERO, O = BigInteger.ONE;
     static long sample(boolean half, int n, long cap, boolean enough, boolean trace) {
-        var b = new PlanningBudget(0, cap, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, trace);
+        var b = new PlanningBudget(0, cap, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        if (trace) b.enableMetrics();
         var low = new BigInteger[n];
         var high = new BigInteger[n];
         var point = new ExactRational[n];
@@ -41,7 +42,9 @@ public final class CountPumpBudgetTest {
                 // 2*sum(x)=1 has a fractional relaxation but no integer solution.
                 if (answer != null) throw new AssertionError("unpaid or fractional projection escaped");
             } else check(answer);
-            return b.searchWork();
+            if (trace && b.pipelineMetrics().costs().isEmpty())
+                 throw new AssertionError("projection was not attributed");
+             return b.searchWork();
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("leak " + b.reservedBytes());
         }

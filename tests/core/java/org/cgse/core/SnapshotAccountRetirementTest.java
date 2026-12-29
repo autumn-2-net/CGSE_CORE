@@ -22,11 +22,11 @@ public final class SnapshotAccountRetirementTest {
         } catch (CancellationException expected) { }
     }
 
-    private static void run(boolean next, boolean cancel) throws Exception {
+    private static void run(boolean review, boolean cancel) throws Exception {
         var pool = new PlanningMemory(128);
         var parent = new PlanningBudget(0, 100_000, 100_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, next).memory(pool);
-        var child = parent.independentSolve(() -> false);
+                () -> false, System::nanoTime).memory(pool);
+        var child = review ? parent.reviewAttempt(() -> false) : parent.independentSolve(() -> false);
         var parked = new CompletableFuture<Void>();
         var closes = new AtomicInteger();
         try (var scheduler = new PlanningScheduler(1, 2, 8, 100_000_000L)) {
@@ -85,9 +85,9 @@ public final class SnapshotAccountRetirementTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (var next : new boolean[]{false, true}) {
-            run(next, false);
-            run(next, true);
+        for (var review : new boolean[]{false, true}) {
+            run(review, false);
+            run(review, true);
         }
     }
 }
