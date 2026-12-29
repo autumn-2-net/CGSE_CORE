@@ -418,6 +418,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 force, ignoreTargetStock, budget, order, credit, pins) :
                 CountPrefix.jointAlternative(compiler, boundary, stock, external, excluded,
                         force, ignoreTargetStock, budget, order, credit, pair);
+        if (!canGuide() && !ignoreTargetStock && original.netPrefixVerified()) attempt.openingBound(original);
     }
 
     private boolean expand() {

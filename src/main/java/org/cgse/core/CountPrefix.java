@@ -12,7 +12,7 @@ import java.util.*;
  * word and open pricing opportunities. Does not launch further searches.
  */
 final class CountPrefix<K> implements AutoCloseable {
-    private enum Phase { START, REQUIREMENTS, RECIPES, RANK, QUEUE, SELECT, DIRECT, SOURCE, PAIR, FUNDING, SUPPORT, COMPARE, APPLY, STEPS, DEFICITS, PUBLISH, VERIFY, DONE }
+    private enum Phase { START, REQUIREMENTS, RECIPES, RANK, QUEUE, SELECT, DIRECT, SOURCE, PAIR, FUNDING, SUPPORT, COMPARE, APPLY, DEFICITS, PUBLISH, VERIFY, DONE }
     private final GraphPlan<K> original;
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock;
@@ -64,6 +64,19 @@ final class CountPrefix<K> implements AutoCloseable {
         recipes.put(recipe.id(), recipe);
     }
 
+    // For fixed stock, max(opening - stock, 0) is monotone. An
+    // existing paid opening below this one covers its terminal price
+    // too. Never use this for loan revisions, productive deficits or
+    // an intermediate search guide. This is local to the proposed
+    // order and says nothing about alternative orders of its counts.
+    private Map<K, BigInteger> openingBound;
+    private int covered;
+
+    void openingBound(GraphPlan<K> verified) {
+        if (!verified.preserveSeeds() && verified.seeds().isEmpty() && compiler.verificationProducerIndexAvailable())
+            openingBound = verified.initialExact();
+    }
+
     private boolean simpleSourcesOnly;
     private boolean choiceFork, alternate, pinned;
     private boolean protectProductionCredit;
@@ -71,10 +84,8 @@ final class CountPrefix<K> implements AutoCloseable {
     private final Set<K> crossedCycle = new HashSet<>();
     private Map<K, GraphRecipe<K>> preferredSources = Map.of();
     private Set<K> usedSourcePreferences = Set.of();
-    private List<PlanStep> steps;
     private Map<K, BigInteger> deficits;
     private boolean terminalSeedReplacement;
-    private int prefixIndex;
     private long memory;
     private BigInteger targetDelta = BigInteger.ZERO;
     private SequenceSummary<K> originalSummary;
@@ -269,6 +280,14 @@ final class CountPrefix<K> implements AutoCloseable {
         return false;
     }
 
+    // The builder is in execution-reverse order. Include the suffix
+    // once, at the first prepend. Publication transfers the frozen view.
+    private void prepend(PlanStep step) {
+        if (prefix.isEmpty() && !(original.steps() instanceof PlanStep.Sequence seq && seq.children().isEmpty()))
+            prefix.add(original.steps());
+        prefix.add(step);
+    }
+
     // A verified suffix can start a wide batch yet need only a single
     // round's reserve to restart. Supplying an unrelated input must not
     // turn every unit of that batch into a new final obligation. Both
@@ -441,22 +460,32 @@ final class CountPrefix<K> implements AutoCloseable {
                     break;
                 }
                 reserve(256L + 128L * original.initialExact().size() + 96L * original.recipes().size());
-                entries = original.initialExact().entrySet().iterator(); phase = Phase.REQUIREMENTS;
+                entries = original.initialExact().entrySet().iterator();
+                if (order != null) newQueue();
+                phase = Phase.REQUIREMENTS;
             }
             case REQUIREMENTS -> {
-                if (entries.hasNext()) { var entry = entries.next(); required.put(entry.getKey(), entry.getValue()); }
-                else { entries = null; bindings = original.recipes().entrySet().iterator(); phase = Phase.RECIPES; }
+                if (entries.hasNext()) {
+                    var entry = entries.next();
+                    required.put(entry.getKey(), entry.getValue());
+                    if (order != null) enqueue(entry.getKey());
+                }
+                if (!entries.hasNext()) {
+                    entries = null;
+                    if (order != null && original.recipes().isEmpty()) phase = Phase.SELECT;
+                    else { bindings = original.recipes().entrySet().iterator(); phase = Phase.RECIPES; }
+                }
             }
             case RECIPES -> {
-                if (bindings.hasNext()) { var entry = bindings.next(); bind(entry.getValue()); }
-                else {
+                if (bindings.hasNext()) bind(bindings.next().getValue());
+                if (!bindings.hasNext()) {
                     bindings = null;
                     if (order == null) {
                         order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), external, excluded, budget);
-                    if (targetProduction.signum() > 0 && external.contains(original.target()))
-                        order.manufacture(original.target());
+                        if (targetProduction.signum() > 0 && external.contains(original.target()))
+                            order.manufacture(original.target());
                         phase = Phase.RANK;
-                    } else queueRequirements();
+                    } else phase = Phase.SELECT;
                 }
             }
             case QUEUE -> {
@@ -489,7 +518,12 @@ final class CountPrefix<K> implements AutoCloseable {
                         }
                         throw new IllegalStateException("Refill lost verified production credit");
                     }
-                    steps = new ArrayList<>(); prefixIndex = prefix.size(); phase = Phase.STEPS;
+                    deficits = new ReceiptAmounts<>();
+                    // The suffix may have needed a cycle seed that the new
+                    // prefix now manufactures entirely from ordinary inputs.
+                    terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&
+                            compiler.mode() == GraphMode.FULL && compiler.verificationProducerIndexAvailable();
+                    entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 } else {
                     expanding = pending.remove(); queued.remove(expanding);
                     if (deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta).signum() == 0) break;
@@ -564,13 +598,7 @@ final class CountPrefix<K> implements AutoCloseable {
                             phase = Phase.PAIR; break;
                         }
                     }
-                    mixtureOpportunity |= partialOpportunity && (selected == null || !selected.funded);
-                    sources = null; source = null;
-                    if (selected == null) phase = Phase.SELECT;
-                    else {
-                        reserve(160L + 128L * selected.ports());
-                        targetDelta = selected.delta; entries = selected.needs.entrySet().iterator(); phase = Phase.APPLY;
-                    }
+                    applySelected();
                 } else {
                     source = sources.next().recipe;
                     if (simpleSourcesOnly && source.batchSensitiveInputs()) break;
@@ -614,7 +642,8 @@ final class CountPrefix<K> implements AutoCloseable {
                     if (entry.getValue().signum() == 0) required.remove(entry.getKey());
                     else required.put(entry.getKey(), entry.getValue());
                     enqueue(entry.getKey());
-                } else {
+                }
+                if (!entries.hasNext()) {
                     if (selected.crossedCycle && !crossedCycle.contains(expanding)) {
                         reserve(64); crossedCycle.add(expanding);
                     }
@@ -623,49 +652,45 @@ final class CountPrefix<K> implements AutoCloseable {
                     }
                     if (selected.pair != null) {
                         var sources = selected.pair.bindings();
-                        // Preserve the two-recipe slice for wider groups.
-                        for (int i = 0; i < 2 && selected.bindingAt < sources.size(); i++) {
-                            var binding = sources.get(selected.bindingAt++);
-                            bind(binding);
-                        }
+                        if (selected.bindingAt < sources.size()) bind(sources.get(selected.bindingAt++));
                         if (selected.bindingAt < sources.size()) break;
-                        prefix.add(selected.pair.word());
+                        prepend(selected.pair.word());
                     } else {
                         bind(selected.recipe);
-                        prefix.add(PlanStep.batch(selected.recipe.id(), selected.runs));
+                        prepend(PlanStep.batch(selected.recipe.id(), selected.runs));
                     }
                     selected.close(); selected = null; entries = null; phase = Phase.SELECT;
-                }
-            }
-            case STEPS -> {
-                if (prefixIndex > 0) steps.add(prefix.get(--prefixIndex));
-                else {
-                    if (!(original.steps() instanceof PlanStep.Sequence seq && seq.children().isEmpty()))
-                        steps.add(original.steps());
-                    deficits = new ReceiptAmounts<>();
-                    // The suffix may have needed a cycle seed that the new
-                    // prefix now manufactures entirely from ordinary inputs.
-                    terminalSeedReplacement = original.result() == GraphPlan.Result.MISSING_SEED &&
-                            compiler.mode() == GraphMode.FULL && compiler.verificationProducerIndexAvailable();
-                    entries = required.entrySet().iterator(); phase = Phase.DEFICITS;
                 }
             }
             case DEFICITS -> {
                 if (entries.hasNext()) {
                     var entry = entries.next(); BigInteger value = missing(entry.getKey(), entry.getValue());
+                    if (openingBound != null) {
+                        var previous = openingBound.get(entry.getKey());
+                        if (previous != null && previous.compareTo(entry.getValue()) <= 0) covered++;
+                        if (value.signum() > 0 && compiler.hasVerificationProducer(entry.getKey())) openingBound = null;
+                    }
                     if (value.signum() > 0) {
                         K key = entry.getKey();
                         deficits.put(key, value);
                         if (terminalSeedReplacement && (original.seeds().containsKey(key) || requestedSeeds.containsKey(key) ||
                                 compiler.hasVerificationProducer(key))) terminalSeedReplacement = false;
                     }
-                } else { entries = null; phase = Phase.PUBLISH; }
+                }
+                if (!entries.hasNext()) {
+                    entries = null;
+                    if (openingBound != null && covered == openingBound.size()) {
+                        phase = Phase.DONE;
+                        return true;
+                    }
+                    phase = Phase.PUBLISH;
+                }
             }
             case PUBLISH -> {
                 // These private builders are never mutated after transfer. The
                 // public constructors still defensively copy caller collections.
                 candidate = GraphPlan.ownedRefill(original,
-                        steps.size() == 1 ? steps.get(0) : FrozenPlanSteps.owned(steps), recipes, required, deficits,
+                        prefix.isEmpty() ? original.steps() : FrozenPlanSteps.ownedReverse(prefix), recipes, required, deficits,
                         deficits.isEmpty() ? GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL :
                                 terminalSeedReplacement ? GraphPlan.Result.MISSING_INPUT :
                         original.feasible() ? GraphPlan.Result.INCOMPLETE_MODEL : original.result(), budget.nodes());
@@ -680,8 +705,11 @@ final class CountPrefix<K> implements AutoCloseable {
         }
         return false;
     }
-    private void queueRequirements() {
+    private void newQueue() {
         pending = new PriorityQueue<>(Comparator.<K>comparingInt(order::rank).reversed());
+    }
+    private void queueRequirements() {
+        newQueue();
         keys = required.keySet().iterator(); phase = Phase.QUEUE;
     }
     /** A single producer outside a recursive component has no competing mixture
@@ -713,7 +741,7 @@ final class CountPrefix<K> implements AutoCloseable {
             directPorts = source.outputs().entrySet().iterator();
         }
         if (!directPorts.hasNext()) {
-            prefix.add(PlanStep.batch(source.id(), directRuns));
+            prepend(PlanStep.batch(source.id(), directRuns));
             bind(source);
             directRuns = null; directPorts = null;
             source = null; phase = Phase.SELECT;
@@ -737,16 +765,25 @@ final class CountPrefix<K> implements AutoCloseable {
         BigInteger nextDelta = targetDelta.add(gain(source, original.target()).multiply(runs));
         if (losesProtectedProduction(nextDelta)) return;
         BigInteger old = deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta);
-        if (!restoringProduction() && deficit(expanding, before(source, expanding, runs), nextDelta).compareTo(old) >= 0) return;
+        var after = before(source, expanding, runs);
+        boolean restoring = restoringProduction();
+        if (!restoring && deficit(expanding, after, nextDelta).compareTo(old) >= 0) return;
         proposal = new Proposal(source, runs, nextDelta);
         long bytes = 192L + 128L * ((long) source.inputs().size() + source.outputs().size());
         budget.reserve(bytes); proposal.bytes = bytes;
+        // We just priced the expanded port. For a production arc with
+        // no other output its residual cannot introduce a new debt.
+        if (!restoring && source.outputs().size() == 1 && !source.inputs().containsKey(expanding))
+            proposal.output = after;
         keys = source.inputs().keySet().iterator(); outputSupport = false; phase = Phase.SUPPORT;
     }
+    private void finishInputs() {
+        outputSupport = true;
+        if (proposal.output != null) proposal.needs.put(expanding, proposal.output);
+        else keys = proposal.recipe.outputs().keySet().iterator();
+    }
     private void inspectSupport() {
-        if (!keys.hasNext() && !outputSupport) {
-            keys = proposal.recipe.outputs().keySet().iterator(); outputSupport = true;
-        }
+        if (!keys.hasNext() && !outputSupport) finishInputs();
         if (!keys.hasNext()) { finishSupport(); return; }
         K input = keys.next();
         // Scan the ordered union without allocating an unbounded temporary set.
@@ -786,9 +823,7 @@ final class CountPrefix<K> implements AutoCloseable {
             }
         }
         // Iterator handoffs need no extra arithmetic/work unit or scheduler turn.
-        if (!keys.hasNext() && !outputSupport) {
-            keys = proposal.recipe.outputs().keySet().iterator(); outputSupport = true;
-        }
+        if (!keys.hasNext() && !outputSupport) finishInputs();
         if (!keys.hasNext()) finishSupport();
     }
     private void finishSupport() {
@@ -842,7 +877,23 @@ final class CountPrefix<K> implements AutoCloseable {
             if (selected != null) selected.close();
             selected = proposal;
         } else proposal.close();
-        proposal = null; keys = null; phase = Phase.SOURCE;
+        proposal = null; keys = null;
+        // Close the scan on the last comparison. Partial and paired
+        // sources, and the other size of a plateau, remain live choices.
+        if (plateauRuns == null && (selected != null && selected.funded ||
+                !sources.hasNext() && jointChoice == null && !(allowMixed && !mixing && mayMix))) applySelected();
+        else phase = Phase.SOURCE;
+    }
+    private void applySelected() {
+        mixtureOpportunity |= partialOpportunity && (selected == null || !selected.funded);
+        sources = null; source = null;
+        if (selected == null) phase = Phase.SELECT;
+        else {
+            reserve(160L + 128L * selected.ports());
+            targetDelta = selected.delta;
+            entries = selected.needs.entrySet().iterator();
+            phase = Phase.APPLY;
+        }
     }
     private boolean preferred(K key, GraphRecipe<K> recipe) {
         return recipe == preferredSources.get(key) && !usedSourcePreferences.contains(key);
@@ -930,7 +981,7 @@ final class CountPrefix<K> implements AutoCloseable {
         final Map<K, BigInteger> needs = new LinkedHashMap<>();
         boolean funded = true, crossedCycle;
         int bindingAt;
-        BigInteger partialRuns;
+        BigInteger partialRuns, output;
         long bytes;
         Proposal(GraphRecipe<K> recipe, BigInteger runs, BigInteger delta) {
             this.recipe = recipe; this.runs = runs; this.delta = delta; pair = null;
