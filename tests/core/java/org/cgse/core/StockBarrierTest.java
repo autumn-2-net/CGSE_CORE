@@ -44,7 +44,13 @@ public final class StockBarrierTest {
             if (mode == 2) {
                 scan("cold",c,Map.of(),Set.of(),Set.of(),true,true);
                 scan("build",c,Map.of(),Set.of(),Set.of(),true,true);
-                check(c.catalogIndex()!=null,"catalog index");
+                check(c.catalogIndex()==null,"disabled cache prepared a catalog index");
+                var b = new PlanningBudget(0, 2_000_000, () -> false);
+                try (var analysis = new MissingStockAnalysis<>(c,"T",Map.of(),Set.of(),Set.of(),Set.of(),true,b)) {
+                    while (!analysis.step()) {}
+                    check(analysis.blocked(), "cache warmup changed closure");
+                }
+                check(c.catalogIndex()!=null && b.cachePreparationWork()>0 && b.reservedBytes()==0,"catalog index");
             }
             // 1 P in stock plus two pushes from R. Other consumes one,
             // leaving two for the final step. With in excluded these

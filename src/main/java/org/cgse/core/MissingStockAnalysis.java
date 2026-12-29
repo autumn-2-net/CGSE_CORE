@@ -86,26 +86,23 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
 
     private boolean step(boolean verifyTarget) {
         if (complete) return true;
-        budget.operation(PlanningBudget.Operation.SCAN, 1);
         if (closed) throw new IllegalStateException("Missing stock analysis is closed");
+        if (building != null) return finish();
+        budget.operation(PlanningBudget.Operation.SCAN, 1);
         if (prefix != null) {
             if (!prefix.step()) return false;
             blocked = prefix.blocked();
             prefix.close();
             prefix = null;
-            complete = true;
-            return true;
+            return finish();
         }
         if (waiting == null) {
             reserve(16L + 4L * recipes.size());
             waiting = new int[recipes.size()];
-            if (compiler != null && sharedIndex == null && sharedSources == null && compiler.reuseCatalogIndex())
-                building = new GraphCatalogIndex.Builder<>(recipes, budget);
         }
         if (indexing < recipes.size()) {
             int id = indexing++;
             GraphRecipe<K> recipe = recipes.get(id);
-            if (building != null) building.add(recipe, id);
             if (excluded.contains(recipe.id())) {
                 waiting[id] = -1;
                 return false;
@@ -126,12 +123,6 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
             waiting[id] = count;
             if (count == 0) ready.add(id);
             return false;
-        }
-        if (building != null) {
-            if (!building.step()) return false;
-            if (building.result() != null) compiler.rememberCatalogIndex(building.result());
-            building.close();
-            building = null;
         }
         if (indexedWaking != null && wakeCursor < indexedWaking.length) {
             wake(indexedWaking[wakeCursor++]);
@@ -179,6 +170,18 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         if (!blocked && verifyTarget) {
             prefix = FirstProduction.begin(compiler, target, stock, external, excluded, budget);
             if (prefix != null) return false;
+        }
+        return finish();
+    }
+
+    // The current closure keeps its own stock, flags and material
+    // order. A cache miss can prepare structure for a future request
+    // only after the current verdict no longer needs more workspace.
+    private boolean finish() {
+        if (building != null || sharedIndex == null && sharedSources == null && compiler.reuseCatalogIndex()) {
+            if (building == null) building = new GraphCatalogIndex.Builder<>(recipes, budget);
+            if (!building.prepare(compiler)) return false;
+            building = null;
         }
         complete = true;
         return true;

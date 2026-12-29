@@ -202,14 +202,15 @@ public final class GraphEdgeCompactionTest {
     }
 
     private static <K> void installPacked(GraphCompiler<K> compiler) {
-        var b = budget();
+        var b = new PlanningBudget(0, 1, 1, 100_000, 256L << 20, () -> false, System::nanoTime);
         try (var builder = new GraphCatalogIndex.Builder<>(compiler.catalog(), b)) {
             for (int i = 0; i < compiler.catalog().size(); i++) builder.add(compiler.catalog().get(i), i);
             while (!builder.step()) {}
             check(builder.result() != null, "Packed test declined");
             compiler.rememberCatalogIndex(builder.result());
         }
-        check(b.reservedBytes() == 0, "Packed catalog preparation leaked");
+        check(b.reservedBytes() == 0 && b.nodes() == 0 && b.cachePreparationWork() > 0,
+                "Packed catalog preparation charged the search or leaked");
     }
 
     private record CollidingKey(int id) {

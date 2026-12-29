@@ -80,9 +80,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
     private long rebindingMemory;
     private GraphCatalogIndex<K> catalogIndex;
     private GraphCatalogIndex.Builder<K> indexing;
-    private int catalogCursor, packedInput, packedEdge;
+    private int packedInput, packedEdge;
     private long selectedIncidences, selectedOutputs;
-    private boolean indexedSelection;
     private long indexedMemory;
     private long memory;
     private volatile boolean closed;
@@ -113,7 +112,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         this.stockLeaf = stockLeaf;
         this.budget = budget;
         catalogIndex = compiler.catalogIndex();
-        indexedSelection = catalogIndex != null;
         enqueue(target);
         for (K key : additional) enqueue(key);
     }
@@ -208,6 +206,12 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 edgeOwner = null;
             }
         }
+        // A reusable index is optional and may be declined. Finish
+        // all mandatory graph work before allocating its scratch.
+        if (indexing != null) {
+            if (!indexing.prepare(compiler)) return false;
+            indexing = null;
+        }
         budget.compilationCheck();
         switch (phase) {
             case 0 -> discover();
@@ -225,7 +229,6 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 close();
             }
             case 8 -> registerHubs();
-            case 9 -> indexCatalog();
             case 10 -> rebindTopology();
             default -> {
                 return true;
@@ -250,7 +253,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 for (K key : recipe.inputs().keySet()) enqueue(key);
                 if (catalogIndex != null) {
                     var packed = catalogIndex.ports(recipe);
-                    if (packed == null) indexedSelection = false;
+                    if (packed == null) catalogIndex = null;
                     else {
                         selectedIncidences += packed.inputs().length + packed.physicalOutputs().length;
                         selectedOutputs += packed.physicalOutputs().length;
@@ -279,7 +282,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                     if (beginRebinding()) return;
                 }
             }
-            prepareStructure();
+            prepareRegistration();
             return;
         }
         currentKey = pending.removeFirst();
@@ -326,50 +329,15 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         } else {
             budget.release(rebindingMemory);
             memory -= rebindingMemory;
-            prepareStructure();
+            prepareRegistration();
         }
         rebindingMemory = 0;
     }
 
-    private void prepareStructure() {
-        if (catalogIndex == null && compiler.reuseCatalogIndex() && 4L * recipes.size() >= compiler.catalog().size()) {
-            indexing = new GraphCatalogIndex.Builder<>(compiler.catalog(), budget);
-            phase = 9;
-        } else prepareRegistration();
-    }
-
-    private void indexCatalog() {
-        if (!indexing.declined() && catalogCursor < compiler.catalog().size()) {
-            indexing.add(compiler.catalog().get(catalogCursor), catalogCursor);
-            catalogCursor++;
-            return;
-        }
-        if (!indexing.step()) return;
-        catalogIndex = indexing.result();
-        if (catalogIndex != null) compiler.rememberCatalogIndex(catalogIndex);
-        indexing.close();
-        indexing = null;
-        prepareRegistration();
-    }
-
     private void prepareRegistration() {
         if (catalogIndex != null) {
-            if (!indexedSelection) {
-                selectedIncidences = 0;
-                selectedOutputs = 0;
-                for (var recipe : recipes.values()) {
-                    budget.compilationCheck();
-                    var packed = catalogIndex.ports(recipe);
-                    if (packed == null) {
-                        catalogIndex = null;
-                        break;
-                    }
-                    selectedIncidences += packed.inputs().length + packed.physicalOutputs().length;
-                    selectedOutputs += packed.physicalOutputs().length;
-                }
-            }
             // A tiny closure should not scan a whole network's resource mask.
-            if (catalogIndex != null && catalogIndex.resourceCount() <= Math.max(256, 4 * selectedIncidences)) {
+            if (catalogIndex.resourceCount() <= Math.max(256, 4 * selectedIncidences)) {
                 // Most materials have one selected producer. Store it inline;
                 // allocate a growable list only when a second producer appears.
                 long bytes = 1024L + 72L * catalogIndex.resourceCount() + 16L * selectedOutputs;
@@ -717,6 +685,8 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
                 return;
             }
             if (finishRoot < 0) {
+                if (catalogIndex == null && compiler.reuseCatalogIndex())
+                    indexing = new GraphCatalogIndex.Builder<>(compiler.catalog(), budget);
                 phase = 6;
                 return;
             }
