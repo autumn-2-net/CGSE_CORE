@@ -11,6 +11,7 @@ public final class PlanningWorkClockTest {
     private static int handoffs;
     public static void main(String[] args) throws Exception {
         foreignFractions();
+        splitCharges();
         nestedRequests();
         workerOwnership();
         retainedSearch();
@@ -46,6 +47,49 @@ public final class PlanningWorkClockTest {
             eq(b.searchWork(), 1, "Search account changed");
             eq(b.compilationWork(), 1, "Compilation account changed");
         }
+    }
+
+    // Check every offset of a retained computation across arbitrary search
+    // and compilation work on a sibling using the same request ledger.
+    private static void splitCharges() {
+        for (int local = 0; local < 8; local++) for (int sibling = 0; sibling < 8; sibling++)
+            for (int compile = 0; compile < 8; compile++) {
+                var b = budget();
+                var all = new PlanningBudget.Charges();
+                var search = new PlanningBudget.Charges();
+                var meter = new PlanningBudget.Meter();
+                long paid = 0, searchPaid = 0;
+                int scans = 0, builds = 0;
+                for (int turn = 0; turn < 16; turn++) {
+                    if (turn == 1) {
+                        b.operations(PlanningBudget.Operation.SCAN, 0, sibling);
+                        for (int j = 0; j < compile; j++) b.compilationScan();
+                    }
+                    long start = b.threadTicks(), mark = b.threadSearchTicks();
+                    try (var visit = meter.enter(b)) {
+                        int n = turn == 0 ? local : turn % 4;
+                        b.operations(PlanningBudget.Operation.SCAN, 0, n);
+                        scans += n;
+                        if (turn % 3 == 2) {
+                            b.compilationScan();
+                            builds++;
+                        }
+                        long expected = (scans + builds + 3) / 4;
+                        long expectedSearch = (scans + 3) / 4;
+                        eq(paid + all.pending(b, start), expected, "Pending combined charge");
+                        eq(searchPaid + search.pendingSearch(b, mark), expectedSearch, "Pending search charge");
+                        paid += all.add(b, start);
+                        searchPaid += search.addSearch(b, mark);
+                        eq(paid, expected, "Rounded a visit twice");
+                        eq(searchPaid, expectedSearch, "Foreign search charge");
+                    }
+                    eq(meter.work(), paid, "Meter and combined charges disagree");
+                    eq(meter.search(), searchPaid, "Meter and search charges disagree");
+                    eq(meter.compilation(), (builds + 3) / 4, "Foreign compilation charge");
+                    int other = turn == 0 ? 0 : sibling + compile;
+                    eq(b.nodes(), (scans + builds + other + 3) / 4, "Request total");
+                }
+            }
     }
 
     private static void nestedRequests() {

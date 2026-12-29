@@ -508,8 +508,8 @@ public final class PlanningBudget {
     }
 
     /**
-     * Fractional costs belong to the state being resumed. For counters that
-     * also accept integral grants, add only the change in rounded total. A
+     * Fractional costs belong to the state being resumed. Accumulate the
+     * change in the rounded total across visits to the same state. A
      * positive visit can legitimately cost zero more units. Detect stalls
      * with the raw tick mark, never with the rounded delta.
      * Like Meter, mutated by the owner of the continuation only.
@@ -537,15 +537,6 @@ public final class PlanningBudget {
 
         private long pendingTicks(long additional) {
             return combinedUnits(ticks, additional) - combinedUnits(ticks, 0);
-        }
-
-        /** Convert a local integral grant into a request-wide expiry. For
-         * request ticks R and local ticks L on the same ledger, and any later local work x,
-         * floor((R-L)/scale) + ceil((L+x)/scale) <= ceil((R+x)/scale).
-         * Rounding both clocks up independently can grant one extra unit.
-         * Read only between owner visits. Other arms can only shorten it. */
-        long deadline(long request, long allowance) {
-            return Long.divideUnsigned(request - ticks, WORK_SCALE) + combinedUnits(ticks, 0) + allowance;
         }
 
         long addTicks(long additional) {
