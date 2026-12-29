@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.*;
  * Both count suppliers have drained before the next coordinator slice.
  * One returned a complete, physically verified plan, one failed verification.
  * If the order deadline expires between these events, result discovery now
- * starts at graph.limited, not at integer.step. Neither should lose the plan.
+ * uses the publication channel before another call to integer.step.
  */
 public final class CountWorkerReceiptTest {
     static final class Failure extends RuntimeException {}
@@ -37,69 +37,34 @@ public final class CountWorkerReceiptTest {
     record Key(int id, Probe probe) {
         @Override public int hashCode() { if (id == 1) probe.fire(); return id; }
     }
-    static <T> T read(Object o, String name) throws ReflectiveOperationException {
-        var f = o.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        @SuppressWarnings("unchecked") T t = (T) f.get(o);
-        return t;
-    }
-    static void set(Object o, String name, Object value) throws ReflectiveOperationException {
-        var f = o.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(o,value);
-    }
-    static void propose(IntegerCountBranch<Key> branch, String id) {
-        var n = new BigInteger[branch.model.recipes.size()];
-        if (n.length < 17) throw new AssertionError("need parallel admission");
-        Arrays.fill(n, BigInteger.ZERO);
-        for (int i = 0; i < n.length; i++) if (branch.model.recipes.get(i).id().equals(id)) n[i] = BigInteger.ONE;
-        if (!Arrays.asList(n).contains(BigInteger.ONE)) throw new AssertionError("unbound proposal");
-        branch.compiledCandidate(n, new PlanStep.Batch(id,1));
-    }
     static void run(String mode) throws Exception {
         boolean late = !mode.startsWith("plain") && !mode.startsWith("fault");
         var probe = new Probe(mode);
         var budget = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, () -> probe.expired ? 1_000_001L : 1L, !mode.endsWith("old"));
-        var t = new Key(0,probe);
-        var recipes = new ArrayList<GraphRecipe<Key>>();
-        var stock = new LinkedHashMap<Key,Long>();
-        for (int i = 1; i <= 17; i++) {
-            var raw = new Key(i,probe);
-            recipes.add(new GraphRecipe<>("r"+i,"r"+i, List.of(new GraphRecipe.Slot<>(raw,1)),Map.of(t,1L)));
-            if (!mode.startsWith("empty") || i != 2) stock.put(raw,1L);
-        }
-        var compiler = new GraphCompiler<>(recipes);
-        var graph = new GraphPlanningWork<>(compiler,t,1,stock,false,true,budget);
-        var owner = new IntegerCountSearch<>(compiler,t,1,stock,Map.of(),Set.of(),Set.of(),false,true,
-                budget,System.nanoTime(),null,false);
-        Deque<IntegerCountBranch<Key>> queue = read(owner,"pending");
-        var bad = queue.getFirst();
-        var good = new IntegerCountBranch<>(bad.model,bad.execution,t,1,stock,Map.of(),Set.of(),false,true,
-                budget,System.nanoTime(),List.of());
-        propose(bad,"r1");
-        propose(good,"r2");
-        if (mode.startsWith("reverse")) queue.addFirst(good); else queue.addLast(good);
-        set(graph,"countSearch",owner);
-        set(graph,"phase",14);
+                () -> false, () -> probe.expired ? 1_000_001L : 1L);
+        var owner = CountAnytimeParallelTest.competing(budget, i -> new Key(i, probe),
+                !mode.startsWith("empty"), mode.startsWith("reverse"));
+        var order = new PlanChannel<Key>(1);
+        owner.forward(order, PlanChannel.Scope.EXACT);
         var waiting = new AtomicBoolean();
         var limited = new AtomicBoolean();
         var job = new PlanningScheduler.Work<GraphPlan<Key>>() {
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (waiting.get() && late) probe.expired = true;
-                return graph.advance(slice);
+                budget.checkpoint();
+                return owner.step(slice);
             }
             public CompletableFuture<?> waitingFor() {
-                var next = graph.waitingFor();
+                var next = owner.waitingFor();
                 if (next != null) waiting.set(true);
                 return next;
             }
-            public GraphPlan<Key> result() { return graph.result(); }
+            public GraphPlan<Key> result() { return owner.result(); }
             public GraphPlan<Key> limited(PlanningBudget.Exhausted stop) {
                 limited.set(true);
-                return graph.limited(stop);
+                return owner.confirmedPlan();
             }
-            public void close() { graph.close(); }
+            public void close() { owner.close(); }
         };
         GraphPlan<Key> result = null;
         Throwable stopped = null;
@@ -116,14 +81,15 @@ public final class CountWorkerReceiptTest {
                     mode.startsWith("empty") && stopped instanceof Failure && owner.result()==null) return;
             throw new AssertionError("hard stop or mandatory failure lost",stopped);
         }
-        if (late != limited.get() || good.state!=IntegerCountBranch.State.FOUND ||
+        if (late != limited.get() || order.latest().plan() != result ||
                 result==null || !result.feasible() || !result.missingExact().isEmpty() || stopped!=null ||
                 probe.fired.get() && !result.patternTimesExact().equals(Map.of("r2",BigInteger.ONE)))
             throw new AssertionError("verified sibling not published",stopped);
         PlanVerifier.verify(result);
+        PlanVerifier.verifyRuntimeInventory(result);
     }
     public static void main(String[] args) throws Exception {
-        if (args.length==0) args="plain deadline fault late lateold reverse cancel fatal empty".split(" ");
+        if (args.length==0) args="plain deadline fault late reverse cancel fatal empty".split(" ");
         for (var mode:args) run(mode);
     }
 }

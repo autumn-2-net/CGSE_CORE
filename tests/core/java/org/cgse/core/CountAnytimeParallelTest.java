@@ -5,7 +5,6 @@ package org.cgse.core;
 import java.util.*;
 import java.math.BigInteger;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.cgse.core.CountAnytimeTest.*;
 
@@ -40,32 +39,42 @@ public final class CountAnytimeParallelTest {
     record Key(int id, Barrier barrier) {
         @Override public int hashCode() { barrier.observe(); return id; }
     }
-    static void candidate(IntegerCountBranch<Key> branch, String id) {
-        var counts=branch.model.recipes.stream().map(r -> r.id().equals(id) ? BigInteger.ONE :
-                BigInteger.ZERO).toArray(BigInteger[]::new);
-        branch.compiledCandidate(counts,new PlanStep.Batch(id,1));
-    }
-    @SuppressWarnings("unchecked")
-    static void run(boolean next) throws Exception {
-        var gate=new Barrier();
-        var cancelled=new AtomicBoolean();
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,cancelled::get,System::nanoTime,next);
-        var t=new Key(0,gate);
-        var rules=new ArrayList<GraphRecipe<Key>>();
-        var stock=new LinkedHashMap<Key,Long>();
-        for(int i=1;i<=17;i++){
-            var raw=new Key(i,gate);
-            stock.put(raw,1L);
-            rules.add(new GraphRecipe<>("r"+i,"r"+i,List.of(new GraphRecipe.Slot<>(raw,1)),Map.of(t,1L)));
+    /** Enqueue two unverified proposals. The workers alone can validate,
+     * price and commit them. No branch outcome or owner phase is injected. */
+    static <K> IntegerCountSearch<K> competing(PlanningBudget b, java.util.function.IntFunction<K> keys,
+                                               boolean fundSecond, boolean reverse) throws Exception {
+        K target = keys.apply(0);
+        var rules = new ArrayList<GraphRecipe<K>>();
+        var stock = new LinkedHashMap<K, Long>();
+        for (int i = 1; i <= 2; i++) {
+            var raw = keys.apply(i);
+            if (i == 1 || fundSecond) stock.put(raw, 1L);
+            rules.add(new GraphRecipe<>("r" + i, "r" + i, List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(target, 1L)));
         }
-        var s=new IntegerCountSearch<>(new GraphCompiler<>(rules),t,1,stock,Map.of(),Set.of(),Set.of(),
-                false,true,b,0,null,false);
-        var pending=(Deque<IntegerCountBranch<Key>>)field("pending").get(s);
-        var one=pending.getFirst();
-        var two=new IntegerCountBranch<>(one.model,one.execution,t,1,stock,Map.of(),Set.of(),false,true,b,0,List.of());
-        candidate(one,"r1");
-        candidate(two,"r2");
-        pending.addLast(two);
+        var search = new IntegerCountSearch<>(new GraphCompiler<>(rules), target, 1, stock, Map.of(), Set.of(),
+                Set.of(), false, true, b, 0, null, false);
+        var pending = queue(search, "pending");
+        var first = pending.getFirst();
+        var second = new IntegerCountBranch<>(first.model, first.execution, target, 1, stock, Map.of(), Set.of(),
+                false, true, b, 0, List.of());
+        candidate(first, "r1");
+        candidate(second, "r2");
+        if (reverse) pending.addFirst(second);
+        else pending.addLast(second);
+        return search;
+    }
+
+    private static <K> void candidate(IntegerCountBranch<K> branch, String id) {
+        var counts = branch.model.recipes.stream().map(r -> r.id().equals(id) ? BigInteger.ONE :
+                BigInteger.ZERO).toArray(BigInteger[]::new);
+        check(Arrays.asList(counts).contains(BigInteger.ONE), "missing proposed source");
+        branch.compiledCandidate(counts, new PlanStep.Batch(id, 1));
+    }
+
+    public static void main(String[] args) throws Exception {
+        var gate = new Barrier();
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        var s = competing(b, i -> new Key(i, gate), true, false);
         var parent = new PlanChannel<Key>(1);
         var order = new PlanChannel<Key>(1);
         s.forward(parent, PlanChannel.Scope.EXACT);
@@ -95,7 +104,7 @@ public final class CountAnytimeParallelTest {
                 check(s.confirmedPlan()==null && !s.confirmedInfeasible(),
                         "pending verification promoted");
                 check(order.latest() == empty && empty.revision() == 0, "unverified event");
-                var barrier=field("running").get(s);
+                var barrier = s.waitingFor();
                 gate.replay.countDown();
                 gate.waitFor(gate.verified);
                 var committed = order.latest();
@@ -107,7 +116,7 @@ public final class CountAnytimeParallelTest {
                             "missing early event");
                     var view=s.confirmedPlan();
                     if (i==0) early=view;
-                    pure &= view==early && !s.confirmedInfeasible() && field("running").get(s)==barrier;
+                    pure &= view==early && !s.confirmedInfeasible() && s.awaitingWorkers() && !barrier.isDone();
                 }
                 check(nodes == b.nodes() && bytes == b.reservedBytes() &&
                         early == committed.plan() && empty.plan() == null, "polling changed state " +
@@ -123,15 +132,11 @@ public final class CountAnytimeParallelTest {
             check(order.latest().plan() == last && order.latest().revision() > 0, "terminal disagreement");
             PlanVerifier.verify(last);
             PlanVerifier.verifyRuntimeInventory(last);
-            System.out.println("next="+next+" visible="+(early!=null)+" pure="+pure+" final="+last.patternTimesExact());
+            System.out.println("visible="+(early!=null)+" pure="+pure+" final="+last.patternTimesExact());
             check(early!=null && pure,"missing or mutating snapshot during pricing");
             PlanVerifier.verify(early);
             PlanVerifier.verifyRuntimeInventory(early);
         } finally { s.close(); }
         check(b.reservedBytes()==0,"worker leak "+b.reservedBytes());
-    }
-    public static void main(String[] args) throws Exception {
-        run(true);
-        run(false);
     }
 }

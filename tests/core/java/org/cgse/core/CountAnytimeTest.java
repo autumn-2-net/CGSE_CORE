@@ -20,8 +20,8 @@ public final class CountAnytimeTest {
         return f;
     }
     @SuppressWarnings("unchecked")
-    static Deque<IntegerCountBranch<String>> queue(IntegerCountSearch<String> s, String key) throws Exception {
-        return (Deque<IntegerCountBranch<String>>)field(key).get(s);
+    static <K> Deque<IntegerCountBranch<K>> queue(IntegerCountSearch<K> s, String key) throws Exception {
+        return (Deque<IntegerCountBranch<K>>)field(key).get(s);
     }
     static GraphRecipe<String> make(String id, String in, String out) {
         return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>(in,1)),Map.of(out,1L));
@@ -38,7 +38,7 @@ public final class CountAnytimeTest {
                     List.of(new GraphRecipe.Slot<>("r"+i,1),new GraphRecipe.Slot<>("r"+j,1)),
                     Map.of(i==0 ? "part" : "p"+i,1L, j==0 ? "part" : "p"+j,1L)));
         }
-        var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        var b = new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime);
         try (var s = new IntegerCountSearch<>(new GraphCompiler<>(rules),"part",1,stock,required,Set.of(),Set.of(),
                 false,true,b,0)) {
             var pending = queue(s,"pending");
@@ -68,8 +68,8 @@ public final class CountAnytimeTest {
             if (!live) join.complete(wave);
             long memory = b.reservedBytes(), payment = b.searchWork();
             if (!mode.contains("control")) {
-                if (mode.contains("legacy")) check(!s.infeasible() && s.result()==null,"premature outcome");
-                else check(s.confirmedPlan()==null && !s.confirmedInfeasible(),"premature snapshot");
+                check(!s.infeasible() && s.result()==null,"premature outcome");
+                check(s.confirmedPlan()==null && !s.confirmedInfeasible(),"premature snapshot");
             }
             boolean untouched = field("running").get(s)==join && field("dispatched").get(s)==wave &&
                     memory==b.reservedBytes() && payment==b.searchWork() && !field("unresolved").getBoolean(s);
@@ -107,7 +107,7 @@ public final class CountAnytimeTest {
     }
     static void cursor(String mode) throws Exception {
         var clock = new Deadline();
-        var b = new PlanningBudget(50,1_000_000,1_000_000,0,64L<<20,()->false,clock,!mode.contains("old"));
+        var b = new PlanningBudget(50,1_000_000,1_000_000,0,64L<<20,()->false,clock);
         var rules = List.of(make("press","blank","die"),make("roll","blank","strip"),
                 new GraphRecipe<>("stamp","stamp",List.of(new GraphRecipe.Slot<>("die",1),
                         new GraphRecipe.Slot<>("strip",1),new GraphRecipe.Slot<>("flux",1)),
@@ -230,7 +230,7 @@ public final class CountAnytimeTest {
 
     static void witness(String mode) throws Exception {
         var cancel=new AtomicBoolean();
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,cancel::get,System::nanoTime,true);
+        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,cancel::get,System::nanoTime);
         var compiler=new GraphCompiler<>(List.of(make("press","blank","die")));
         var s=new IntegerCountSearch<>(compiler,"die",1,Map.of("blank",1L),Map.of(),Set.of(),Set.of(),false,true,b,0);
         var joined=new CompletableFuture<List<IntegerCountBranch<String>>>();
@@ -270,7 +270,7 @@ public final class CountAnytimeTest {
     static void improve() throws Exception {
         var rules=List.of(new GraphRecipe<>("costly","costly",List.of(new GraphRecipe.Slot<>("blank",2)),
                 Map.of("die",1L)),make("cheap","blank","die"));
-        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,1_000_000,1_000_000,0,64L<<20,()->false,System::nanoTime);
         try(var s=new IntegerCountSearch<>(new GraphCompiler<>(rules),"die",1,Map.of("blank",2L),Map.of(),
                 Set.of(),Set.of(),false,true,b,0)) {
             var receipts = new PlanChannel<String>(1);
@@ -304,7 +304,7 @@ public final class CountAnytimeTest {
     }
     public static void main(String[] args) throws Exception {
         if (args.length==0) {
-            args=("oddcontrol odd oddlegacydeferred oddopen oddlive cursor cursorpartial cursorold " +
+            args=("oddcontrol odd odddeferred oddopen oddlive cursor cursorpartial " +
                     "cursorcontrol cursorglobal witness cancel fatal cursorfirst cursorfirstpartial cursorchanged cursorunknown cursordeclined improve").split(" ");
         }
         for (var mode:args) {
