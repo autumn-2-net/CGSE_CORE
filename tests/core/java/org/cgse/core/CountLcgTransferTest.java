@@ -1,0 +1,154 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+import static java.math.BigInteger.*;
+import static org.cgse.core.ExactLinearProgram.Constraint;
+
+/** Imported facts keep their complete premises, even after a memory retry. */
+public final class CountLcgTransferTest {
+    public static void main(String[] args) {
+        lateImports();
+        longClause();
+        wideRows();
+        publishedHistory();
+    }
+
+    private static BigInteger[] filled(int n, BigInteger value) {
+        var values = new BigInteger[n];
+        Arrays.fill(values, value);
+        return values;
+    }
+
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
+    }
+
+    private static void lateImports() {
+        int n = 80;
+        var rows = new ArrayList<Constraint>();
+        for (int i = 0; i < n; i++) rows.add(new Constraint(Map.of(i, TWO.negate()), ONE.negate()));
+        var b = budget();
+        var lo = filled(n, ZERO);
+        var hi = filled(n, ONE);
+        try (var clauses = new CountLcg(rows, lo, hi, b); var cuts = new CountLcg(rows, lo, hi, b)) {
+            for (int i = 0; i < n; i++) {
+                var excluded = new CountConflict(List.of(new Constraint(Map.of(i, ONE), ZERO)));
+                var ceil = new Constraint(Map.of(i, ONE.negate()), ONE.negate());
+                if (i == n - 1) {
+                    var blocked = new CountFactCursor();
+                    var paused = new CountFactCursor();
+                    long held = b.availableBytes();
+                    b.reserve(held);
+                    try {
+                        check(!clauses.learn(excluded, blocked) && blocked.waiting(), "Clause retry lost");
+                        check(!cuts.learn(ceil, paused) && paused.waiting(), "Row retry lost");
+                    } finally { b.release(held); }
+                    check(blocked.ready(1, b) && paused.ready(1, b), "Import never resumed");
+                    check(clauses.learn(excluded, blocked) && cuts.learn(ceil, paused), "Late import refused");
+                } else {
+                    check(clauses.learn(excluded) && cuts.learn(ceil), "Import dropped at " + i);
+                }
+                check(!clauses.learn(excluded) && !cuts.learn(ceil), "Duplicate retained");
+            }
+            for (var solver : List.of(clauses, cuts)) {
+                CountFrontierChecks.finish(b, 23, solver::step);
+                check(!solver.infeasible() && Arrays.equals(solver.counts(), hi), "Changed compulsory values");
+            }
+        }
+        check(b.reservedBytes() == 0, "Late imports leaked");
+    }
+
+    private static void longClause() {
+        int n = 21;
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        var assumptions = new ArrayList<Constraint>();
+        for (int i = 0; i < n; i++) {
+            terms.put(i, ONE.negate());
+            assumptions.add(new Constraint(Map.of(i, ONE), ZERO));
+        }
+        var rows = List.of(new Constraint(terms, ONE.negate()));
+        var b = budget();
+        var lo = filled(n, ZERO);
+        var hi = filled(n, ONE);
+        try (var solver = new CountLcg(rows, lo, hi, b, true)) {
+            long before = b.reservedBytes();
+            check(!solver.learn(new CountConflict(assumptions.subList(0, n - 1))), "Last premise lost");
+            check(b.reservedBytes() == before, "Unverified import leaked");
+            check(solver.learn(new CountConflict(assumptions)), "Full clause not accepted");
+            while (!solver.step()) {}
+            check(HistoricalCountAssertions.retained(rows, lo, hi, solver) != null, "Lost original witness");
+            check(HistoricalCountAssertions.replay(rows, lo, hi, solver.certificate(), 4_000_000)
+                    == CountProof.Verdict.VERIFIED, "Long clause replay");
+        }
+        check(b.reservedBytes() == 0, "Long-clause receipt leaked");
+    }
+
+    private static void wideRows() {
+        int n = 520;
+        var b = budget();
+        var rows = new ArrayList<Constraint>();
+        var cuts = new ArrayList<Constraint>();
+        for (int end = n - 6; end <= n; end++) {
+            var lhs = new LinkedHashMap<Integer, BigInteger>();
+            var rhs = new LinkedHashMap<Integer, BigInteger>();
+            for (int i = 0; i < end; i++) {
+                lhs.put(i, TWO);
+                rhs.put(i, ONE);
+            }
+            rows.add(new Constraint(lhs, ONE));
+            cuts.add(new Constraint(rhs, ZERO));
+        }
+        var lo = filled(n, ZERO);
+        try (var solver = new CountLcg(rows, lo, filled(n, ONE), b)) {
+            for (var cut : cuts) check(solver.learn(cut), "Lost wide consequence");
+            while (!solver.step()) {}
+            check(Arrays.equals(solver.counts(), lo) && !solver.infeasible(), "Wide endpoint changed");
+        }
+        check(b.reservedBytes() == 0, "Wide row storage leaked");
+    }
+
+    private static void publishedHistory() {
+        int bins = 6, n = bins * (bins + 1);
+        var rows = new ArrayList<Constraint>();
+        for (int i = 0; i <= bins; i++) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            for (int j = 0; j < bins; j++) terms.put(i * bins + j, ONE.negate());
+            rows.add(new Constraint(terms, ONE.negate()));
+        }
+        for (int j = 0; j < bins; j++) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            for (int i = 0; i <= bins; i++) terms.put(i * bins + j, ONE);
+            rows.add(new Constraint(terms, ONE));
+        }
+        var b = budget();
+        try (var solver = new CountLcg(rows, filled(n, ZERO), filled(n, ONE), b, true)) {
+            List<CountConflict> prefix = null, frozen = null;
+            while (!solver.step()) {
+                if (prefix == null && !solver.learnedConflicts().isEmpty()) {
+                    prefix = solver.learnedConflicts();
+                    frozen = List.copyOf(prefix);
+                }
+            }
+            check(solver.infeasible() && solver.counts() == null, "Capacity contradiction lost");
+            check(prefix != null && prefix.equals(frozen), "Published prefix mutated");
+            var learned = solver.learnedConflicts();
+            var proof = solver.certificate();
+            check(proof != null && proof.closed() && proof.forbidden().size() == learned.size(),
+                    "Published conflict history truncated");
+            for (int i = 0; i < learned.size(); i++)
+                check(proof.forbidden().get(i).equals(learned.get(i).assumptions().stream().map(CountProof::row).toList()),
+                        "Changed learned premise at " + i);
+            check(HistoricalCountAssertions.replay(rows, filled(n, ZERO), filled(n, ONE), proof, 16_000_000)
+                    == CountProof.Verdict.VERIFIED, "Capacity contradiction replay");
+        }
+        check(b.reservedBytes() == 0, "History storage leaked");
+    }
+
+    private static void check(boolean value, String message) {
+        if (!value) throw new AssertionError(message);
+    }
+}

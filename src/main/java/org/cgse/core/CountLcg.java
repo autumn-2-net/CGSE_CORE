@@ -241,7 +241,6 @@ final class CountLcg implements AutoCloseable {
     private final Watch[] watches;
     private Nogood pendingClause, lastPendingClause;
     private final List<CountConflict> learned = new ArrayList<>(), proofSteps = new ArrayList<>();
-    private static final int MAX_IMPORTED_CONFLICTS = 64;
     private final Set<CountConflict> imported = new LinkedHashSet<>();
     private final Set<ExactLinearProgram.Constraint> importedRows = new LinkedHashSet<>();
     private final List<CountLpLearning.Cut> sharedRows = new ArrayList<>();
@@ -372,7 +371,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     List<CountLpLearning.Cut> sharedRows() {
-        return List.copyOf(sharedRows);
+        return prefix(sharedRows);
     }
 
     /** The auxiliary portfolio arm uses shorter integer clauses; other arms retain their ordering. */
@@ -989,7 +988,7 @@ final class CountLcg implements AutoCloseable {
             incident.get(boundKey(term.getKey(), term.getValue().signum() > 0)).add(new Incidence(id, term.getValue()));
         }
         if (retainProof) derivedRows.add(new CountProof.Combination(cut.parents(), cut.divisor(), CountProof.row(row)));
-        if (shareRows && sharedRows.size() < 64) sharedRows.add(cut);
+        if (shareRows) sharedRows.add(cut);
         enqueue(id);
         return true;
     }
@@ -1114,7 +1113,7 @@ final class CountLcg implements AutoCloseable {
                     incident.get(boundKey(term.getKey(), term.getValue().signum() > 0)).add(new Incidence(id, term.getValue()));
                 }
                 if (retainProof) derivedRows.add(new CountProof.Combination(result.cut.parents(), result.cut.divisor(), CountProof.row(cut)));
-                if (shareRows && sharedRows.size() < 64) {
+                if (shareRows) {
                     long retained = 128L + 128L * result.cut.parents().size() +
                             result.cut.parents().values().stream().mapToLong(value -> 32L + (value.bitLength() + 7L) / 8).sum();
                     if (budget.tryReserveSpare(retained)) {
@@ -1789,8 +1788,9 @@ final class CountLcg implements AutoCloseable {
             activity[literal.variable] += increment;
         }
         List<Literal> literals = frontier.literals();
-        remember(literals);
+        // A peer copy is optional. Reserve the active clause first.
         reserve(320L + 96L * literals.size());
+        remember(literals);
         addClause(literals, levels.cardinality());
         learnedProgress++;
         if (back + 1 < level) jumps++;
@@ -2022,15 +2022,17 @@ final class CountLcg implements AutoCloseable {
     }
 
     private void remember(List<Literal> literals) {
-        if (learned.size() >= 128 && !retainProof) return;
-        // The checker already proves the final contradiction from the
-        // preceding clauses. A copy of the empty clause is an optional hint.
-        if (literals.isEmpty()) {
-            if (!budget.tryReserve(128)) return;
-            memory += 128;
-        } else reserve(128L + 144L * literals.size());
+        long bytes = 128L + 144L * literals.size();
+        for (var literal : literals) bytes += extraMagnitudeBytes(literal.value);
+        // A nonempty step of the retained proof is mandatory. Otherwise a
+        // refused copy cannot stop the live search or erase earlier receipts.
+        if (retainProof && !literals.isEmpty()) reserve(bytes);
+        else {
+            if (!budget.tryReserveSpare(bytes)) return;
+            memory += bytes;
+        }
         var clause = new CountConflict(literals.stream().map(Literal::row).toList());
-        if (learned.size() < 128) learned.add(clause);
+        learned.add(clause);
         if (retainProof) proofSteps.add(clause);
     }
 
@@ -2193,12 +2195,23 @@ final class CountLcg implements AutoCloseable {
         return new CountModelViews.Domains(rootLow, rootHigh, version);
     }
 
+    // The owner only appends. A reader gets a fixed immutable prefix without
+    // copying the entire history on each delivery of one new event.
+    private static <T> List<T> prefix(List<T> source) {
+        int end = source.size();
+        if (end == 0) return List.of();
+        return new AbstractList<>() {
+            @Override public T get(int index) { return source.get(Objects.checkIndex(index, end)); }
+            @Override public int size() { return end; }
+        };
+    }
+
     List<CountConflict> learnedConflicts() {
-        return List.copyOf(learned);
+        return prefix(learned);
     }
 
     boolean acceptsLiveBounds() {
-        return !retainProof && memory > 0 && !complete && imported.size() < MAX_IMPORTED_CONFLICTS;
+        return !retainProof && memory > 0 && !complete;
     }
 
     /** A decision can disappear. Simplify against level zero only.
@@ -2216,30 +2229,44 @@ final class CountLcg implements AutoCloseable {
     }
 
     boolean learn(CountConflict value, CountFactCursor cursor) {
-        if (complete || imported.size() >= MAX_IMPORTED_CONFLICTS || imported.contains(value) || value.assumptions().size() > 16) return false;
-        List<Literal> literals = new ArrayList<>();
+        if (complete || imported.contains(value)) return false;
+        long bytes = 448L + 512L * value.assumptions().size();
         for (var row : value.assumptions()) {
             charge();
             if (row.terms().size() != 1) return false;
             var term = row.terms().entrySet().iterator().next();
-            int id = term.getKey();
-            if (id < 0 || id >= low.length || !term.getValue().abs().equals(BigInteger.ONE)) return false;
-            boolean minimum = term.getValue().signum() < 0;
-            var literal = new Literal(id, minimum, minimum ? row.upper().negate() : row.upper());
-            // Only permanent level-zero facts may simplify an imported
-            // clause; current decisions can disappear on the next backjump.
-            if (rootTrue(literal.opposite())) return false;
-            if (!rootTrue(literal)) literals.add(literal);
+            if (term.getKey() < 0 || term.getKey() >= low.length || !term.getValue().abs().equals(BigInteger.ONE))
+                return false;
+            bytes += extraMagnitudeBytes(row.upper());
         }
-        if (retainProof && !checkImportedClause(value.assumptions().stream().map(CountProof::row).toList())) return false;
-        long bytes = 448L + 512L * value.assumptions().size();
-        if (cursor == null ? !budget.tryReserve(bytes) :
-                !cursor.reserve(budget, bytes)) return false;
+        if (!admitImport(cursor, bytes)) return false;
+        List<Literal> literals;
+        boolean accepted = false;
+        try {
+            literals = new ArrayList<>(value.assumptions().size());
+            for (var row : value.assumptions()) {
+                charge();
+                var term = row.terms().entrySet().iterator().next();
+                boolean minimum = term.getValue().signum() < 0;
+                var literal = new Literal(term.getKey(), minimum, minimum ? row.upper().negate() : row.upper());
+                // Decisions can disappear on a backjump. Simplify only against
+                // the permanent level-zero domain.
+                if (rootTrue(literal.opposite())) return false;
+                if (!rootTrue(literal)) literals.add(literal);
+            }
+            if (retainProof && !checkImportedClause(value.assumptions().stream().map(CountProof::row).toList()))
+                return false;
+            accepted = true;
+        } finally { if (!accepted) budget.release(bytes); }
         memory += bytes;
         imported.add(value);
         if (retainProof) proofSteps.add(value);
         addClause(literals, 0);
         return true;
+    }
+
+    private boolean admitImport(CountFactCursor cursor, long bytes) {
+        return cursor == null ? budget.tryReserveSpare(bytes) : cursor.reserve(budget, bytes);
     }
 
     /** Imported explanations are independently replayed from the original axioms, never trusted as new axioms. */
@@ -2264,29 +2291,30 @@ final class CountLcg implements AutoCloseable {
     }
 
     boolean learn(ExactLinearProgram.Constraint row, CountFactCursor cursor) {
-        if (complete || importedRows.size() >= 64 || row.terms().size() > 512 ||
-                row.upper().bitLength() > 2048 || importedRows.contains(row) || rows.contains(row))
-            return false;
-        if (row.terms().size() > 64 && importedRows.stream().filter(value -> value.terms().size() > 64).count() >= 4)
-            return false;
-        CountConflict explanation = null;
-        if (retainProof) {
-            var negative = CountAffineProof.opposite(CountProof.row(row));
-            if (!checkImportedClause(List.of(negative))) return false;
-            explanation = new CountConflict(List.of(new ExactLinearProgram.Constraint(negative.terms(), negative.upper())));
-        }
+        if (complete || rows.size() >= Integer.MAX_VALUE - 8 || importedRows.contains(row) ||
+                (relaxationKnown == null ? rows.contains(row) : relaxationKnown.contains(row))) return false;
+        long bytes = 512L + 512L * row.terms().size() + extraMagnitudeBytes(row.upper());
         for (var term : row.terms().entrySet()) {
             charge();
-            if (term.getKey() < 0 || term.getKey() >= low.length || term.getValue().bitLength() > 2048) return false;
+            if (term.getKey() < 0 || term.getKey() >= low.length) return false;
+            bytes += extraMagnitudeBytes(term.getValue());
         }
-        long bytes = 512L + 512L * row.terms().size();
-        if (importedRows.isEmpty() && !learnedRelaxation) bytes += 16L * rows.size();
+        boolean copy = importedRows.isEmpty() && cycleRows.isEmpty() && !learnedRelaxation;
+        if (copy) bytes += 16L * rows.size();
         int capacity = nextRowCapacity();
         bytes += 32L + 8L * (capacity - rowActivity.length);
-        if (cursor == null ? !budget.tryReserve(bytes) :
-                !cursor.reserve(budget, bytes)) return false;
+        // Check capacity before replay so memory retries cannot repeat the proof.
+        if (!admitImport(cursor, bytes)) return false;
+        CountConflict explanation = null;
+        if (retainProof) {
+            try {
+                var negative = CountAffineProof.opposite(CountProof.row(row));
+                if (!checkImportedClause(List.of(negative))) return false;
+                explanation = new CountConflict(List.of(new ExactLinearProgram.Constraint(negative.terms(), negative.upper())));
+            } finally { if (explanation == null) budget.release(bytes); }
+        }
         memory += bytes;
-        if (importedRows.isEmpty() && !learnedRelaxation) rows = new ArrayList<>(rows);
+        if (copy) rows = new ArrayList<>(rows);
         int id = rows.size();
         if (capacity != rowActivity.length) rowActivity = Arrays.copyOf(rowActivity, capacity);
         rows.add(row);
