@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.cgse.core.CountPeriodPipelineTest.*;
 
 /** The feedback coordinate may appear after a product leaving the cycle. */
-public final class NextTerminalPeriodTest {
+public final class TerminalCoproductTest {
     public static void main(String[] args) throws Exception {
         exercise("ratio-tight-128", true);
         exercise("extra-256-a", false);
@@ -21,7 +21,7 @@ public final class NextTerminalPeriodTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, 256L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, 256L << 20, () -> false, System::nanoTime);
     }
 
     private static void exercise(String name, boolean tail) throws Exception {
@@ -45,7 +45,15 @@ public final class NextTerminalPeriodTest {
             try (var work = new CountSchedule<>(model, counts, fixed)) {
                 while (!work.step()) {}
                 check(work.result() == CountSchedule.Result.WITNESS, "No fixed witness " + name);
-                verify(f, work.witness(), f.stock(), f.counts(), true);
+                verify(f, work.witness(), f.stock(), f.counts(), false);
+            }
+            // The general scheduler may finish with grouped batches first.
+            // Independently require the periodic search to recover a reusable
+            // cycle with the same exact counts and no new stock.
+            try (var cycle = new CountPeriodSchedule<>(model, counts, fixed)) {
+                while (!cycle.step()) {}
+                check(cycle.witness() != null, "No period " + name);
+                verify(f, cycle.witness(), f.stock(), f.counts(), true);
             }
         }
         check(fixed.reservedBytes() == 0, "Fixed search leaked");
@@ -93,38 +101,58 @@ public final class NextTerminalPeriodTest {
         check(b.reservedBytes() == 0, "Demand propagation leaked");
     }
 
-    private static void refusal() {
+    private static void coupled(GraphRecipe<String> variant, int turns) {
         var recipes = ring();
-        recipes.set(2, recipe("r2", Map.of("x1", 1L, "slag", 1L), Map.of("x2", 1L)));
+        recipes.set(2, variant);
+        var stock = Map.of("x6", 1L);
         var b = budget();
-        try (var trial = trial(recipes, b)) {
-            while (!trial.step()) {}
-            check(trial.result() == null && b.diagnostics().contains("coupled"), "Internal consumption ignored");
+        try (var direct = trial(recipes, b)) {
+            while (!direct.step()) {}
+            var plan = direct.result();
+            // The single-producer shortcut may decline. If it takes this
+            // graph it must account for internal consumption and coproducts.
+            if (plan != null) {
+                var held = new LinkedHashMap<>(Map.of("x6", BigInteger.ONE));
+                var byId = new LinkedHashMap<String, GraphRecipe<String>>();
+                for (var r : recipes) byId.put(r.id(), r);
+                replay(PlanStep.repeat(plan.body(), plan.runs()), byId, held, new HashMap<>(), new boolean[1]);
+                check(held.getOrDefault("slag", BigInteger.ZERO).compareTo(BigInteger.TEN) >= 0, "Underpaid slag");
+            }
         }
-        check(b.reservedBytes() == 0, "Coupled refusal leaked");
-        recipes = ring();
-        recipes.set(2, recipe("r2", Map.of("x1", 1L), Map.of("x2", 1L, "slag", 1L)));
-        b = budget();
-        try (var trial = trial(recipes, b)) {
-            while (!trial.step()) {}
-            check(trial.result() == null && b.diagnostics().contains("coupled"), "Shared terminal was allocated twice");
+        check(b.reservedBytes() == 0, "Shortcut leaked");
+        recipes.add(recipe("finish", Map.of("slag", 10L), Map.of("target", 1L)));
+        var expected = new LinkedHashMap<String, BigInteger>();
+        for (var r : recipes) expected.put(r.id(), r.id().equals("finish") ? BigInteger.ONE : BigInteger.valueOf(turns));
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("target", BigInteger.ONE), stock, Set.of(), b)) {
+            var counts = model.recipes.stream().map(r -> expected.get(r.id())).toArray(BigInteger[]::new);
+            try (var work = new CountSchedule<>(model, counts, b)) {
+                while (!work.step()) {}
+                check(work.result() == CountSchedule.Result.WITNESS, "Lost a coupled cycle");
+                verify(new Fixture(recipes, stock, expected), work.witness(), stock, expected, false);
+            }
         }
-        check(b.reservedBytes() == 0, "Shared terminal refusal leaked");
+        check(b.reservedBytes() == 0, "Coupled schedule leaked");
+    }
+
+    private static void refusal() {
+        // A turn yields either 2 - 1 or 2 + 1 units of slag.
+        coupled(recipe("r2", Map.of("x1", 1L, "slag", 1L), Map.of("x2", 1L)), 10);
+        coupled(recipe("r2", Map.of("x1", 1L), Map.of("x2", 1L, "slag", 1L)), 4);
 
         // The fixed repeat produces eight slag. Its suffix needs nine.
-        recipes = ring();
+        var recipes = ring();
         recipes.add(recipe("finish", Map.of("slag", 9L), Map.of("target", 1L)));
-        b = budget();
+        var b = budget();
         try (var model = RecipeCountModel.forShell(recipes, Map.of("target", BigInteger.ONE), Map.of("x6", 1L), Set.of(), b)) {
             var counts = model.recipes.stream().map(r -> r.id().equals("finish") ? BigInteger.ONE : BigInteger.valueOf(4))
                     .toArray(BigInteger[]::new);
             try (var work = new CountPeriodSchedule<>(model, counts, b)) {
                 while (!work.step()) {}
-                check(work.witness() == null && work.reason().equals("complete_repeat_unfunded"), "Unfunded tail");
+                check(work.witness() == null, "Unfunded tail");
             }
             model.graphMode = GraphMode.ACYCLIC;
             try (var work = new CountPeriodSchedule<>(model, counts, b)) {
-                check(work.step() && work.witness() == null && work.reason().equals("not_started"), "Cyclic fallback");
+                check(work.step() && work.witness() == null && !work.blockedEndpoint(), "Cyclic fallback");
             }
         }
         check(b.reservedBytes() == 0, "Rejected suffix leaked");
@@ -139,7 +167,7 @@ public final class NextTerminalPeriodTest {
 
     private static void lifecycle() {
         var stop = new AtomicBoolean();
-        var b = new PlanningBudget(0, WORK, WORK, 8192, 256L << 20, stop::get, System::nanoTime, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, 256L << 20, stop::get, System::nanoTime);
         try (var trial = trial(ring(), b)) {
             check(!trial.step(), "Expected a retained proposal");
             stop.set(true);
@@ -153,7 +181,7 @@ public final class NextTerminalPeriodTest {
             check(b.tryReserve(held), "Cannot reduce workspace");
             try {
                 while (!trial.step()) {}
-                check(trial.result() == null && b.diagnostics().contains("memory"), "Refused index produced a plan");
+                check(trial.result() == null && b.availableBytes() == 0, "Refused index produced a plan");
             } finally { b.release(held); }
         }
         check(b.reservedBytes() == 0, "Failed allocation leaked");
