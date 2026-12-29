@@ -5,7 +5,7 @@ package org.cgse.core;
 
 import java.util.*;
 
-/** A small executable support must remain reachable beyond full-count admission. */
+/** Find a small executable support without dropping any alternative in the full model. */
 public final class LargeSourceSelectionTest {
     public static void main(String[] args) {
         for (int order = 0; order < 8; order++) largeCatalog(order);
@@ -28,7 +28,9 @@ public final class LargeSourceSelectionTest {
         var compiler = new GraphCompiler<>(recipes);
         var stock = Map.of("ore", 1L, "X", 1L);
         var budget = budget();
-        check(compiler.countClosure("C", Set.of(), Set.of(), 8192, 8192, budget) == null, "Test did not exceed full-closure admission");
+        var closure = compiler.countClosure("C", Set.of(), Set.of(), budget);
+        check(closure != null && closure.recipes().size() == recipes.size() && closure.keys().contains("ore"),
+                "Full model omitted sources at order " + order);
         try (var ranking = GraphSourceRanking.createLocal(compiler, stock, Set.of(), "C", true, budget);
              var view = new GraphStockViewWork<>(compiler, "C", 1, stock, Set.of(), Map.of(), Set.of(), false, true,
                      CatalystPolicy.STOCK, budget, System.nanoTime(), 2, () -> ranking)) {

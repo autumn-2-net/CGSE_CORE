@@ -511,9 +511,19 @@
       "original_path": "probes/java/mixed-jei-fix-20261007/CompilerProbe-783e532dfddc/CompilerProbe.java",
       "replacement": "probes/maintained/CompilerProbe.java",
       "class": "org.cgse.core.CompilerProbe",
-      "migration": "Compare every published graph with the private cached view by value and key order. Public containers must be detached. Retain repeated reads, cancellation and memory checks.",
+      "migration": "Compare every published graph with the private cached view by value and key order. Public containers must be detached. Check ordered full closure after memory refusal, exclusions, repeated reads and cancellation.",
       "source_artifact_sha256": "783e532dfddc9bfac6bdfa922d2c4e29eef9c9acdd06d2c7dbdd2738d99b26ce",
       "original_sha256_lf": "91244cf8ec791ef1128a4256307228156a60df1397611089f0b8ab8f2f10a735",
+      "isolated": true
+    },
+    {
+      "id": "StartupCountProbe-ddebbbfcc28e",
+      "original_path": "probes/java/support-completion-20261007/StartupCountProbe-ddebbbfcc28e/StartupCountProbe.java",
+      "replacement": "probes/maintained/StartupCountProbe.java",
+      "class": "org.cgse.core.StartupCountProbe",
+      "migration": "Exercise reachability filtering, surviving count closure, integer solve and verified execution with self-contained inventory and emitter variants. The external campaign data and reports are not reproduced.",
+      "source_artifact_sha256": "ddebbbfcc28e85766adf04a70fa827e0524f85193dceac05e8ea0ead3c51ebe2",
+      "original_sha256_lf": "579c0d54a8644b0e754ffeed1f4088f4a73f706d2e218a11cf7a496d549700c2",
       "isolated": true
     },
     {

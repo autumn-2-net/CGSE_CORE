@@ -7,15 +7,12 @@ import java.util.*;
 
 /** The same transient sparse model should still fit after warming its immutable rows. */
 public final class CountWarmLedgerTest {
-    private static final long BASE = 512L << 10;
-
     public static void main(String[] args) {
         for (String mode : args.length == 0 ? new String[]{"none", "room", "model", "one", "stock", "proved",
-                "switch", "source", "modelold", "stockold", "provedold", "switchold"} : args) run(mode);
+                "switch", "source"} : args) run(mode);
     }
 
-    private static void run(String arg) {
-        String mode = arg.replace("old", "");
+    private static void run(String mode) {
         boolean structural = mode.equals("model") || mode.equals("one") || mode.equals("none");
         boolean source = mode.equals("source") || mode.equals("one");
         var raw = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("R", 1)), Map.of("T", 1L));
@@ -25,12 +22,20 @@ public final class CountWarmLedgerTest {
         if (!mode.equals("none") && !mode.equals("one"))
             for (int i = external.size(); i < 256; i++) external.add("other" + i);
         external = Collections.unmodifiableSet(external);
-        long bytes = BASE + (structural ? 640 : (2L << 20) + (mode.equals("room") ? 131072 : 32768));
+        long bytes = (2560L << 10) + (mode.equals("room") ? 131072 : 32768);
+        if (structural) {
+            var measurement = new PlanningBudget(0, 1_000_000, () -> false);
+            try (var model = RecipeCountModel.forBounds(new GraphCompiler<>(List.of(raw)), "T", 1,
+                    source ? Map.of() : Map.of("R", 1L), Map.of(), external, Set.of(), measurement)) {
+                if (model == null) throw new AssertionError("cold model declined");
+                bytes = measurement.reservedBytes();
+            }
+            if (measurement.reservedBytes() != 0) throw new AssertionError("cold model leak");
+        }
         for (int pass = 0; pass < 4; pass++) {
             boolean empty = mode.equals("proved") || mode.equals("switch") && (pass & 1) != 0 || source;
             Map<String, Long> stock = empty ? Map.of() : Map.of("R", 1L);
-            var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, () -> false, System::nanoTime,
-                    !arg.endsWith("old"));
+            var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, () -> false, System::nanoTime);
             boolean success;
             if (structural) {
                 try (var model = RecipeCountModel.forBounds(compiler, "T", 1, stock, Map.of(), external, Set.of(), b)) {

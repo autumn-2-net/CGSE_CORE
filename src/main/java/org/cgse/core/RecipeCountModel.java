@@ -6,9 +6,11 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Sparse state equation of a bounded backward closure, including every source. */
+/** Sparse state equation of a backward closure, including every source. */
 final class RecipeCountModel<K> extends CountScheduleInput<K> {
-    static final long BASE_WORKSPACE = 512L * 1024;
+    // Model shell and collection headers. Closure traversal and live sparse
+    // rows are charged separately, on both fresh and cached models.
+    static final long BASE_WORKSPACE = 1024L;
 
     List<GraphRecipe<K>> verificationRecipes;
     Set<String> verificationExcluded = Set.of();
@@ -64,13 +66,7 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
     private static <K> RecipeCountModel<K> create(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                                   Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean force,
                                                   PlanningBudget budget, boolean terminal) {
-        // Limits apply to this aid, never to the engine's large compiled DAGs.
-        final int maxKeys = 8192, maxRecipes = 8192;
-        long workspace = BASE_WORKSPACE;
-        if (!budget.tryReserve(workspace)) {
-            budget.note("count_model", "skipped; workspace_bytes=" + workspace + "; insufficient memory");
-            return null;
-        }
+        long workspace = 0;
         try {
             CountCatalog<K> cached = null;
             if (!terminal) try {
@@ -78,26 +74,34 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             } catch (RuntimeException failure) {
                 PlanRetention.secondaryFailure(budget, "count_lookup", failure);
             }
-            if (cached != null && (cached.keys.size() > maxKeys || cached.recipes.size() > maxRecipes))
-                cached = null;
             if (cached != null) budget.check();
             var closure = cached != null ? cached.closure() :
-                    compiler.countClosure(target, seeds.keySet(), excluded, maxKeys, maxRecipes, budget,
+                    compiler.countClosure(target, seeds.keySet(), excluded, budget,
                             terminal ? external : Set.of());
             if (closure == null) return null;
             var recipes = closure.recipes();
             var keys = closure.keys();
             // The overlay borrows external in both paths. Its immutable cache
             // key is charged to the catalog, never to the sparse workspace.
-            long sparseBytes = 128L * closure.weight();
-            var goals = goals(target, amount, seeds);
-            if (force) sparseBytes += productionBytes(recipes.size(), PlanningInventory.exactAmount(stock, target),
-                    amount, goals.get(target), external.contains(target));
+            // Reserve the complete sparse model even if some immutable rows
+            // are shared. A concurrent cache eviction must not shrink the
+            // active request's memory charge or change its admission.
+            long fixed = BASE_WORKSPACE + 96L * (1L + seeds.size()) + 24L * recipes.size() + 384L * keys.size();
+            if (closure.incidences() > (Long.MAX_VALUE - fixed) / 128L) return null;
+            long sparseBytes = fixed + 128L * closure.incidences();
+            if (force) {
+                BigInteger goal = PlanningInventory.exactAmount(seeds, target).add(BigInteger.valueOf(amount));
+                long extra = productionBytes(recipes.size(), PlanningInventory.exactAmount(stock, target),
+                        amount, goal, external.contains(target));
+                if (sparseBytes > Long.MAX_VALUE - extra) return null;
+                sparseBytes += extra;
+            }
             if (!budget.tryReserve(sparseBytes)) {
                 budget.note("count_model", "skipped; sparse_bytes=" + sparseBytes + "; insufficient memory");
                 return null;
             }
             workspace += sparseBytes;
+            var goals = goals(target, amount, seeds);
             var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
                             compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null);

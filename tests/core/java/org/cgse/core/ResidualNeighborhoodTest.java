@@ -65,7 +65,9 @@ public final class ResidualNeighborhoodTest {
     private static void solve(int order, boolean chain) {
         Fixture f = fixture(order, chain, true);
         var budget = budget(64L << 20);
-        check(f.compiler.countClosure("T", Set.of(), Set.of(), 8192, 8192, budget) == null, "Full closure unexpectedly admitted");
+        var closure = f.compiler.countClosure("T", Set.of(), Set.of(), budget);
+        check(closure != null && closure.recipes().size() == f.compiler.catalog().size(),
+                "Support projection must not limit the full model");
         try (var search = search(f, Set.of(), budget)) {
             search.offer(f.selected, f.failed);
             search.offer(f.selected, f.failed);
@@ -196,19 +198,27 @@ public final class ResidualNeighborhoodTest {
             check(model != null, "Missing count model for memory calibration");
         }
         check(calibration.reservedBytes() == 0, "Count calibration leaked");
-        var budget = budget(calibration.peakBytes() + 1280);
+        var budget = budget(64L << 20);
         var pool = new LinkedHashMap<String,GraphRecipe<String>>();
         try (var f = new GraphResidualSources<>(compiler, stock, Set.of(), Set.of(), pool,
                 r -> pool.putIfAbsent(r.id(), r) == null, budget)) {
             f.offer("A"); f.begin(4); while (!f.step()) {}
-            try (var denied = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(pool.values())), "A", 1,
-                    stock, Map.of(), Set.of(), Set.of(), true, budget)) {
-                check(denied == null, "Test did not reach count admission under window pressure");
-            }
-            check(f.releaseRankings() > 0, "No optional ranking storage reclaimed");
-            try (var admitted = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(pool.values())), "A", 1,
-                    stock, Map.of(), Set.of(), Set.of(), true, budget)) {
-                check(admitted != null, "Optional rankings permanently denied the same count model");
+            // Apply pressure after the optional window exists, regardless of
+            // which of the two workspaces is larger.
+            long pressure = budget.availableBytes() - calibration.peakBytes() + 1;
+            budget.reserve(pressure);
+            try {
+                try (var denied = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(pool.values())), "A", 1,
+                        stock, Map.of(), Set.of(), Set.of(), true, budget)) {
+                    check(denied == null, "Test did not reach count admission under window pressure");
+                }
+                check(f.releaseRankings() > 0, "No optional ranking storage reclaimed");
+                try (var admitted = RecipeCountModel.create(new GraphCompiler<>(List.copyOf(pool.values())), "A", 1,
+                        stock, Map.of(), Set.of(), Set.of(), true, budget)) {
+                    check(admitted != null, "Optional rankings permanently denied the same count model");
+                }
+            } finally {
+                budget.release(pressure);
             }
             f.begin(4); while (!f.step()) {}
             check(List.copyOf(pool.keySet()).equals(List.of("r0","r1","r2","r3","r4","r5","r6","r7")),

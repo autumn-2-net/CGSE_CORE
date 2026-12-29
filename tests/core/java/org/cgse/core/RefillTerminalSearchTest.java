@@ -218,8 +218,7 @@ public final class RefillTerminalSearchTest {
             var compiler = new GraphCompiler<>(recipes);
             var stock = Map.of("raw", 1L, "g", 1L);
             var b = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
-            if (first) check(compiler.countClosure("g", Set.of(), Set.of(), 8192, 8192, b) == null,
-                    "Expected the unrestricted emitter closure to exceed the optional count model");
+            if (first) checkOriginalGasSupply(compiler);
             for (var emitted : List.of(Set.of("gas"), Set.of("gas", "g"))) {
                 long start = b.nodes();
                 try (var child = CountFunding.terminals(compiler, old, stock, old.seeds(), emitted, Set.of("raw"),
@@ -231,13 +230,34 @@ public final class RefillTerminalSearchTest {
                     check(plan.patternTimesExact().equals(Map.of("source", BigInteger.ONE, "finish", BigInteger.ONE)),
                             "Emitted or stocked target bypassed forced production");
                     PlanVerifier.verify(plan.fundedForVerification());
+                    var inventory = new HashMap<>(Map.of("raw", BigInteger.TWO, "g", BigInteger.ONE));
+                    execute(plan.steps(), plan.recipes(), inventory, Set.of("gas"));
+                    check(inventory.get("g").equals(BigInteger.TWO) && inventory.get("raw").signum() == 0,
+                            "Funded terminal word could not add a target to the original inventory");
                     check(b.nodes() - start <= 32768, "Terminal slice overrun");
                 }
                 check(b.reservedBytes() == 0, "Emitted-input proposal retained memory");
             }
-            check(compiler.countClosure("g", Set.of(), Set.of(), 8192, 8192, b) == null,
-                    "Local emitter projection contaminated full-catalog closure");
+            checkOriginalGasSupply(compiler);
         }
+    }
+
+    private static void checkOriginalGasSupply(GraphCompiler<String> compiler) {
+        var budget = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
+        var full = compiler.countClosure("g", Set.of(), Set.of(), budget);
+        check(full != null && full.recipes().size() == compiler.catalog().size() && full.keys().contains("feed"),
+                "Terminal emitter projection contaminated the full-catalog closure");
+        // Deliver a new target with both units of raw material available.
+        // No gas producer can start empty. One feed unlocks every alternative.
+        for (boolean loaded : List.of(false, true)) {
+            var stock = loaded ? Map.of("raw", 2L, "g", 1L, "feed", 1L) : Map.of("raw", 2L, "g", 1L);
+            try (var startup = new MissingStockAnalysis<>(compiler, "g", stock, Set.of(), Set.of(), Set.of(), true, budget)) {
+                while (!startup.step()) {}
+                check(startup.blocked() == !loaded && startup.unreachableRecipes().contains("source") == !loaded,
+                        "An emitter changed the physical gas requirement for later orders");
+            }
+        }
+        check(budget.reservedBytes() == 0, "Full-catalog startup retained memory");
     }
 
     private static List<GraphRecipe<String>> recipes() {

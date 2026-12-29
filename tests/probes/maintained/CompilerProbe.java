@@ -128,13 +128,12 @@ public final class CompilerProbe {
             ok(leafBudget.reservedBytes() == 0);
             ok(c.cached("k0", extra, choices, excluded) == full);
             var b = budget();
-            var x = c.countClosure("k0", extra, excluded, 100, 100, b);
+            var x = c.countClosure("k0", extra, excluded, b);
             ok(x != null);
             long old = b.nodes();
-            ok(c.countClosure("k0", extra, excluded, 100, 100, b) == x);
+            ok(c.countClosure("k0", extra, excluded, b) == x);
             ok(b.nodes() - old == 1);
-            if (!x.recipes().isEmpty())
-                ok(c.countClosure("k0", extra, excluded, 100, x.recipes().size() - 1, b) == null);
+            ok(x.recipes().stream().noneMatch(r -> excluded.contains(r.id())));
             var reversed = new LinkedHashSet<>(List.of("k7", "k2"));
             ok(c.cached("k0", reversed, choices, excluded) == null);
         }
@@ -142,13 +141,13 @@ public final class CompilerProbe {
         for (int i = 0; i < 9000; i++) rs.add(recipe("r" + i, Map.of("k" + (i + 1), 1L), Map.of("k" + i, 1L)));
         var c = new GraphCompiler<String>(rs);
         var b = budget();
-        ok(c.countClosure("k0", Set.of(), Set.of(), 8192, 8192, b) == null);
-        long old = b.nodes();
-        ok(c.countClosure("k0", Set.of(), Set.of(), 8192, 8192, b) == null);
-        ok(b.nodes() - old == 1);
-        var larger = c.countClosure("k0", Set.of(), Set.of(), 10000, 10000, b);
-        ok(larger != null && larger.recipes().size() == 9000);
         var tiny = new PlanningBudget(0, 1_000_000, 1024, () -> false, System::nanoTime);
+        ok(c.countClosure("k0", Set.of(), Set.of(), tiny) == null);
+        ok(tiny.reservedBytes() == 0);
+        var full = c.countClosure("k0", Set.of(), Set.of(), b);
+        ok(full != null && full.recipes().equals(rs) && full.keys().size() == rs.size() + 1);
+        for (int i = 0; i <= rs.size(); i++) ok(full.keys().get(i).equals("k" + i));
+        ok(b.reservedBytes() == 0);
         try (var work = c.begin("k0", Map.of(), Set.of(), tiny)) {
             try {
                 while (!work.step()) {
