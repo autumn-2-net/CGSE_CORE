@@ -121,7 +121,51 @@ public final class ProgramPortfolioTest {
             throw new AssertionError("Did not interrupt after a successful improvement: " + completed + "/" + changed);
     }
 
+    // An expanding byproduct cycle can run with only one starter.
+    // A count-preserving reorder must also respect the requested paid waves.
+    private static int[] waves(int parallelism) {
+        var recipes = List.of(
+                new GraphRecipe<>("wet", "wet", List.of(
+                        new GraphRecipe.Slot<>("raw", 1), new GraphRecipe.Slot<>("water", 1000)),
+                        Map.of("wet", 1L)),
+                new GraphRecipe<>("finish", "finish", List.of(new GraphRecipe.Slot<>("wet", 1)),
+                        Map.of("product", 1L, "water", 2000L)));
+        var b = new PlanningBudget(0, 10_000, () -> false);
+        var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "product", 9,
+                Map.of("raw", 9L, "water", Long.MAX_VALUE), true, true, b)
+                .catalysts(new CatalystPolicy(parallelism, 0));
+        try {
+            while (!work.step()) {}
+            var plan = work.result();
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
+            if (plan.initial().getOrDefault("water", 0L) != parallelism * 1000L)
+                throw new AssertionError("Wrong starter stock for " + parallelism + " lanes " + plan.initial());
+            var providers = Map.of("wet", new JitMachineSimulation.Provider("wet", 3, 1, n -> 20, 0),
+                    "finish", new JitMachineSimulation.Provider("finish", 3, 1, n -> 20, 0));
+            int[] ticks = new int[GraphJobRuntime.Backend.values().length];
+            for (var backend : GraphJobRuntime.Backend.values()) {
+                var result = new JitMachineSimulation(plan, backend, providers).run(16, 2_000, 23);
+                ticks[backend.ordinal()] = result.ticks();
+                if (!result.refunds().equals(Map.of("water", (9L + parallelism) * 1000)))
+                    throw new AssertionError("Lost water after reload " + result.refunds());
+            }
+            return ticks;
+        } finally {
+            work.close();
+            if (b.reservedBytes() != 0) throw new AssertionError("wave workspace");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        var serial = waves(1);
+        var parallel = waves(2);
+        var wide = waves(3);
+        for (var backend : GraphJobRuntime.Backend.values()) {
+            int i = backend.ordinal();
+            if (parallel[i] >= serial[i] || wide[i] > parallel[i])
+                throw new AssertionError(backend + " finish times " + serial[i] + "/" + parallel[i] + "/" + wide[i]);
+        }
         interruptionSweep();
         for (int n : new int[]{1, 3}) for (int turn : new int[]{1, 128}) {
             try (var pool = new PlanningScheduler(n, 4, turn, 1_000_000L)) {

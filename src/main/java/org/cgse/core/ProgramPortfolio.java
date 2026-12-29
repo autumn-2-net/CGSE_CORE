@@ -3,6 +3,7 @@
 
 package org.cgse.core;
 
+import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -196,6 +197,7 @@ final class ProgramPortfolio<K> implements AutoCloseable {
         private final PlanTransform transform;
         private PlanAssembly<K> assembly;
         private GraphPlan<K> proposal, compared;
+        private Iterator<Map.Entry<K, Long>> startup;
         private RefillFrontier.Comparison<K> comparison;
         private ProgramIndex<K> candidateIndex;
         private RefillWitnessCheck<K> check;
@@ -249,7 +251,21 @@ final class ProgramPortfolio<K> implements AutoCloseable {
             if (proposal == null) {
                 if (!assembly.step()) return false;
                 proposal = assembly.result();
+                if (move == Move.ORDER && policy.parallelism() > 1 && parent.feasible() &&
+                        parent.preserveSeeds() && !parent.seeds().isEmpty())
+                    startup = parent.seeds().entrySet().iterator();
                 return false;
+            }
+            if (startup != null && startup.hasNext()) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                var seed = startup.next();
+                var before = parent.initialExact().get(seed.getKey());
+                var after = proposal.initialExact().get(seed.getKey());
+                // Reordering the same runs can serialize a paid wave by using
+                // future returns for all but its first slot. Protect only the
+                // working portion of a retained seed still needed at startup.
+                return before != null && after != null && after.compareTo(before) < 0 &&
+                        after.compareTo(BigInteger.valueOf(seed.getValue())) < 0;
             }
             var current = best;
             if (compared != current) {
