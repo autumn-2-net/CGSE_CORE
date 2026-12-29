@@ -4,27 +4,45 @@ package org.cgse.core;
 
 import java.util.*;
 
-/** Optional retention and failed donor probes must leave the original elimination allowance intact. */
+/** Structural cache preparation is separate. All restored rays and unsuccessful
+ * donors pay actual order work, including the fallback to the target basis. */
 public final class ConservationKernelQuotaTest {
-    private record Result(boolean blocked, long lastStart) {}
+    private record Result(boolean blocked, long ticks) {}
 
-    public static void main(String[] args) throws Exception {
-        var recipes = recipes();
-        var original = solve(new GraphCompiler<>(recipes), "C", 4_000_000);
-        check(original.blocked, "Missing exact A+C conservation proof");
-        long threshold = 4 * (original.lastStart + 1);
-        for (long extra : new long[]{0, 4, 16, 32, 64, 128}) {
-            long units = threshold + extra;
-            var same = new GraphCompiler<>(recipes);
-            check(solve(same, "C", units).blocked, "Cold boundary is not conclusive");
-            check(solve(same, "C", units).blocked, "Optional capture consumed the proof's allowance at " + units);
-            var donor = new GraphCompiler<>(recipes);
-            check(!solve(donor, "B", 4_000_000).blocked && !solve(donor, "B", 4_000_000).blocked, "B is already in stock");
-            check(donor.conservationBasis("B", Set.of()) != null, "Donor was not captured");
-            check(solve(donor, "C", units).blocked, "Failed donor consumed the proof's allowance at " + units);
-            check(donor.cacheMetrics().caches().get("conservation_overlap").hits() > 0, "No donor exercised");
+    public static void main(String[] args) {
+        var rows = recipes();
+        for (boolean withDonor : new boolean[]{false, true}) {
+            var full = solve(start(rows, withDonor), "C", 4_000_000, 0, false);
+            check(full.blocked, "Missing exact A+C conservation proof");
+            long units = (full.ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
+            for (long cache : new long[]{0, 4_000_000}) {
+                var compiler = start(rows, withDonor);
+                // A repeated lookup asks the compiler to retain a complete basis.
+                check(compiler.conservationBasis("C", Set.of()) == null, "Unexpected target basis");
+                var sliced = solve(compiler, "C", units, cache, true);
+                check(sliced.equals(full), "One-unit turns changed exact work: " + full + " / " + sliced);
+                check((compiler.conservationBasis("C", Set.of()) != null) == (cache != 0), "Preparation scope lost");
+                if (withDonor) check(compiler.cacheMetrics().caches().get("conservation_overlap").hits() > 0, "No donor");
+                var shortRun = start(rows, withDonor);
+                try {
+                    solve(shortRun, "C", units - 1, cache, true);
+                    throw new AssertionError("Global limit did not interrupt proof");
+                } catch (PlanningBudget.Exhausted expected) {
+                    check(shortRun.quantityCertificates(Set.of()).isEmpty(), "Partial validation published a proof");
+                }
+            }
+            System.out.println("Exact proof with donor=" + withDonor + " required " + full.ticks + " ticks");
         }
-        System.out.println("Conservation quota: six tight exact-proof boundaries preserve cold, repeated and failed-donor conclusions; threshold=" + threshold);
+    }
+
+    private static GraphCompiler<String> start(List<GraphRecipe<String>> rows, boolean donor) {
+        var compiler = new GraphCompiler<>(rows);
+        if (donor) {
+            for (int i = 0; i < 2; i++)
+                check(!solve(compiler, "B", 4_000_000, 4_000_000, false).blocked, "B is already in stock");
+            check(compiler.conservationBasis("B", Set.of()) != null, "Donor was not captured");
+        }
+        return compiler;
     }
 
     private static List<GraphRecipe<String>> recipes() {
@@ -47,13 +65,12 @@ public final class ConservationKernelQuotaTest {
         return rows;
     }
 
-    private static Result solve(GraphCompiler<String> compiler, String target, long units) throws Exception {
-        var budget = new PlanningBudget(0, units, 64L << 20, () -> false, System::nanoTime);
-        var work = ConservationAnalysis.class.getDeclaredField("eliminationWork"); work.setAccessible(true);
+    private static Result solve(GraphCompiler<String> compiler, String target, long units, long cache, boolean sliced) {
+        var budget = new PlanningBudget(0, units, 4_000_000, cache, 64L << 20, () -> false, System::nanoTime);
         try (var analysis = new ConservationAnalysis<>(compiler, target, 1, Map.of("B", 5L), Set.of(), Map.of(), Set.of(), budget)) {
-            long before;
-            do { before = work.getLong(analysis); } while (!analysis.step());
-            return new Result(analysis.blocked(), before);
+            if (sliced) while (!CountFrontierChecks.visit(budget, 1, analysis::step)) {}
+            else while (!analysis.step()) {}
+            return new Result(analysis.blocked(), budget.searchTicks());
         } finally { check(budget.reservedBytes() == 0, "Boundary analysis leaked workspace"); }
     }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

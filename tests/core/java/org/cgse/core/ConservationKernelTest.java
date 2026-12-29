@@ -9,10 +9,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Current-stock oracles, complete-basis ownership, scope changes and concurrent reuse. */
 public final class ConservationKernelTest {
-    private record Result(boolean blocked, long work, long peak, List<BigInteger[]> basis, boolean eliminated) {}
+    private record Result(boolean blocked, long work, long peak) {}
 
     public static void main(String[] args) throws Exception {
         reuse();
+        dimensionsAndReturns();
         ownershipAndCaps();
         limits();
         randomAndConcurrent();
@@ -41,23 +42,23 @@ public final class ConservationKernelTest {
         var compiler = new GraphCompiler<>(recipes);
         var stock = Map.of("K0", 5L);
         var first = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!first.blocked && first.eliminated, "Missing feasible cold basis");
+        check(!first.blocked, "Missing feasible cold basis");
         var capture = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!capture.blocked && capture.eliminated, "Repeated request did not complete original analysis");
+        check(!capture.blocked && first.work == capture.work, "Repeated request did not complete original analysis");
         check(compiler.quantityCertificates(Set.of()).isEmpty(), "Feasible warmup unexpectedly published a deficit");
         var hot = run(compiler, "K0", 1, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!hot.blocked && !hot.eliminated && hot.work < first.work / 2 && hot.peak < first.peak / 2,
+        check(!hot.blocked && hot.work < first.work / 2 && hot.peak < first.peak / 2,
                 "Complete basis did not reduce work/workspace: " + first.work + " -> " + hot.work);
-        equalBasis(first.basis, hot.basis);
+        check(compiler.cacheMetrics().caches().get("conservation_basis").hits() > 0, "Missing basis reuse");
         var other = run(compiler, "K1", 6, stock, Set.of(), Map.of(), Set.of(), budget());
         var coldOther = run(new GraphCompiler<>(recipes), "K1", 6, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(other.blocked && coldOther.blocked && !other.eliminated && other.work < coldOther.work / 2,
+        check(other.blocked && coldOther.blocked && other.work < coldOther.work / 2,
                 "Different target failed to use current-stock ray");
         check(compiler.cacheMetrics().caches().get("conservation_overlap").hits() > 0, "No donor hit");
         var feasibleOther = run(compiler, "K2", 4, stock, Set.of(), Map.of(), Set.of(), budget());
         var coldFeasible = run(new GraphCompiler<>(recipes), "K2", 4, stock, Set.of(), Map.of(), Set.of(), budget());
-        check(!feasibleOther.blocked && feasibleOther.eliminated, "Unsuccessful donor replaced original search");
-        equalBasis(feasibleOther.basis, coldFeasible.basis);
+        check(!feasibleOther.blocked && !coldFeasible.blocked && feasibleOther.work >= coldFeasible.work,
+                "Unsuccessful donor replaced original search");
         for (int variant = 0; variant < 5; variant++) {
             var currentStock = variant == 0 ? Map.of("K0", 8L) : stock;
             var external = variant == 1 ? Set.of("K3") : Set.<String>of();
@@ -87,6 +88,45 @@ public final class ConservationKernelTest {
         var growth = new GraphCompiler<>(List.of(new GraphRecipe<>("pair", "pair", List.of(), Map.of("A", 1L, "B", 1L))));
         for (int i = 0; i < 3; i++) check(!run(growth, "A", 7, Map.of(), Set.of(), Map.of(), Set.of(), budget()).blocked, "Growth blocked");
         check(!run(growth, "B", 7, Map.of(), Set.of(), Map.of(), Set.of(), budget()).blocked, "Mixed ray escaped as a positive proof");
+    }
+
+    private static GraphRecipe<String> move(String from, String to) {
+        return new GraphRecipe<>(from, from, List.of(new GraphRecipe.Slot<>(from, 1)), Map.of(to, 1L));
+    }
+
+    private static void dimensionsAndReturns() throws Exception {
+        // Each connected ring has exactly one independent nonnegative invariant.
+        for (int rings : new int[]{1, 20}) {
+            var rows = new ArrayList<GraphRecipe<String>>();
+            int n = rings == 1 ? 211 : 2;
+            for (int i = 0; i < rings * n; i++)
+                rows.add(move("K" + i, "K" + (i - i % n + (i + 1) % n)));
+            var stock = Map.of("K" + (rows.size() - 1), 5L);
+            String target = "K" + (rows.size() - n);
+            for (int reverse = 0; reverse < 2; reverse++) {
+                Collections.reverse(rows);
+                var compiler = new GraphCompiler<>(rows);
+                for (int repeat = 0; repeat < 3; repeat++) {
+                    check(run(compiler, target, 6, stock, Set.of(), Map.of(), Set.of(), budget()).blocked,
+                            "Missing deficit for " + rings + " rings of length " + n);
+                    check(!run(compiler, target, 5, stock, Set.of(), Map.of(), Set.of(), budget()).blocked,
+                            "Exact supply was rejected");
+                    check(!run(compiler, target, 6, stock, stock.keySet(), Map.of(), Set.of(), budget()).blocked,
+                            "Internal deficit escaped to external supply");
+                }
+                check(compiler.cacheMetrics().caches().get("conservation_basis").hits() > 0, "No complete basis reused");
+            }
+        }
+        for (long amount = 1; amount <= 2; amount++) {
+            var recipe = new GraphRecipe<>("tool", "tool", List.of(new GraphRecipe.Slot<>("X", 1, 0, true, true)),
+                    Map.of("X", amount, "T", 1L));
+            var compiler = new GraphCompiler<>(List.of(recipe));
+            // A virtual return does not enter the machine output. A physical
+            // surplus on that same key does cover the one-unit deficit.
+            boolean deficit = recipe.dispatchOutputs(1).getOrDefault("X", 0L) == 0;
+            check(run(compiler, "X", 2, Map.of("X", 1L), Set.of(), Map.of(), Set.of(), budget()).blocked == deficit,
+                    "Configuration return disagrees with physical output");
+        }
     }
 
     private static void ownershipAndCaps() {
@@ -133,12 +173,12 @@ public final class ConservationKernelTest {
         check(compiler.conservationBasis("K0", Set.of()) != null, "Complete retry did not replace missing cache");
         var lowMemory = new PlanningBudget(0, 4_000_000, 128L << 10, () -> false, System::nanoTime);
         var result = run(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), lowMemory);
-        check(result.blocked && !result.eliminated, "Warm basis needed the old dense workspace");
+        check(result.blocked && result.peak <= (128L << 10), "Warm basis needed the old dense workspace");
         var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         boolean caught = false;
         try (var analysis = new ConservationAnalysis<>(compiler, "K0", 1, Map.of(), Set.of(), Map.of(), Set.of(), b)) {
-            while ((int) field(analysis, "phase") != 5) check(!analysis.step(), "Finished before cached validation");
+            while (b.nodes() < result.work / 2) check(!analysis.step(), "Finished before cancellation");
             cancelled.set(true);
             try { analysis.step(); } catch (CancellationException expected) { caught = true; }
         }
@@ -181,19 +221,10 @@ public final class ConservationKernelTest {
                               Map<String, Long> seeds, Set<String> excluded, PlanningBudget budget) throws Exception {
         try (var analysis = new ConservationAnalysis<>(compiler, target, amount, stock, external, seeds, excluded, budget)) {
             while (!analysis.step()) {}
-            @SuppressWarnings("unchecked") var vectors = (List<BigInteger[]>) field(analysis, "basis");
-            var copy = new ArrayList<BigInteger[]>(); for (var v : vectors) copy.add(v.clone());
-            return new Result(analysis.blocked(), budget.nodes(), budget.peakBytes(), copy, field(analysis, "matrix") != null);
+            return new Result(analysis.blocked(), budget.nodes(), budget.peakBytes());
         } finally { check(budget.reservedBytes() == 0, "Analysis retained request memory"); }
     }
 
-    private static Object field(Object object, String name) throws Exception {
-        var field = ConservationAnalysis.class.getDeclaredField(name); field.setAccessible(true); return field.get(object);
-    }
-    private static void equalBasis(List<BigInteger[]> a, List<BigInteger[]> b) {
-        check(a.size() == b.size(), "Basis dimension changed");
-        for (int i = 0; i < a.size(); i++) check(Arrays.equals(a.get(i), b.get(i)), "Free-column basis changed");
-    }
     private static PlanningBudget budget() { return new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime); }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
 }

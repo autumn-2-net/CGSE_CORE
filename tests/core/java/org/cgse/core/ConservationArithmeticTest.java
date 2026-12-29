@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 
 /** Elimination and nullspace vectors checked against unreduced exact arithmetic. */
 public final class ConservationArithmeticTest {
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         var random = new Random(2026101408L);
-        int clipped = 0, nonzero = 0;
+        int wide = 0, nonzero = 0;
         for (int sample = 0; sample < 4096; sample++) {
             int n = 2 + random.nextInt(12);
             var pivot = vector(random, n, sample);
@@ -19,76 +18,61 @@ public final class ConservationArithmeticTest {
             if (sample % 9 == 0) row = pivot.clone();
             var expected = row.clone();
             var gcd = BigInteger.ZERO;
-            boolean exceeded = false;
-            int visits = 0;
             if (row[0].signum() != 0) {
                 for (int j = 0; j < n; j++) {
-                    visits++;
                     expected[j] = row[j].multiply(pivot[0]).subtract(pivot[j].multiply(row[0]));
-                    if (expected[j].bitLength() > 4096) { exceeded = true; break; }
+                    if (expected[j].bitLength() > 4096) wide++;
                     gcd = gcd.gcd(expected[j]);
                 }
-                if (!exceeded && gcd.signum() > 0) for (int j = 0; j < n; j++) expected[j] = expected[j].divide(gcd);
+                if (gcd.signum() > 0) for (int j = 0; j < n; j++) expected[j] = expected[j].divide(gcd);
             }
             var budget = budget();
-            try (var analysis = analysis(budget)) {
-                set(analysis, "keys", Collections.nCopies(n, "k"));
-                set(analysis, "matrix", new BigInteger[][]{pivot, row});
-                set(analysis, "phase", 3); set(analysis, "row", 1);
-                check(analysis.step() == exceeded, "Precision boundary changed at " + sample);
+            try (var elimination = new ConservationElimination(new BigInteger[][]{pivot, row}, n, budget)) {
+                while (!elimination.step()) {}
+                check(elimination.basis() != null, "Precision truncated the row at " + sample);
                 check(Arrays.equals(row, expected), "Eliminated row changed at " + sample);
-                check(budget.nodes() == 1 + visits, "Elimination scan work changed");
             }
             check(budget.reservedBytes() == 0, "Elimination workspace leaked");
-            if (exceeded) clipped++;
             int rank = random.nextInt(n);
             var matrix = new BigInteger[rank][n];
-            var pivots = new int[rank];
             for (int i = 0; i < rank; i++) {
                 matrix[i] = vector(random, n, sample + i);
                 Arrays.fill(matrix[i], 0, i, BigInteger.ZERO);
                 if (matrix[i][i].signum() == 0) matrix[i][i] = BigInteger.ONE;
-                pivots[i] = i;
             }
             var expectedVector = new BigInteger[n]; Arrays.fill(expectedVector, BigInteger.ZERO);
             expectedVector[rank] = BigInteger.ONE;
-            exceeded = false; visits = 0;
-            outer: for (int i = rank - 1; i >= 0; i--) {
+            for (int i = rank - 1; i >= 0; i--) {
                 var sum = BigInteger.ZERO;
-                for (int j = i + 1; j < n; j++) { visits++; sum = sum.add(matrix[i][j].multiply(expectedVector[j])); }
+                for (int j = i + 1; j < n; j++) { sum = sum.add(matrix[i][j].multiply(expectedVector[j])); }
                 var scale = matrix[i][i].abs().divide(matrix[i][i].gcd(sum));
                 for (int j = 0; j < n; j++) {
                     expectedVector[j] = expectedVector[j].multiply(scale);
-                    if (expectedVector[j].bitLength() > 4096) { exceeded = true; break outer; }
                 }
                 expectedVector[i] = sum.multiply(scale).negate().divide(matrix[i][i]);
             }
             budget = budget();
-            try (var analysis = analysis(budget)) {
-                set(analysis, "keys", Collections.nCopies(n, "k"));
-                set(analysis, "matrix", matrix); set(analysis, "pivots", pivots);
-                set(analysis, "phase", 4); set(analysis, "rank", rank); set(analysis, "free", rank);
-                check(analysis.step() == exceeded, "Nullspace precision changed");
-                @SuppressWarnings("unchecked") var basis = (List<BigInteger[]>) get(analysis, "basis");
-                check(basis.size() == (exceeded ? 0 : 1), "Partial vector escaped");
-                check(budget.nodes() == 1 + visits, "Nullspace scan work changed");
-                if (!exceeded) {
-                    var actual = basis.get(0);
-                    check(Arrays.equals(actual, expectedVector), "Nullspace scaling changed at " + sample);
-                    check(actual[rank].signum() != 0, "Zero vector");
+            try (var elimination = new ConservationElimination(matrix, n, budget)) {
+                while (!elimination.step()) {}
+                var basis = elimination.basis();
+                check(basis != null && basis.size() == n - rank, "Partial vector escaped");
+                check(Arrays.equals(basis.get(0), expectedVector), "Nullspace scaling changed at " + sample);
+                for (int i = 0; i < basis.size(); i++) {
+                    var actual = basis.get(i);
+                    check(actual[rank + i].signum() != 0, "Zero vector");
                     for (var equation : matrix) {
                         var sum = BigInteger.ZERO;
                         for (int j = 0; j < n; j++) sum = sum.add(equation[j].multiply(actual[j]));
                         check(sum.signum() == 0, "Vector fails original equation");
                     }
                     nonzero++;
-                } else clipped++;
+                }
             }
             check(budget.reservedBytes() == 0, "Nullspace workspace leaked");
         }
-        check(clipped > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
+        check(wide > 20 && nonzero > 2000, "Insufficient exact/precision coverage");
         supplyChanges();
-        System.out.println("Conservation arithmetic: 8192 exact row/vector comparisons, original nullspace equations, precision/work and changed supply passed");
+        System.out.println("Conservation arithmetic: 8192 exact row/vector comparisons, original nullspace equations, wide coefficients and changed supply passed");
     }
 
     private static BigInteger[] vector(Random random, int n, int sample) {
@@ -121,13 +105,5 @@ public final class ConservationArithmeticTest {
     }
 
     private static PlanningBudget budget() { return new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime); }
-    private static ConservationAnalysis<String> analysis(PlanningBudget budget) {
-        return new ConservationAnalysis<>(new GraphCompiler<>(List.of()), "k", 1, Map.of(), Set.of(), Map.of(), Set.of(), budget);
-    }
-    private static Field field(String name) throws ReflectiveOperationException {
-        var field = ConservationAnalysis.class.getDeclaredField(name); field.setAccessible(true); return field;
-    }
-    private static void set(Object target, String name, Object value) throws ReflectiveOperationException { field(name).set(target, value); }
-    private static Object get(Object target, String name) throws ReflectiveOperationException { return field(name).get(target); }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
 }

@@ -220,7 +220,9 @@ final class QuantityAnalysis<K> {
 
     private boolean certified(Map<K, BigInteger> weights) {
         finish(true);
-        PlanRetention.optional(budget, "quantity_cache", () -> compiler.rememberQuantityCertificate(excluded, weights));
+        PlanRetention.optional(budget, "quantity_cache", () -> {
+            if (budget.tryCacheScan(weights.size())) compiler.rememberQuantityCertificate(excluded, weights);
+        });
         return true;
     }
 

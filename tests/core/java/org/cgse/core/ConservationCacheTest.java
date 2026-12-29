@@ -18,7 +18,6 @@ public final class ConservationCacheTest {
         Cache(String mode) { this.mode=mode; }
         @Override public boolean remove(Object entry) {
             calls++;
-            var cert = (GraphCompiler.QuantityCertificate<?>)entry;
             if (mode.contains("cancel")) throw new CancellationException("cancel on cache insertion");
             if (mode.contains("error")) throw new LinkageError("fatal cache insertion");
             if (mode.contains("limit")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
@@ -34,17 +33,21 @@ public final class ConservationCacheTest {
         var stock=Map.of("A",1L);
         var cache=new Cache(mode);
         set(c,"quantityCertificates",cache);
-        var b=new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,2_000_000,2_000_000,mode.contains("disabled") ? 0 : 2_000_000,64L<<20,()->false,System::nanoTime);
         var work=new GraphPlanningWork<>(c,"T",3,stock,Set.of(),Map.of(),false,true,b).missingPreview(false);
         boolean signal=false;
         try {
-            if (!mode.startsWith("natural")) {
-                set(work,"quantities",new QuantityAnalysis<>(c,"T",3,stock,Set.of(),Map.of(),Set.of(),b,true));
-                set(work,"phase",12);
+            if (mode.startsWith("natural")) {
+                while(!work.step()) {}
+                if(work.result().result()!=GraphPlan.Result.INFEASIBLE || !work.originalProofComplete())
+                    throw new AssertionError("lost certificate on optional insertion");
+            } else {
+                var q = new QuantityAnalysis<>(c,"T",3,stock,Set.of(),Map.of(),Set.of(),b,true);
+                try {
+                    while (!q.step()) {}
+                    if (!q.blocked()) throw new AssertionError("lost original deficit");
+                } finally { q.discard(); }
             }
-            while(!work.step()) {}
-            if(work.result().result()!=GraphPlan.Result.INFEASIBLE || !work.originalProofComplete())
-                throw new AssertionError("lost certificate on optional insertion");
         } catch(CancellationException ex) {
             if (!mode.contains("cancel")) throw ex;
             signal=true;
@@ -52,11 +55,11 @@ public final class ConservationCacheTest {
             if (!mode.contains("error")) throw ex;
             signal=true;
         } finally { work.close(); }
-        if (cache.calls!=1) throw new AssertionError("cache injection count="+cache.calls);
+        if (cache.calls!=(mode.contains("disabled") ? 0 : 1)) throw new AssertionError("cache injection count="+cache.calls);
         if (signal!=(mode.contains("cancel") || mode.contains("error"))) throw new AssertionError("signal lost");
         if (b.reservedBytes()!=0) throw new AssertionError("retained="+b.reservedBytes());
     }
     public static void main(String[] args) throws Exception {
-        for (var mode:args.length==0?"control limit fault cancel error naturalcontrol naturallimit naturalfault".split(" "):args) run(mode);
+        for (var mode:args.length==0?"disabled control limit fault cancel error naturalcontrol naturallimit naturalfault".split(" "):args) run(mode);
     }
 }
