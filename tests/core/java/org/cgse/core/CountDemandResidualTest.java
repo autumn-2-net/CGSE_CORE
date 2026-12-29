@@ -20,10 +20,11 @@ public final class CountDemandResidualTest {
                 try (var projection = new CountDemandProjection(4 * copies, rows, budget)) {
                     while (!projection.step()) {}
                     check(valid(rows, projection.result()), "Tight integer witness lost: " + copies + "/" + scale + "/" + order);
-                check(budget.searchWork() <= 1_000_001, "Residual repair exceeded the regression budget");
+                    check(budget.searchWork() <= 1_000_001, "Residual repair exceeded the regression budget");
                 }
                 check(budget.reservedBytes() == 0, "Residual retained workspace");
             }
+        broadRepair();
         physical();
         limits();
         System.out.println("CountDemandResidualTest PASS: checks=" + checks);
@@ -48,6 +49,29 @@ public final class CountDemandResidualTest {
         if (order == 2) Collections.shuffle(rows, new Random(20261028));
         check(valid(rows, known), "Independent integer witness is not feasible");
         return rows;
+    }
+
+    private static void broadRepair() {
+        // A sparse neighborhood of paired corrections. Every column must
+        // move exactly one unit, in both directions from the shared center.
+        var center = new BigInteger[600];
+        Arrays.fill(center, BigInteger.TWO);
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < center.length; i++) {
+            var value = BigInteger.valueOf(i % 2 == 0 ? 1 : 3);
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), value));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), value.negate()));
+        }
+        for (long memory : new long[]{1024, 16L << 20}) {
+            var budget = budget(memory, () -> false);
+            try (var repair = new CountDemandResidual(rows, center, budget)) {
+                while (!repair.step()) {}
+                if (memory == 1024) check(repair.result() == null, "Unfunded repair produced a point");
+                else check(valid(rows, repair.result()), "Funded sparse repair lost the unique allocation");
+            }
+            check(budget.reservedBytes() == 0 && budget.peakBytes() <= memory, "Residual workspace");
+            for (var x : center) check(x.equals(BigInteger.TWO), "Mutated borrowed center");
+        }
     }
 
     private static void physical() {

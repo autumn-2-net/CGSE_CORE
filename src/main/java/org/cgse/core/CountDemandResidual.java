@@ -20,15 +20,16 @@ final class CountDemandResidual implements AutoCloseable {
     CountDemandResidual(List<ExactLinearProgram.Constraint> rows, BigInteger[] center,
                         PlanningBudget budget) {
         this.budget = budget; original = rows;
-        if (center == null || center.length == 0 || center.length > 128 || rows.size() > 1024) {
+        if (center == null || center.length == 0 || (long) rows.size() + 2L * center.length > Integer.MAX_VALUE - 8) {
             done = true; return;
         }
         long start = budget.threadTicks();
         try {
             long terms = 0;
             for (var row : rows) { budget.check(); terms += row.terms().size(); }
-            if (terms > 8192) { done = true; return; }
-            long bytes = 4096L + 768L * center.length + 64L * (terms + rows.size());
+            long base = 4096L + 768L * center.length + 64L * rows.size();
+            if (terms > (Long.MAX_VALUE - base) / 64L) { done = true; return; }
+            long bytes = base + 64L * terms;
             if (!budget.tryReserve(bytes)) { done = true; return; }
             memory = bytes;
             var box = new ArrayList<>(rows);

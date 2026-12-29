@@ -79,7 +79,7 @@ public final class CountLargeClosureRefinementTest {
                 check(first.witness() == null, id + " one conserved token started a simultaneous two-token read");
             }
             GraphPlan<String> plan = null;
-            try (var refinement = new CountRefinedProjection<>(model, budget, 512, true, bad)) {
+            try (var refinement = new CountRefinedProjection<>(model, budget, true, bad)) {
                 while (!refinement.step()) {}
                 check(Arrays.equals(refinement.result(), bad), id + " original physical candidate was not retained");
                 check(refinement.reject(), id + " failed startup discarded its refinement opportunity");

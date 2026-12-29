@@ -29,7 +29,6 @@ final class CountRefinedProjection<K> implements AutoCloseable {
 
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
-    private final int expressionLimit;
     private final boolean wide;
     private boolean reuseStockChoices, keepCorner;
 
@@ -54,15 +53,13 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private long branches;
     private boolean done, rejected, refinePools, refined, validateInitial, evidenceEnabled, bare;
 
-    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget,
-                           int expressionLimit, boolean wide) {
-        this(model, budget, expressionLimit, wide, null);
+    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget, boolean wide) {
+        this(model, budget, wide, null);
     }
 
-    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget,
-                           int expressionLimit, boolean wide, BigInteger[] initialCounts) {
+    CountRefinedProjection(RecipeCountModel<K> model, PlanningBudget budget, boolean wide, BigInteger[] initialCounts) {
         this.model = model; this.budget = budget;
-        this.expressionLimit = expressionLimit; this.wide = wide;
+        this.wide = wide;
         long bytes = 512L + 16L * model.constraints.size() + 256L * model.recipes.size();
         if (!budget.tryReserve(bytes)) {
             // Refinement is optional. Its bookkeeping cannot deny the old
@@ -158,6 +155,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
         if (path == null && nextPath()) return true;
         if (path.size == 0) rows = original;
         else {
+            if (path.size > Integer.MAX_VALUE - 8 - original.size()) return finish();
             int n = original.size() + path.size;
             long bytes = 128L + 8L * n;
             if (!budget.tryReserve(bytes)) return finish();
@@ -171,8 +169,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             }
             rows = Arrays.asList(index);
         }
-        projection = new CountDemandProjection(model.recipes.size(), rows, budget,
-                expressionLimit, wide);
+        projection = new CountDemandProjection(model.recipes.size(), rows, budget, wide);
         if (reuseStockChoices) projection.reuseStockChoices();
         return false;
     }
@@ -184,8 +181,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             return done = true;
         }
         if (projection == null) {
-            projection = new CountDemandProjection(model.recipes.size(), original, budget,
-                    expressionLimit, wide);
+            projection = new CountDemandProjection(model.recipes.size(), original, budget, wide);
             if (reuseStockChoices) projection.reuseStockChoices();
             return false;
         }

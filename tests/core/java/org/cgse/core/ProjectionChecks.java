@@ -40,7 +40,7 @@ final class ProjectionChecks {
 
     private static CountDemandProjection create(int variables, List<ExactLinearProgram.Constraint> rows,
                                                  PlanningBudget budget, boolean wide) {
-        return wide ? new CountDemandProjection(variables, rows, budget, 512, true)
+        return wide ? new CountDemandProjection(variables, rows, budget, true)
                 : new CountDemandProjection(variables, rows, budget);
     }
 

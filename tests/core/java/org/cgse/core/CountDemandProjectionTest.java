@@ -10,7 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountDemandProjectionTest {
     private static int checks;
     public static void main(String[] args) {
-        for (int length : new int[] {4, 40, 550}) {
+        checkWideIncidence();
+        for (int length : new int[] {4, 40, 550, 9000}) {
             var rows = chain(length, BigInteger.valueOf(64));
             var counts = solve(length + 2, rows, 16_000_000, 128L << 20);
             check(counts != null && valid(rows, counts), "Finite mixed-source chain lost its witness, length=" + length);
@@ -64,6 +65,36 @@ public final class CountDemandProjectionTest {
         System.out.println("CountDemandProjectionTest PASS: checks=" + checks);
     }
 
+    private static void checkWideIncidence() {
+        // Each obligation can use its own source or the shared source z.
+        // y_i + z >= 2, z <= 1, sum(y_i) <= t <= n force every y_i = z = 1.
+        int n = 613;
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var sum = new LinkedHashMap<Integer, Integer>();
+        sum.put(n, -1);
+        for (int i = 0; i < n; i++) {
+            sum.put(i, 1);
+            rows.add(row(Map.of(i, -1, n + 1, -1), -2));
+        }
+        rows.add(row(sum, 0));
+        rows.add(row(Map.of(n, 1), n));
+        rows.add(row(Map.of(n + 1, 1), 1));
+        for (boolean repair : new boolean[]{false, true}) {
+            var point = ProjectionChecks.solve(n + 2, rows, 2_000_000, 32L << 20, repair, null);
+            check(point != null && valid(rows, point), "Wide incidence lost the unique allocation");
+            for (int i = 0; i < point.length; i++)
+                check(point[i].equals(BigInteger.valueOf(i == n ? n : 1)), "Incorrect shared allocation");
+        }
+        check(solve(n + 2, rows, 2_000_000, 1024) == null, "Unfunded projection returned a witness");
+
+        // Repeated target obligations have wide incidence but identical columns.
+        var target = new LinkedHashMap<Integer, Integer>();
+        for (int i = 0; i < 90; i++) target.put(i, -1);
+        var repeated = Collections.nCopies(800, row(target, -1));
+        var point = solve(90, repeated, 2_000_000, 32L << 20);
+        check(point != null && valid(repeated, point), "Wide equivalent columns missed their common source");
+    }
+
     private static void feedbackSources() {
         // x1 >= x0 and 1009*x0 >= 1008*x1 + 100 force x0 >= 100.
         // Only the source split remains open at the lower corner.
@@ -77,7 +108,7 @@ public final class CountDemandProjectionTest {
         }
         {
             var budget = new PlanningBudget(0, 20_000, 8L << 20, () -> false, System::nanoTime);
-            try (var p = new CountDemandProjection(4, rows, budget, 512, true)) {
+            try (var p = new CountDemandProjection(4, rows, budget, true)) {
                 while (!p.step()) {}
                 var first = p.result();
                 check(first != null, "No initial point for comparison");
@@ -103,7 +134,7 @@ public final class CountDemandProjectionTest {
             var split = new ArrayList<>(rows);
             for (int v = 2; v < 5; v++) split.add(row(Map.of(v, 1), capacity));
             var b = new PlanningBudget(0, 20_000, 8L << 20, () -> false, System::nanoTime);
-            try (var p = new CountDemandProjection(5, split, b, 512, true)) {
+            try (var p = new CountDemandProjection(5, split, b, true)) {
                 while (!p.step()) {}
                 check(capacity * 3 < 100 ? p.result() == null : p.result() != null && valid(split, p.result()),
                         "Feedback repair leaked a source choice or ignored a capacity");
@@ -229,7 +260,7 @@ public final class CountDemandProjectionTest {
             }
             check(valid(rows, known), "Synthetic boundary lost its independent feasible count witness");
             var budget = new PlanningBudget(0, 2_000_000, 16L << 20, () -> false, System::nanoTime);
-            try (var projection = new CountDemandProjection(known.length, rows, budget, 512, true)) {
+            try (var projection = new CountDemandProjection(known.length, rows, budget, true)) {
                 while (!projection.step()) {}
                 check(projection.result() != null && valid(rows, projection.result()),
                         "Optional equality discarded funded integer rows: " + copies + "/" + amount + "/" + order);

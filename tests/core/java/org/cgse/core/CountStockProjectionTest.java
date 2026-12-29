@@ -108,7 +108,7 @@ public final class CountStockProjectionTest {
             var model = reordered(original, known, order);
             check(valid(model.rows, model.known), "Numerical stock-relaxation oracle is invalid");
             var budget = budget(ALLOWANCE, MEMORY, new AtomicBoolean());
-            try (var projection = new CountDemandProjection(model.known.length, model.rows, budget, 512, true)) {
+            try (var projection = new CountDemandProjection(model.known.length, model.rows, budget, true)) {
                 while (!projection.step()) {}
                 check(projection.result() != null && valid(model.rows, projection.result()),
                         "Numerical optional-stock contradiction lost the original witness; order=" + order);
@@ -148,7 +148,7 @@ public final class CountStockProjectionTest {
         rows.add(row(Map.of(0, 1), 0));
         var budget = budget(ALLOWANCE, MEMORY, new AtomicBoolean());
         budget.failureDetail("UNCHANGED_ORIGINAL_MODEL");
-        try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, 512, true)) {
+        try (var projection = new CountDemandProjection(LENGTH + 1, rows, budget, true)) {
             while (!projection.step()) {}
             check(projection.result() == null, "Contradictory original rows acquired a witness");
             check(budget.failureDetail().equals("UNCHANGED_ORIGINAL_MODEL"),

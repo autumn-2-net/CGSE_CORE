@@ -166,7 +166,7 @@ public final class CountRefinementFamilyTest {
                 Set.of(), Set.of(), true, budget)) {
             if (model != null) {
                 var originals = List.copyOf(model.constraints);
-                try (var counts = new CountRefinedProjection<>(model, budget, 512, true)) {
+                try (var counts = new CountRefinedProjection<>(model, budget, true)) {
                     for (int attempt = 0; attempt < REFINEMENTS; attempt++) {
                         while (!counts.step()) {}
                         var proposal = counts.result();
@@ -252,7 +252,7 @@ public final class CountRefinementFamilyTest {
                 var proposed = new BigInteger[model.recipes.size()];
                 for (int i = 0; i < proposed.length; i++) proposed[i] = model.recipes.get(i).id().equals("gated") ? BigInteger.ONE : BigInteger.ZERO;
                 check(validRows(model.constraints, proposed), test.id + " initial counterexample no longer satisfies net balance");
-                try (var work = new CountRefinedProjection<>(model, budget, 512, true, proposed)) {
+                try (var work = new CountRefinedProjection<>(model, budget, true, proposed)) {
                     while (!work.step()) {}
                     check(work.result() != null && Arrays.equals(work.result(), proposed), test.id + " initial candidate changed before physical validation");
                     try (var first = new CountSchedule<>(model, work.result(), budget, true)) {
@@ -297,7 +297,7 @@ public final class CountRefinementFamilyTest {
         for (int step : new int[]{0, 1, 5}) {
             var stop = new AtomicBoolean(); var budget = budget(WORK, stop);
             try (var model = RecipeCountModel.create(compiler, TARGET, test.amount, stock, test.seeds, Set.of(), Set.of(), true, budget);
-                 var work = new CountRefinedProjection<>(model, budget, 512, true)) {
+                 var work = new CountRefinedProjection<>(model, budget, true)) {
                 boolean yielded = false;
                 for (int i = 0; i < step && !yielded; i++) yielded = work.step();
                 if (!yielded) {

@@ -97,7 +97,7 @@ public final class CountDemandReuseTest {
 
     private static void run(List<ExactLinearProgram.Constraint> rows, int n, long allowance, long memory, boolean required) {
         var budget = new PlanningBudget(0, 20_000_000, memory, () -> false, System::nanoTime);
-        try (var projection = new CountDemandProjection(n, rows, budget, 512, true)) {
+        try (var projection = new CountDemandProjection(n, rows, budget, true)) {
             while (!projection.step()) {}
             var result = projection.result();
             if (result != null) verify(rows, result);

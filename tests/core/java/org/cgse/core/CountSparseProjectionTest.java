@@ -60,7 +60,7 @@ public final class CountSparseProjectionTest {
         check(CountNumericRelaxation.workspaceBytes(n, rows.size()) > bytes, "rectangle still fits");
         var budget = new PlanningBudget(0, 2 * grant, bytes, () -> false, System::nanoTime);
         var other = Executors.newSingleThreadExecutor();
-        try (var owner = new CountDemandProjection(n, rows, budget, 128, wide)) {
+        try (var owner = new CountDemandProjection(n, rows, budget, wide)) {
             for (int turn = 0; ; turn++) {
                 check(turn <= grant, "no progress");
                 boolean done = (turn % 23) == 0 ? other.submit(owner::step).get() : owner.step();
@@ -78,7 +78,7 @@ public final class CountSparseProjectionTest {
         var rows = system(n, true);
         for (long grant : new long[]{1, 4095, 32768, 131072, 524288}) {
             var budget = new PlanningBudget(0, grant, bytes, () -> false, System::nanoTime);
-            try (var owner = new CountDemandProjection(n, rows, budget, 128, wide)) {
+            try (var owner = new CountDemandProjection(n, rows, budget, wide)) {
                 while (!owner.step()) {}
                 if (owner.result() != null) verify(rows, owner.result(), n);
             } catch (PlanningBudget.Exhausted stop) {

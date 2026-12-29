@@ -315,8 +315,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         // Use a bounded wider projection here so a smaller order does not lose
         // this candidate solely because its exact lower bounds fix fewer runs.
         if (projection != null) projection.close();
-        projection = new CountRefinedProjection<>(model, budget,
-                512, true);
+        projection = new CountRefinedProjection<>(model, budget, true);
         if (physicalSupply == null) projection.reuseStockChoices();
         projectionPending = true; projectionScheduled = false;
         return false;

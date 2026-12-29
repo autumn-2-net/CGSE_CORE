@@ -272,7 +272,11 @@ final class CountDemandSearch<K> implements AutoCloseable {
             if (row.upper().bitLength() > 1024) return false;
         }
         // Includes 1024-bit counts, 2048-bit deficits, incidence and producer indexes.
-        long bytes = 4096L + (structuralOnly ? 0 : 640L * terms) + 512L * (model.recipes.size() + model.constraints.size());
+        long bytes = 4096L + 512L * ((long) model.recipes.size() + model.constraints.size());
+        if (!structuralOnly) {
+            if (terms > (Long.MAX_VALUE - bytes) / 640L) return false;
+            bytes += 640L * terms;
+        }
         if (!budget.tryReserve(bytes)) return false;
         memory = bytes;
         var ids = new HashMap<String, Integer>();
@@ -369,8 +373,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (projection != null) projection.close(); projection = null;
         if (!refinementTried && scheduledCounts) {
             refinementTried = true; rejectInitial = true; projectionPending = true;
-            projection = new CountRefinedProjection<>(model, budget,
-                    128, false, counts).omit(omittedColumn);
+            projection = new CountRefinedProjection<>(model, budget, false, counts).omit(omittedColumn);
             return false;
         }
         if (projectedCounts) {
@@ -583,8 +586,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         // The projection takes ownership of the candidate cursor.
         validatingLower = false;
         lowerTerms = null;
-        projection = new CountRefinedProjection<>(model, budget,
-                physicalSupply != null ? 512 : 128, physicalSupply != null)
+        projection = new CountRefinedProjection<>(model, budget, physicalSupply != null)
                 .omit(omittedColumn);
         if (keepCorner) projection.keepCorner();
         projectionPending = true; projectedCounts = true; refinementTried = true;

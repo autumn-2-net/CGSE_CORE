@@ -28,7 +28,7 @@ public final class CountRefinementOwnershipTest {
                     .toArray(BigInteger[]::new);
             var original = List.copyOf(model.constraints);
             long held = budget.reservedBytes();
-            try (var search = new CountRefinedProjection<>(model, budget, 128, false, seed)) {
+            try (var search = new CountRefinedProjection<>(model, budget, false, seed)) {
                 while (!search.step()) {}
                 check(Arrays.equals(search.result(), seed) && search.reject(), "Missing unseeded original");
                 while (!search.step()) {}
@@ -68,7 +68,7 @@ public final class CountRefinementOwnershipTest {
                 long held = budget.reservedBytes();
                 var seed = model.recipes.stream().map(t -> t.id().equals("gate") ? BigInteger.ONE : BigInteger.ZERO)
                         .toArray(BigInteger[]::new);
-                try (var projection = new CountRefinedProjection<>(model, budget, 128, false, refine ? seed : null)) {
+                try (var projection = new CountRefinedProjection<>(model, budget, false, refine ? seed : null)) {
                     remaining[0] = cut;
                     while (!projection.step()) {}
                     if (refine) {
@@ -120,14 +120,14 @@ public final class CountRefinementOwnershipTest {
         try (var model = RecipeCountModel.forShell(List.of(recipe), Map.of("goal", BigInteger.ONE),
                 Map.of("raw", 1L), Set.of(), bareBudget)) {
             long held = bareBudget.availableBytes() - 32; bareBudget.reserve(held);
-            try (var projection = new CountRefinedProjection<>(model, bareBudget, 128, false,
+            try (var projection = new CountRefinedProjection<>(model, bareBudget, false,
                     new BigInteger[]{BigInteger.ONE})) {
                 while (!projection.step()) {}
                 check(projection.result() != null && !projection.reject(),
                         "Optional bookkeeping refusal discarded a completed original candidate");
             } finally { bareBudget.release(held); }
             bareBudget.reserve(held);
-            try (var invalid = new CountRefinedProjection<>(model, bareBudget, 128, false,
+            try (var invalid = new CountRefinedProjection<>(model, bareBudget, false,
                     new BigInteger[]{BigInteger.ZERO})) {
                 while (!invalid.step()) {}
                 check(invalid.result() == null, "Optional storage shortage bypassed the original balance");
@@ -168,7 +168,7 @@ public final class CountRefinementOwnershipTest {
             var originalRows = List.copyOf(model.constraints); var originalGoals = new LinkedHashMap<>(model.goals);
             var bad = new BigInteger[model.recipes.size()];
             for (int i = 0; i < bad.length; i++) bad[i] = model.recipes.get(i).id().equals("gate") ? BigInteger.ONE : BigInteger.ZERO;
-            try (var projection = new CountRefinedProjection<>(model, budget, 128, false, bad)) {
+            try (var projection = new CountRefinedProjection<>(model, budget, false, bad)) {
                 while (!projection.step()) {}
                 check(Arrays.equals(projection.result(), bad), "Count-feasible origin hidden");
                 check(projection.reject(), "Startup fixture could not refine the blocked candidate");
