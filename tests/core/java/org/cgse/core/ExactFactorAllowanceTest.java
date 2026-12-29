@@ -13,6 +13,8 @@ import static java.math.BigInteger.ONE;
 public final class ExactFactorAllowanceTest {
     public static void main(String[] args) {
         direct();
+        factorizations();
+        revised(160, 20_000_000, false, false, true);
         // Diagonal x_i <= 1, x >= 0, maximize sum(x_i). All ones is the unique optimum.
         // The first case reconstructs an offered basis. The others require refactoring.
         long paid = revised(512, 2_000_000, true, false, true);
@@ -24,6 +26,59 @@ public final class ExactFactorAllowanceTest {
         revised(96, ordinary, false, true, true);
         rejectedBasis();
         System.out.println("Exact factor paid=" + paid + " ordinary=" + ordinary);
+    }
+
+    private static void factor(List<Map<Integer, ExactRational>> columns, ExactRational[] rhs, int stop) {
+        int[] calls = {0};
+        var b = new PlanningBudget(0, 20_000_000, 256L << 20,
+                () -> stop != 0 && ++calls[0] >= stop, System::nanoTime);
+        try (var f = new ExactSparseFactor(columns, b)) {
+            if (!f.advance(() -> { b.check(); return true; })) throw new AssertionError("unpaid pivot");
+            if (!f.ready()) return;
+            for (boolean transpose : List.of(false, true)) {
+                var x = rhs.clone();
+                if (transpose) f.transpose(x, b::check);
+                else f.solve(x, b::check);
+                var sums = new ExactRational[x.length];
+                Arrays.fill(sums, ExactRational.ZERO);
+                for (int j = 0; j < x.length; j++) for (var e : columns.get(j).entrySet()) {
+                    int i = e.getKey();
+                    int row = transpose ? j : i;
+                    sums[row] = sums[row].add(e.getValue().multiply(x[transpose ? i : j]));
+                }
+                if (!Arrays.equals(sums, rhs)) throw new AssertionError("wrong sparse substitution");
+            }
+            solved++;
+        } catch (CancellationException cancelled) {
+            if (stop == 0) throw cancelled;
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("sparse storage");
+        }
+    }
+
+    private static int solved;
+
+    private static void factorizations() {
+        var rng = new Random(917227);
+        for (int sample = 0; sample < 1000; sample++) {
+            int n = 2 + rng.nextInt(18);
+            var columns = new ArrayList<Map<Integer, ExactRational>>();
+            var rhs = new ExactRational[n];
+            for (int j = 0; j < n; j++) {
+                var column = new TreeMap<Integer, ExactRational>();
+                for (int i = 0; i < n; i++) if (rng.nextInt(4) == 0 || i == j)
+                    column.put(i, ExactRational.of(BigInteger.valueOf(rng.nextInt(19) - 9)));
+                columns.add(column);
+                rhs[j] = ExactRational.of(BigInteger.valueOf(rng.nextInt(19) - 9));
+            }
+            factor(columns, rhs, 0);
+        }
+        if (solved == 0) throw new AssertionError("no factors checked");
+        System.out.println("sparse matrices=1000 solved=" + solved);
+        var columns = List.of(Map.of(0, ExactRational.ONE, 1, ExactRational.ONE),
+                Map.of(0, ExactRational.ONE, 1, ExactRational.of(BigInteger.TWO)));
+        for (int stop = 1; stop < 256; stop++)
+            factor(columns, new ExactRational[]{ExactRational.ONE, ExactRational.ZERO}, stop);
     }
 
     private static void direct() {

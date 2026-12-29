@@ -840,6 +840,33 @@
       "migration": "Retain seed 2609261947 and all 37500 prefix and block combinations. Check the active model conflict against independently computed residual capacity including zero-cost continuations.",
       "source_artifact_sha256": "c8c9fed7cc3984384ddfcf1c832e8345d458b01ef99cd8c6480accb15fea2560",
       "original_sha256_lf": "7d74ca87d0b104a344e9eb68e9157c0015e815a50df71772d4d075661f86172d"
+    },
+    {
+      "id": "PricingOracle-30ac9e044f8e",
+      "original_path": "probes/java/algorithm-review-20260928/PricingOracle-30ac9e044f8e/PricingOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalColumnPricingTest.java",
+      "class": "org.cgse.core.HistoricalColumnPricingTest",
+      "migration": "Preserve 1500 models of seed 917810 with independent integer-determinant vertex pricing, exact solution and certificate checks, a profitable final column at width 1100 and all 511 cancellation limits.",
+      "source_artifact_sha256": "30ac9e044f8efd6b49bdc98d5f359e1d49d544ab323ec6250951acffcd656b54",
+      "original_sha256_lf": "dcf025d1c5932c933a74360126d539eab03226ca856756b3456453988e4d16ac"
+    },
+    {
+      "id": "FactorOracle-19d4fcba616b",
+      "original_path": "probes/java/algorithm-review-20260928/FactorOracle-19d4fcba616b/FactorOracle.java",
+      "replacement": "core/java/org/cgse/core/ExactFactorAllowanceTest.java",
+      "class": "org.cgse.core.ExactFactorAllowanceTest",
+      "migration": "Preserve 1000 sparse matrices of seed 917227 and all 255 cancellation samples. Check solutions and transposed solutions by multiplication, and the 160-coordinate optimum against both primal and dual coordinates without relying on refactor logs.",
+      "source_artifact_sha256": "19d4fcba616bc8b071f78343a1f2c4cf960f8b2eab22cbc77fd699f33c910d04",
+      "original_sha256_lf": "44abd41c2e978a16794376948e1015c6c1ab67f345effe8a3573ad849b8e2df7"
+    },
+    {
+      "id": "RevisedOracle-1ecf45fbe8a7",
+      "original_path": "probes/java/algorithm-review-20260928/RevisedOracle-1ecf45fbe8a7/RevisedOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalColumnPricingTest.java",
+      "class": "org.cgse.core.HistoricalColumnPricingTest",
+      "migration": "The original fixed seed 984730 needs no campaign parameters. Reuse the exhaustive integer vertex checks for 2000 revised models, the 400-column 801-row sparse order and all 383 cancellation limits.",
+      "source_artifact_sha256": "1ecf45fbe8a72cd1ef9b662e2d6d432a302df2070a68c77511c5144f291ddf16",
+      "original_sha256_lf": "57b369a07b8f0c735669fb927d531bae0f407c448be8a9b3cbf14a26bb9fde3b"
     }
   ]
 }

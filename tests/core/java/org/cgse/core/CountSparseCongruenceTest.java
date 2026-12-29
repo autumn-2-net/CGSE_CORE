@@ -125,7 +125,7 @@ public final class CountSparseCongruenceTest {
         }
     }
 
-    private static BigInteger determinant(BigInteger[][] values) {
+    static BigInteger determinant(BigInteger[][] values) {
         int n = values.length;
         if (n == 1) return values[0][0];
         BigInteger total = ZERO;
