@@ -41,8 +41,8 @@ public final class CapturedHandoffTest {
     }
 
     private static void completedCanonicalProof(PlanningBudget.Limit limit) throws Exception {
-        // All original recipes consume absent raw resources. Quantity analysis
-        // proves the original model impossible before optional missing preview.
+        // Both sources consume absent raw material. A paid conditional
+        // delivery and the independent original shortage must survive together.
         for (boolean reverse : new boolean[]{false, true}) {
             var clock = new AtomicLong();
             var budget = timedBudget(clock);
@@ -50,13 +50,24 @@ public final class CapturedHandoffTest {
                     List.of(entry("a", "raw-a"), entry("b", "raw-b"));
             var catalog = new CapturedCatalog<>(entries);
             try (var work = catalog.begin("out", 1, Map.of(), false, true, budget)) {
-                awaitProof(work);
+                var proof = awaitProof(work);
+                var paid = proof.latest().plan();
+                check(paid != null && paid.missingExact().size() == 1 &&
+                        paid.missingExact().containsValue(BigInteger.ONE) &&
+                        Set.of("raw-a", "raw-b").containsAll(paid.missingExact().keySet()),
+                        "no paid physical order at the shortage handoff");
                 check(work.coverage().complete(), "canonical capture incomplete");
                 check(!Boolean.TRUE.equals(read(work, "allocationView")), "unexpected support view");
                 var result = work.limited(exhaust(budget, clock, limit));
-                check(result.plan().result() == GraphPlan.Result.INFEASIBLE,
+                check(work.originalProofComplete() && work.latest().originalInfeasible() &&
+                        result.plan().result() == GraphPlan.Result.MISSING_INPUT,
                         "completed canonical proof lost at limit handoff: " + limit + "/" + result.plan().result());
-                check(result.plan().missingExact().isEmpty(), "unfinished missing preview escaped");
+                check(result.plan().missingExact().equals(paid.missingExact()) &&
+                        result.plan().patternTimesExact().equals(paid.patternTimesExact()),
+                        "completed refill missing at " + limit);
+                var funded = result.plan().fundedForVerification();
+                PlanVerifier.verify(funded);
+                PlanVerifier.verifyRuntimeInventory(funded);
                 check(work.limited(new PlanningBudget.Exhausted(limit)) == result, "completed result changed");
             }
             clean(budget, "canonical proof " + limit);
@@ -122,7 +133,7 @@ public final class CapturedHandoffTest {
         try (var work = new CapturedCatalog<>(List.of(entry("r", "raw"))).begin("out", 1, Map.of(), false, true, budget)) {
             awaitChild(work);
             check(work.coverage().complete(), "unfinished test requires full coverage");
-            check(!Boolean.TRUE.equals(read(child(work), "quantityBlocked")), "proof unexpectedly completed");
+            check(!child(work).originalProofComplete(), "proof unexpectedly completed");
             assertLimit(work.limited(exhaust(budget, clock, limit)), limit, "unfinished proof");
         }
         clean(budget, "unfinished");
@@ -178,7 +189,7 @@ public final class CapturedHandoffTest {
                 check(!child.step(), "child completed before initial missing preview");
             var candidate = (GraphPlan<?>) read(child, "candidate");
             check(candidate != null && !candidate.feasible() && !candidate.missingExact().isEmpty(), "no unproved missing candidate");
-            check(!Boolean.TRUE.equals(read(child, "quantityBlocked")), "missing candidate already has full proof");
+            check(!child.originalProofComplete(), "missing candidate already has full proof");
             assertLimit(work.limited(exhaust(budget, clock, limit)), limit, "unproved missing candidate");
         }
         clean(budget, "unproved missing candidate");
@@ -197,10 +208,10 @@ public final class CapturedHandoffTest {
             check(child != null && Boolean.TRUE.equals(read(work, "allocationView")), "not an allocation view");
             // The stock allocation proposed spending the mandatory seed. Its
             // genuine restricted count proof cannot close the full capture.
-            for (int i = 0; i < 200000 && !Boolean.TRUE.equals(read(child, "quantityBlocked")); i++)
-                if (child.step() && !Boolean.TRUE.equals(read(child, "quantityBlocked")))
+            for (int i = 0; i < 200000 && !child.originalProofComplete(); i++)
+                if (child.step() && !child.originalProofComplete())
                     throw new AssertionError("support proof not retained before publication");
-            check(Boolean.TRUE.equals(read(child, "quantityBlocked")), "no completed support proof");
+            check(child.originalProofComplete(), "no completed support proof");
             check(child.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).result() == GraphPlan.Result.INFEASIBLE,
                     "support proof not INFEASIBLE");
             assertLimit(work.limited(exhaust(budget, clock, PlanningBudget.Limit.SEARCH_LIMIT)), PlanningBudget.Limit.SEARCH_LIMIT,
@@ -269,15 +280,11 @@ public final class CapturedHandoffTest {
     }
 
     private static GraphPlanningWork<String> awaitProof(CapturedCatalog<String>.Work work) throws Exception {
-        // A restricted child can now finish in the same step as its proof:
-        // it no longer builds a refill preview the parent will discard. Stop
-        // before parent publication, as in verifiedWitness(), and retain the
-        // identical proof/coverage/limit assertions at this handoff boundary.
         var child = awaitChild(work);
         for (int i = 0; i < 200000; i++) {
-            if (Boolean.TRUE.equals(read(child, "quantityBlocked"))) return child;
-            if (child.step() && !Boolean.TRUE.equals(read(child, "quantityBlocked")))
-                throw new AssertionError("child finished without the expected quantity proof: " + child.result().result());
+            if (child.originalProofComplete()) return child;
+            if (child.step() && !child.originalProofComplete())
+                throw new AssertionError("child finished without the expected original-stock proof: " + child.result().result());
         }
         throw new AssertionError("proof boundary not reached");
     }
