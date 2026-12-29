@@ -59,6 +59,25 @@ public final class HistoricalWarmReplayTest {
         }
     }
 
+    private static void checkAnswer(Fixture f, boolean oracle, PlanningSnapshot<String> snapshot, GraphPlan<String> plan) {
+        if (plan.feasible() != oracle || snapshot.originalInfeasible() == oracle ||
+                snapshot.requestedAmount() != f.amount()) {
+            throw new AssertionError("Independent warm oracle mismatch " + f.name() + " " + plan.result());
+        }
+        if (plan.feasible()) {
+            delivery(f, plan, true, true);
+            PlanVerifier.verifyRuntimeInventory(plan);
+            return;
+        }
+        if (plan.result() == GraphPlan.Result.INFEASIBLE) return;
+        if ((plan.result() != GraphPlan.Result.MISSING_INPUT && plan.result() != GraphPlan.Result.MISSING_SEED) ||
+                plan.missingExact().isEmpty()) throw new AssertionError("Completed proof lost " + f.name() + " " + plan.result());
+        var funded = new LinkedHashMap<>(f.stock());
+        plan.missingExact().forEach((k, v) -> funded.merge(k, v.longValueExact(), Math::addExact));
+        verify(new Fixture(f.name(), f.recipes(), funded, f.target(), f.amount(), f.dag()),
+                summary(plan.steps(), plan.recipes()));
+    }
+
     public static void main(String[] args) {
         var fixtures = List.of(multi(20,2,1000,42,0), multi(20,2,1000,42,1), randomSat(24,103,0),
                 HistoricalFixtures.sat(96,384,42), explicitPairs(multi(20,2,1000,42,0)), multi(48,2,1000,42,0));
@@ -73,16 +92,7 @@ public final class HistoricalWarmReplayTest {
                 try {
                     while (!work.step()) {}
                     var p = work.result();
-                    if (!Set.of(GraphPlan.Result.FEASIBLE,GraphPlan.Result.FEASIBLE_NOT_PROVEN_OPTIMAL,GraphPlan.Result.INFEASIBLE,
-                            GraphPlan.Result.MISSING_INPUT,GraphPlan.Result.MISSING_SEED).contains(p.result()))
-                        throw new AssertionError("Unresolved historical warm input: "+f.name()+" "+p.result());
-                    if (p.feasible() != oracle) throw new AssertionError("Independent warm oracle mismatch: "+f.name());
-                    if (p.feasible()) { delivery(f,p,true,true); PlanVerifier.verifyRuntimeInventory(p); }
-                    else if (!p.missingExact().isEmpty()) {
-                        var funded = new LinkedHashMap<>(f.stock());
-                        p.missingExact().forEach((k,v)->funded.merge(k,v.longValueExact(),Math::addExact));
-                        verify(new Fixture(f.name(),f.recipes(),funded,f.target(),f.amount(),f.dag()),summary(p.steps(),p.recipes()));
-                    }
+                    checkAnswer(f, oracle, work.latest(), p);
                     checked++;
                 } finally { work.close(); }
                 if (budget.reservedBytes()!=0) throw new AssertionError("Warm request leaked memory");
@@ -93,9 +103,10 @@ public final class HistoricalWarmReplayTest {
         var budget=new PlanningBudget(0,40_000_000,256L<<20,()->false,System::nanoTime);
         var work=new GraphPlanningWork<>(new GraphCompiler<>(f.recipes()),f.target(),f.amount(),f.stock(),true,true,budget);
         try {
-            while(!work.step()) if(budget.diagnostics().contains("order_proven_infeasible"))break;
-            var limited=work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            if(limited.result()!=GraphPlan.Result.INFEASIBLE)throw new AssertionError("Completed proof lost at preview cutoff: "+limited.result());
+            while (!work.latest().originalInfeasible() && !work.step()) {}
+            if (!work.latest().originalInfeasible()) throw new AssertionError("No proof for original stock");
+            var limited = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            checkAnswer(f, false, work.latest(), limited);
         } finally { work.close(); }
         if(budget.reservedBytes()!=0)throw new AssertionError("Proof cutoff leaked");
         System.out.println("Historical warm inputs: "+checked+" cold/warm replays; independent subset/CNF checks and proof retention passed");

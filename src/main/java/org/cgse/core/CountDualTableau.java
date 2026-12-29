@@ -29,7 +29,7 @@ import static org.cgse.core.CheckedAmounts.quotient;
  * transferred to any other formulation or interpreted as infeasibility.
  */
 final class CountDualTableau implements AutoCloseable {
-    private enum Phase { BUILD, NORMALIZE, PROPAGATE, BOUNDS, SHIFT, CHOOSE, DUAL, COVER, CUT, TRAP, DEBIT, CHECK, PRIMAL, RATIO, TRANSLATE, NEXT, ADD, SCALE, DIVIDE, DONE }
+    private enum Phase { BUILD, NORMALIZE, PROPAGATE, BOUNDS, SHIFT, CHOOSE, LEAVING, DUAL, COVER, CUT, TRAP, DEBIT, CHECK, PRIMAL, RATIO, TRANSLATE, NEXT, ADD, SCALE, DIVIDE, DONE }
 
     // One sparse cell belongs to a row and a column. Only rows need a
     // key index. Column scans, removal and the common "take first
@@ -208,6 +208,9 @@ final class CountDualTableau implements AutoCloseable {
     private Cell candidate;
     private Cell rival;
     private boolean widthFirst, observeStall, stalled, ratioTied;
+    private int watchIn, watchOut, watchRows, tiedPivots;
+    private boolean bland;
+    private Iterator<Row> deficits;
     private int improvedAt, leastFractional = Integer.MAX_VALUE;
     private long width, bestWidth;
     private int leftWidth;
@@ -958,6 +961,7 @@ final class CountDualTableau implements AutoCloseable {
                     }
                     choose();
                 }
+                case LEAVING -> leaving();
                 case DUAL -> dual();
                 case COVER -> cover();
                 case CUT -> cut();
@@ -977,6 +981,45 @@ final class CountDualTableau implements AutoCloseable {
         return phase == Phase.DONE;
     }
 
+    // A repeated zero-price exchange can indicate a degenerate cycle.
+    // Sample at doubling intervals to catch cycles of any period in
+    // constant space. A repeat changes only the pivot rule.
+    private void observeDegeneratePivot(int in, int out) {
+        if (bland) return;
+        if (price.signum() != 0 || watchRows != basis.size()) tiedPivots = 0;
+        if (price.signum() != 0) return;
+        if (tiedPivots != 0 && watchIn == in && watchOut == out) bland = true;
+        tiedPivots++;
+        if ((tiedPivots & (tiedPivots - 1)) == 0) {
+            watchIn = in;
+            watchOut = out;
+            watchRows = basis.size();
+        }
+    }
+
+    // Dual Bland order. Scan one deficit per charged step. The active
+    // dictionary cannot change until the leaving row has been chosen.
+    private void leaving() {
+        var candidate = deficits.next();
+        if (candidate.basic < pivot.basic) pivot = candidate;
+        if (!deficits.hasNext()) {
+            deficits = null;
+            beginDual();
+        }
+    }
+
+    private void beginDual() {
+        common = pivot.divisor;
+        if (!common.equals(ONE)) {
+            if (!arithmetic(Math.max(common.bitLength(), pivot.rhs.bitLength()))) return;
+            common = gcd(common, pivot.rhs);
+        }
+        entering = -1;
+        largest = ZERO;
+        terms = pivot.first;
+        phase = Phase.DUAL;
+    }
+
     private void choose() {
         if (companion != null) {
             // This row belongs to the very same dictionary. Adding a
@@ -988,15 +1031,10 @@ final class CountDualTableau implements AutoCloseable {
         }
         if (!negative.isEmpty()) {
             pivot = negative.first();
-            common = pivot.divisor;
-            if (!common.equals(ONE)) {
-                if (!arithmetic(Math.max(common.bitLength(), pivot.rhs.bitLength()))) return;
-                common = gcd(common, pivot.rhs);
-            }
-            entering = -1;
-            largest = ZERO;
-            terms = pivot.first;
-            phase = Phase.DUAL;
+            if (bland && negative.size() > 1) {
+                deficits = negative.iterator();
+                phase = Phase.LEAVING;
+            } else beginDual();
         } else if (!rational && !fractional.isEmpty()) {
             // The unweighted sum of purchases is itself integral. Its
             // reduced costs give another valid modular equation, including
@@ -1142,6 +1180,10 @@ final class CountDualTableau implements AutoCloseable {
             int cmp = compareProducts(c, gain, price, q);
             if (cmp > 0) return;
             if (cmp == 0) ratioTied = true;
+            if (cmp == 0 && bland) {
+                if (j > entering) return;
+                cmp = -1;
+            }
             if (cmp == 0 && !widthFirst) {
                 if (!prefer(j, q)) return;
                 cmp = -1;
@@ -1411,6 +1453,7 @@ final class CountDualTableau implements AutoCloseable {
                 return;
             }
         }
+        if (goal < 0) observeDegeneratePivot(entering, pivot.basic);
         untrack(pivot);
         var a = remove(pivot.lookup(entering));
         var d = pivot.divisor;
