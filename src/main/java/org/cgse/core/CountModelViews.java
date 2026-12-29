@@ -511,7 +511,7 @@ final class CountModelViews implements AutoCloseable {
                 sharedUpper[i] = h;
                 boundSides.set(2 * i + 1);
             }
-            if (!CountLpLearning.bounded(oldLow, oldHigh) && CountLpLearning.bounded(sharedLower[i], sharedUpper[i])) finiteGains++;
+            if (!CountLpProjection.bounded(oldLow, oldHigh) && CountLpProjection.bounded(sharedLower[i], sharedUpper[i])) finiteGains++;
             if (sharedLower[i].equals(sharedUpper[i])) fixedColumns++;
             // A cutoff on the next coordinate must not hide published facts
             // from resumed consumers following this version.

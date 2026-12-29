@@ -155,7 +155,7 @@ public final class IntegerLpPortfolioTest {
         var unrelated = Collections.nCopies(40_000, row);
         check(CountIntegerLpLearning.support(unrelated, ambient, limits, small) == 0,
                 "Ambient matrix size suppressed a finite local trial");
-        limits[0] = BigInteger.ONE.shiftLeft(CountLpLearning.MAX_BITS);
+        limits[0] = BigInteger.ONE.shiftLeft(CountLpProjection.MAX_BITS);
         try {
             CountIntegerLpLearning.support(unrelated, ambient, limits, budget(8, 16L << 20));
             throw new AssertionError("Unchecked wide rows");

@@ -6,10 +6,10 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-import static org.cgse.core.CountLpLearning.MAX_BITS;
+import static org.cgse.core.CountLpProjection.finite;
 import static org.cgse.core.CountLpLearning.MAX_COLUMNS;
 import static org.cgse.core.CountLpLearning.MAX_ROWS;
-import static org.cgse.core.CountLpLearning.bounded;
+import static org.cgse.core.CountLpProjection.bounded;
 
 /** Bounded integer LP proposals on complete sparse row supports, never a numerical proof. */
 final class CountIntegerLpLearning implements AutoCloseable {
@@ -31,12 +31,12 @@ final class CountIntegerLpLearning implements AutoCloseable {
         for (int r = 0; r < rows.size(); r++) {
             budget.check();
             var row = rows.get(r);
-            if (row.terms().size() < 2 || row.terms().size() > MAX_COLUMNS || row.upper().bitLength() > MAX_BITS) continue;
+            if (row.terms().size() < 2 || row.terms().size() > MAX_COLUMNS || !finite(row.upper())) continue;
             boolean integer = false, weighted = false;
             for (var term : row.terms().entrySet()) {
                 budget.check();
                 int id = term.getKey();
-                if (id < 0 || id >= low.length || !bounded(low[id], high[id]) || term.getValue().bitLength() > MAX_BITS) {
+                if (id < 0 || id >= low.length || !bounded(low[id], high[id]) || !finite(term.getValue())) {
                     integer = false;
                     break;
                 }
@@ -224,11 +224,11 @@ final class CountIntegerLpLearning implements AutoCloseable {
     }
 
     private boolean eligible(ExactLinearProgram.Constraint row, BigInteger[] low, BigInteger[] high) {
-        if (row.terms().size() > MAX_COLUMNS || row.upper().bitLength() > MAX_BITS) return false;
+        if (row.terms().size() > MAX_COLUMNS || !finite(row.upper())) return false;
         for (var term : row.terms().entrySet()) {
             budget.check();
             int id = term.getKey();
-            if (id < 0 || id >= low.length || term.getValue().bitLength() > MAX_BITS || !bounded(low[id], high[id])) return false;
+            if (id < 0 || id >= low.length || !finite(term.getValue()) || !bounded(low[id], high[id])) return false;
         }
         return true;
     }
