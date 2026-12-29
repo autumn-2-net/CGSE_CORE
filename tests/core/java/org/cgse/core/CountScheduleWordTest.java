@@ -20,6 +20,9 @@ public final class CountScheduleWordTest {
         for (int length : new int[]{3, 7, 31}) for (int order = 0; order < 6; order++)
             for (BigInteger n : List.of(BigInteger.valueOf(96), BigInteger.valueOf(1_000_000_000L), BigInteger.TEN.pow(24).add(BigInteger.ONE)))
                 ring(length, order, n);
+        for (int order = 0; order < 6; order++)
+            for (int rate : new int[]{5, 13, 37, 80}) for (long gain : new long[]{3, 11})
+                for (long periods : new long[]{3, 1_000_000_000L}) competingPasses(rate, gain, periods, order);
         rejectedWitness(); finiteResources(); limits();
         System.out.println("Count scan words: random=2x4000; jumps=" + jumps + "; schedules=" + schedules + "; assertions=" + assertions);
     }
@@ -44,6 +47,7 @@ public final class CountScheduleWordTest {
             for (int i = 0; i < 4; i++) remaining[i] = BigInteger.valueOf(5 + random.nextInt(30));
             var budget = budget(100_000);
             var fired = sparse ? new BitSet() : null;
+            var history = new ArrayList<PlanStep>();
             try (var word = new CountScheduleWord<>(actions, remaining, budget, fired)) {
                 for (int pass = 0; pass < 15; pass++) {
                     var steps = new ArrayList<PlanStep>(); var used = zeros(4);
@@ -59,9 +63,10 @@ public final class CountScheduleWordTest {
                         fired.clear();
                         for (int i = 0; i < used.length; i++) if (used[i].signum() != 0) fired.set(i);
                     }
-                    var jump = word.observe(body, SequenceSummary.of(body, byId), used, remaining, stock, external);
+                    history.add(body);
+                    var jump = word.observe(SequenceSummary.of(body, byId), used, remaining, stock, external);
                     if (jump == null) continue;
-                    var ids = flatten(jump.body()); var actual = zeros(4);
+                    var ids = flatten(jump.body(history)); var actual = zeros(4);
                     for (String id : ids) actual[Integer.parseInt(id.substring(1))] = actual[Integer.parseInt(id.substring(1))].add(BigInteger.ONE);
                     check(Arrays.equals(actual, jump.counts()), "Word counts differ from primitive program");
                     var after = new LinkedHashMap<>(stock); var counts = remaining.clone(); long copies = 0;
@@ -118,6 +123,36 @@ public final class CountScheduleWordTest {
         return recipes;
     }
 
+    // Independently feasible: repeat (split twice, fuse) rate times, then
+    // bank once and fuse rate times. An actual greedy scan can need more
+    // passes to return the resources than the number of different actions.
+    private static void competingPasses(int rate, long gain, long periods, int permutation) {
+        var all = List.of(
+                recipe("fuse", Map.of("v", 2L), Map.of("t", gain, "d", 1L)),
+                recipe("bank", Map.of("t", 1L, "w", 2L * rate), Map.of("v", 2L * rate)),
+                recipe("split", Map.of("d", 1L, "t", 1L), Map.of("w", 1L, "v", 1L)));
+        int i = permutation / 2, j = (i + 1 + (permutation & 1)) % 3;
+        var recipes = List.of(all.get(i), all.get(j), all.get(3 - i - j));
+        var stock = Map.of("t", 2L, "d", rate + 1L);
+        var counts = recipes.stream().map(r -> BigInteger.valueOf((r.id().equals("bank") ? 1L : 2L * rate) * periods))
+                .toArray(BigInteger[]::new);
+        var amount = BigInteger.valueOf((2L * rate * (gain - 1) - 1) * periods);
+        var budget = budget(100_000);
+        try (var model = RecipeCountModel.forShell(recipes, Map.of("t", amount), stock, Set.of(), budget);
+             var schedule = CountSchedule.componentOrdered(model, counts, new int[3], budget)) {
+            while (!schedule.step()) {}
+            check(schedule.result() == CountSchedule.Result.WITNESS, "Unequal pass rates not scheduled");
+            verify(schedule.witness(), recipes, stock, Set.of(), counts);
+            schedules++;
+        }
+        check(budget.reservedBytes() == 0, "Unequal pass rates leaked");
+    }
+
+    private static boolean repeated(PlanStep step) {
+        if (step instanceof PlanStep.Repeat repeat) return repeat.times() > 1;
+        return step instanceof PlanStep.Sequence sequence && sequence.children().stream().anyMatch(CountScheduleWordTest::repeated);
+    }
+
     private static void rejectedWitness() {
         var recipes = ringRecipes(3); Collections.reverse(recipes);
         BigInteger[] counts = recipes.stream().map(r -> BigInteger.valueOf(r.id().startsWith("r") ? 12 : 1)).toArray(BigInteger[]::new);
@@ -126,7 +161,8 @@ public final class CountScheduleWordTest {
         try (var model = RecipeCountModel.forShell(recipes, Map.of("product", BigInteger.valueOf(12)), stock, Set.of(), budget);
              var schedule = new CountSchedule<>(model, counts, budget).retainWitnessForAssembly()) {
             while (!schedule.step()) {}
-            check(schedule.result() == CountSchedule.Result.WITNESS && budget.diagnostics().contains("count_schedule_word"), "No accelerated candidate for rejection");
+            check(schedule.result() == CountSchedule.Result.WITNESS && repeated(schedule.witness()), "No accelerated candidate for rejection");
+            verify(schedule.witness(), recipes, stock, Set.of(), counts);
             check(schedule.retryAfterRejectedWitness(), "Rejected acceleration lost ordinary continuation");
             while (!schedule.step()) {}
             check(schedule.result() == CountSchedule.Result.WITNESS, "Original scan no longer succeeds after rejection");
@@ -166,15 +202,15 @@ public final class CountScheduleWordTest {
         BigInteger[] counts = {BigInteger.valueOf(100_000), BigInteger.valueOf(100_000)};
         var budget = budget(40_000); long denied = budget.availableBytes(); budget.reserve(denied);
         try (var word = new CountScheduleWord<>(actions, counts, budget, null)) {
-            check(word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of()) == null,
+            check(word.observe(actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of()) == null,
                     "Optional word ignored memory refusal");
         } finally { budget.release(denied); }
         try (var word = new CountScheduleWord<>(actions, counts, budget, null)) {
             long completed = 0;
             try {
                 while (completed < 10_000) {
-                    word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
-                    var jump = word.observe(new PlanStep.Batch("ba", 1), actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
+                    word.observe(actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
+                    var jump = word.observe(actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
                     check(jump != null && jump.copies().equals(counts[0]), "Funded word discarded");
                     word.reset();
                     completed++;
@@ -191,8 +227,8 @@ public final class CountScheduleWordTest {
             try (var word = new CountScheduleWord<>(actions, counts, cancelling, null)) {
                 stop.set(offset);
                 try {
-                    word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
-                    word.observe(new PlanStep.Batch("ba", 1), actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
+                    word.observe(actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
+                    word.observe(actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
                 } catch (CancellationException expected) { /* Owner close releases the partial word. */ }
             }
             check(cancelling.reservedBytes() == 0, "Cancellation leaked a partial word");

@@ -592,18 +592,19 @@ final class CountSchedule<K> implements AutoCloseable {
             // prefix and remaining multiset before skipping any future work.
             if (extra.signum() == 0 && countExtra.signum() > 0 && !rejectedWitness && !wordDisabled) {
                 if (word == null) word = new CountScheduleWord<>(summaries, original, budget, fired);
-                var jump = word.observe(passBody, summary, used, remaining, held, model.external);
+                var jump = word.observe(summary, used, remaining, held, model.external);
                 if (jump != null) {
-                    long bytes = 128L + 8L * jump.passes() + 16L * ((jump.copies().bitLength() + 62L) / 63);
+                    long bytes = 128L + 16L * jump.passes() + 16L * ((jump.copies().bitLength() + 62L) / 63);
                     if (!budget.tryReserve(bytes)) { word.close(); }
                     else {
                         memory += bytes; programMemory += bytes;
+                        budget.operations(PlanningBudget.Operation.SCAN, 0, jump.passes());
                         apply(jump.summary(), jump.copies());
                         for (int i = word.nextActive(0); i < remaining.length; i = word.nextActive(i + 1)) {
                             budget.check();
                             consumeRepeat(i, jump.counts()[i].multiply(jump.copies()));
                         }
-                        program.add(PlanStep.repeat(jump.body(), jump.copies()));
+                        program.add(PlanStep.repeat(jump.body(program), jump.copies()));
                         wordApplied = true;
                         budget.note("count_schedule_word", "witnessed_passes=" + jump.passes() + "; extra_copies=" + jump.copies());
                         word.reset();
