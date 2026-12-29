@@ -153,16 +153,11 @@ public final class CountLcgWatchTest {
         PlanningBudget budget = budget(20_000_000, 64L << 20);
         BigInteger[] high = model.high.clone();
         if (inferCaps) Arrays.fill(high, null);
-        try (CountLcg search = new CountLcg(model.rows, model.low, high, budget, 1024, proof)) {
+        try (CountLcg search = new CountLcg(model.rows, model.low, high, budget, proof)) {
             // These full assignments were independently rejected by an input
             // row; imported conflicts therefore never narrow the valid set.
             for (CountConflict clause : forbidden) if (search.learn(clause)) imported++;
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                resumptions++;
-                search.resume(1024);
-            }
+            resumptions += CountFrontierChecks.finish(budget, 1024, search::step);
             BigInteger[] counts = search.counts();
             require((counts != null) == possible && search.infeasible() != possible, "wrong conclusion " + checked);
             if (counts != null) require(valid(model, counts), "invalid witness " + checked);
@@ -188,13 +183,8 @@ public final class CountLcgWatchTest {
         Arrays.fill(low, BigInteger.ZERO);
         Arrays.fill(high, BigInteger.ONE);
         PlanningBudget budget = budget(20_000_000, 64L << 20);
-        try (CountLcg search = new CountLcg(rows, low, high, budget, 1024, true)) {
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(4096);
-                resumptions++;
-            }
+        try (CountLcg search = new CountLcg(rows, low, high, budget, true)) {
+            resumptions += CountFrontierChecks.finish(budget, 4096, search::step);
             require(search.infeasible(), "pigeonhole not closed");
             // Independent replay starts every learned clause from the original
             // axioms. Its verification cap is separate from the unchanged 20M
@@ -205,14 +195,14 @@ public final class CountLcgWatchTest {
         for (int stop : new int[] { 1, 20, 100, 1000, 10000, 50000 }) {
             AtomicInteger checks = new AtomicInteger();
             PlanningBudget cancelled = new PlanningBudget(0, 20_000_000, 64L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
-            try (CountLcg search = new CountLcg(rows, low, high, cancelled, 1_000_000)) {
+            try (CountLcg search = new CountLcg(rows, low, high, cancelled)) {
                 while (!search.step()) {}
             } catch (CancellationException expected) {}
             require(cancelled.reservedBytes() == 0, "cancelled watch memory");
         }
         for (long memory : new long[] { 1, 32000, 64000, 128000 }) {
             PlanningBudget limited = budget(20_000_000, memory);
-            try (CountLcg search = new CountLcg(rows, low, high, limited, 1_000_000)) {
+            try (CountLcg search = new CountLcg(rows, low, high, limited)) {
                 while (!search.step()) {}
                 require(search.counts() == null, "false pigeon witness");
             } catch (PlanningBudget.Exhausted expected) {}

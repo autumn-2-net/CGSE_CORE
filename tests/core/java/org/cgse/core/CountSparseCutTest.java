@@ -26,7 +26,7 @@ public final class CountSparseCutTest {
         var cut = cut(size);
         try (var models = CountModelViews.create(rows, low, high, budget);
              var foreign = CountModelViews.create(rows, low, high, budget);
-             var destination = new CountLcg(rows, low, high, budget, 100000)) {
+             var destination = new CountLcg(rows, low, high, budget)) {
             check(models != null && foreign != null, "wide models not admitted");
             var view = models.available().get(0);
             var alien = foreign.available().get(0);

@@ -274,7 +274,7 @@ public final class CountLpProximityTest {
                 check((search.counts() != null) == (high == 1), "Domain scope was reused incorrectly");
             }
         }
-        try (var solver = new CountLcg(List.of(row(1, 0, 1, 1, 1)), filled(2, 0), filled(2, 1), budget, 1024)) {
+        try (var solver = new CountLcg(List.of(row(1, 0, 1, 1, 1)), filled(2, 0), filled(2, 1), budget)) {
             check(!solver.offerCandidate(new BigInteger[] {BigInteger.ONE, BigInteger.ONE}), "Candidate escaped original row");
             check(!solver.offerCandidate(new BigInteger[] {BigInteger.valueOf(-1), BigInteger.ZERO}), "Candidate escaped domain");
             solver.learn(new CountConflict(List.of(row(0, 0, 1)))); // Exclude x0=0.

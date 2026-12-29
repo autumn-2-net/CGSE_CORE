@@ -35,7 +35,7 @@ public final class CountSparseBoundsTest {
              var other = CountModelViews.create(rows, low, high, b)) {
             var v = models.original();
             var start = models.domains(v);
-            try (var s = new CountLcg(v, start, b, 1_000_000, null, false)) {
+            try (var s = new CountLcg(v, start, b, null, false)) {
                 long old = 0;
                 int deliveries = 0;
                 while (s.rootVersion() < rows.size()) {
@@ -110,7 +110,7 @@ public final class CountSparseBoundsTest {
             // Even a nonzero delivery version cannot turn a private branch
             // x_last >= 1 into a root implication x0 <= 0.
             var branch = new CountModelViews.Domains(restricted, high, 1);
-            try (var source = new CountLcg(v, branch, b, 100_000, null, false)) {
+            try (var source = new CountLcg(v, branch, b, null, false)) {
                 while (source.rootVersion() == 0 && !source.step()) {}
                 check(source.rootVersion() > 0, "Branch failed to derive a bound");
                 check(!source.publishRoots(models, v, 0) && models.boundVersion() == 0,
@@ -125,7 +125,7 @@ public final class CountSparseBoundsTest {
             check(models.conflictVersion() == 1, "Wide conflict rejected");
             low[0] = ONE;
             high[n - 1] = ZERO;
-            try (var receiver = new CountLcg(rows, low, high, b, 100_000)) {
+            try (var receiver = new CountLcg(rows, low, high, b)) {
                 check(models.importConflicts(v, new CountFactCursor(), models, receiver) == 0,
                         "False guard removed the valid point x0=1, x_last=0");
             }

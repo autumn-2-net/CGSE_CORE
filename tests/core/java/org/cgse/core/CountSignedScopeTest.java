@@ -53,7 +53,9 @@ public final class CountSignedScopeTest {
         var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE), valueOf(-2)));
         var lo = new BigInteger[]{signed ? ONE.negate() : ZERO};
         var hi = new BigInteger[]{signed ? ZERO : ONE};
-        try (var solver = new CountLcg(rows, lo, hi, b, 32768, new CountProof.Source(journal, coords), true)) {
+        try (var views = CountModelViews.create(rows, lo, hi, b);
+             var solver = new CountLcg(views.original(), views.domains(views.original()), b,
+                     new CountProof.Source(journal, coords), true)) {
             while (!solver.step()) {}
             if (!solver.infeasible()) throw new AssertionError(b.diagnostics());
         }

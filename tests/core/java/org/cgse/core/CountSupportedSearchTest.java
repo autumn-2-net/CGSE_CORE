@@ -28,8 +28,8 @@ public final class CountSupportedSearchTest {
         } finally { worker.shutdownNow(); }
         for (boolean domains : new boolean[] {false, true}) {
             limits(domains);
-            boundedHardSearch(domains, 137);
-            boundedHardSearch(domains, 1_048_576);
+            retainedHardSearch(domains, 137);
+            retainedHardSearch(domains, 1_048_576);
         }
         System.out.println("Supported search: 128 positive/negative continuations; hull/masks, original rows, offsets, orders, worker handoff and proof isolation passed");
     }
@@ -37,21 +37,21 @@ public final class CountSupportedSearchTest {
     private static BigInteger[] solve(Model m, long quantum, ExecutorService worker, boolean domains) throws Exception {
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, 4096, domains)) {
+        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null)) {
             check(search != null && search.matches(m.rows, m.low, m.high), "Scope missing");
             var other = m.high.clone(); other[0] = other[0].add(BigInteger.ONE);
             check(!search.matches(m.rows, m.low, other), "Changed stock reused");
-            while (true) {
-                if (search.paused()) {
-                    long work = budget.searchWork();
-                    check(search.step() && budget.searchWork() == work, "Paused child consumed work");
-                    search.resume(quantum);
-                }
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
-                if (done && !search.paused()) break;
+            for (int visit = 0; ; visit++) {
+                boolean done = worker == null || (visit & 1) == 0 ?
+                        CountFrontierChecks.visit(budget, quantum, search::step) :
+                        worker.submit(() -> CountFrontierChecks.visit(budget, quantum, search::step)).get(30, TimeUnit.SECONDS);
+                if (done) break;
+                check(search.counts() == null, "Candidate published before verification");
             }
             result = search.counts();
-            check(search.work() <= 1_048_576 + 32768, "Local ceiling renewed by grants");
+            check(search.work() == budget.searchWork(), "Search charged differently after owner migration");
+            long at = budget.searchWork();
+            check(search.step() && budget.searchWork() == at, "Completed search restarted");
             if (result != null) {
                 for (int i = 0; i < result.length; i++) check(result[i].compareTo(m.low[i]) >= 0 && result[i].compareTo(m.high[i]) <= 0, "Domain violation");
                 for (var row : m.rows) {
@@ -84,21 +84,21 @@ public final class CountSupportedSearchTest {
     private static void limits(boolean domains) {
         Model m = model(144, 1);
         var budget = new PlanningBudget(0, 4_000_000, 1, () -> false, System::nanoTime);
-        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, 4096, domains) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
+        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Memory refusal leaked");
         budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(1L << 20); budget.proofJournal(journal);
-        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, 4096, domains) == null && budget.reservedBytes() == 0, "Private support entered proof export");
+        check(CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null) == null && budget.reservedBytes() == 0, "Private support entered proof export");
         var cancelled = new AtomicBoolean();
         budget = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, 4096, domains)) {
-            search.resume(4096); search.step(); cancelled.set(true);
+        try (var search = CountSupportedSearch.create(m.rows, m.low, m.high, budget, domains, null)) {
+            search.step(); cancelled.set(true);
             try { search.step(); throw new AssertionError("Ignored cancellation"); }
             catch (CancellationException expected) {}
         }
         check(budget.reservedBytes() == 0, "Cancellation leaked");
     }
 
-    private static void boundedHardSearch(boolean domains, long quantum) throws Exception {
+    private static void retainedHardSearch(boolean domains, long quantum) throws Exception {
         int n = 144;
         var random = new Random(2026102023);
         var low = new BigInteger[n]; var high = new BigInteger[n]; var planted = new BigInteger[n];
@@ -115,52 +115,41 @@ public final class CountSupportedSearchTest {
         }
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var worker = Executors.newSingleThreadExecutor();
-        try (var search = CountSupportedSearch.create(rows, low, high, budget, 4096, domains)) {
-            Object retained = value(search, "search"), support = value(search, "support");
-            // Simulate work spent by another portfolio arm: it must neither
-            // strengthen this search early nor renew its private allowance.
+        try (var search = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
+            // An unrelated peer consumes real request work. The support
+            // search has to cross its former private ceiling without losing
+            // the trail or counting service on a different worker twice.
             budget.charge(300000);
-            boolean changedWorker = false, expanded = false;
-            while (true) {
-                long before = search.work();
-                boolean done;
-                if (!changedWorker && before >= 262144 && search.paused()) {
-                    done = worker.submit(() -> { search.resume(quantum); return search.step(); }).get(30, TimeUnit.SECONDS);
-                    changedWorker = true;
-                } else {
-                    if (search.paused()) search.resume(quantum);
-                    done = search.step();
-                }
-                if ((boolean) value(support, "expanded") && !expanded) {
-                    check(domains && before >= 262144, "Competing work triggered early expansion");
-                    check(value(search, "search") == retained, "Expansion discarded the paid search trail");
-                    expanded = true;
-                }
-                if (done && !search.paused()) break;
+            final var request = budget;
+            boolean done = CountFrontierChecks.visit(request, quantum, search::step);
+            while (!done && search.work() < 1_048_576)
+                done = CountFrontierChecks.visit(request, quantum, search::step);
+            long checkpoint = search.work();
+            if (!done) {
+                done = worker.submit(() -> CountFrontierChecks.visit(request, 137, search::step))
+                        .get(30, TimeUnit.SECONDS);
+                check(done || search.work() > checkpoint, "Frontier stalled at a private deadline");
             }
-            check((changedWorker || !domains && quantum == 1_048_576) && expanded == domains,
-                    "Missing owned-work expansion/handoff coverage");
-            // Constructive SAT is retained even when the local scout has no
-            // witness. Repeated grants cannot buy another million work units.
-            check(search.counts() == null && search.work() >= 1_048_576 && search.work() < 1_081_344, "Hard local cutoff not exercised");
-            long before = budget.searchWork();
-            check(search.step() && budget.searchWork() == before, "Completed scout restarted");
-            try { search.resume(4096); throw new AssertionError("Renewed completed scout"); }
-            catch (IllegalStateException expected) {}
+            check(search.work() == request.searchWork() - 300000, "Foreign service charged");
+            if (done) {
+                var x = search.counts();
+                check(x != null && x.length == low.length, "Rejected a constructive equality network");
+                for (int i = 0; i < x.length; i++)
+                    check(x[i].compareTo(low[i]) >= 0 && x[i].compareTo(high[i]) <= 0, "Invalid domain");
+                for (var row : rows) {
+                    BigInteger sum = BigInteger.ZERO;
+                    for (var term : row.terms().entrySet()) sum = sum.add(term.getValue().multiply(x[term.getKey()]));
+                    check(sum.compareTo(row.upper()) <= 0, "Unverified equality candidate");
+                }
+            } else check(search.counts() == null, "Incomplete support published a candidate");
         } finally { worker.shutdownNow(); }
-        check(budget.reservedBytes() == 0, "Local cutoff retained workspace");
+        check(budget.reservedBytes() == 0, "Retained search leaked workspace");
         budget = new PlanningBudget(0, 20000, 64L << 20, () -> false, System::nanoTime);
         boolean exhausted = false;
-        try (var search = CountSupportedSearch.create(rows, low, high, budget, 4096, domains)) {
-            while (true) {
-                if (search.paused()) search.resume(137);
-                if (search.step() && !search.paused()) break;
-            }
+        try (var search = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
+            CountFrontierChecks.finish(budget, 137, search::step);
         } catch (PlanningBudget.Exhausted expected) { exhausted = true; }
         check(exhausted && budget.reservedBytes() == 0, "Request cutoff leaked or became an empty proof");
-    }
-    private static Object value(Object target, String name) throws Exception {
-        var field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(target);
     }
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
 }

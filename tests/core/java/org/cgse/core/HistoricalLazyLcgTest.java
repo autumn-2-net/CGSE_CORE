@@ -23,14 +23,25 @@ public final class HistoricalLazyLcgTest {
     }
     static boolean locked;
     static CountLcg solver(List<ExactLinearProgram.Constraint> rows,BigInteger[] lo,BigInteger[] hi,PlanningBudget budget){
-        var result=new CountLcg(rows,lo,hi,budget,1024,true);
+        var result=new CountLcg(rows,lo,hi,budget,true);
         if(locked)result.lockBranching().lockBranching();
         return result;
     }
     static void sample(List<ExactLinearProgram.Constraint> rows,BigInteger[] lo,BigInteger[] hi,boolean feasible)throws Exception{
         systems++;var budget=new PlanningBudget(0,8_000_000,128L<<20,()->false,System::nanoTime);
         try(var solver=solver(rows,lo,hi,budget)){
-            while(true){while(!solver.step())cached(solver,rows);cached(solver,rows);if(solver.paused()){pauses++;solver.resume(1024);}else break;}
+   var owner = new AnytimeQueue(budget);
+   owner.add(solver, 1024L * PlanningBudget.WORK_SCALE, 0);
+   boolean done = false;
+   while (!done) {
+       try (var turn = owner.select().begin()) {
+           do {
+               done = solver.step();
+               cached(solver, rows);
+           } while (!done && !turn.yielded());
+       }
+       if (!done) pauses++;
+   }
             var counts=HistoricalCountAssertions.retained(rows,lo,hi,solver);
             if(counts!=null){sat++;check(feasible,"false SAT rows="+rows);}
             else if(solver.infeasible()){unsat++;check(!feasible,"false infeasible "+rows+" lo="+Arrays.toString(lo)+" hi="+Arrays.toString(hi));}
@@ -41,7 +52,8 @@ public final class HistoricalLazyLcgTest {
         check(budget.reservedBytes()==0,"memory leak");work+=budget.nodes();
     }
     static void lifecycle(List<ExactLinearProgram.Constraint> rows,BigInteger[] lo,BigInteger[] hi,PlanningBudget budget){
-        try(var solver=solver(rows,lo,hi,budget)){while(true){while(!solver.step()){}if(solver.paused())solver.resume(1024);else break;}
+  try (var solver = solver(rows, lo, hi, budget)) {
+      CountFrontierChecks.finish(budget, 1024, solver::step);
             HistoricalCountAssertions.retained(rows,lo,hi,solver);
             check(!solver.infeasible()||!oracle(rows,lo,hi),"limit false infeasible");}
         catch(PlanningBudget.Exhausted|CancellationException expected){}check(budget.reservedBytes()==0,"lifecycle memory leak "+budget.reservedBytes());

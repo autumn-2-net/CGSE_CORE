@@ -79,7 +79,7 @@ public final class ExecutionArithmeticTest {
                 var row = new ExactLinearProgram.Constraint(terms, exact.add(BigInteger.valueOf(offset)));
                 check(new ArrayList<>(row.terms().keySet()).equals(List.of(0, 1, 2)), "row order is unstable");
                 var budget = budget();
-                try (var search = new CountLcg(List.of(row), point, point, budget, 10000)) {
+                try (var search = new CountLcg(List.of(row), point, point, budget)) {
                     check((boolean) satisfies.invoke(search, (Object) point) == (offset >= 0), "dot product overflow changed truth");
                 }
                 check(budget.reservedBytes() == 0, "dot product memory leaked");

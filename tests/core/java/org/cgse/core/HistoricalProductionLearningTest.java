@@ -34,12 +34,13 @@ public class HistoricalProductionLearningTest {
                 feasible|=valid;
             }
             var budget=new PlanningBudget(0,1_000_000,64L<<20,()->false,System::nanoTime);
-            try(var search=new CountLcg(rows,low,high,budget,1_000_000,true).learnedRelaxation()) {
-                do{while(!search.step()){}if(!search.paused())break;search.resume(32768);}while(budget.remainingWork()>8192);
+            try(var search=new CountLcg(rows,low,high,budget,true).learnedRelaxation()) {
+                CountFrontierChecks.finish(budget, 32768, search::step);
                 var x=HistoricalCountAssertions.retained(rows,low,high,search);
                 if(search.certificate()!=null) {
                     var proof=search.certificate();derived+=proof.derived().size();
-                    if(proof.axioms().size()!=rows.size()+2*n)throw new AssertionError("learned rows disguised as axioms "+test);
+                    if (HistoricalCountAssertions.replay(rows, low, high, proof, 2_000_000) != CountProof.Verdict.VERIFIED)
+                    throw new AssertionError("invalid proof or unrelated axioms " + test);
                     if(!proof.derived().isEmpty()) {
                         var first=proof.derived().get(0);var corrupted=new CountProof.Combination(first.parents(),first.divisor(),new CountProof.Row(first.consequence().terms(),first.consequence().upper().subtract(BigInteger.ONE)));
                         var steps=new ArrayList<>(proof.derived());steps.set(0,corrupted);

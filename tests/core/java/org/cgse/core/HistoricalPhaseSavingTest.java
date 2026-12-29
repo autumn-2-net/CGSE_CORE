@@ -25,19 +25,25 @@ public final class HistoricalPhaseSavingTest {
     static void model(List<ExactLinearProgram.Constraint> rows,BigInteger[] lo,BigInteger[] hi,boolean oracle,boolean early,long limit,long bytes,int cancelAt)throws Exception{
         AtomicInteger checks=new AtomicInteger();var budget=new PlanningBudget(0,limit,bytes,()->checks.incrementAndGet()>=cancelAt,System::nanoTime);
         // Saved phases now belong to the explicit locks arm, not default LCG.
-        try(var solver=new CountLcg(rows,lo,hi,budget,1024,true).lockBranching()){
+        try(var solver=new CountLcg(rows,lo,hi,budget,true).lockBranching()){
             // Exercise the exact phase transition on small truth-table models without requiring 64 conflicts.
             if(early)NEXT.setInt(solver,0);
-            boolean ended=false;
-            for(int step=0;step<1000000;step++){
-                boolean done=solver.step();state(solver,lo,hi);
-                if(!done)continue;
-                if(solver.paused()){
-                    check(!solver.infeasible()&&(solver.certificate()==null||!solver.certificate().closed()),"pause exported UNSAT");
-                    solver.resume(4096);resumes++;continue;
-                }
-                ended=true;break;
-            }
+   boolean ended = false;
+   var owner = new AnytimeQueue(budget);
+   owner.add(solver, 4096L * PlanningBudget.WORK_SCALE, 0);
+   while (!ended) {
+       try (var turn = owner.select().begin()) {
+           do {
+               ended = solver.step();
+               state(solver, lo, hi);
+           } while (!ended && !turn.yielded());
+       }
+       if (!ended) {
+           check(!solver.infeasible() && (solver.certificate() == null || !solver.certificate().closed()),
+                   "pause exported UNSAT");
+           resumes++;
+       }
+   }
             check(ended,"step loop did not finish");if(SAVED.get(solver)!=null)phaseRuns++;
             var x=HistoricalCountAssertions.retained(rows,lo,hi,solver);
             if(x!=null){check(oracle,"false SAT");sat++;}

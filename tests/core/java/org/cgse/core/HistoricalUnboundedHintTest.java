@@ -26,15 +26,11 @@ public final class HistoricalUnboundedHintTest {
             var low = new BigInteger[n]; var high = new BigInteger[n];
             Arrays.fill(low, b(0)); Arrays.fill(high, b(1)); high[escape] = cap;
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var solver = new CountLcg(rows, low, high, budget, 1024, true)) {
-                while (true) {
-                    while (!solver.step()) {}
-                    if (!solver.paused()) break;
-                    if (solver.infeasible()) throw new AssertionError("Local allowance became UNSAT");
-                    long work = budget.threadWork(), memory = budget.reservedBytes();
-                    if (!solver.step() || budget.threadWork() != work || budget.reservedBytes() != memory)
-                        throw new AssertionError("Paused solver ran without allowance");
-                    solver.resume(quantum); resumes++;
+            try (var solver = new CountLcg(rows, low, high, budget, true)) {
+                while (!CountFrontierChecks.visit(budget, quantum, solver::step)) {
+                    if (solver.infeasible() || solver.counts() != null)
+                        throw new AssertionError("Incomplete search reported a conclusion");
+                    resumes++;
                 }
                 boolean possible = cap == null || cap.compareTo(b(2)) >= 0;
                 var x = HistoricalCountAssertions.retained(rows, low, high, solver);

@@ -26,7 +26,7 @@ public final class CountPropagationSplitTest {
             var low = new BigInteger[300]; var high = new BigInteger[300]; Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ZERO);
             high[0] = high[1] = BigInteger.valueOf(1_000_000_000_000L);
             var budget = new PlanningBudget(0, 2_000_000, 128L << 20, () -> false, System::nanoTime);
-            try (var search = new CountLcg(rows, low, high, budget, 1_500_000, true)) {
+            try (var search = new CountLcg(rows, low, high, budget, true)) {
                 while (!search.step()) {}
                 if (damaged) {
                     check(search.infeasible(), "Damaged feedback was not resolved: " + budget.diagnostics());

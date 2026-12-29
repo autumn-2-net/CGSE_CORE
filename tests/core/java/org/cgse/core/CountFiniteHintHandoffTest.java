@@ -48,7 +48,7 @@ public final class CountFiniteHintHandoffTest {
         }
         var budget = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
         budget.start();
-        try (var search = new CountLcg(rows, new BigInteger[] {ZERO, ZERO}, new BigInteger[] {TEN, TEN}, budget, 16384)) {
+        try (var search = new CountLcg(rows, new BigInteger[] {ZERO, ZERO}, new BigInteger[] {TEN, TEN}, budget)) {
             if (forbidden != null) {
                 var guards = new ArrayList<ExactLinearProgram.Constraint>();
                 for (int i = 0; i < 2; i++) {
@@ -63,7 +63,7 @@ public final class CountFiniteHintHandoffTest {
             }
             var p = search.counts();
             if (immediate && !budget.diagnostics().contains("point=true")) throw new AssertionError("Fixture missed LP");
-            if (exists != (p != null) || search.infeasible() == exists || search.paused()) throw new AssertionError("Oracle");
+            if (exists != (p != null) || search.infeasible() == exists) throw new AssertionError("Oracle");
             if (p != null) {
                 for (var n : p) if (n.signum() < 0 || n.compareTo(TEN) > 0) throw new AssertionError("Domain");
                 if (Arrays.equals(p, forbidden)) throw new AssertionError("Imported exclusion");

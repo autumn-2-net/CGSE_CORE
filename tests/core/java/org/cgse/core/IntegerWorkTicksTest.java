@@ -29,7 +29,7 @@ public final class IntegerWorkTicksTest {
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         for (int i = 0; i < size - 1; i++)
             rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), ONE));
-        try (var solver = new CountLcg(rows, lo, hi, b, 4096)) {
+        try (var solver = new CountLcg(rows, lo, hi, b)) {
             long paid = b.threadSearchTicks() - start;
             record Visit(boolean done, long ticks) {}
             Callable<Visit> step = () -> {

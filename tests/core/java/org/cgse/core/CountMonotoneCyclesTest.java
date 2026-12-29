@@ -34,7 +34,7 @@ public final class CountMonotoneCyclesTest {
             Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.TEN);
             for (int i = 0; i < 8; i++) high[i] = BigInteger.valueOf(1_000_000_000_000L);
             var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var search = new CountLcg(rows, low, high, budget, 800000, true)) {
+            try (var search = new CountLcg(rows, low, high, budget, true)) {
                 while (!search.step()) {}
                 if (damaged) {
                     check(search.infeasible(), "Damaged large model still enumerates feedback");

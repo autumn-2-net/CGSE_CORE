@@ -28,7 +28,7 @@ public final class CountPackingExplanationTest {
         var journal = new CountProof.Journal(16L << 20);
         budget.proofJournal(journal);
         try (var models = CountModelViews.create(rows, low, high, budget);
-             var solver = new CountLcg(rows, low, high, budget, 1_000_000)) {
+             var solver = new CountLcg(rows, low, high, budget)) {
             var view = models.available().get(0); var analysis = models.packingStructure(view);
             check(analysis != null, "Missing packing descriptor");
             var cut = analysis.explain(new double[] {1});
@@ -44,7 +44,7 @@ public final class CountPackingExplanationTest {
             for (var proof : journal.affine())
                 check(CountAffineProof.verify(proof, 2_000_000) == CountProof.Verdict.VERIFIED, "Affine proof failed");
             budget.proofJournal(null);
-            try (var ordinary = new CountLcg(rows, low, high, budget, 1_000_000)) {
+            try (var ordinary = new CountLcg(rows, low, high, budget)) {
                 check(models.importCuts(view, 0, ordinary, ordinary) == 1, "Certified cut was not propagated: " + n);
                 while (!ordinary.step()) {}
                 var result = ordinary.counts();

@@ -44,11 +44,11 @@ public final class CountLiveBoundsTest {
                     }
                 }
             }
-            try (var receiver = new CountLcg(rows, bound(0), bound(50), b, 4096)) {
+            try (var receiver = new CountLcg(rows, bound(0), bound(50), b)) {
                 var endpoint = models.changedBound(original, 1);
                 b.proofJournal(new CountProof.Journal(1L << 20));
                 require(!receiver.learnBound(endpoint, new CountFactCursor()), "Proof session imported an unlogged fact");
-                try (var proof = new CountLcg(rows, bound(0), bound(50), b, 4096, true)) {
+                try (var proof = new CountLcg(rows, bound(0), bound(50), b, true)) {
                     b.proofJournal(null);
                     require(!proof.acceptsLiveBounds() && !proof.learnBound(endpoint, new CountFactCursor()),
                             "Detaching journal let in unrecorded facts");

@@ -66,8 +66,8 @@ public final class CountLcgFiniteTest {
                     expectedLow[i] = expectedLow[i].max(high[i].subtract(residual.divide(term.getValue().negate())));
             }
             PlanningBudget left = budget(), right = budget();
-            try (var exact = new CountLcg(List.of(row), low, high, left, 100000);
-                 var reference = new CountLcg(List.of(row), low, high, right, 100000)) {
+            try (var exact = new CountLcg(List.of(row), low, high, left);
+                 var reference = new CountLcg(List.of(row), low, high, right)) {
                 require(exact.index() && reference.index(), "initial index");
                 prepare(exact, 1, false);
                 prepare(reference, 1, true);
@@ -97,7 +97,7 @@ public final class CountLcgFiniteTest {
                             start.multiply(cost).subtract(MAX).add(MIN.shiftLeft(1)).add(slack));
                     var reverse = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), start.negate());
                     var b = budget();
-                    try (var search = new CountLcg(List.of(price, reverse), low, high, b, 100000)) {
+                    try (var search = new CountLcg(List.of(price, reverse), low, high, b)) {
                         require(search.index(), "initial index");
                         ACTIVITY.invoke(search, 1);
                         PROPAGATE.invoke(search, 0);
@@ -152,22 +152,27 @@ public final class CountLcgFiniteTest {
                 if (valid(rows, point)) possible = true;
             }
             PlanningBudget left = budget(), right = budget();
-            try (var exact = new CountLcg(rows, low, high, left, 1024, true);
-                 var reference = new CountLcg(rows, low, high, right, 1024, true)) {
+            try (var exact = new CountLcg(rows, low, high, left, true);
+                 var reference = new CountLcg(rows, low, high, right, true)) {
                 require(exact.index() && reference.index(), "initial index");
                 prepare(exact, rows.size(), false);
                 prepare(reference, rows.size(), true);
-                while (true) {
-                    disable(reference);
-                    boolean end = exact.step();
-                    require(reference.step() == end, "different yield");
-                    same(exact, reference, left, right);
-                    if (!end) continue;
-                    require(exact.paused() == reference.paused(), "different pause");
-                    if (!exact.paused()) break;
-                    exact.resume(17);
-                    reference.resume(17);
-                    resumptions++;
+                var peers = new AnytimeQueue(left);
+                var control = new AnytimeQueue(right);
+                peers.add(exact, 17L * PlanningBudget.WORK_SCALE, 0);
+                control.add(reference, 17L * PlanningBudget.WORK_SCALE, 0);
+                boolean end = false;
+                while (!end) {
+                    try (var turn = peers.select().begin(); var check = control.select().begin()) {
+                        do {
+                            disable(reference);
+                            end = exact.step();
+                            require(reference.step() == end, "different yield");
+                            same(exact, reference, left, right);
+                            require(turn.yielded() == check.yielded(), "unequal handoff");
+                        } while (!end && !turn.yielded());
+                    }
+                    if (!end) resumptions++;
                 }
                 require((exact.counts() != null) == possible && exact.infeasible() != possible, "finite oracle");
                 require(Arrays.equals(exact.counts(), reference.counts()), "different witness");

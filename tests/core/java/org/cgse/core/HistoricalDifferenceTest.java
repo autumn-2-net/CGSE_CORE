@@ -44,9 +44,9 @@ public final class HistoricalDifferenceTest {
         var huge=b(1).shiftLeft(120);
         var rows=List.of(new ExactLinearProgram.Constraint(Map.of(0,b(1),1,b(-1)),b(-1)),new ExactLinearProgram.Constraint(Map.of(0,b(-1),1,b(1)),b(0)));
         for(BigInteger cap:new BigInteger[]{huge,null}){
-            var budget=budget();try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{cap,cap},budget,1024,true)){
+            var budget=budget();try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{cap,cap},budget,true)){
                 while(!solver.step()){}
-                if(!solver.infeasible()||solver.paused()||CountProof.verify(solver.certificate(),10000)!=CountProof.Verdict.VERIFIED)throw new AssertionError("unit-step cycle was not closed");
+                if(!solver.infeasible()||CountProof.verify(solver.certificate(),10000)!=CountProof.Verdict.VERIFIED)throw new AssertionError("unit-step cycle was not closed");
                 if(budget.nodes()>300)throw new AssertionError("cycle cost depends on quantity "+budget.nodes());
                 System.out.println("wide/unbounded negative-cycle work="+budget.nodes());
             }
@@ -54,13 +54,13 @@ public final class HistoricalDifferenceTest {
         }
         for(int stop=1;stop<=300;stop++){
             int[] at={0};int limit=stop;var budget=new PlanningBudget(0,20_000_000,64L<<20,()->++at[0]>=limit,System::nanoTime);
-            try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{huge,huge},budget,1024,true)){while(!solver.step()){} }
+            try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{huge,huge},budget,true)){while(!solver.step()){} }
             catch(java.util.concurrent.CancellationException expected){}
             if(budget.reservedBytes()!=0)throw new AssertionError("cancel leak "+stop);
         }
         for(long memory:new long[]{1,2048,8192,16384}){
             var budget=new PlanningBudget(0,20_000_000,memory,()->false,System::nanoTime);
-            try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{huge,huge},budget,1024,true)){while(!solver.step()){}if(solver.infeasible()&&CountProof.verify(solver.certificate(),10000)!=CountProof.Verdict.VERIFIED)throw new AssertionError("memory proof");}
+            try(var solver=new CountLcg(rows,new BigInteger[]{b(0),b(0)},new BigInteger[]{huge,huge},budget,true)){while(!solver.step()){}if(solver.infeasible()&&CountProof.verify(solver.certificate(),10000)!=CountProof.Verdict.VERIFIED)throw new AssertionError("memory proof");}
             if(budget.reservedBytes()!=0)throw new AssertionError("memory leak");
         }
         System.out.println("PASS difference graphs=2500 checked_contradictions="+contradictions+" cancellation=300 memory_limits=4");

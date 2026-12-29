@@ -119,7 +119,7 @@ final class CountViewSearch implements AutoCloseable {
         final CountFactCursor publishedConflicts = new CountFactCursor(), importedConflicts = new CountFactCursor();
         final CountFactCursor importedCuts = new CountFactCursor(), publishedCuts = new CountFactCursor();
         CountModelViews.Domains scope;
-        boolean done, batchPending, integerJump;
+        boolean done, batchPending, suspended, integerJump;
 
         Search(CountModelViews.View view, CountPortfolioPolicy.Arm scheduling, Engine engine) {
             this.view = view;
@@ -143,10 +143,11 @@ final class CountViewSearch implements AutoCloseable {
         }
 
         boolean paused() {
-            return specialist != null ? specialist.paused() : solver != null ? solver.paused() : jump != null && jump.paused();
+            return suspended || (specialist != null ? specialist.paused() : jump != null && jump.paused());
         }
 
         void resume(long quantum, PlanningBudget budget, CountModelViews models, BigInteger[] initial) {
+            suspended = false;
             if (proposal != null) return;
             var domains = started() ? null : models.domains(view);
             if (domains != null && domains.version() > 0)
@@ -178,17 +179,17 @@ final class CountViewSearch implements AutoCloseable {
                 if (imported > 0) budget.note("count_view_conflicts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + imported);
             } else if (engine == Engine.JUMP) {
                 if (jump == null) jump = new CountJump(view.rows(), domains.lower(), domains.upper(), budget, quantum, initial).retained();
-                else jump.resume(quantum);
+                else if (jump.paused()) jump.resume(quantum);
             } else {
                 if (solver == null) {
-                    solver = new CountLcg(view, domains, budget, quantum, models.source(view),
+                    solver = new CountLcg(view, domains, budget, models.source(view),
                             engine == Engine.LCG && view == models.original());
                     scope = domains.version() == 0 ? domains : solver.conflictScope(domains.version());
                     deliveredRoots = domains.version();
                     if (models.sharesCuts(view)) solver.shareRows();
                     if (engine == Engine.LOCKS) solver.lockBranching();
                     if (engine == Engine.INTEGER_LP) solver.integerRelaxation(lpFocus);
-                } else solver.resume(quantum);
+                }
                 if (budget.proofJournal() != null && models.boundVersion() > 0) {
                     if (importedBounds == null) importedBounds = new CountModelViews.BoundCursor();
                     int bounds = models.importProofBounds(view, importedBounds, solver);
@@ -797,13 +798,8 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     private boolean binary(CountModelViews.View view) {
-        if (!CountCdcl.supportsShape(view.lower().length, view.rows().size(), view.shape().terms())) return false;
-        for (int i = 0; i < view.lower().length; i++) {
-            budget.check();
-            var upper = view.upper()[i];
-            if (!view.lower()[i].equals(upper) && !IntegerBounds.consecutive(view.lower()[i], upper)) return false;
-        }
-        return true;
+        return view.shape().binary() &&
+                CountCdcl.supportsShape(view.lower().length, view.rows().size(), view.shape().terms());
     }
 
     boolean step() {
@@ -863,7 +859,10 @@ final class CountViewSearch implements AutoCloseable {
                 if (initial != null) budget.note("count_integer_lp_scout", "repair_seed; view=" + active.view.name());
                 active.batchPending = true;
             }
-            if (!stepActive()) return false;
+            if (!stepActive()) {
+                if (!budget.yieldRequested()) return false;
+                active.suspended = true;
+            }
             long progress = active.progress();
             gained = Math.max(0, progress - active.progress);
             active.progress = progress;
@@ -1030,8 +1029,7 @@ final class CountViewSearch implements AutoCloseable {
         // Requeue via the allocator, but visit each original offer once.
         for (int i = 0, n = waiting.size(); n-- > 0; ) {
             var offer = waiting.get(i);
-            if (offer.bytes() > budget.availableBytes() ||
-                    offer.engine() != Engine.EQUALITY_MESSAGE && budget.remainingWork() < CountSupportedSearch.MIN_WORK) {
+            if (offer.bytes() > budget.availableBytes()) {
                 i++;
                 continue;
             }
@@ -1127,7 +1125,7 @@ final class CountViewSearch implements AutoCloseable {
 
     private boolean launchSupport(CountModelViews.View view, boolean discrete, Runnable blocked) {
         var domains = models.domains(view);
-        var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(), budget, CountPortfolioPolicy.MIN_QUANTUM, discrete, blocked);
+        var search = CountSupportedSearch.create(view.rows(), domains.lower(), domains.upper(), budget, discrete, blocked);
         if (search == null) return false;
         // Interior-domain reasoning has a different cost and trajectory.
         // Keep the successful hull frontier and add one later, bounded

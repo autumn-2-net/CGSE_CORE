@@ -868,15 +868,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // atomic steps retain their work/cancellation checks; only repeated
             // outer dispatch, incumbent checks and timing samples are avoided.
             while (!auxiliaryLcg.step()) {
+                auxiliaryLive = true;
                 if (stopped.getAsBoolean() || !budget.continueTurn()) return;
             }
             counts = reduction.expand(auxiliaryLcg.counts());
             boolean impossible = auxiliaryLcg.infeasible();
-            if (counts == null && !impossible && auxiliaryLcg.paused()) {
-                auxiliaryLive = true;
-                state = State.UNRESOLVED;
-                return;
-            }
             if (counts == null && !impossible) importReducedConflicts(auxiliaryLcg.learnedConflicts());
             auxiliaryLcg.close();
             auxiliaryLcg = null;
@@ -1948,12 +1944,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (auxiliaryMode != 0) {
             if (limit != null) return false;
-            if (auxiliaryMode == 1) {
-                if (cdcl == null) return false;
-            } else {
-                if (auxiliaryLcg == null) return false;
-                if (auxiliaryLcg.paused()) auxiliaryLcg.resume();
-            }
+            if (auxiliaryMode == 1 ? cdcl == null : auxiliaryLcg == null) return false;
             state = State.OPEN;
             return true;
         }

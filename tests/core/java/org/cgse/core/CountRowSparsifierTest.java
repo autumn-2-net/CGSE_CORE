@@ -223,7 +223,7 @@ public final class CountRowSparsifierTest {
     private static Solve solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lo, BigInteger[] hi) {
         var budget = budget(40_000_000, 128L << 20);
         boolean solved;
-        try (var solver = new CountLcg(rows, lo, hi, budget, 262144)) {
+        try (var solver = new CountLcg(rows, lo, hi, budget)) {
             while (!solver.step()) { }
             solved = solver.counts() != null;
             check(!solver.infeasible(), "Known witness rejected");

@@ -39,7 +39,7 @@ public final class CountCycleEliminationTest {
                         low, high, () -> {}, () -> false) == null, "Open chain acquired a false conflict");
             }
             var budget = new PlanningBudget(0, 200_000, 32L << 20, () -> false, System::nanoTime);
-            try (var search = new CountLcg(rows, low, high, budget, 150_000, true)) {
+            try (var search = new CountLcg(rows, low, high, budget, true)) {
                 while (!search.step()) {}
                 check(search.infeasible(), "Lazy bounds still walk around the inconsistent ring: " + budget.diagnostics());
                 check(CountProof.verify(search.certificate(), 1_000_000) == CountProof.Verdict.VERIFIED, "Unverified LCG conclusion");
@@ -68,7 +68,7 @@ public final class CountCycleEliminationTest {
                 low[0] = one; low[5] = BigInteger.valueOf(4);
                 var high = new BigInteger[6]; high[3] = BigInteger.valueOf(cap);
                 var budget = new PlanningBudget(0, 200_000, 32L << 20, () -> false, System::nanoTime);
-                try (var search = new CountLcg(rows, low, high, budget, 150_000, true)) {
+                try (var search = new CountLcg(rows, low, high, budget, true)) {
                     while (!search.step()) {}
                     if (cap == 2) {
                         check(search.infeasible(), "Unbounded growth survived a joint contradiction");

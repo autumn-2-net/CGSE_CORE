@@ -55,14 +55,13 @@ public final class CountDomainLearningTest {
                 if (order != 0) Collections.shuffle(ordered, new Random(seed * 7L + order));
                 var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
                 try (var support = CountEqualitySupport.create(ordered, lo, hi, budget);
-                     var search = new CountLcg(ordered, lo, hi, budget, 4096)) {
+                     var search = new CountLcg(ordered, lo, hi, budget)) {
                     check(support != null, "No support admitted");
                     search.supportEqualities(support);
                     check(search.supportDomains(), "No domains admitted");
                     if (expanded) search.expandEqualityDomains();
                     var seen = Collections.newSetFromMap(new IdentityHashMap<>());
                     while (true) {
-                        if (search.paused()) search.resume(order == 0 ? 4096 : 1);
                         boolean done = search.step();
                         // Each recorded reason must justify its deletion on
                         // EVERY original-model witness, including witnesses
@@ -80,7 +79,7 @@ public final class CountDomainLearningTest {
                             }
                             explanations++;
                         }
-                        if (done && !search.paused()) break;
+                        if (done) break;
                     }
                     check((search.counts() != null) == expected, "Changed exhaustive SAT result: seed=" + seed + "; order=" + order);
                     check(search.infeasible() == !expected, "Lost exact completion");
@@ -105,7 +104,7 @@ public final class CountDomainLearningTest {
         var rows = CountEqualitySupportTest.pair(Map.of(0, BigInteger.ONE, 1, BigInteger.TWO, 2, BigInteger.valueOf(3)), BigInteger.valueOf(3));
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var support = CountEqualitySupport.create(rows, lo, hi, budget);
-             var search = new CountLcg(rows, lo, hi, budget, 4096)) {
+             var search = new CountLcg(rows, lo, hi, budget)) {
             search.supportEqualities(support);
             long lease = budget.availableBytes() - 1;
             check(budget.tryReserve(lease), "Failed to prepare domain-specific refusal");
@@ -145,7 +144,7 @@ public final class CountDomainLearningTest {
         Field antecedents = field(change, "reason"), conclusion = field(change, "literal");
         var budget = new PlanningBudget(0, 4_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var support = CountEqualitySupport.create(rows, lo, hi, budget);
-             var search = new CountLcg(rows, lo, hi, budget, 4096)) {
+             var search = new CountLcg(rows, lo, hi, budget)) {
             search.supportEqualities(support); check(search.supportDomains(), "No cross-equation admission");
             level.setInt(search, 1);
             tighten.invoke(search, literal.newInstance(3, false, BigInteger.ZERO), null);
@@ -174,10 +173,7 @@ public final class CountDomainLearningTest {
             check(((List<?>) HOLES.get(search)).isEmpty(), "Conditional hole survived branch undo");
             level.setInt(search, 1);
             tighten.invoke(search, literal.newInstance(0, true, BigInteger.TWO), null);
-            while (true) {
-                if (search.paused()) search.resume(31);
-                if (search.step() && !search.paused()) break;
-            }
+            CountFrontierChecks.finish(budget, 31, search::step);
             check(search.counts() != null && search.counts()[0].equals(BigInteger.TWO) && valid(rows, search.counts()),
                     "Backtracking lost the other branch's valid original witness");
         }

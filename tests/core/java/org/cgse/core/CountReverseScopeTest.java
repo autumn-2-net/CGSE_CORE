@@ -39,7 +39,7 @@ public final class CountReverseScopeTest {
         try (var root = CountModelViews.create(rows, lo, hi, b);
              var r = new CountReduction(rows, lo, hi, b);
              var alt = CountCanonicalModel.create(List.of(other), lo, hi, b);
-             var consumer = new CountLcg(rows, lo, hi, b, 131072)) {
+             var consumer = new CountLcg(rows, lo, hi, b)) {
             while (!r.step()) {}
             if (root == null || alt == null || r.variables() != 2) throw new AssertionError("Fixture failed to compile");
             var misplaced = root.registerLp(r, alt);

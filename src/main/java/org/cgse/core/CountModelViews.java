@@ -31,11 +31,11 @@ final class CountModelViews implements AutoCloseable {
 
     record Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation, int resourceRow,
                  boolean singleResource, boolean weightedPair, boolean messageRows, int zeroCornerViolations,
-                 boolean pricedTables, boolean transport) {
+                 boolean pricedTables, boolean transport, boolean binary) {
 
         Shape(int variables, long terms, int coefficientBits, int unfixed, boolean vectorAllocation,
               int resourceRow, boolean singleResource) {
-            this(variables, terms, coefficientBits, unfixed, vectorAllocation, resourceRow, singleResource, true, true, 0, false, false);
+            this(variables, terms, coefficientBits, unfixed, vectorAllocation, resourceRow, singleResource, true, true, 0, false, false, false);
         }
 
         Shape(int variables, long terms, int coefficientBits, int unfixed) {
@@ -751,7 +751,7 @@ final class CountModelViews implements AutoCloseable {
         int bits = 1, unfixed = 0, possibleGroups = 0;
         int index = 0, resourceRow = -1, widest = 0, unitRows = 0, weightedRows = 0;
         int weightedSizes = 0, violations = 0;
-        boolean uniformRows = true, weightedPair = false, messageRows = true;
+        boolean uniformRows = true, weightedPair = false, messageRows = true, binary = true;
         for (var row : rows) {
             int signs = 0, freeTerms = 0;
             BigInteger first = null;
@@ -800,7 +800,11 @@ final class CountModelViews implements AutoCloseable {
             index++;
         }
         for (int i = 0; i < low.length; i++) {
-            if (!low[i].equals(high[i])) unfixed++;
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (!low[i].equals(high[i])) {
+                unfixed++;
+                if (binary) binary = IntegerBounds.consecutive(low[i], high[i]);
+            }
             if (low[i].signum() != 0) violations = 0;
         }
         // Four disjoint capacity groups of at least two coordinates are needed.
@@ -816,7 +820,7 @@ final class CountModelViews implements AutoCloseable {
         boolean priced = demand != 0 && supply != 0 && demand + supply >= unfixed && weightedRows > 0;
         return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 4 && unfixed >= 8,
                 price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations,
-                priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed);
+                priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed, binary);
     }
 
     @Override

@@ -133,7 +133,7 @@ public final class CountFactCursorTest {
         }
         try (var models = CountModelViews.create(rows, low, high, budget);
              var other = CountModelViews.create(rows, low, high, budget);
-             var solver = new CountLcg(rows, low, high, budget, budget.remainingWork())) {
+             var solver = new CountLcg(rows, low, high, budget)) {
             if (mode.equals("bounds")) bounds(models, other.original(), solver, budget);
             else stream(cuts, models, other.original(), solver, budget);
             for (var proof : journal.affine()) {

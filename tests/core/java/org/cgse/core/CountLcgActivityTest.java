@@ -37,7 +37,7 @@ public final class CountLcgActivityTest {
         var rows = List.of(row(MAX, MAX.negate()));
         BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO}, high = {BigInteger.TWO, BigInteger.ZERO};
         var budget = budget();
-        try (var search = new CountLcg(rows, low, high, budget, 100000)) {
+        try (var search = new CountLcg(rows, low, high, budget)) {
             require(search.index(), "initial index");
             Object cached = ACTIVITY.invoke(search, 0);
             change(search, 0, true, BigInteger.TWO);
@@ -53,7 +53,7 @@ public final class CountLcgActivityTest {
     private static void overflow(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                                  int variable, BigInteger next) throws Exception {
         var budget = budget();
-        try (var search = new CountLcg(rows, low, high, budget, 100000)) {
+        try (var search = new CountLcg(rows, low, high, budget)) {
             require(search.index(), "initial index");
             Object cached = ACTIVITY.invoke(search, 0);
             inspect(search, rows, cached, 0);
@@ -101,7 +101,7 @@ public final class CountLcgActivityTest {
                 rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.ZERO));
             }
             var budget = budget();
-            try (var search = new CountLcg(rows, low, high, budget, 1000000)) {
+            try (var search = new CountLcg(rows, low, high, budget)) {
                 require(search.index(), "initial index");
                 Object[] caches = new Object[rows.size()];
                 for (int r = 0; r < rows.size(); r++) caches[r] = ACTIVITY.invoke(search, r);

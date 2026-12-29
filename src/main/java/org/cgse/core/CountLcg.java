@@ -246,14 +246,13 @@ final class CountLcg implements AutoCloseable {
     private final Set<ExactLinearProgram.Constraint> importedRows = new LinkedHashSet<>();
     private final List<CountLpLearning.Cut> sharedRows = new ArrayList<>();
     private boolean shareRows;
-    private long allowance;
     private final boolean admissionMemoryLimited;
     private List<Literal> conflict;
     private BigInteger[] counts;
     private int level, decisions, conflicts, jumps, restarts, nextRestart = 64;
     private long work, workTicks, memory, rootProgress, learnedProgress, relaxedReasons, lazyReasons, explainedReasons;
     private double increment = 1;
-    private boolean complete, infeasible, paused, indexingStarted, skipDifferences;
+    private boolean complete, infeasible, indexingStarted, skipDifferences;
     private int indexed;
     private Iterator<Map.Entry<Integer, BigInteger>> indexing;
     private CountDifference differences;
@@ -425,7 +424,7 @@ final class CountLcg implements AutoCloseable {
 
     /** An independent rounding arm; the default search keeps its old ordering. */
     CountLcg lockBranching() {
-        if (lockBranching || complete && !paused) return this;
+        if (lockBranching || complete) return this;
         long bytes = 128L + 32L * low.length;
         try {
             if (!budget.tryReserve(bytes)) return this;
@@ -445,39 +444,19 @@ final class CountLcg implements AutoCloseable {
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget) {
-        this(rows, lower, upper, budget, Long.MAX_VALUE, false);
+        this(rows, lower, upper, budget, false);
     }
 
     CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
              PlanningBudget budget, boolean retainProof) {
-        this(rows, lower, upper, budget, Long.MAX_VALUE, retainProof);
-    }
-
-    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-             PlanningBudget budget, long maximumWork) {
-        this(rows, lower, upper, budget, maximumWork, false);
-    }
-
-    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-             PlanningBudget budget, long maximumWork, boolean retainProof) {
-        this(rows, lower, upper, budget, maximumWork, retainProof, Purpose.COUNT, null);
-    }
-
-    CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-             PlanningBudget budget, long maximumWork, CountProof.Source source, boolean originalVisit) {
-        this(rows, lower, upper, budget, maximumWork, false, originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source);
+        this(rows, lower, upper, budget, retainProof, Purpose.COUNT, null);
     }
 
     // Only the owning search may bind a covering domain. Proposals and
     // conditional subproblems keep their roots private.
     CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
              CountProof.Source source, boolean originalVisit) {
-        this(view, scope, budget, Long.MAX_VALUE, source, originalVisit);
-    }
-
-    CountLcg(CountModelViews.View view, CountModelViews.Domains scope, PlanningBudget budget,
-             long maximumWork, CountProof.Source source, boolean originalVisit) {
-        this(view.rows(), scope, budget, maximumWork, false,
+        this(view.rows(), scope, budget, false,
                 originalVisit ? Purpose.ORIGINAL : Purpose.ALTERNATIVE, source);
         if (scope.covers(view)) rootOwner = view;
     }
@@ -509,24 +488,18 @@ final class CountLcg implements AutoCloseable {
     static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                              PlanningBudget budget, boolean flow) {
         // The owner selects every visit. There is no proposal sub-budget.
-        return new CountLcg(rows, lower, upper, budget, Long.MAX_VALUE, false,
-                flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null);
-    }
-
-    static CountLcg proposal(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                             PlanningBudget budget, long maximumWork, boolean flow) {
-        return new CountLcg(rows, lower, upper, budget, maximumWork, false,
+        return new CountLcg(rows, lower, upper, budget, false,
                 flow ? Purpose.FLOW_PROPOSAL : Purpose.PROPOSAL, null);
     }
 
     private CountLcg(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                     PlanningBudget budget, long maximumWork, boolean retainProof, Purpose purpose,
+                     PlanningBudget budget, boolean retainProof, Purpose purpose,
                      CountProof.Source source) {
-        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, maximumWork, retainProof, purpose, source);
+        this(rows, new CountModelViews.Domains(lower, upper, 0), budget, retainProof, purpose, source);
     }
 
     private CountLcg(List<ExactLinearProgram.Constraint> rows, CountModelViews.Domains box,
-                     PlanningBudget budget, long maximumWork, boolean retainProof, Purpose purpose,
+                     PlanningBudget budget, boolean retainProof, Purpose purpose,
                      CountProof.Source source) {
         this.rows = rows;
         originalRows = rows.size();
@@ -536,7 +509,6 @@ final class CountLcg implements AutoCloseable {
         this.ownCertificate = retainProof;
         this.retainProof = retainProof || journal != null;
         if (source != null && source.journal() != journal) source = null;
-        allowance = maximumWork;
         long terms = rows.stream().mapToLong(r -> r.terms().size()).sum();
         boolean admitted = CountModelViews.representable(box.size(), rows.size(), terms);
         long bytes = admitted ? workspaceBytes(box.size(), rows.size(), terms) : 0;
@@ -676,10 +648,6 @@ final class CountLcg implements AutoCloseable {
         // Yield only between atomic propagation/analysis operations. Throwing
         // from charge() used to lose a dequeued row or half of an explanation.
         // A suspended search retains its queue, trail, activities and clauses.
-        if (work >= allowance) {
-            paused = true;
-            return finish("local_pause");
-        }
         try {
             if (awaitingRelaxation) {
                 // A fixed point has already been checked. Rechecking it on
@@ -688,7 +656,7 @@ final class CountLcg implements AutoCloseable {
                 awaitingRelaxation = false;
                 if (queue.isEmpty() && conflict == null && pendingClause == null &&
                         (holePending == null || holePending.isEmpty()) && visitRelaxation())
-                    return counts != null ? finish("verified_lp_rounding") : paused || complete;
+                    return counts != null ? finish("verified_lp_rounding") : complete;
             }
             charge();
             if (conflict != null) {
@@ -760,7 +728,7 @@ final class CountLcg implements AutoCloseable {
             }
             if (flowBranching && conflicts == 0 && branchSupply()) return false;
             if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation())
-                return counts != null ? finish("verified_lp_rounding") : paused || complete;
+                return counts != null ? finish("verified_lp_rounding") : complete;
             finiteHint();
             if (counts != null) return finish("verified_lp_rounding");
             CountLockBranch.Decision preferred = null;
@@ -2163,11 +2131,6 @@ final class CountLcg implements AutoCloseable {
     boolean indexed() { return memory != 0; }
     boolean admissionMemoryLimited() { return admissionMemoryLimited; }
 
-
-    boolean paused() {
-        return paused;
-    }
-
     /** Base bounds before local decisions, for a sibling proposal. */
     CountModelViews.Domains rootBox() {
         return new CountModelViews.Domains(levelZeroLow.clone(), levelZeroHigh.clone(), rootVersion);
@@ -2181,38 +2144,8 @@ final class CountLcg implements AutoCloseable {
 
     /** A hint to try a different physical witness, never a conflict or a cutoff. */
     boolean stalledFlow() {
-        return paused || conflicts > 0 && decisions >= low.length ||
+        return conflicts > 0 && decisions >= low.length ||
                 lazyReasons - cycleStallStart >= PROPAGATION_STALL;
-    }
-
-    /** A physical probe shares this slice. Its operations have already been
-     * debited from the request, so only adjust the local handoff point. */
-    // A parent sharing this turn with other strategies supplies its
-    // remaining room, not another grant. Never add unused credits twice.
-    boolean stepWithin(long room) {
-        if (complete && !paused) return true;
-        if (room <= 0) throw new IllegalArgumentException("Empty turn");
-        allowance = work + Math.min(room, Long.MAX_VALUE - work);
-        if (paused) reopen();
-        return step();
-    }
-
-    void resume() {
-        if (!paused) throw new IllegalStateException("Integer search is not paused");
-        allowance = Long.MAX_VALUE;
-        reopen();
-    }
-
-    void resume(long quantum) {
-        if (!paused || quantum <= 0) throw new IllegalStateException("Integer search is not paused");
-        allowance = CountPortfolioPolicy.extendTurn(allowance, work, quantum, budget.requireSearchRoom());
-        reopen();
-    }
-
-    private void reopen() {
-        paused = false;
-        complete = false;
-        certificate = null;
     }
 
     /** Only distinct, exactly certified LP consequences count toward continued sampling. */
@@ -2224,7 +2157,7 @@ final class CountLcg implements AutoCloseable {
 
     /** A detached neighborhood may offer a witness, never a negative or a branch bound. */
     boolean offerCandidate(BigInteger[] value) {
-        if (complete && !paused || value == null || value.length != rootLow.length) return false;
+        if (complete || value == null || value.length != rootLow.length) return false;
         for (int i = 0; i < value.length; i++) {
             charge();
             if (value[i] == null || value[i].compareTo(rootLow[i]) < 0 ||
@@ -2288,7 +2221,7 @@ final class CountLcg implements AutoCloseable {
             // a journal. A diagnostic sink never needs a copy on each pause.
             if (ownCertificate) certificate = differenceProof != null ? differenceProof :
                     CountProof.certificate("lcg:" + detail, low.length, proofScope(), proofSteps, null, infeasible, derivedRows);
-            if (!paused) archive(detail);
+            archive(detail);
         }
         complete = true;
         budget.note("count_lcg", detail + "; decisions=" + decisions + "; conflicts=" + conflicts + "; backjumps=" + jumps +
@@ -2343,7 +2276,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     boolean learn(CountConflict value, CountFactCursor cursor) {
-        if (complete && !paused || imported.size() >= MAX_IMPORTED_CONFLICTS || imported.contains(value) || value.assumptions().size() > 16) return false;
+        if (complete || imported.size() >= MAX_IMPORTED_CONFLICTS || imported.contains(value) || value.assumptions().size() > 16) return false;
         List<Literal> literals = new ArrayList<>();
         for (var row : value.assumptions()) {
             charge();
@@ -2391,7 +2324,7 @@ final class CountLcg implements AutoCloseable {
     }
 
     boolean learn(ExactLinearProgram.Constraint row, CountFactCursor cursor) {
-        if (complete && !paused || importedRows.size() >= 64 || row.terms().size() > 512 ||
+        if (complete || importedRows.size() >= 64 || row.terms().size() > 512 ||
                 row.upper().bitLength() > 2048 || importedRows.contains(row) || rows.contains(row))
             return false;
         if (row.terms().size() > 64 && importedRows.stream().filter(value -> value.terms().size() > 64).count() >= 4)

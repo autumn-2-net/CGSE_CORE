@@ -57,12 +57,11 @@ public class HistoricalCacheStateTest {
             if(test%7==0)for(int i=0;i<n;i++){rows.add(new ExactLinearProgram.Constraint(Map.of(i,BigInteger.ONE),hi[i]));hi[i]=null;}
             boolean oracle=enumerate(0,lower,upper,new BigInteger[n],rows);
             var budget=new PlanningBudget(0,1000000,64L<<20,()->false,System::nanoTime);
-            try(var search=new CountLcg(rows,lo,hi,budget,4096,true)){
+            try(var search=new CountLcg(rows,lo,hi,budget,true)){
                 if(binary)search.learnedRelaxation();
                 for(int round=0;round<100000;round++){
                     boolean done=search.step();state(search);
                     if(!done)continue;
-                    if(search.paused()){search.resume(127);continue;}
                     break;
                 }
                 var point=HistoricalCountAssertions.retained(rows,lo,hi,search);expect(oracle==(point!=null),"oracle mismatch test="+test);

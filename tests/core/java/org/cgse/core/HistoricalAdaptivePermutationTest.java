@@ -57,12 +57,9 @@ public class HistoricalAdaptivePermutationTest {
                 }
                 if (variation != 0) Collections.shuffle(changed, random);
                 var budget = new PlanningBudget(0, 2_000_000, 64L << 20, () -> false, () -> 0L);
-                try (var search = new CountLcg(changed, changedLow, changedHigh, budget, 1024, true).learnedRelaxation()) {
-                    do {
-                        while (!search.step()) {}
-                        if (!search.paused()) break;
-                        search.resume(variation == 1 ? 17 : variation == 2 ? 127 : 4096); resumes++;
-                    } while (true);
+                try (var search = new CountLcg(changed, changedLow, changedHigh, budget, true).learnedRelaxation()) {
+                    resumes += CountFrontierChecks.finish(budget,
+                            variation == 1 ? 17 : variation == 2 ? 127 : 4096, search::step);
                     if (HistoricalCountAssertions.retained(changed, changedLow, changedHigh, search) != null) {
                         if (!feasible) throw new AssertionError("false SAT: " + model + "/" + variation);
                         sat++;

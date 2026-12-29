@@ -127,15 +127,13 @@ public final class PlanningWorkClockTest {
     private static Run run(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
                            ExecutorService[] workers, int prefix) throws Exception {
         var b = budget();
-        try (var search = new CountLcg(rows, low, high, b, 1024).lockBranching()) {
+        try (var search = new CountLcg(rows, low, high, b).lockBranching()) {
             for (int visit = 0; visit < 128; visit++) {
                 boolean resume = visit != 0;
                 if (resume) handoffs++;
                 boolean finished = workers[visit % workers.length].submit(() -> {
                     previousRequest(prefix);
-                    if (resume) search.resume(1024);
-                    while (!search.step()) {}
-                    return !search.paused() || search.counts() != null || search.infeasible();
+                    return CountFrontierChecks.visit(b, 1024, search::step);
                 }).get(30, TimeUnit.SECONDS);
                 if (finished) break;
             }

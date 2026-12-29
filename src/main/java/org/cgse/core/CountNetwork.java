@@ -901,23 +901,20 @@ final class CountNetwork implements CountContinuation.WithProof {
         // those outside the flow graph. Tighten only this private search
         // by complementary slackness. An affordable solution can lie on a
         // more expensive face when slack is positive.
-        if (work < until) {
-            var restricted = new ArrayList<>(original);
-            for (int r = 0; r < rows.size(); r++) {
+        var restricted = new ArrayList<>(original);
+        for (int r = 0; r < rows.size(); r++) {
+            charge();
+            if (equalities.get(r) ||
+                    orientation[r] * pricing.potential[ground].compareTo(pricing.potential[r]) <= 0) continue;
+            var row = rows.get(r);
+            var opposite = new LinkedHashMap<Integer, BigInteger>();
+            for (var entry : row.terms().entrySet()) {
                 charge();
-                if (equalities.get(r) ||
-                        orientation[r] * pricing.potential[ground].compareTo(pricing.potential[r]) <= 0) continue;
-                var row = rows.get(r);
-                var opposite = new LinkedHashMap<Integer, BigInteger>();
-                for (var entry : row.terms().entrySet()) {
-                    charge();
-                    opposite.put(entry.getKey(), entry.getValue().negate());
-                }
-                restricted.add(new ExactLinearProgram.Constraint(opposite, row.upper().negate()));
+                opposite.put(entry.getKey(), entry.getValue().negate());
             }
-            if (until - work >= 1024)
-                repair = CountLcg.proposal(restricted, faceLow, faceHigh, budget, until - work, false);
+            restricted.add(new ExactLinearProgram.Constraint(opposite, row.upper().negate()));
         }
+        repair = CountLcg.proposal(restricted, faceLow, faceHigh, budget, false);
         return false;
     }
 

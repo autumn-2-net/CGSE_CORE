@@ -33,18 +33,15 @@ public final class CountNestedTurnTest {
             try {
                 for (boolean domains : new boolean[]{false, true}) {
                     var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-                    try (var s = CountSupportedSearch.create(rows, low, high, budget, 4096, domains)) {
+                    try (var s = CountSupportedSearch.create(rows, low, high, budget, domains, null)) {
                         check(s != null, "Support not admitted");
-                        long deadline = s.work(); // construction precedes the first scheduled visit
                         for (int visit = 0; visit < 32; visit++) {
                             long q = visit % 3 == 0 ? 4096 : visit % 3 == 1 ? 1 : 137;
-                            deadline += q;
-                            long limit = deadline;
-                            budget.charge(173); // a different arm
-                            if ((visit & 1) == 0) serve(s, budget, q, limit);
-                            else worker.submit(() -> serve(s, budget, q, limit)).get(10, TimeUnit.SECONDS);
-                            check(s.work() == budget.searchWork() - 173L * (visit + 1), "Foreign work entered a slice");
-                            if (!s.paused()) {
+                        budget.charge(173); // a different arm
+                        boolean done = (visit & 1) == 0 ? serve(s, budget, q) :
+                                worker.submit(() -> serve(s, budget, q)).get(10, TimeUnit.SECONDS);
+                        check(s.work() == budget.searchWork() - 173L * (visit + 1), "Foreign work entered a slice");
+                        if (done) {
                                 valid(rows, high, s.counts());
                                 break;
                             }
@@ -95,15 +92,14 @@ public final class CountNestedTurnTest {
         System.out.println("Nested search turns passed");
     }
 
-    private static void serve(CountSupportedSearch s, PlanningBudget budget, long q, long deadline) {
-        s.resume(q);
-        while (true) {
-            long previous = s.work(), started = budget.threadSearchTicks();
-            if (s.step()) break;
-            check(previous < deadline, "Started work before repaying the previous atomic step");
-            check(budget.threadSearchTicks() > started, "Reissued the remainder to a paused child");
+    private static boolean serve(CountSupportedSearch s, PlanningBudget budget, long q) {
+        long before = budget.threadSearchTicks();
+        boolean done = CountFrontierChecks.visit(budget, q, s::step);
+        if (!done) {
+            check(s.counts() == null, "Premature publication");
+            check(budget.threadSearchTicks() - before >= q * PlanningBudget.WORK_SCALE, "Unused support visit");
         }
-        if (s.paused()) check(s.work() >= deadline, "Unused support visit");
+        return done;
     }
 
     private static void valid(List<ExactLinearProgram.Constraint> rows, BigInteger[] high, BigInteger[] x) {

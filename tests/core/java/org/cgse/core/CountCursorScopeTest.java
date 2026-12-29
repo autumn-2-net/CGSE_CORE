@@ -68,8 +68,8 @@ public final class CountCursorScopeTest {
         var second = List.of(row(TWO, ONE));
         try (var a = CountModelViews.create(first, low, high, budget);
              var b = CountModelViews.create(second, low, high, budget);
-             var left = new CountLcg(first, low, high, budget, 100_000);
-             var right = new CountLcg(second, low, high, budget, 100_000)) {
+             var left = new CountLcg(first, low, high, budget);
+             var right = new CountLcg(second, low, high, budget)) {
             CountFactCursor cursor = stream.equals("bounds") ? new CountModelViews.BoundCursor() : new CountFactCursor();
             pressure.active = true;
             try {

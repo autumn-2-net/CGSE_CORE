@@ -247,9 +247,9 @@ public final class NextAllocationFeedbackTest {
 
         // A declined search owns no variable arrays. Priority setup must
         // leave that outcome inconclusive and release all memory.
-        b = budget();
+        b = new PlanningBudget(0, 16384, 512, () -> false, System::nanoTime);
         try (var declined = new CountLcg(List.of(), new BigInteger[]{BigInteger.ZERO},
-                new BigInteger[]{BigInteger.ONE}, b, 1).lowFirstColumns(1)) {
+                new BigInteger[]{BigInteger.ONE}, b).lowFirstColumns(1)) {
             check(declined.step() && declined.counts() == null && !declined.infeasible(), "declined search");
         }
         check(b.reservedBytes() == 0, "declined search leak");

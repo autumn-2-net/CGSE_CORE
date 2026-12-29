@@ -52,15 +52,14 @@ public final class CountRootVisitTest {
 
     private static void direct(BigInteger offset, int i, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 16_384, () -> false);
-        try (var work = new CountLcg(demand(offset, i), box(WIDE, offset), box(WIDE, offset.add(ONE)), budget, 32_768)) {
+        try (var work = new CountLcg(demand(offset, i), box(WIDE, offset), box(WIDE, offset.add(ONE)), budget)) {
             int visits = 0;
             while (true) {
-                boolean done = (++visits & 1) == 0 ? work.step() : worker.submit(work::step).get(10, TimeUnit.SECONDS);
+                boolean done = (++visits & 1) == 0 ? CountFrontierChecks.visit(budget, 1, work::step) :
+                        worker.submit(() -> CountFrontierChecks.visit(budget, 1, work::step)).get(10, TimeUnit.SECONDS);
                 if (visits > 64) throw new AssertionError("Repeated cold starts");
-                if (!done) continue;
-                if (!work.paused()) break;
+                if (done) break;
                 if (work.infeasible() || work.counts() != null) throw new AssertionError("Pause was published");
-                work.resume(1);
             }
             point(work.counts(), offset, i, WIDE);
         }
@@ -99,7 +98,7 @@ public final class CountRootVisitTest {
 
     private static void boundaries() {
         var small = new PlanningBudget(0, 16_384, 1L << 20, () -> false, System::nanoTime);
-        try (var search = new CountLcg(demand(ZERO, 0), box(WIDE, ZERO), box(WIDE, ONE), small, 32_768)) {
+        try (var search = new CountLcg(demand(ZERO, 0), box(WIDE, ZERO), box(WIDE, ONE), small)) {
             if (!search.step() || search.counts() != null || search.infeasible())
                 throw new AssertionError("Workspace refusal became a conclusion");
         }
@@ -107,9 +106,9 @@ public final class CountRootVisitTest {
 
         var cancel = new AtomicBoolean();
         var b = new PlanningBudget(0, 16_384, cancel::get);
-        try (var work = new CountLcg(demand(ZERO, 1), box(WIDE, ZERO), box(WIDE, ONE), b, 32_768)) {
+        try (var work = new CountLcg(demand(ZERO, 1), box(WIDE, ZERO), box(WIDE, ONE), b)) {
             cancel.set(true);
-            while (!work.step() || work.paused()) if (work.paused()) work.resume(32_768);
+            CountFrontierChecks.finish(b, 32_768, work::step);
             throw new AssertionError("Cancellation ignored");
         } catch (CancellationException expected) {}
         if (b.reservedBytes() != 0) throw new AssertionError("Cancelled workspace retained");
@@ -120,7 +119,7 @@ public final class CountRootVisitTest {
         var low = box(WIDE, offset);
         var high = box(WIDE, offset.add(ONE));
         var budget = new PlanningBudget(0, 50_000, () -> false);
-        try (var solver = new CountLcg(demand(offset, 1), low, high, budget, 32_768)) {
+        try (var solver = new CountLcg(demand(offset, 1), low, high, budget)) {
             long first = budget.searchTicks();
             solver.minimizeIntegerConflicts();
             long second = budget.searchTicks();
@@ -130,7 +129,7 @@ public final class CountRootVisitTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Width check workspace retained");
         var cancel = new AtomicBoolean();
         var b = new PlanningBudget(0, 50_000, cancel::get);
-        var solver = new CountLcg(demand(offset, 1), low, high, b, 32_768);
+        var solver = new CountLcg(demand(offset, 1), low, high, b);
         cancel.set(true);
         try {
             solver.minimizeIntegerConflicts();

@@ -37,7 +37,7 @@ public final class CountSupplyPropagationTest {
         var low = new BigInteger[n];
         Arrays.fill(low, ZERO);
         var b = budget();
-        try (var search = new CountLcg(rows, low, new BigInteger[n], b, 1_000_000, goal == 3)) {
+        try (var search = new CountLcg(rows, low, new BigInteger[n], b, goal == 3)) {
             while (!search.step()) {}
             if (goal == 2) {
                 var answer = search.counts();
