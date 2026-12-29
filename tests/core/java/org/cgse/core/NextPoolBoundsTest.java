@@ -122,7 +122,7 @@ public final class NextPoolBoundsTest {
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
         try (var bounds = new CapturedPoolBounds<>(rules.size(), i -> rules.get(i).recipe(), i -> i, "target",
                 k -> valueOf(k.equals("target") ? -10 : stock.getOrDefault(k, 0L)), Set.of(), Map.of(), Map.of(),
-                b, b.remainingCompilationWork())) {
+                b)) {
             while (!bounds.step()) {}
             check(bounds.fits(rules.size(), 0, 0), "unavailable model");
             long bytes = bounds.admit(rows);
@@ -237,7 +237,7 @@ public final class NextPoolBoundsTest {
             var external = unlimited ? Set.of(1) : Set.<Integer>of();
             try (var bounds = new CapturedPoolBounds<>(4, rules::get, i -> i, 0,
                     k -> valueOf(stock[k] - goals[k]), external, Map.of(3, (long) goals[3]),
-                    Map.of(2, 4), b, b.remainingCompilationWork())) {
+                    Map.of(2, 4), b)) {
                 while (!bounds.step()) {}
                 long bytes = bounds.admit(rows);
                 stock[2] += vector[4];
@@ -274,13 +274,16 @@ public final class NextPoolBoundsTest {
                     cancelled::get, System::nanoTime, true);
             var rows = new ArrayList<ExactLinearProgram.Constraint>();
             try (var bounds = new CapturedPoolBounds<>(rules.size(), i -> rules.get(i).recipe(), i -> i,
-                    "target", k -> ONE, mode == 2 ? Set.of("target") : Set.of(), Map.of(), Map.of(), b, 100_000)) {
+                    "target", k -> ONE, mode == 2 ? Set.of("target") : Set.of(), Map.of(), Map.of(), b)) {
                 if (mode == 3) {
                     check(!bounds.step(), "wide model must yield");
                     cancelled.set(true);
                 }
                 while (!bounds.step()) {}
-                check(mode != 3 && bounds.admit(rows) == 0 && rows.isEmpty(), rows);
+                check((mode == 1 || mode == 2) && bounds.admit(rows) == 0 && rows.isEmpty(), rows);
+            } catch (PlanningBudget.Exhausted stop) {
+                check(mode == 0 && stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                        b.remainingCompilationWork() == 0 && b.searchWork() == 0 && rows.isEmpty(), stop);
             } catch (CancellationException stop) {
                 check(mode == 3, stop);
             }

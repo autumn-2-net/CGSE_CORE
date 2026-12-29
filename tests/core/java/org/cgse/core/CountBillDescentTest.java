@@ -123,7 +123,7 @@ public final class CountBillDescentTest {
         var counts = actual.values().toArray(BigInteger[]::new);
         try (var fixed = CountScheduleInput.fixed(rules, Map.of(plan.target(), valueOf(plan.amount())),
                 PlanningInventory.exactSnapshot(funded), Set.of(), budget);
-             var reverse = new CountReverseSchedule<>(fixed, counts, budget, 100_000)) {
+             var reverse = new CountReverseSchedule<>(fixed, counts, budget)) {
             while (!reverse.step()) {}
             if (reverse.witness() == null) throw new AssertionError("Lost reverse word");
             var needed = PlanVerifier.initialExact(reverse.witness(), plan.recipes(), plan.target(), plan.amount(), plan.seeds());
