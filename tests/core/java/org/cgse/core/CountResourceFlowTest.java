@@ -101,11 +101,8 @@ public final class CountResourceFlowTest {
         var budget = budget(new AtomicBoolean(), 32L << 20);
         boolean result;
         try (var views = CountModelViews.create(data.rows, data.low, data.high, budget);
-             var flow = new CountNetwork(views.original().rows(), data.low, data.high, budget, data.price, quantum)) {
-            do {
-                if (flow.paused()) flow.resume(quantum);
-                while (!flow.step()) {}
-            } while (flow.paused());
+             var flow = new CountNetwork(views.original().rows(), data.low, data.high, budget, data.price)) {
+            CountFrontierChecks.finish(budget, quantum, flow::step);
             var counts = flow.counts();
             if (counts != null && (!valid(data, counts) || flow.infeasible()))
                 throw new AssertionError("invalid shipment");
@@ -121,6 +118,30 @@ public final class CountResourceFlowTest {
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("retained workspace");
         return result;
+    }
+
+    /** Compare ordinary costed flow to every assignment before the
+     * resource row is applied. Fixed offsets can have arbitrary sign. */
+    private static void minimum(Instance data) {
+        var rows = new ArrayList<>(data.rows());
+        var cost = new TreeMap<>(rows.remove(data.price()).terms());
+        cost.remove(data.low().length - 1);
+        var objective = new BigInteger[data.low().length];
+        Arrays.fill(objective, ZERO);
+        cost.forEach((id, value) -> objective[id] = value);
+        var network = new Instance(rows, data.low(), data.high(), -1);
+        var optimum = enumerate(network).stream().map(p -> amount(cost, p)).min(BigInteger::compareTo);
+        var b = budget(new AtomicBoolean(), 32L << 20);
+        try (var flow = new CountNetwork(rows, data.low(), data.high(), b).minimize(objective)) {
+            CountFrontierChecks.finish(b, 1, flow::step);
+            var point = flow.counts();
+            if (optimum.isPresent()) {
+                if (flow.infeasible() || point == null || !valid(network, point) ||
+                        !amount(cost, point).equals(optimum.orElseThrow()))
+                    throw new AssertionError("Missed minimum transport cost " + b.diagnostics());
+            } else if (point != null) throw new AssertionError("Unexpected feasible flow");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Cost graph retained");
     }
 
     private static void moreExpensiveFace() {
@@ -145,24 +166,22 @@ public final class CountResourceFlowTest {
                 new BigInteger[] {null, null}, 1);
         var cancelled = new AtomicBoolean();
         var budget = budget(cancelled, 32L << 20);
-        try (var flow = new CountNetwork(data.rows, data.low, data.high, budget, data.price, 32_768)) {
+        try (var flow = new CountNetwork(data.rows, data.low, data.high, budget, data.price)) {
             while (!flow.step()) {}
             if (!Arrays.equals(flow.counts(), new BigInteger[] {ZERO, size}) || flow.progress() != 1)
                 throw new AssertionError("expanded the flow one token at a time");
         }
-        try (var flow = new CountNetwork(data.rows, data.low, data.high, budget, data.price, 1)) {
-            while (!flow.step()) {}
-            if (!flow.paused()) throw new AssertionError("did not pause");
+        try (var flow = new CountNetwork(data.rows, data.low, data.high, budget, data.price)) {
+            if (CountFrontierChecks.visit(budget, 1, flow::step)) throw new AssertionError("did not yield");
             cancelled.set(true);
             try {
-                flow.resume(32_768);
                 while (!flow.step()) {}
                 throw new AssertionError("ignored cancellation");
             } catch (CancellationException expected) {}
         }
         if (budget.reservedBytes() != 0) throw new AssertionError("cancelled flow leaked");
         var tiny = budget(new AtomicBoolean(), 100);
-        try (var flow = new CountNetwork(data.rows, data.low, data.high, tiny, data.price, 1024)) {
+        try (var flow = new CountNetwork(data.rows, data.low, data.high, tiny, data.price)) {
             if (!flow.step() || flow.infeasible() || flow.counts() != null)
                 throw new AssertionError("refused workspace is inconclusive");
         }
@@ -227,6 +246,7 @@ public final class CountResourceFlowTest {
         int conclusive = 0, payable = 0;
         for (int trial = 0; trial < 1024; trial++) {
             var data = generate(random, trial);
+            if ((trial & 1) == 0) minimum(data);
             var answers = enumerate(data);
             payable += answers.size();
             for (int quantum : new int[] {1, 32_768})

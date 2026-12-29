@@ -161,7 +161,7 @@ final class CountViewSearch implements AutoCloseable {
             else if (engine == Engine.RESOURCE_FLOW) {
                 covering = true; // An infeasible relaxation excludes the view.
                 specialist = new CountNetwork(view.rows(), domains.lower(), domains.upper(), budget,
-                        view.shape().resourceRow(), quantum);
+                        view.shape().resourceRow());
             }
             else if (engine == Engine.SEPARATOR) {
                 covering = true;

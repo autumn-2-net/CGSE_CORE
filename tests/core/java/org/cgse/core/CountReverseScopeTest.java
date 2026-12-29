@@ -59,9 +59,8 @@ public final class CountReverseScopeTest {
         testPoint(rows, lo, hi, ZERO, ONE);
         try (var root = CountModelViews.create(rows, lo, hi, b)) {
             var v = root.original();
-            try (var n = new CountNetwork(v.rows(), new BigInteger[]{ONE, ZERO}, hi, b, 2, 65536)) {
+            try (var n = new CountNetwork(v.rows(), new BigInteger[]{ONE, ZERO}, hi, b, 2)) {
                 while (!n.step()) {}
-                if (n.paused()) throw new AssertionError("Fixture local cutoff");
                 n.publishBounds(root, v);
             }
             var d = root.domains(v);

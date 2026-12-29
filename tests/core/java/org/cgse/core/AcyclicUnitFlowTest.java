@@ -162,10 +162,10 @@ public final class AcyclicUnitFlowTest {
             if (n == 64) {
                 var limited = new PlanningBudget(0, 65_536, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true)
                         .acyclicUnitFlow(true);
-                check(AcyclicUnitFlow.propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, limited) == null,
-                        "projected network should fall back");
-                check(limited.diagnostics().contains("work_limit"), "network limit");
-                check(limited.searchWork() > 0 && limited.searchWork() < 8192 && limited.reservedBytes() == 0, "reserve fallback");
+                var paid = AcyclicUnitFlow.propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, limited);
+                replay(rs, stock, paid, 0, 1);
+                check(limited.searchWork() > 0 && limited.searchWork() <= 65_536 && limited.reservedBytes() == 0,
+                        "accounted transfer");
             }
             if (n < 128) replay(rs, stock, hint, 0, 1);
             else check(hint == null, "large block");

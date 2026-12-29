@@ -7,6 +7,19 @@ package org.cgse.core;
 final class CountFrontierChecks {
     private CountFrontierChecks() {}
 
+    static int finish(CountContinuation search, PlanningBudget budget, long units,
+                      java.util.concurrent.ExecutorService worker) throws Exception {
+        if (units == Long.MAX_VALUE) {
+            while (!search.step()) {}
+            return 0;
+        }
+        int turns = 0;
+        while (!(worker == null ? visit(budget, units, search::step)
+                : worker.submit(() -> visit(budget, units, search::step)).get(30, java.util.concurrent.TimeUnit.SECONDS)))
+            turns++;
+        return turns;
+    }
+
     static boolean visit(PlanningBudget budget, long units, java.util.function.BooleanSupplier frontier) {
         var queue = new AnytimeQueue(budget);
         queue.add(frontier, Math.multiplyExact(units, PlanningBudget.WORK_SCALE), 0);
