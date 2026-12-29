@@ -86,7 +86,7 @@ public final class CountPackingPriceReuseTest {
             check(((int) get(search, "certificate") == 2) == (scale > 1), "Wrong cached arithmetic width");
             // Non-finite proposed prices normalize to zero, including after a
             // fully built nonzero certificate. No former weight may survive.
-            var cost = (double[]) get(frame, "cost");
+            var cost = ((CountPackingTableau) frame).cost;
             for (double value : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
                 weights[m - 1] = 65536; prices(search, frame, weights);
                 possible.invoke(search, frame);
@@ -129,7 +129,7 @@ public final class CountPackingPriceReuseTest {
     }
 
     private static void prices(Object search, Object frame, long[] weights) throws Exception {
-        double[] scales = (double[]) get(search, "scales"), cost = (double[]) get(frame, "cost");
+        double[] scales = (double[]) get(search, "scales"), cost = ((CountPackingTableau) frame).cost;
         int n = (int) get(search, "n"); double objective = (double) get(search, "objectiveScale");
         for (int r = 0; r < weights.length; r++) cost[n + r] = -(weights[r] / 65536.0) * scales[r] / objective;
     }

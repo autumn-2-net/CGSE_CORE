@@ -117,11 +117,28 @@ public final class CountPackingCenterTest {
         check(ledger.reservedBytes() == 0, "numeric refusal retained memory");
     }
 
+    // The single row forces all bits to one. No finite multiplier attains
+    // the limiting Bernoulli distribution, but the ranking must settle.
+    private static void forced(int weight) {
+        var budget = new PlanningBudget(0, WORK, SPACE, () -> false, System::nanoTime);
+        long[][] a = new long[1][64];
+        Arrays.fill(a[0], -1);
+        int[] map = new int[64]; Arrays.setAll(map, i -> i);
+        try (var center = CountPackingCenter.create(a, new long[]{-64}, 8, new double[]{0}, budget, weight)) {
+            while (!center.step()) {}
+            check(center.ready(), "Diverging price blocked a converged Boolean ordering");
+            var window = CountPackingSchedule.ranked(64, 8, budget);
+            check(center.arrange(window, map) == -1L, "Forced ordering lost its preferred mask");
+        }
+        check(budget.reservedBytes() == 0, "Forced center retained memory");
+    }
+
     public static void main(String[] args) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         try {
             for (int weight = 1; weight <= 3; weight++) {
                 crossover(weight);
+                forced(weight);
                 interrupted(weight);
                 for (boolean scaled : new boolean[]{false, true}) {
                     var current = separated(null, scaled, weight);

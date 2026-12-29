@@ -47,7 +47,7 @@ public final class CountPackingLpSearchTest {
                 try (var search = CountPackingLpSearch.create(a, b, budget)) {
                     check(search != null, "Small exact domain declined");
                     var frame = ((Object[]) get(search, "frames"))[0];
-                    var cost = (double[]) get(frame, "cost");
+                    var cost = ((CountPackingTableau) frame).cost;
                     var scales = (double[]) get(search, "scales");
                     double objective = (double) get(search, "objectiveScale");
                     var possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
@@ -76,6 +76,9 @@ public final class CountPackingLpSearchTest {
             check(positives == 128 && prunes >= 100, "Positive or exact-bound coverage disappeared");
             check(implications >= 20, "Reduced-cost fixing was silently disabled");
             reusedDepths = reuseBuffers();
+            boundFlips();
+            cycling();
+            memory();
             pricedBoundaries();
             boundaries(worker);
             scope();
@@ -83,7 +86,7 @@ public final class CountPackingLpSearchTest {
         } finally { worker.shutdownNow(); }
         System.out.println("Packing LP: 192 exhaustive domains, " + positives + " exact witnesses, " + prunes +
                 " checked box prunes, " + implications + " checked fixings, " + reusedDepths +
-                " retained depth buffers; scope, budgets and handoffs passed");
+                " sibling depth visits; scope, budgets and handoffs passed");
     }
 
     private static Long solve(long[][] a, long[] b, ExecutorService worker) throws Exception {
@@ -102,29 +105,100 @@ public final class CountPackingLpSearchTest {
     }
 
     private static int reuseBuffers() throws Exception {
-        int n = 12; long[][] a = new long[4][n]; long[] b = {87, 93, 99, -1000};
-        var random = new Random(618);
-        for (int r = 0; r < 3; r++) for (int j = 0; j < n; j++) a[r][j] = 1 + random.nextInt(30);
-        Arrays.fill(a[3], -100);
+        // Every item costs two and the residual capacity is always odd.
+        // Rounding the one fractional column up is infeasible, so traversal
+        // must visit both children and restore sibling ownership.
+        int n = 6;
+        long[][] a = new long[2][n]; long[] b = {7, -3};
+        Arrays.fill(a[0], 2);
+        Arrays.fill(a[1], -1);
         var budget = budget(40_000_000, 64L << 20, () -> false);
+        int reused = 0;
         try (var search = CountPackingLpSearch.create(a, b, budget)) {
-            // Repeated copies at the same depth must not allocate a new basis
-            // or carry the previous sibling's fixings/branch state forward.
-            var frames = (Object[]) get(search, "frames");
-            var copy = CountPackingLpSearch.class.getDeclaredMethod("copy", frames[0].getClass());
-            copy.setAccessible(true);
-            Object first = copy.invoke(search, frames[0]);
-            var tableau = get(first, "tableau"); var basis = get(first, "basis");
-            set(first, "fixed", -1L); set(first, "ones", -1L); set(first, "branch", 7); set(first, "turn", 2);
-            set(first, "iterations", 500);
-            Object second = copy.invoke(search, frames[0]);
-            check(first == second && get(second, "tableau") == tableau && get(second, "basis") == basis,
-                    "Reallocated a retained depth");
-            check((long) get(second, "fixed") == 0 && (long) get(second, "ones") == 0 &&
-                    (int) get(second, "branch") == -1 && (int) get(second, "turn") == 0 &&
-                    (int) get(second, "iterations") == 0, "Sibling inherited stale state");
-            return 1;
+            var frames = (CountPackingTableau[]) get(search, "frames");
+            var retained = new CountPackingTableau[n + 1];
+            while (!search.step()) {
+                int depth = (int) get(search, "depth");
+                if (depth <= 0) continue;
+                var frame = frames[depth];
+                if (retained[depth] == null) retained[depth] = frame;
+                else check(frame == retained[depth], "Reallocated a retained depth");
+                var parent = frames[depth - 1];
+                if ((int) get(parent, "turn") != 2) continue;
+                int column = (int) get(parent, "branch");
+                long fixed = (long) get(frame, "fixed"), ones = (long) get(frame, "ones");
+                long branch = 1L << column;
+                check((fixed & branch) != 0 && ((ones & branch) != 0) != (boolean) get(parent, "first"),
+                        "Stale sibling in fixed box");
+                reused++;
+            }
+            check(search.feasible() && fits(a, b, search.assignment(), a.length), "Sibling search lost a point");
+            check(reused > 0, "No siblings explored");
+            return reused;
         } finally { check(budget.reservedBytes() == 0, "Depth buffers leaked"); }
+    }
+
+    private static void boundFlips() {
+        // Upper statuses distinguish all these tableaux with the same basis.
+        var budget = budget(40_000_000, 64L << 20, () -> false);
+        for (int n : new int[]{64, 65, 129}) {
+            long[] ones = new long[n]; Arrays.fill(ones, 1);
+            var lp = new CountPackingCore.Relaxation(new long[][]{ones}, new long[]{n}, ones, budget);
+            while (!lp.done) check(lp.step(), "Nonbasic bound flip treated as a cycle");
+            for (int j = 0; j < n; j++) check(lp.point[j] == 1, "Upper status was truncated");
+        }
+    }
+
+    private static void cycling() {
+        // Beale's degenerate six-pivot orbit at x=0. Least-index pivots
+        // resolve the tie, reaching the bounded optimum (1,0,1,0).
+        var budget = budget(120_000, 64L << 20, () -> false);
+        var table = new CountPackingTableau(4, 3, budget);
+        double[][] a = {{0.5, -5.5, -2.5, 9}, {0.5, -1.5, -0.5, 1}, {1, 0, 0, 0}};
+        for (int i = 0; i < a.length; i++) {
+            System.arraycopy(a[i], 0, table.tableau[i], 0, 4);
+            table.tableau[i][4 + i] = 1;
+            table.basis[i] = 4 + i;
+            table.basic[4 + i] = true;
+        }
+        table.point[6] = 1;
+        System.arraycopy(new double[]{10, -57, -9, -24}, 0, table.cost, 0, 4);
+        int status;
+        do status = table.primal(); while (status == 0);
+        check(status == 1, "Cycling candidate did not recover");
+        check(Arrays.equals(Arrays.copyOf(table.point, 4), new double[]{1, 0, 1, 0}),
+                "Cycle recovery failed original coordinates");
+    }
+
+    private static void memory() {
+        long[][] a = new long[2][64]; long[] b = {64, -64};
+        Arrays.fill(a[0], 1); Arrays.fill(a[1], -1);
+        var small = budget(40_000_000, 16L << 10, () -> false);
+        try (var search = CountPackingLpSearch.create(a, b, small)) {
+            check(search != null, "Unused future branches blocked an integral root");
+            while (!search.step()) {}
+            check(search.feasible() && search.assignment() == -1L, "Low-memory root lost a column");
+        }
+        check(small.reservedBytes() == 0, "Shallow search leaked");
+
+        long[][] branch = {{2, 2, 2}, {-1, -1, -1}};
+        long[] target = {3, -1};
+        var large = budget(40_000_000, 64L << 20, () -> false);
+        long rootBytes;
+        try (var search = CountPackingLpSearch.create(branch, target, large)) {
+            rootBytes = large.reservedBytes();
+            while (!search.step()) {}
+            check(search.feasible() && fits(branch, target, search.assignment(), 2), "Complete tree lost a point");
+            check(large.reservedBytes() > rootBytes, "Child basis was not charged");
+        }
+        check(large.reservedBytes() == 0, "Child workspace leaked");
+        var shallow = budget(40_000_000, rootBytes, () -> false);
+        try (var lp = new CountPackingNeighborhood(branch, target, 0, shallow, CountPackingNeighborhood.Mode.RELAXATION)) {
+            check(shallow.reservedBytes() == rootBytes, "Root declined");
+            while (!lp.step()) {}
+            check(!lp.feasible() && !lp.provedInfeasible(), "Missing child workspace became a conclusion");
+        }
+        check(shallow.reservedBytes() == 0, "Child memory denial leaked");
     }
 
     private static void boundaries(ExecutorService worker) throws Exception {
@@ -144,6 +218,13 @@ public final class CountPackingLpSearchTest {
         check(CountPackingLpSearch.create(new long[2][65], new long[2], budget) == null, "Oversized mask admitted");
         check(CountPackingLpSearch.create(new long[][] {{1}, {1, 2}}, new long[2], budget) == null, "Unequal widths admitted");
         check(CountPackingLpSearch.create(new long[][] {{1}}, new long[] {1}, budget) == null, "Missing demand admitted");
+        long[][] many = new long[40][1];
+        long[] manyBounds = new long[many.length];
+        for (int i = 0; i < many.length; i++)
+            many[i][0] = manyBounds[i] = i == 0 ? -1 : i;
+        check(Objects.equals(solve(many, manyBounds, worker), 1L), "Capacity rows were confused with bit columns");
+        manyBounds[39]--;
+        check(solve(many, manyBounds, worker) == null, "Last resource disappeared in a wide tableau");
         long rounded = 1L << 53;
         check(solve(new long[][] {{rounded + 1}, {-rounded}}, new long[] {rounded + 1, -(rounded + 1)}, null) == null,
                 "Rounded doubles published an infeasible exact demand");
@@ -189,7 +270,7 @@ public final class CountPackingLpSearchTest {
         try (var search = CountPackingLpSearch.create(a, b, budget)) {
             check(search != null, "Priced boundary refused");
             Object frame = ((Object[]) get(search, "frames"))[0];
-            double[] cost = (double[]) get(frame, "cost"), scales = (double[]) get(search, "scales");
+            double[] cost = ((CountPackingTableau) frame).cost, scales = (double[]) get(search, "scales");
             int n = a[0].length; double objective = (double) get(search, "objectiveScale");
             for (int r = 0; r < prices.length; r++) cost[n + r] = -prices[r] * scales[r] / objective;
             var possible = CountPackingLpSearch.class.getDeclaredMethod("possible", frame.getClass());
@@ -200,7 +281,7 @@ public final class CountPackingLpSearchTest {
             check(((long) get(search, "wideBounds") > 0) == wide, "Overflow boundary used the wrong arithmetic");
             // Changing a nonbasic bound must preserve the original capacity
             // equations, even when its basic slack becomes temporarily negative.
-            var point = (double[]) get(frame, "point");
+            var point = ((CountPackingTableau) frame).point;
             for (int r = 0; r < prices.length; r++) {
                 double activity = point[n + r], expected = b[r] / scales[r];
                 for (int j = 0; j < n; j++) activity += (a[r][j] / scales[r]) * point[j];

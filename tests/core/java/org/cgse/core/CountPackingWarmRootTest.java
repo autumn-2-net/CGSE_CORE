@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -34,14 +33,10 @@ public final class CountPackingWarmRootTest {
         for (int r = 0; r < m; r++) b[r] /= 2;
         var stop = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, stop::get, System::nanoTime);
-        var type = Class.forName("org.cgse.core.CountPackingCore$Relaxation");
-        var ctor = type.getDeclaredConstructor(long[][].class, long[].class, long[].class, PlanningBudget.class);
-        ctor.setAccessible(true);
-        Object parent = ctor.newInstance(a, b, profit, budget);
-        var step = type.getDeclaredMethod("step"); step.setAccessible(true);
-        while (!(boolean) get(parent, "done")) check((boolean) step.invoke(parent), "Parent relaxation declined");
-        double[] point = (double[]) get(parent, "point");
-        int[] basis = (int[]) get(parent, "basis");
+        var parent = new CountPackingCore.Relaxation(a, b, profit, budget);
+        while (!parent.done) check(parent.step(), "Parent relaxation declined");
+        double[] point = parent.point;
+        int[] basis = parent.basis;
         var selected = new ArrayList<Integer>();
         for (int column : basis) if (column < width) selected.add(column);
         while (selected.size() < 8) {
@@ -188,12 +183,12 @@ public final class CountPackingWarmRootTest {
     }
 
     private static void equations(Object search, long[][] rows, long[] bounds, double[] sourceScales) throws Exception {
-        Object frame = ((Object[]) get(search, "frames"))[0];
+        var frame = ((CountPackingTableau[]) get(search, "frames"))[0];
         int n = rows[0].length, m = rows.length - 1;
         var scales = (double[]) get(search, "scales");
-        var point = (double[]) get(frame, "point");
-        var table = (double[][]) get(frame, "tableau");
-        var basis = (int[]) get(frame, "basis"); var cost = (double[]) get(frame, "cost");
+        var point = frame.point;
+        var table = frame.tableau;
+        var basis = frame.basis; var cost = frame.cost;
         double objective = (double) get(search, "objectiveScale");
         for (int r = 0; r < m; r++) {
             if (scales[r] != sourceScales[r]) scaled++;
@@ -219,10 +214,9 @@ public final class CountPackingWarmRootTest {
         return j < n ? rows[r][j] / scales[r] : j == n + r ? 1 : 0;
     }
     private static CountPackingLpSearch.Root root(long[][] rows, long[] bounds, PlanningBudget budget,
-                                                   Object parent, int[] free, boolean[] seed) throws Exception {
-        return new CountPackingLpSearch.Root(rows, bounds, budget, (double[][]) get(parent, "tableau"),
-                (double[]) get(parent, "point"), (double[]) get(parent, "cost"), (int[]) get(parent, "basis"),
-                (double[]) get(parent, "scales"), (double) get(parent, "objectiveScale"), free, seed);
+                                                  CountPackingCore.Relaxation parent, int[] free, boolean[] seed) {
+        return new CountPackingLpSearch.Root(rows, bounds, budget, parent.tableau, parent.point,
+                parent.cost, parent.basis, parent.scales, parent.objectiveScale, free, seed);
     }
     private static boolean fits(long[][] rows, long[] bounds, long mask, int count) {
         for (int r = 0; r < count; r++) {
@@ -232,10 +226,10 @@ public final class CountPackingWarmRootTest {
         }
         return true;
     }
-    private static long hash(Object value) throws Exception {
-        return Arrays.deepHashCode((double[][]) get(value, "tableau")) * 31L +
-                Arrays.hashCode((double[]) get(value, "point")) * 17L +
-                Arrays.hashCode((double[]) get(value, "cost")) * 7L + Arrays.hashCode((int[]) get(value, "basis"));
+    private static long hash(CountPackingTableau value) {
+        return Arrays.deepHashCode(value.tableau) * 31L +
+                Arrays.hashCode(value.point) * 17L +
+                Arrays.hashCode(value.cost) * 7L + Arrays.hashCode(value.basis);
     }
     private static Object get(Object value, String name) throws Exception {
         var field = value.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(value);

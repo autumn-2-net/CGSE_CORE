@@ -449,23 +449,14 @@ final class CountPackingCore implements CountContinuation {
     }
 
     /** Primal simplex with variable bounds; the tableau has capacity rows only. */
-    static final class Relaxation {
-        final double[][] tableau;
-        final double[] point, cost;
+    static final class Relaxation extends CountPackingTableau {
         final double[] scales;
         final double objectiveScale;
-        final int[] basis;
-        final boolean[] basic;
-        final int n, m;
-        final PlanningBudget budget;
         boolean done;
-        int degeneracies;
 
         Relaxation(long[][] a, long[] b, long[] c, PlanningBudget budget) {
-            n = c.length; m = b.length; this.budget = budget;
-            tableau = new double[m][n + m]; point = new double[n + m]; cost = new double[n + m];
+            super(c.length, b.length, budget);
             scales = new double[m];
-            basis = new int[m]; basic = new boolean[n + m];
             objectiveScale = Math.max(1, Arrays.stream(c).max().orElse(1));
             for (int i = 0; i < n; i++) cost[i] = c[i] / objectiveScale;
             for (int r = 0; r < m; r++) {
@@ -479,44 +470,9 @@ final class CountPackingCore implements CountContinuation {
         double price(int row) { return -cost[n + row] * objectiveScale / scales[row]; }
 
         boolean step() {
-            int enter = -1; double gain = 1e-7;
-            budget.charge((n + m + 3L) / 4);
-            for (int i = 0; i < n + m; i++) if (!basic[i]) {
-                double improvement = point[i] > 0.5 ? -cost[i] : cost[i];
-                if (improvement > gain) { enter = i; gain = improvement; if (degeneracies > m + n) break; }
-            }
-            if (enter < 0) { done = true; return true; }
-            double direction = point[enter] > 0.5 ? -1 : 1;
-            double delta = enter < n ? 1 : Double.POSITIVE_INFINITY; int leave = -1;
-            budget.charge(m);
-            for (int r = 0; r < m; r++) {
-                double a = tableau[r][enter] * direction, x = point[basis[r]];
-                double step = a > 1e-10 ? x / a : a < -1e-10 && basis[r] < n ? (1 - x) / -a : Double.POSITIVE_INFINITY;
-                if (step < delta - 1e-9 || Math.abs(step - delta) <= 1e-9 && leave >= 0 && basis[r] < basis[leave]) {
-                    delta = Math.max(0, step); leave = r;
-                }
-            }
-            if (!Double.isFinite(delta)) return false;
-            if (delta < 1e-9) degeneracies++; else degeneracies = 0;
-            for (int r = 0; r < m; r++) point[basis[r]] -= tableau[r][enter] * direction * delta;
-            point[enter] += direction * delta;
-            if (leave < 0) return true;
-            int outgoing = basis[leave];
-            point[outgoing] = outgoing < n && point[outgoing] > 0.5 ? 1 : 0;
-            double pivot = tableau[leave][enter];
-            if (!Double.isFinite(pivot) || Math.abs(pivot) < 1e-12) return false;
-            // A complete pivot is the continuation boundary. Charge every row
-            // before mutating it, with cancellation checks between rows.
-            budget.charge((n + m + 3L) / 4);
-            for (int i = 0; i < n + m; i++) tableau[leave][i] /= pivot;
-            for (int r = 0; r < m; r++) if (r != leave) {
-                budget.charge((n + m + 3L) / 4); double a = tableau[r][enter];
-                for (int i = 0; i < n + m; i++) tableau[r][i] -= a * tableau[leave][i];
-            }
-            budget.charge((n + m + 3L) / 4); double a = cost[enter];
-            for (int i = 0; i < n + m; i++) cost[i] -= a * tableau[leave][i];
-            basic[outgoing] = false; basic[enter] = true; basis[leave] = enter;
-            return true;
+            int status = primal();
+            done = status == 1;
+            return status >= 0;
         }
     }
 }

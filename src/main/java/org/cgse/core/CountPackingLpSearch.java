@@ -37,24 +37,23 @@ final class CountPackingLpSearch implements AutoCloseable {
                 double[][] tableau, double[] point, double[] cost, int[] basis,
                 double[] scales, double objectiveScale, int[] free, boolean[] seed) {}
 
-    private static final class Frame {
-        final double[][] tableau;
-        final double[] point, cost;
-        final int[] basis;
-        final boolean[] basic;
+    private static final class Frame extends CountPackingTableau {
         long fixed, ones;
-        int branch = -1, turn, iterations;
+        int branch = -1, turn;
         boolean first;
 
-        Frame(int rows, int columns) {
-            tableau = new double[rows][columns];
-            point = new double[columns]; cost = new double[columns];
-            basis = new int[rows]; basic = new boolean[columns];
+        Frame(int n, int m, PlanningBudget budget) { super(n, m, budget); }
+
+        static long bytes(int n, int m) {
+            // Tableau rows, primitive work arrays, ordered basis and cycle anchor.
+            long width = n + (long) m, overhead = 512 + 24 * width + 48L * m;
+            return m > (Long.MAX_VALUE - overhead) / (8 * width)
+                ? Long.MAX_VALUE : overhead + 8 * width * m;
         }
     }
 
     static CountPackingLpSearch create(long[][] rows, long[] bounds, PlanningBudget budget) {
-        if (rows.length == 0 || rows.length != bounds.length || rows.length > 35) return null;
+        if (rows.length == 0 || rows.length != bounds.length) return null;
         int n = rows[0].length;
         if (n < 1 || n > 64) return null;
         int demand = -1, capacities = 0;
@@ -74,11 +73,14 @@ final class CountPackingLpSearch implements AutoCloseable {
             else if (positive && !negative) capacities++;
         }
         if (demand < 0 || capacities == 0) return null;
-        // Reserve all depth buffers and bounded exact-integer scratch before
-        // allocation. Revisited siblings reuse their depth's existing arrays.
-        int total = n + capacities;
-        long bytes = 16384L + (n + 1L) * (512 + 24L * total + 8L * capacities * total + 48L * capacities);
-        if (!budget.tryReserve(bytes)) return null;
+        // Retain only the root, exact products and the frame index. Every
+        // deeper basis must earn its own space when the first child arrives.
+        if (capacities > Integer.MAX_VALUE - n - 8) return null;
+        long products = 2048L + 160L * (n + capacities);
+        long root = Frame.bytes(n, capacities);
+        if (root > Long.MAX_VALUE - products) return null;
+        long bytes = products + root;
+        if (!budget.tryReserveSpare(bytes)) return null;
         try {
             var result = new CountPackingLpSearch(rows, bounds, demand, capacities, budget, bytes);
             bytes = 0;
@@ -100,7 +102,7 @@ final class CountPackingLpSearch implements AutoCloseable {
         }
         objectiveMagnitude = magnitude <= Long.MAX_VALUE / 65536 ? magnitude * 65536 : -1;
         objectiveScale = largest; target = -bounds[demand];
-        var root = frames[0] = new Frame(m, total);
+        var root = frames[0] = new Frame(n, m, budget);
         for (int i = 0; i < n; i++) root.cost[i] = profit[i] / objectiveScale;
         int at = 0;
         for (int r = 0; r < rows.length; r++) {
@@ -126,10 +128,10 @@ final class CountPackingLpSearch implements AutoCloseable {
                 source.free.length != n || source.basis.length != m ||
                 source.tableau.length != m || source.scales.length != m) return false;
         int width = source.seed.length;
-        if (width < n || source.point.length != width + m || source.cost.length != width + m ||
+        if (width < n || width > Integer.MAX_VALUE - m || source.point.length != width + m || source.cost.length != width + m ||
                 !Double.isFinite(source.objectiveScale) || source.objectiveScale <= 0) return false;
         long bytes = 256L + 4L * width + 16L * total;
-        if (!budget.tryReserve(bytes)) return false;
+        if (!budget.tryReserveSpare(bytes)) return false;
         try {
             var mapping = new int[width];
             budget.charge(width);
@@ -156,10 +158,10 @@ final class CountPackingLpSearch implements AutoCloseable {
                 // Keep the cold entry for that structure, without guessing.
                 if (column < 0 || column >= width + m || column < width && mapping[column] < 0) return false;
             }
-            // One spare depth is already reserved. Prepare there so an invalid
-            // numerical proposal cannot partially overwrite the cold root.
-            var next = frames[1];
-            if (next == null) next = frames[1] = new Frame(m, total);
+            // Never mutate the cold root until the complete projection has
+            // been validated. The extra frame can later serve both children.
+            var next = acquire(1);
+            if (next == null) return false;
             Arrays.fill(next.basic, false);
             for (int j = 0; j < total; j++) {
                 budget.check();
@@ -194,7 +196,7 @@ final class CountPackingLpSearch implements AutoCloseable {
                 }
             }
             next.fixed = next.ones = 0;
-            next.branch = -1; next.turn = next.iterations = 0; next.first = false;
+            next.newBox();
             frames[1] = frames[0]; frames[0] = next;
             initialized = warm = true;
             return true;
@@ -207,21 +209,23 @@ final class CountPackingLpSearch implements AutoCloseable {
         if (depth < 0) { complete = true; return true; }
         var frame = frames[depth];
         if (!initialized) {
-            if (++frame.iterations > 8192) { refusals++; complete = true; return true; }
-            int state = primal(frame);
+            long before = frame.pivots;
+            int state = frame.primal();
+            pivots += frame.pivots - before;
             if (state < 0) { refusals++; complete = true; return true; }
             if (state == 0) return false;
-            initialized = true; frame.iterations = 0;
+            initialized = true;
+            frame.newBox();
         }
         if (frame.branch >= 0) {
             if (frame.turn == 2) { depth--; return false; }
             boolean value = frame.turn++ == 0 ? frame.first : !frame.first;
             var child = copy(frame);
+            if (child == null) { refusals++; depth--; return false; }
             fix(child, frame.branch, value);
             depth++;
             return false;
         }
-        if (++frame.iterations > 512) { refusals++; depth--; return false; }
         int state = dual(frame);
         if (state < 0) { refusals++; depth--; return false; }
         if (state == 0) return false;
@@ -230,7 +234,7 @@ final class CountPackingLpSearch implements AutoCloseable {
         if (!possible(frame)) { depth--; return false; }
         // A priced implication changes this node's box. Reoptimize the retained
         // basis before branching or rounding; siblings inherit only their parent.
-        if (frame.fixed != fixed) return false;
+        if (frame.fixed != fixed) { frame.newBox(); return false; }
         int branch = -1; double nearest = 1;
         long mask = frame.ones;
         for (int i = 0; i < n; i++) {
@@ -250,50 +254,30 @@ final class CountPackingLpSearch implements AutoCloseable {
         return false;
     }
 
+    private Frame acquire(int index) {
+        var frame = frames[index];
+        if (frame != null) return frame;
+        long bytes = Frame.bytes(n, m);
+        if (!budget.tryReserveSpare(bytes)) return null;
+        memory += bytes;
+        return frames[index] = new Frame(n, m, budget);
+    }
+
     private Frame copy(Frame source) {
-        var target = frames[depth + 1];
-        if (target == null) target = frames[depth + 1] = new Frame(m, total);
+        var target = acquire(depth + 1);
+        if (target == null) return null;
         for (int r = 0; r < m; r++) {
             budget.charge((total + 3L) / 4);
             System.arraycopy(source.tableau[r], 0, target.tableau[r], 0, total);
         }
-        budget.charge(total + m);
+        budget.charge((long) total + m);
         System.arraycopy(source.point, 0, target.point, 0, total);
         System.arraycopy(source.cost, 0, target.cost, 0, total);
         System.arraycopy(source.basis, 0, target.basis, 0, m);
         System.arraycopy(source.basic, 0, target.basic, 0, total);
         target.fixed = source.fixed; target.ones = source.ones;
-        target.branch = -1; target.turn = target.iterations = 0; target.first = false;
+        target.branch = -1; target.turn = 0; target.first = false; target.newBox();
         return target;
-    }
-
-    private int primal(Frame frame) {
-        int enter = -1; double gain = 1e-8;
-        budget.charge((total + 3L) / 4);
-        for (int i = 0; i < total; i++) if (!frame.basic[i]) {
-            double improvement = frame.point[i] > 0.5 ? -frame.cost[i] : frame.cost[i];
-            if (improvement > gain) { enter = i; gain = improvement; }
-        }
-        if (enter < 0) return 1;
-        double direction = frame.point[enter] > 0.5 ? -1 : 1;
-        double delta = enter < n ? 1 : Double.POSITIVE_INFINITY;
-        int leave = -1;
-        budget.charge(m);
-        for (int r = 0; r < m; r++) {
-            double coefficient = frame.tableau[r][enter] * direction, value = frame.point[frame.basis[r]];
-            double step = coefficient > 1e-10 ? value / coefficient :
-                    coefficient < -1e-10 && frame.basis[r] < n ? (1 - value) / -coefficient : Double.POSITIVE_INFINITY;
-            if (step < delta - 1e-9 || Math.abs(step - delta) <= 1e-9 && leave >= 0 && frame.basis[r] < frame.basis[leave]) {
-                delta = Math.max(0, step); leave = r;
-            }
-        }
-        if (!Double.isFinite(delta)) return -1;
-        for (int r = 0; r < m; r++) frame.point[frame.basis[r]] -= frame.tableau[r][enter] * direction * delta;
-        frame.point[enter] += direction * delta;
-        if (leave < 0) return 0;
-        int outgoing = frame.basis[leave];
-        frame.point[outgoing] = outgoing < n && frame.point[outgoing] > 0.5 ? 1 : 0;
-        return pivot(frame, leave, enter) ? 0 : -1;
     }
 
     private int dual(Frame frame) {
@@ -304,9 +288,13 @@ final class CountPackingLpSearch implements AutoCloseable {
             double low = id < n && (frame.fixed & (1L << id)) != 0 ? ((frame.ones & (1L << id)) != 0 ? 1 : 0) : 0;
             double high = id < n ? ((frame.fixed & (1L << id)) != 0 ? low : 1) : Double.POSITIVE_INFINITY;
             double need = frame.point[id] < low ? low - frame.point[id] : frame.point[id] > high ? high - frame.point[id] : 0;
-            if (Math.abs(need) > violation) { violation = Math.abs(need); leave = r; required = need; }
+            if (Math.abs(need) > violation && (!frame.bland || leave < 0 || id < frame.basis[leave])) {
+                if (!frame.bland) violation = Math.abs(need);
+                leave = r; required = need;
+            }
         }
         if (leave < 0) return 1;
+        if (!frame.distinctBasis()) return -1;
         int enter = -1; double best = Double.POSITIVE_INFINITY;
         budget.charge((total + 3L) / 4);
         for (int i = 0; i < total; i++) if (!frame.basic[i] && (i >= n || (frame.fixed & (1L << i)) == 0)) {
@@ -318,27 +306,13 @@ final class CountPackingLpSearch implements AutoCloseable {
         }
         if (enter < 0) return -1;
         double delta = -required / frame.tableau[leave][enter];
-        budget.charge(m + 1);
+        budget.charge(m + 1L);
         for (int r = 0; r < m; r++) frame.point[frame.basis[r]] -= frame.tableau[r][enter] * delta;
         frame.point[enter] += delta;
         frame.point[frame.basis[leave]] = Math.rint(frame.point[frame.basis[leave]]);
-        return pivot(frame, leave, enter) ? 0 : -1;
-    }
-
-    private boolean pivot(Frame frame, int leave, int enter) {
-        double pivot = frame.tableau[leave][enter];
-        if (!Double.isFinite(pivot) || Math.abs(pivot) < 1e-12) return false;
-        budget.charge((total + 3L) / 4);
-        for (int i = 0; i < total; i++) frame.tableau[leave][i] /= pivot;
-        for (int r = 0; r < m; r++) if (r != leave) {
-            budget.charge((total + 3L) / 4); double factor = frame.tableau[r][enter];
-            for (int i = 0; i < total; i++) frame.tableau[r][i] -= factor * frame.tableau[leave][i];
-        }
-        budget.charge((total + 3L) / 4); double factor = frame.cost[enter];
-        for (int i = 0; i < total; i++) frame.cost[i] -= factor * frame.tableau[leave][i];
-        frame.basic[frame.basis[leave]] = false; frame.basic[enter] = true; frame.basis[leave] = enter;
+        if (!frame.pivot(leave, enter)) return -1;
         pivots++;
-        return true;
+        return 0;
     }
 
     private boolean possible(Frame frame) {
