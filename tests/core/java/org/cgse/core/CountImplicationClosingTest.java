@@ -9,13 +9,15 @@ import static java.math.BigInteger.*;
 
 /** A contradiction in the signed implication graph settles this domain before cut retention. */
 public final class CountImplicationClosingTest {
-    public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"root", "memory", "guard", "primer"} : args)
-            run(mode);
+    public static void main(String[] args) {
+        for (String mode : args.length == 0 ? new String[]{"root", "memory", "guard", "primer"} : args) {
+            int visits = run(mode, 0);
+            if (mode.equals("memory")) run(mode, visits);
+            if (mode.equals("guard")) run(mode, -1);
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(String mode) throws Exception {
+    private static int run(String mode, int withholdAt) {
         boolean guard = mode.equals("guard"), sound = mode.equals("primer");
         // Binary x and y must agree. A finish needs 2x+y>=1, yet x+2y<=2.
         // The optional seed z breaks this with the actual sequence z,x,finish.
@@ -37,13 +39,9 @@ public final class CountImplicationClosingTest {
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
         var journal = new CountProof.Journal(16L << 20);
         b.proofJournal(journal);
-        var field = IntegerCountSearch.class.getDeclaredField("pending");
-        field.setAccessible(true);
-        try (var owner = new IntegerCountSearch<>(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(),
-                false, true, b, 1)) {
-            var pending = (Deque<IntegerCountBranch<String>>) field.get(owner);
-            var root = pending.getFirst();
-            var model = root.model;
+        int visits;
+        try (var model = RecipeCountModel.create(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
+             var execution = new CountExecution<>(model, b)) {
             int n = model.recipes.size();
             var low = new BigInteger[n];
             var high = new BigInteger[n];
@@ -57,43 +55,17 @@ public final class CountImplicationClosingTest {
                     assumptions.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), ZERO));
                 }
             }
-            try (var br = new IntegerCountBranch<>(model, root.execution, "goal", 1, stock, Map.of(), Set.of(),
+            try (var br = new IntegerCountBranch<>(model, execution, "goal", 1, stock, Map.of(), Set.of(),
                     false, true, b, 1L, assumptions)) {
                 br.initialized = true;
                 br.linearConstraints = new ArrayList<>(model.constraints);
                 br.linearConstraints.addAll(assumptions);
                 br.lower = low; br.upper = high;
                 br.reduction = new CountReduction(br.linearConstraints, low, high, b);
-                var slot = CountReduction.class.getDeclaredField("implications");
-                slot.setAccessible(true);
-                boolean certificate = false, pressured = false;
-                for (int turn = 0; turn < 2048; turn++) {
-                    long withheld = 0;
-                    if (mode.equals("memory") && slot.get(br.reduction) != null) {
-                        withheld = b.availableBytes();
-                        b.reserve(withheld);
-                        pressured = true;
-                    }
-                    try { br.run(1, List.of(), List.of(), List.of(), null, () -> false); }
-                    finally { if (withheld != 0) b.release(withheld); }
-                    if (b.diagnostics().contains("contradictory_literals")) {
-                        for (var d : journal.entries()) if (d.scope().equals("binary_implications")) {
-                            if (CountProof.verify(d, 2_000_000) != CountProof.Verdict.VERIFIED)
-                                throw new AssertionError("Implication certificate not replayable");
-                            certificate = true;
-                        }
-                        break;
-                    }
-                    if (br.state != IntegerCountBranch.State.OPEN || sound && br.compiled) break;
-                }
-                System.out.println(mode + " physicalRoot=" + br.proofContradiction + " state=" + br.state +
-                        " certificate=" + certificate + " work=" + b.nodes() + " " + b.diagnostics());
-                if (certificate == sound || mode.equals("memory") && !pressured)
-                    throw new AssertionError("Missing fixture condition");
-                if (br.proofContradiction != (!sound && !guard) || (br.state == IntegerCountBranch.State.DEAD) == sound)
-                    throw new AssertionError("Lost SCC proof or promoted a local guard");
+                visits = CountClosingChecks.run(br, b, "binary_implications", sound, guard, withholdAt);
             }
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leak " + b.reservedBytes());
+        return visits;
     }
 }

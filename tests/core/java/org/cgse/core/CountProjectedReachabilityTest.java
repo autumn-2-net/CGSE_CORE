@@ -36,7 +36,7 @@ public final class CountProjectedReachabilityTest {
             var journal = new CountProof.Journal(8L << 20);
             budget.proofJournal(journal);
             try (var model = RecipeCountModel.forShell(recipes, GOAL, stock, Set.of(), budget);
-                 var search = CountReachability.create(model, 32768)) {
+                 var search = CountReachability.create(model)) {
                 check(model.keys.size() == 54 && search != null, "large surrounding catalogue blocked small proof support");
                 while (!search.step()) {}
                 check(search.result() == BackwardCoverability.Result.CLOSED, "relaxed complete network was not closed: " + search.result());
@@ -100,7 +100,7 @@ public final class CountProjectedReachabilityTest {
             if (mode == 4) stock.put("gtceu:oxygen_plasma", 0L);
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, GOAL, stock, Set.of(), budget);
-                 var search = CountReachability.create(model, 32768)) {
+                 var search = CountReachability.create(model)) {
                 while (!search.step()) {}
                 check(mode == 4 ? search.result() == BackwardCoverability.Result.CLOSED :
                         search.result() != BackwardCoverability.Result.CLOSED, "stale proof at changed case " + mode);
@@ -111,19 +111,27 @@ public final class CountProjectedReachabilityTest {
 
     private static void limitsAndConfiguration() {
         var recipes = recipes();
-        var budget = budget();
-        try (var model = RecipeCountModel.forShell(recipes, GOAL, stock(), Set.of(), budget)) {
-            var journal = new CountProof.Journal(1L << 20);
-            budget.proofJournal(journal);
-            try (var search = CountReachability.create(model, 1024)) {
+        var budget = new PlanningBudget(0, 1024, 64L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        budget.proofJournal(journal);
+        try (var model = RecipeCountModel.forShell(recipes, GOAL, stock(), Set.of(), budget);
+             var search = CountReachability.create(model)) {
+            try {
                 while (!search.step()) {}
-                check(search.result() == BackwardCoverability.Result.UNKNOWN && journal.executions().isEmpty(), "truncated frontier became a proof");
+                throw new AssertionError("projection did not hit the request budget");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.result() == null &&
+                        journal.executions().isEmpty(), "truncated frontier became a proof");
             }
+        }
+        check(budget.reservedBytes() == 0, "stopped projection leaked");
+        budget = budget();
+        try (var model = RecipeCountModel.forShell(recipes, GOAL, stock(), Set.of(), budget)) {
             long held = budget.availableBytes();
             budget.reserve(held);
-            check(CountReachability.create(model, 32768) == null, "memory refusal ignored");
+            check(CountReachability.create(model) == null, "memory refusal ignored");
             budget.release(held);
-            try (var search = CountReachability.create(model, 32768)) {
+            try (var search = CountReachability.create(model)) {
                 search.step();
                 budget.cancel();
                 try { search.step(); throw new AssertionError("cancelled projection continued"); }
@@ -140,7 +148,7 @@ public final class CountProjectedReachabilityTest {
         recipes.set(0, new GraphRecipe<>(first.id(), first.binding(), slots, first.outputs()));
         budget = budget();
         try (var model = RecipeCountModel.forShell(recipes, GOAL, stock(), Set.of(), budget)) {
-            check(CountReachability.create(model, 32768) == null, "consumed configuration entered per-firing proof");
+            check(CountReachability.create(model) == null, "consumed configuration entered per-firing proof");
         }
         check(budget.reservedBytes() == 0, "configuration refusal leaked");
     }

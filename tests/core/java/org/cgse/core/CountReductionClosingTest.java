@@ -9,13 +9,15 @@ import static java.math.BigInteger.*;
 
 /** A full, independently checked Hall deficit precedes optional cut retention and optimization. */
 public final class CountReductionClosingTest {
-    public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"hall", "memory", "guard", "spare", "residue", "residueOk"} : args)
-            run(mode);
+    public static void main(String[] args) {
+        for (String mode : args.length == 0 ? new String[]{"hall", "memory", "guard", "spare", "residue", "residueOk"} : args) {
+            int visits = run(mode, 0);
+            if (mode.equals("memory")) run(mode, visits);
+            if (mode.equals("guard")) run(mode, -1);
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(String mode) throws Exception {
+    private static int run(String mode, int withholdAt) {
         boolean guard = mode.equals("guard"), enough = mode.equals("spare"), sparse = mode.startsWith("residue");
         int demands = 4, resources = guard || enough ? 4 : 3;
         var recipes = new ArrayList<GraphRecipe<String>>();
@@ -51,13 +53,9 @@ public final class CountReductionClosingTest {
         var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
         var journal = new CountProof.Journal(16L << 20);
         b.proofJournal(journal);
-        var field = IntegerCountSearch.class.getDeclaredField("pending");
-        field.setAccessible(true);
-        try (var owner = new IntegerCountSearch<>(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(),
-                false, true, b, 1)) {
-            var pending = (Deque<IntegerCountBranch<String>>) field.get(owner);
-            var root = pending.getFirst();
-            var model = root.model;
+        int visits;
+        try (var model = RecipeCountModel.create(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(), true, b);
+             var execution = new CountExecution<>(model, b)) {
             int n = model.recipes.size();
             var low = new BigInteger[n];
             var high = new BigInteger[n];
@@ -75,7 +73,7 @@ public final class CountReductionClosingTest {
                     List.<ExactLinearProgram.Constraint>of();
             // Select the reduced frontier before any cheaper arm runs.
             // These domains are consequences of stock and the single finish.
-            try (var br = new IntegerCountBranch<>(model, root.execution, "goal", 1, stock, Map.of(), Set.of(),
+            try (var br = new IntegerCountBranch<>(model, execution, "goal", 1, stock, Map.of(), Set.of(),
                     false, true, b, 1L, assumptions)) {
                 br.initialized = true;
                 br.linearConstraints = new ArrayList<>(model.constraints);
@@ -93,35 +91,11 @@ public final class CountReductionClosingTest {
                 br.lower = low; br.upper = high;
                 br.reduction = new CountReduction(br.linearConstraints, low, high, b);
                 br.reduction.strengthenCapacities();
-                var hallSlot = CountReduction.class.getDeclaredField("hall");
-                hallSlot.setAccessible(true);
-                boolean sound = enough || mode.equals("residueOk");
-                boolean certificate = false, pressured = false;
-                for (int turn = 0; turn < 4096; turn++) {
-                    long withheld = 0;
-                    if (mode.equals("memory") && hallSlot.get(br.reduction) != null) {
-                        withheld = b.availableBytes();
-                        b.reserve(withheld);
-                        pressured = true;
-                    }
-                    try { br.run(1, List.of(), List.of(), List.of(), null, () -> false); }
-                    finally { if (withheld != 0) b.release(withheld); }
-                    for (var d : journal.derivations()) if (d.scope().equals("hall_deficit")) {
-                        if (CountProof.verify(d, 2_000_000) != CountProof.Verdict.VERIFIED)
-                            throw new AssertionError("Hall certificate failed verification");
-                        certificate = true;
-                    }
-                    if (sparse && b.diagnostics().contains("blocked=true")) certificate = true;
-                    if (certificate || br.state != IntegerCountBranch.State.OPEN || sound && br.compiled) break;
-                }
-                System.out.println(mode + " physicalRoot=" + br.proofContradiction + " state=" + br.state +
-                        " certificate=" + certificate + " work=" + b.nodes() + " " + b.diagnostics());
-                if (certificate == sound || mode.equals("memory") && !pressured)
-                    throw new AssertionError("Did not reach the selected proof arm");
-                if (br.proofContradiction != (!sound && !guard) || (br.state == IntegerCountBranch.State.DEAD) == sound)
-                    throw new AssertionError("Lost certified conclusion or promoted a local guard");
+                visits = CountClosingChecks.run(br, b, sparse ? "equality_residue_bounds" : "hall_deficit",
+                        enough || mode.equals("residueOk"), guard, withholdAt);
             }
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leak " + b.reservedBytes());
+        return visits;
     }
 }

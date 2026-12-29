@@ -47,7 +47,7 @@ public final class CountReachabilityTest {
                 var journal = new CountProof.Journal(16L << 20);
                 budget.proofJournal(journal);
                 try (var model = RecipeCountModel.forShell(recipes, goals, stock, Set.of(), budget);
-                     var search = CountReachability.create(model, 500_000)) {
+                     var search = CountReachability.create(model)) {
                     check(search != null, "small ordinary net was not admitted");
                     while (!search.step()) {}
                     check(search.result() == (possible ? BackwardCoverability.Result.WITNESS : BackwardCoverability.Result.CLOSED),
@@ -156,7 +156,7 @@ public final class CountReachabilityTest {
         for (var external : List.of(Set.<String>of(), Set.of("raw"))) {
             var budget = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), Map.of("a", 1L), external, budget);
-                 var search = CountReachability.create(model, 32768)) {
+                 var search = CountReachability.create(model)) {
                 while (!search.step()) {}
                 check(search.result() == (external.isEmpty() ? BackwardCoverability.Result.CLOSED : BackwardCoverability.Result.WITNESS),
                         "external projection changed reachability");
@@ -168,7 +168,7 @@ public final class CountReachabilityTest {
                     new GraphRecipe.Slot<>("raw", 1)), reusable ? Map.of("goal", 1L, "tool", 1L) : Map.of("goal", 1L));
             var budget = budget();
             try (var model = RecipeCountModel.forShell(List.of(read), Map.of("goal", BigInteger.TWO),
-                    Map.of("tool", 1L, "raw", 2L), Set.of(), budget); var search = CountReachability.create(model, 32768)) {
+                    Map.of("tool", 1L, "raw", 2L), Set.of(), budget); var search = CountReachability.create(model)) {
                 if (!reusable) check(search == null, "per-push configuration entered a per-firing proof");
                 else {
                     while (!search.step()) {}
@@ -181,22 +181,19 @@ public final class CountReachabilityTest {
                 recipe("missing", Map.of("never", 1L), Map.of("goal", 1L)));
         var budget = budget();
         try (var model = RecipeCountModel.forShell(growing, Map.of("goal", BigInteger.ONE), Map.of("a", 1L), Set.of(), budget)) {
-            try (var one = CountReachability.create(model, 1).retained()) {
-                while (!one.step()) { /* yield at the first charged boundary */ }
-                check(one.paused() && one.result() == BackwardCoverability.Result.UNKNOWN,
-                        "one operation must retain its frontier without closing the model");
+            try (var search = CountReachability.create(model)) {
+                var queue = new AnytimeQueue(budget);
+                queue.add(search);
+                try (var turn = queue.select().begin()) {
+                    check(!search.step() && search.result() == null,
+                            "a single visit to an unbounded frontier closed the model");
+                }
             }
             long held = budget.availableBytes();
             budget.reserve(held);
-            check(CountReachability.create(model, 32768) == null, "optional memory refusal was ignored");
+            check(CountReachability.create(model) == null, "optional memory refusal was ignored");
             budget.release(held);
-            try (var search = CountReachability.create(model, 1024)) {
-                long before = budget.nodes();
-                while (!search.step()) {}
-                check(search.result() == BackwardCoverability.Result.UNKNOWN, "local work cap became an absence proof");
-                check(budget.nodes() - before <= 1025, "local search cap was reset between steps");
-            }
-            try (var search = CountReachability.create(model, 32768)) {
+            try (var search = CountReachability.create(model)) {
                 search.step();
                 budget.cancel();
                 try {
@@ -205,7 +202,22 @@ public final class CountReachabilityTest {
                 } catch (CancellationException expected) { /* outer request remains cancelled */ }
             }
         }
-        check(budget.reservedBytes() == 0, "cutoff/cancellation leaked");
+        check(budget.reservedBytes() == 0, "cancellation leaked");
+
+        budget = new PlanningBudget(0, 1024, 64L << 20, () -> false, System::nanoTime);
+        var interrupted = new CountProof.Journal(1L << 20);
+        budget.proofJournal(interrupted);
+        try (var model = RecipeCountModel.forShell(growing, Map.of("goal", BigInteger.ONE), Map.of("a", 1L), Set.of(), budget);
+             var search = CountReachability.create(model)) {
+            try {
+                while (!search.step()) {}
+                throw new AssertionError("unbounded frontier bypassed the request budget");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && search.result() == null &&
+                        interrupted.executions().isEmpty(), "a truncated frontier became an absence proof");
+            }
+        }
+        check(budget.reservedBytes() == 0, "cutoff leaked");
 
         // The weak inventory goal may already hold. Its empty witness still
         // cannot satisfy forced production in the ordinary candidate validator.
@@ -213,13 +225,18 @@ public final class CountReachabilityTest {
         var neutral = List.of(recipe("ab", Map.of("a", 1L), Map.of("b", 1L)), recipe("ba", Map.of("b", 1L), Map.of("a", 1L)));
         var stock = Map.of("a", 1L);
         try (var model = RecipeCountModel.create(new GraphCompiler<>(neutral), "a", 1, stock, Map.of(), Set.of(), Set.of(), true, budget);
-             var execution = new CountExecution<>(model, budget); var search = CountReachability.create(model, 32768);
+             var execution = new CountExecution<>(model, budget); var search = CountReachability.create(model);
              var branch = new IntegerCountBranch<>(model, execution, "a", 1, stock, Map.of(), Set.of(), false, true, budget, 0, List.of())) {
             while (!search.step()) {}
             check(search.result() == BackwardCoverability.Result.WITNESS, "weak goal was strengthened");
             branch.compiledCandidate(search.counts(), search.witness());
-            while (branch.state == IntegerCountBranch.State.OPEN)
-                branch.run(7, List.of(), List.of(), List.of(), null, () -> false);
+            var queue = new AnytimeQueue(budget);
+            queue.add(branch);
+            while (branch.state == IntegerCountBranch.State.OPEN) {
+                try (var turn = queue.select().begin()) {
+                    branch.run(List.of(), List.of(), List.of(), null, () -> false);
+                }
+            }
             check(branch.state != IntegerCountBranch.State.FOUND && branch.plan == null, "empty witness bypassed forced-production validation");
         }
         check(budget.reservedBytes() == 0, "forced witness handoff leaked");
@@ -249,11 +266,7 @@ public final class CountReachabilityTest {
             var journal = new CountProof.Journal(16L << 20);
             budget.proofJournal(journal);
             try (var search = new IntegerCountSearch<>(compiler, "P7", 1, stock, Map.of(), Set.of(), Set.of(), false, true, budget, 0)) {
-                while (true) {
-                    if (!search.step()) continue;
-                    if (!search.paused()) break;
-                    search.resume();
-                }
+                while (!search.step()) {}
                 if (order == 1) {
                     check(search.result() != null && search.result().feasible(), "root proof leaked into replenished stock");
                     PlanVerifier.verify(search.result());
