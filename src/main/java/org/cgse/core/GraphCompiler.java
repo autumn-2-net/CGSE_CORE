@@ -405,8 +405,19 @@ public final class GraphCompiler<K> {
      */
     CountClosure<K> countClosure(K target, Set<K> additional, Set<String> excluded,
                                  int maxKeys, int maxRecipes, PlanningBudget budget) {
-        var scope = new ClosureKey<>(target, List.copyOf(additional), Set.copyOf(excluded));
-        boolean cacheable = additional.size() <= 256 && excluded.size() <= 256;
+        return countClosure(target, additional, excluded, maxKeys, maxRecipes, budget, Set.of(), Long.MAX_VALUE);
+    }
+
+    /** A priced proposal can stop at supplied inputs. Keep every concrete
+     * output and binding on the remaining routes, including co-products.
+     * Its closure and cutoffs cannot be reused for the original order. */
+    CountClosure<K> countClosure(K target, Set<K> additional, Set<String> excluded,
+                                 int maxKeys, int maxRecipes, PlanningBudget budget,
+                                 Set<K> supplied, long allowance) {
+        boolean bounded = !supplied.isEmpty() || allowance != Long.MAX_VALUE;
+        long started = bounded ? budget.threadTicks() : 0;
+        boolean cacheable = !bounded && additional.size() <= 256 && excluded.size() <= 256;
+        var scope = cacheable ? new ClosureKey<>(target, List.copyOf(additional), Set.copyOf(excluded)) : null;
         CountClosure<K> known = null;
         ClosureSize limit = null;
         if (cacheable) synchronized (this) {
@@ -430,9 +441,10 @@ public final class GraphCompiler<K> {
         var pending = new ArrayDeque<K>();
         queued.add(target);
         pending.add(target);
-        for (K key : additional) if (queued.add(key)) pending.addLast(key);
+        for (K key : additional) if (!supplied.contains(key) && queued.add(key)) pending.addLast(key);
         long incidences = 0;
         while (!pending.isEmpty()) {
+            if (bounded && budget.workSince(started) >= allowance) return null;
             budget.compilationCheck();
             K key = pending.removeFirst();
             keys.add(key);
@@ -442,6 +454,7 @@ public final class GraphCompiler<K> {
                 return null;
             }
             var alternatives = producers(key);
+            if (bounded && alternatives.size() > allowance - budget.workSince(started)) return null;
             // The index has at most one entry for a product per recipe.
             // Even if all excluded ids are here, this row alone can make
             // the closure too wide. No cross-product overlap assumption.
@@ -460,7 +473,8 @@ public final class GraphCompiler<K> {
                     return null;
                 }
                 incidences += recipe.inputs().size() + recipe.outputs().size();
-                for (K input : recipe.inputs().keySet()) if (queued.add(input)) pending.addLast(input);
+                for (K input : recipe.inputs().keySet())
+                    if (!supplied.contains(input) && queued.add(input)) pending.addLast(input);
             }
         }
         var result = new CountClosure<K>(List.copyOf(found.values()), List.copyOf(keys), incidences);

@@ -53,6 +53,7 @@ public final class RefillTerminalSearchTest {
         requestedSeeds();
         requestClaim();
         constructionBudget();
+        terminalClosure();
         System.out.println("RefillTerminalSearchTest PASS: checks=" + checks);
     }
 
@@ -153,11 +154,29 @@ public final class RefillTerminalSearchTest {
         try (var search = new RefillTerminalSearch<>(compiler, original, Map.of(), Set.of(), Set.of("raw"), Set.of(), true, budget)) {
             while (!search.step()) {}
             check(search.result() == null, "Partial projected catalog escaped as a terminal plan");
-            check(budget.nodes() <= allowance && budget.nodes() > allowance / 2,
-                    "Catalog construction exceeded the optional work share: " + budget.nodes() + "/" + allowance);
+            check(budget.compilationWork() > 0 && budget.nodes() <= allowance,
+                    "Terminal closure was skipped or overran its grant: " + budget.nodes() + "/" + allowance);
             check(original.missingExact().equals(Map.of("middle", BigInteger.ONE)), "Abandoned catalog replaced the old bill");
         }
         check(budget.reservedBytes() == 0, "Abandoned catalog retained memory");
+
+        // The same grant must reach a real route at the end of this catalog.
+        // A local refusal or a complete projection of all 10k decoys fails it.
+        var source = rule("source", Map.of("raw", 2L), Map.of("middle", 1L));
+        var complete = new ArrayList<>(recipes);
+        complete.add(source);
+        var sparse = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
+        try (var search = new RefillTerminalSearch<>(new GraphCompiler<>(complete), original, Map.of("raw", 1L),
+                Set.of(), Set.of("raw"), Set.of(), true, sparse)) {
+            while (!search.step()) {}
+            var plan = search.result();
+            check(plan != null && plan.recipes().get("source") == source &&
+                    plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), "Reachable route missed at the grant boundary");
+            PlanVerifier.verify(plan.fundedForVerification());
+            check(sparse.nodes() <= allowance && sparse.compilationWork() < recipes.size(),
+                    "Unused catalog consumed the terminal grant");
+        }
+        check(sparse.reservedBytes() == 0, "Sparse proposal retained memory");
 
         // The default constructor retains its complete-catalog behavior. The
         // bounded entry point publishes the same view when its share suffices.
@@ -191,6 +210,42 @@ public final class RefillTerminalSearchTest {
                     "Construction bypassed the original hard-budget checkpoint");
         }
         check(hard.reservedBytes() == 0, "Hard-budget constructor refusal leaked memory");
+    }
+
+    private static void terminalClosure() {
+        var recipes = new ArrayList<GraphRecipe<String>>();
+        for (int i = 0; i < 8200; i++) recipes.add(rule("decoy" + i, Map.of("feed", 1L), Map.of("gas", 1L)));
+        var source = rule("source", Map.of("raw", 2L, "gas", 1L), Map.of("middle", 1L, "gas", 1L, "slag", 1L));
+        var finish = rule("finish", Map.of("middle", 1L, "slag", 1L), Map.of("g", 1L));
+        recipes.add(source);
+        recipes.add(finish);
+        var missing = Map.of("middle", 1L, "slag", 1L);
+        var old = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
+                missing, Map.of(), missing, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        for (boolean first : List.of(true, false)) {
+            var compiler = new GraphCompiler<>(recipes);
+            var stock = Map.of("raw", 1L, "g", 1L);
+            var b = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
+            if (first) check(compiler.countClosure("g", Set.of(), Set.of(), 8192, 8192, b) == null,
+                    "Expected the unrestricted emitter closure to exceed the optional count model");
+            for (var emitted : List.of(Set.of("gas"), Set.of("gas", "g"))) {
+                long start = b.nodes();
+                try (var child = new RefillTerminalSearch<>(compiler, old, stock, emitted, Set.of("raw"), Set.of(),
+                        true, b, 32768)) {
+                    while (!child.step()) {}
+                    var plan = child.result();
+                    check(plan != null && plan.recipes().get("source") == source && plan.recipes().get("finish") == finish &&
+                            plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), "Lost emitter, bill, or original co-product binding");
+                    check(plan.patternTimesExact().equals(Map.of("source", BigInteger.ONE, "finish", BigInteger.ONE)),
+                            "Emitted or stocked target bypassed forced production");
+                    PlanVerifier.verify(plan.fundedForVerification());
+                    check(b.nodes() - start <= 32768, "Terminal slice overrun");
+                }
+                check(b.reservedBytes() == 0, "Emitted-input proposal retained memory");
+            }
+            check(compiler.countClosure("g", Set.of(), Set.of(), 8192, 8192, b) == null,
+                    "Local emitter projection contaminated full-catalog closure");
+        }
     }
 
     private static List<GraphRecipe<String>> recipes() {

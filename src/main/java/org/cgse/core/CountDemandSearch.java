@@ -80,8 +80,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
         return this;
     }
 
-    /** Here the only extra external ports are pure imports. Keep the real
-     * catalog and the original physical debits throughout scheduling. */
+    /** The proposal may purchase only the additional supplied ports.
+     * Physical assembly still uses the original stock, bindings and emitters. */
     CountDemandSearch<K> terminalBoundary(Set<K> physicalSupply, long maximumWork) {
         structuralOnly(maximumWork);
         this.physicalSupply = Objects.requireNonNull(physicalSupply);
@@ -280,9 +280,16 @@ final class CountDemandSearch<K> implements AutoCloseable {
         omittedConversion = conversion.id();
     }
 
+    // Standalone terminal proposals budget construction against their actual
+    // reachable incidence count. Do not charge a second minimum after the
+    // owner has already spent part of the grant preparing the purchase set.
+    private boolean terminalProposal() { return physicalSupply != null && parent == null; }
+
     private boolean prepare() {
-        if (allowance < 32768) return false;
+        if (allowance < 32768 && !terminalProposal()) return false;
         model = parent != null ? parent.terminalView(external) :
+                physicalSupply != null ? RecipeCountModel.terminalProposal(compiler, target, amount, stock,
+                        seeds, external, excluded, force, budget, allowance) :
                 RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
         if (model == null) return false;
         long terms = 0;
@@ -611,11 +618,12 @@ final class CountDemandSearch<K> implements AutoCloseable {
         // re-enter lower-row validation with its discarded counts vector.
         validatingLower = false;
         lowerTerms = null;
-        if (allowance - work < 32768) return finish();
+        long left = allowance - service.work();
+        if (left <= 0 || left < 32768 && !terminalProposal()) return finish();
         // Keep scheduling/physical verification room; numerical suggestions
         // cannot publish a count vector as if it were an execution.
         projection = new CountRefinedProjection<>(model, budget,
-                Math.max(0, allowance - work) * 3 / 4, physicalSupply != null ? 512 : 128, physicalSupply != null)
+                left * 3 / 4, physicalSupply != null ? 512 : 128, physicalSupply != null)
                 .omit(omittedColumn);
         if (keepCorner) projection.keepCorner();
         projectionPending = true; projectedCounts = true; refinementTried = true;

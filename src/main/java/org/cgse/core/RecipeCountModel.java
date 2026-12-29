@@ -39,32 +39,42 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                                           PlanningBudget budget) {
         // Sparse preprocessing is sized by incidences, independently of the
         // much smaller dense-simplex limits in the integer branch strategy.
-        return create(compiler, target, amount, stock, seeds, external, excluded, force, budget, 8192, 8192);
+        return create(compiler, target, amount, stock, seeds, external, excluded, force, budget, false, Long.MAX_VALUE);
     }
 
     static <K> RecipeCountModel<K> forBounds(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                              Map<K, Long> seeds, Set<K> external, Set<String> excluded, PlanningBudget budget) {
-        return create(compiler, target, amount, stock, seeds, external, excluded, false, budget, 8192, 8192);
+        return create(compiler, target, amount, stock, seeds, external, excluded, false, budget);
     }
 
     static <K> RecipeCountModel<K> forProofs(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                              Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean force,
                                              PlanningBudget budget) {
-        return create(compiler, target, amount, stock, seeds, external, excluded, force, budget, 8192, 8192);
+        return create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
+    }
+
+    /** Positive-only terminal proposal over the original physical bindings.
+     * Supplied inputs terminate discovery but do not replace target production. */
+    static <K> RecipeCountModel<K> terminalProposal(GraphCompiler<K> compiler, K target, long amount,
+                                                   Map<K, Long> stock, Map<K, Long> seeds, Set<K> supplied,
+                                                   Set<String> excluded, boolean force, PlanningBudget budget, long allowance) {
+        return create(compiler, target, amount, stock, seeds, supplied, excluded, force, budget, true, allowance);
     }
 
     private static <K> RecipeCountModel<K> create(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
                                                   Map<K, Long> seeds, Set<K> external, Set<String> excluded, boolean force,
-                                                  PlanningBudget budget, int maxKeys, int maxRecipes) {
+                                                  PlanningBudget budget, boolean terminal, long allowance) {
         // Limits apply to this aid, never to the engine's large compiled DAGs.
+        final int maxKeys = 8192, maxRecipes = 8192;
         long workspace = BASE_WORKSPACE;
         if (!budget.tryReserve(workspace)) {
             budget.note("count_model", "skipped; workspace_bytes=" + workspace + "; insufficient memory");
             return null;
         }
         try {
+            long started = terminal ? budget.threadTicks() : 0;
             CountCatalog<K> cached = null;
-            try {
+            if (!terminal) try {
                 cached = compiler.countCatalog(target, seeds.keySet(), excluded, external);
             } catch (RuntimeException failure) {
                 PlanRetention.secondaryFailure(budget, "count_lookup", failure);
@@ -73,10 +83,20 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                 cached = null;
             if (cached != null) budget.check();
             var closure = cached != null ? cached.closure() :
-                    compiler.countClosure(target, seeds.keySet(), excluded, maxKeys, maxRecipes, budget);
+                    compiler.countClosure(target, seeds.keySet(), excluded, maxKeys, maxRecipes, budget,
+                            terminal ? external : Set.of(), allowance);
             if (closure == null) return null;
             var recipes = closure.recipes();
             var keys = closure.keys();
+            if (terminal) {
+                // Charge actual work below. Decline oversized incidence and
+                // forced-output scans before starting synchronous preparation.
+                long setup = closure.weight() + recipes.size();
+                if (force) setup += recipes.size();
+                if (force && amount > 1 && stock.getOrDefault(target, 0L) > 0)
+                    setup += closure.weight() + closure.incidences();
+                if (setup > allowance - budget.workSince(started)) return null;
+            }
             // The overlay borrows external in both paths. Its immutable cache
             // key is charged to the catalog, never to the sparse workspace.
             long sparseBytes = 128L * closure.weight();
@@ -90,12 +110,12 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
             workspace += sparseBytes;
             var model = cached != null ? new RecipeCountModel<>(cached, stock, external, budget, goals) :
                     new RecipeCountModel<>(recipes, keys, stock, external, budget, goals, closure.incidences(),
-                            compiler.catalogIndex(), compiler.reuseCountCatalogs() ? compiler : null, null);
+                            compiler.catalogIndex(), !terminal && compiler.reuseCountCatalogs() ? compiler : null, null);
             model.attach(compiler, excluded);
             if (force) model.requireProduction(target, amount);
             if (cached != null) {
                 budget.note("count_catalog", "reused; recipes=" + recipes.size() + "; materials=" + keys.size());
-            } else if (compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
+            } else if (!terminal && compiler.reuseCountCatalogs() && GraphCompiler.cacheableCountCatalog(
                     closure.weight() + external.size(), seeds.size(), excluded.size(), external.size())) {
                 try {
                     compiler.rememberCountCatalog(target, seeds.keySet(), excluded, external,

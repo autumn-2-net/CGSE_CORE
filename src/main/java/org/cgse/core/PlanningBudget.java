@@ -118,6 +118,7 @@ public final class PlanningBudget {
         WorkScope scope;
         Parked parked;
         Retained retained;
+        int projections;
         final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
 
         WorkerWork(Thread thread) { this.thread = thread; }
@@ -168,14 +169,41 @@ public final class PlanningBudget {
     }
 
     CountProof.Journal proofJournal() {
-        return proofJournal;
+        var journal = proofJournal;
+        return journal != null && workerWork().projections == 0 ? journal : null;
     }
+
+    /** Synchronous counterfactual evaluation. Share work, time and memory,
+     * but neither export local proofs nor reclaim the parent's search state.
+     * Re-enter on the executing worker for each visit. */
+    static final class Projection implements AutoCloseable {
+        private final WorkerWork worker;
+        private final Parked parked;
+        private final Retained retained;
+
+        private Projection(WorkerWork worker) {
+            this.worker = worker;
+            parked = worker.parked;
+            retained = worker.retained;
+            worker.parked = null;
+            worker.retained = null;
+            worker.projections++;
+        }
+
+        @Override public void close() {
+            worker.projections--;
+            worker.parked = parked;
+            worker.retained = retained;
+        }
+    }
+
+    Projection projection() { return new Projection(workerWork()); }
 
     /** Optional export only. A single snapshot is both checked and written,
      * even when a caller replaces the journal while an arm is suspended.
      * Certificate validation and admission of shared cuts stay outside. */
     void exportProof(Consumer<CountProof.Export> append) {
-        var sink = proofJournal;
+        var sink = proofJournal();
         if (sink == null) return;
         try {
             if (!tryProofScans(1) || !sink.hasExportSpace()) {
@@ -1195,7 +1223,7 @@ public final class PlanningBudget {
                 finishedTicks = threadTicks();
                 finishedNanos = System.nanoTime();
                 candidateTotals.get(origin)[1 + outcome.ordinal()]++;
-                if (outcome == CandidateOutcome.ACCEPTED && firstVerifiedSearch < 0) {
+                if (outcome == CandidateOutcome.ACCEPTED && firstVerifiedSearch < 0 && workerWork().projections == 0) {
                     firstVerifiedSearch = searchWork();
                     firstVerifiedCompilation = compilationWork();
                     firstVerifiedNanos = PlanRetention.reportedElapsed(PlanningBudget.this, PlanningBudget.this);
