@@ -28,7 +28,7 @@ public final class DisjointSupplyStealTest {
                 pressure = false;
             }
             try {
-                boolean complete = supply.step(slice);
+                boolean complete = supply.step(slice, null);
                 var projection = supply.waitingFor();
                 if (fill > 0) check(projection == null && !complete, "donation ignored pressure or lost the donor");
                 if (projection != null) {
@@ -93,7 +93,7 @@ public final class DisjointSupplyStealTest {
         var chosen = scheduler.submit(cover, b).get(10, TimeUnit.SECONDS);
         check(!cover.pressure && cover.waves >= (forced ? 1 : 2), "missed a parallel donation");
         if (pressure) check(b.peakBytes() == memory, "pressure never filled the ledger");
-        check(b.reservedBytes() == 0 && b.peakBytes() <= memory && b.searchWork() <= work / 8 + rows.size(),
+        check(b.reservedBytes() == 0 && b.peakBytes() <= memory && b.searchWork() <= work,
                 "cover accounting");
         check(feasible == !chosen.isEmpty(), "incorrect cover");
         if (feasible) {
@@ -106,12 +106,28 @@ public final class DisjointSupplyStealTest {
         }
     }
 
+    private void interrupted(PlanningScheduler scheduler) throws Exception {
+        var b = new PlanningBudget(0, 2_000, () -> false);
+        var cover = new Cover(DisjointSupply.begin(rows, "out", stock.size() / 2, stock, b), false);
+        try {
+            scheduler.submit(cover, b).get(10, TimeUnit.SECONDS);
+            throw new AssertionError("Unpaid cover completed");
+        } catch (ExecutionException stop) {
+            check(PlanRetention.cause(stop) instanceof PlanningBudget.Exhausted ex
+                    && ex.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Expected a global work interruption");
+        }
+        check(b.reservedBytes() == 0 && cover.supply.selection().isEmpty(), "Interrupted cut exposed a choice");
+    }
+
     public static void main(String[] args) throws Exception {
         for (int workers : new int[]{2, 4}) {
             try (var scheduler = new PlanningScheduler(workers, 2, 1, 2_000_000)) {
                 for (boolean forced : List.of(false, true)) for (int n : new int[]{11, 13}) {
                     new DisjointSupplyStealTest(forced, true, n, 1239L).run(scheduler, forced, true);
-                    new DisjointSupplyStealTest(forced, false, n, 8841L).run(scheduler, false, false);
+                    // A smaller disconnected odd pair can be exhausted.
+                    // Larger pairs must remain unresolved on interruption.
+                    if (n == 11) new DisjointSupplyStealTest(forced, false, 7, 8841L).run(scheduler, false, false);
+                    new DisjointSupplyStealTest(forced, false, n, 8841L).interrupted(scheduler);
                 }
             }
         }

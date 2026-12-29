@@ -280,6 +280,10 @@ final class QuantityAnalysis<K> {
         return conservation == null ? null : conservation.takeProposal(forceCraft);
     }
 
+    boolean readyToShare() {
+        return readyForHeavyAnalysis() || phase == 5 && conservation != null && conservation.readyForElimination();
+    }
+
     boolean readyForHeavyAnalysis() {
         return phase == 8;
     }

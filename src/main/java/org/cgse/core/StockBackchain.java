@@ -40,7 +40,7 @@ final class StockBackchain<K> implements AutoCloseable {
     private Deque<Debt> pending = new ArrayDeque<>(), deferred = new ArrayDeque<>();
     private final Deque<PlanStep> path = new ArrayDeque<>();
     private final Map<String, GraphRecipe<K>> selected = new LinkedHashMap<>();
-    private long remaining, memory;
+    private long memory;
     private int pass = 1, previousWidth, previousSources;
     private boolean funded;
 
@@ -59,12 +59,12 @@ final class StockBackchain<K> implements AutoCloseable {
         this.target = target;
         width = policy.parallelism();
         this.budget = budget;
+        if (!reserve(1536)) return;
         var root = new Debt(target);
         need.put(target, root);
         root.amount = amount;
         root.queued = true;
         pending.add(root);
-        if (reserve(1536)) remaining = budget.remainingWork() / 8;
     }
 
     private boolean reserve(long bytes) {
@@ -78,7 +78,8 @@ final class StockBackchain<K> implements AutoCloseable {
     }
 
     boolean step() {
-        for (int i = 0; i < 64; i++) {
+        if (memory == 0) return true;
+        do {
             if (current == null && pending.isEmpty()) {
                 if (deferred.isEmpty()) {
                     funded = true;
@@ -92,11 +93,9 @@ final class StockBackchain<K> implements AutoCloseable {
                 deferred = empty;
                 pass++;
             }
-            if (remaining <= 0) return true;
             budget.check();
-            remaining--;
             if (!advance()) return true;
-        }
+        } while (budget.continueTurn());
         return false;
     }
 

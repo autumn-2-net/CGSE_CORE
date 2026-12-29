@@ -5,7 +5,6 @@ package org.cgse.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -22,7 +21,6 @@ import java.util.function.Supplier;
  * a different supplier, upstream production or returns could still fund it.
  */
 final class DisjointSupply<K> implements AutoCloseable {
-    private static final int QUANTUM = 4096;
     private final List<GraphRecipe<K>> sources;
     private final Map<K, Long> stock;
     private final K target;
@@ -33,7 +31,6 @@ final class DisjointSupply<K> implements AutoCloseable {
     private final long[] support;
     private final List<Lane> lanes = new ArrayList<>();
     private final List<Lane> idle = new ArrayList<>();
-    private final long until, visitCost;
     private Map<K, Integer> ids = new HashMap<>();
     private Iterator<Map.Entry<K, Long>> inputs;
     private int loaded, entry;
@@ -54,19 +51,15 @@ final class DisjointSupply<K> implements AutoCloseable {
         if (batches > sources.size()) return null;
         long entries = (long) arity * sources.size(), columns = arity * batches;
         int words = ((sources.size() - 1) >>> 6) + 1;
-        long room = budget.remainingWork() / 8;
         if (entries > Integer.MAX_VALUE || columns * words > Integer.MAX_VALUE) return null;
-        // A root pivot scans the column masks. A near-empty local grant
-        // must not turn just this first scan into a request-wide cutoff.
-        if (room < entries + sources.size() + pivotCost(columns, words, arity)) return null;
         long bytes = 1024 + entries * 4 + columns * (160 + 8L * words) + batches * 16;
         if (!budget.tryReserveSpare(bytes)) return null;
-        return new DisjointSupply<>(sources, target, output, stock, budget, (int) batches, arity, words, bytes, room);
+        return new DisjointSupply<>(sources, target, output, stock, budget, (int) batches, arity, words, bytes);
     }
 
     private DisjointSupply(List<GraphRecipe<K>> sources, K target, long output,
                            Map<K, Long> stock, PlanningBudget budget, int batches, int arity,
-                           int words, long bytes, long room) {
+                           int words, long bytes) {
         this.sources = sources;
         this.target = target;
         this.output = output;
@@ -76,21 +69,13 @@ final class DisjointSupply<K> implements AutoCloseable {
         this.arity = arity;
         this.words = words;
         memory = bytes;
-        until = budget.searchWork() + room;
         columns = batches * arity;
-        visitCost = pivotCost(columns, words, arity);
         keys = new int[sources.size() * arity];
         support = new long[columns * words];
     }
 
-    private static long pivotCost(long columns, int words, int arity) {
-        // Worst-case scan, next-row lookup, row copy and conflict masks.
-        long scans = columns * (words + 1L) + (arity + 2L) * words + arity;
-        return (scans * PlanningBudget.Operation.SCAN.ticks + PlanningBudget.WORK_SCALE - 1) / PlanningBudget.WORK_SCALE;
-    }
-
     private boolean load() {
-        for (int i = 0; i < 64 && loaded < sources.size(); i++) {
+        do {
             budget.check();
             if (inputs == null) {
                 var recipe = sources.get(loaded);
@@ -108,7 +93,7 @@ final class DisjointSupply<K> implements AutoCloseable {
                 support[column * words + (loaded >>> 6)] |= 1L << loaded;
                 if (!inputs.hasNext()) { loaded++; inputs = null; }
             }
-        }
+        } while (loaded < sources.size() && budget.continueTurn());
         if (loaded == sources.size()) {
             if (ids.size() != columns) return false;
             ids = null;
@@ -123,43 +108,50 @@ final class DisjointSupply<K> implements AutoCloseable {
         final long[] rows = new long[(batches + 1) * words];
         final boolean[] used = new boolean[columns];
         final int[] choice = new int[batches], column = new int[batches], cursor = new int[batches];
-        int depth, floor, frontier, deepest;
-        long invested;
+        int depth, floor, frontier;
+        int pivot, word, count, best = -1, minimum = Integer.MAX_VALUE;
 
         Lane() {
             Arrays.fill(rows, 0, words, -1L);
             column[0] = -1;
         }
 
-        int select() {
-            int min = Integer.MAX_VALUE, best = -1;
-            int probes = 0;
-            for (int i = 0; i < columns; i++) {
-                if (++probes == 64) {
-                    budget.operations(PlanningBudget.Operation.SCAN, 64, probes);
-                    probes = 0;
-                }
-                if (used[i]) continue;
-                int count = 0, j = 0;
-                for (; j < words && count < min; j++) {
-                    count += Long.bitCount(rows[depth * words + j] & support[i * words + j]);
-                    if (++probes == 64) {
-                        budget.operations(PlanningBudget.Operation.SCAN, 64, probes);
-                        probes = 0;
+        // Retain a partial root or child pivot across visits. Each
+        // comparison pays for the inspected column and mask before use.
+        boolean select() {
+            do {
+                if (word == 0) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 64);
+                    if (used[pivot]) {
+                        pivot++;
+                        continue;
                     }
                 }
-                if (count < min) {
-                    best = i;
+                int end = Math.min(words, word + Long.SIZE);
+                budget.operations(PlanningBudget.Operation.SCAN, 64, end - word);
+                while (word < end) {
+                    count += Long.bitCount(rows[depth * words + word] & support[pivot * words + word]);
+                    word++;
+                }
+                if (word < words && count < minimum) return false;
+                if (count < minimum) {
+                    minimum = count;
+                    best = pivot;
                     if (count <= 1) {
-                        // No sibling can be donated at this forced pivot.
                         if (frontier == depth) frontier++;
                         break;
                     }
-                    min = count;
                 }
-            }
-            if (probes > 0) budget.operations(PlanningBudget.Operation.SCAN, 64, probes);
-            return best;
+                word = count = 0;
+                pivot++;
+            } while (pivot < columns && !budget.yieldRequested());
+            if (pivot < columns && minimum > 1) return false;
+            column[depth] = best;
+            cursor[depth] = 0;
+            pivot = word = count = 0;
+            minimum = Integer.MAX_VALUE;
+            best = -1;
+            return true;
         }
 
         int next(int level, int key, int from) {
@@ -173,10 +165,7 @@ final class DisjointSupply<K> implements AutoCloseable {
         }
 
         void visit() {
-            if (column[depth] < 0) {
-                column[depth] = select();
-                cursor[depth] = 0;
-            }
+            if (column[depth] < 0 && !select()) return;
             int row = next(depth, column[depth], cursor[depth]);
             if (row < 0) {
                 if (depth == floor) depth = -1;
@@ -206,7 +195,6 @@ final class DisjointSupply<K> implements AutoCloseable {
                 for (int j = 0; j < words; j++) rows[dest + j] &= ~support[key * words + j];
             }
             column[++depth] = -1;
-            deepest = Math.max(deepest, depth);
         }
 
         // A cursor partitions the pivot rows into a visited prefix and an
@@ -220,13 +208,6 @@ final class DisjointSupply<K> implements AutoCloseable {
                     frontier++;
                     continue;
                 }
-                // Preserve continuity when the share of work already spent
-                // exceeds the fraction of this prefix still open in the last
-                // wave. The last batch needs only an existence check. Keep
-                // at least one open decision even after a failed leaf.
-                long remaining = (until - budget.searchWork()) / lanes.size();
-                int open = Math.max(1, batches - 1 - deepest);
-                if ((double) invested * (deepest - at) >= (double) remaining * open) return;
                 var receiver = workspace();
                 if (receiver == null) return;
                 // A single row mask suffices. Recreate the prefix marking
@@ -243,7 +224,6 @@ final class DisjointSupply<K> implements AutoCloseable {
                     for (int j = first; j < first + arity; j++) receiver.used[keys[j]] = true;
                 }
                 receiver.depth = receiver.floor = receiver.frontier = at;
-                receiver.invested = 0;
                 receiver.column[at] = column[at];
                 receiver.cursor[at] = row;
                 cursor[at] = sources.size();
@@ -253,21 +233,15 @@ final class DisjointSupply<K> implements AutoCloseable {
             }
         }
 
-        long descent(long grant) {
-            return Math.min(grant, visitCost * (batches - floor));
-        }
-
-        boolean run(long grant) {
-            deepest = depth;
-            long mark = budget.threadTicks();
-            long paid;
+        boolean run(PlanningScheduler.Slice slice, boolean canShare) {
+            long start = budget.serviceTicks();
             do {
                 if (witness.get() != null) return true;
                 visit();
-                paid = budget.workSince(mark);
-                if (paid >= QUANTUM || paid + visitCost > grant) break;
-            } while (depth >= 0);
-            invested += paid;
+                // Give idle workers an early chance at a sibling.
+                if (canShare && frontier < depth) break;
+            } while (depth >= 0 && (slice == null ? budget.continueTurn() :
+                    !budget.yieldRequested() && budget.serviceSince(start) < slice.workerQuantum()));
             return depth < 0;
         }
     }
@@ -280,96 +254,59 @@ final class DisjointSupply<K> implements AutoCloseable {
         return new Lane();
     }
 
-    private void split(int parallelism) {
-        var first = workspace();
-        if (first == null) return;
-        lanes.add(first);
-        if (until - budget.searchWork() < 2 * visitCost + sources.size()) return;
-        int key = first.select();
-        first.column[0] = key;
-        budget.operations(PlanningBudget.Operation.SCAN, 64, words);
-        int alternatives = 0;
-        for (int j = 0; j < words; j++) alternatives += Long.bitCount(support[key * words + j]);
-        long remaining = until - budget.searchWork() - alternatives;
-        // Give the complementary branch a turn even on a single worker.
-        // A deep first choice must not monopolize the whole attempt.
-        parallelism = (int) Math.min(Math.max(2, parallelism), remaining / (visitCost + words));
-        if (alternatives <= 1 || parallelism <= 1) return;
-        while (lanes.size() < Math.min(alternatives, parallelism)) {
-            var next = workspace();
-            if (next == null) break;
-            lanes.add(next);
-        }
-        // Remove only competing choices of this root key. Non-incident
-        // rows can be used below any of the children.
-        int position = 0;
-        for (var lane : lanes) lane.column[0] = key;
-        budget.operations(PlanningBudget.Operation.SCAN, 64, alternatives);
-        for (int j = 0; j < words; j++) {
-            budget.operations(PlanningBudget.Operation.SCAN, 64, lanes.size());
-            long options = support[key * words + j];
-            for (var lane : lanes) lane.rows[j] &= ~options;
-            while (options != 0) {
-                long bit = Long.lowestOneBit(options);
-                lanes.get(position++ % lanes.size()).rows[j] |= bit;
-                options ^= bit;
-            }
-        }
-    }
-
     private void rebalance(int width) {
-        long copy = PlanningBudget.units((2L * columns + words + batches) * PlanningBudget.Operation.SCAN.ticks);
-        // Donate at most one sibling range per active stack after a drain.
-        // Skip expansion if existing lanes can consume the remaining budget
-        // in one wave. Allow one scan of the ancestor masks (at most one
-        // pivot scan), a prefix copy and at least one visit by the receiver.
+        // Only a drained owner may touch a lane. If no receiver fits,
+        // the original cursor retains all unvisited alternatives.
         for (int i = 0, donors = lanes.size(); i < donors && lanes.size() < width; i++) {
             var donor = lanes.get(i);
             if (donor.frontier >= donor.depth) continue;
-            if (until - budget.searchWork() < lanes.size() * (QUANTUM + visitCost) + 2 * visitCost + copy) return;
             donor.share();
         }
     }
 
-    boolean step(PlanningScheduler.Slice slice) {
+    boolean drain() {
+        if (wave == null) return true;
+        if (!wave.isDone()) return false;
+        wave.join();
+        wave = null;
+        owner = null;
+        for (int i = lanes.size() - 1; i >= 0; i--)
+            if (lanes.get(i).depth < 0) idle.add(lanes.remove(i));
+        return true;
+    }
+
+    boolean step(PlanningScheduler.Slice slice, AnytimeQueue.Ticket ticket) {
         if (ids != null) {
             if (!load()) return true;
             if (ids != null) return false;
+            var first = workspace();
+            if (first == null) return true;
+            lanes.add(first);
+            return false;
         }
-        if (wave != null) {
-            if (!wave.isDone()) return false;
-            wave.join();
-            wave = null;
-            owner = null;
-            for (int i = lanes.size() - 1; i >= 0; i--)
-                if (lanes.get(i).depth < 0) idle.add(lanes.remove(i));
-        } else if (lanes.isEmpty()) split(slice == null ? 1 : slice.parallelism());
-        int active = lanes.size();
-        if (slice != null && slice.parallelism() > active && witness.get() == null)
-            rebalance(slice.parallelism());
-        long room = until - budget.searchWork();
-        if (lanes.isEmpty() || witness.get() != null || room < visitCost) return true;
-        long grant = room / lanes.size();
-        if (slice != null && lanes.size() > 1 && lanes.size() <= slice.parallelism() && grant >= visitCost) {
+        if (!drain()) return false;
+        if (lanes.isEmpty() || witness.get() != null) return true;
+        int workers = slice == null ? 1 : slice.parallelism();
+        // Even a serial request can alternate the root subtree with
+        // its complement, drawing both from the same reversible stack.
+        int width = Math.max(2, workers);
+        rebalance(width);
+        boolean canShare = lanes.size() < width;
+        if (lanes.size() > 1 && lanes.size() <= workers) {
             var tasks = new ArrayList<Supplier<Boolean>>(lanes.size());
-            for (var lane : lanes) {
-                // Give a new range one descent's upper bound before sharing
-                // whole quanta. Keep its stack if this first probe stalls.
-                long local = tasks.size() < active ? grant : lane.descent(grant);
-                tasks.add(() -> lane.run(local));
-            }
-            // Start the new, short probes first. An incumbent lane can use
-            // a full quantum before the queue gets another chance to run.
-            if (active < lanes.size()) Collections.rotate(tasks, -active);
+            long ticks = slice.workerQuantum() * PlanningBudget.WORK_SCALE;
+            for (var lane : lanes) tasks.add(() -> {
+                // A partition runs after the owner's turn has ended.
+                // Attribute its service to the same competing strategy.
+                try (var service = ticket == null ? null : ticket.delegated(ticks)) {
+                    return lane.run(slice, canShare);
+                }
+            });
             owner = slice;
             wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
         } else {
             var lane = lanes.remove(0);
-            // A forced root can hide a split below it. Once the first
-            // descent has had a chance, let idle workers take its siblings.
-            if (slice != null && slice.parallelism() > 1 && lane.invested == 0)
-                grant = lane.descent(grant);
-            if (!lane.run(Math.max(visitCost, grant))) lanes.add(lane);
+            if (!lane.run(slice, canShare)) lanes.add(lane);
         }
         return wave == null && (witness.get() != null || lanes.isEmpty());
     }

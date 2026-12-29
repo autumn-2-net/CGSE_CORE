@@ -61,7 +61,7 @@ public final class StockSupplyTest {
             long amount = batches * 7L - 2;
             try (var cover = DisjointSupply.begin(recipes, "T", amount, stock, b)) {
                 check(cover != null);
-                while (!cover.step(null)) {}
+                while (!cover.step(null, null)) {}
                 var picked = cover.selection();
                 check(!picked.isEmpty() == expected);
                 if (expected) {
@@ -108,17 +108,19 @@ public final class StockSupplyTest {
     private static void interruption() {
         var stock = new HashMap<String, Long>();
         var family = ring(90, stock);
-        for (var b : List.of(budget(2000, 1 << 20), budget(2_000_000, 512))) {
-            check(DisjointSupply.begin(family, "T", 90, stock, b) == null);
-            check(b.reservedBytes() == 0);
-        }
+        var tiny = budget(2_000_000, 512);
+        check(DisjointSupply.begin(family, "T", 90, stock, tiny) == null && tiny.reservedBytes() == 0);
+        // Work already charged to unrelated continuations is not a
+        // deadline for this frontier. Leave exactly its own measured cost.
+        long cost = coverCost(family, stock, 2_000_000, 0);
+        check(coverCost(family, stock, cost + 50_000, 50_000) == cost);
         var stop = new AtomicBoolean();
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 1 << 20, stop::get, System::nanoTime);
         try (var cover = DisjointSupply.begin(family, "T", 90, stock, b)) {
-            check(!cover.step(null) && b.searchWork() <= 64);
+            check(!cover.step(null, null) && b.searchWork() > 0);
             stop.set(true);
             try {
-                while (!cover.step(null)) {}
+                while (!cover.step(null, null)) {}
                 throw new AssertionError("cancelled mask load completed");
             } catch (CancellationException expected) {
                 check(cover.selection().isEmpty());
@@ -128,13 +130,26 @@ public final class StockSupplyTest {
 
         stock.put("a1", 2L);
         try (var cover = DisjointSupply.begin(family, "T", 90, stock, b = budget(2_000_000, 1 << 20))) {
-            while (!cover.step(null)) {}
+            while (!cover.step(null, null)) {}
             check(cover.selection().isEmpty());
         }
         check(b.reservedBytes() == 0);
     }
 
-    private static void backchain(List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount,
+    private static long coverCost(List<GraphRecipe<String>> family, Map<String, Long> stock, long work, long foreign) {
+        var b = budget(work, 1 << 20);
+        try (var cover = DisjointSupply.begin(family, "T", 90, stock, b)) {
+            check(cover != null && !cover.step(null, null));
+            b.charge(foreign);
+            while (!cover.step(null, null)) {}
+            var word = cover.selection().stream().<PlanStep>map(r -> new PlanStep.Batch(r.id(), 1)).toList();
+            replay(new PlanStep.Sequence(word), family, stock, 90);
+        }
+        check(b.reservedBytes() == 0);
+        return b.searchWork() - foreign;
+    }
+
+    private static long backchain(List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount,
                                   long work, boolean expect) {
         var b = budget(work, 1 << 20);
         try (var walk = new StockBackchain<>(new GraphCompiler<>(recipes), "T", amount, stock, CatalystPolicy.STOCK, b)) {
@@ -142,15 +157,27 @@ public final class StockSupplyTest {
             check(expect == walk.funded());
             if (expect) replay(walk.steps(), recipes, stock, amount);
         }
-        check(b.reservedBytes() == 0 && b.searchWork() <= work / 8);
+        check(b.reservedBytes() == 0 && b.searchWork() <= work);
+        return b.searchWork();
     }
 
     private static void prefixes() {
         var tool = rule("tool", Map.of("T", 1L, "C", 1L), "A", "C");
         var stock = Map.of("C", 1L, "A", Long.MAX_VALUE);
         // Completion on the last charged operation remains a valid proposal.
-        backchain(List.of(tool), stock, Long.MAX_VALUE, 72, true);
-        backchain(List.of(tool), stock, Long.MAX_VALUE, 64, false);
+        long cost = backchain(List.of(tool), stock, Long.MAX_VALUE, 1000, true);
+        check(backchain(List.of(tool), stock, Long.MAX_VALUE, cost, true) == cost);
+        var limited = budget(cost - 1, 1 << 20);
+        try (var walk = new StockBackchain<>(new GraphCompiler<>(List.of(tool)), "T", Long.MAX_VALUE, stock,
+                CatalystPolicy.STOCK, limited)) {
+            try {
+                while (!walk.step()) {}
+                throw new AssertionError("Missed unpaid final operation");
+            } catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !walk.funded());
+            }
+        }
+        check(limited.reservedBytes() == 0);
         backchain(List.of(tool), Map.of("A", 1L), 1, 1000, false);
         backchain(List.of(rule("double", Map.of("T", 1L), "A", "A")), stock, Long.MAX_VALUE, 1000, false);
         var graph = List.of(rule("finish", Map.of("T", 1L), "A", "B"),

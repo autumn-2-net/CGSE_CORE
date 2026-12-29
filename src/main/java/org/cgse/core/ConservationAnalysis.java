@@ -417,6 +417,10 @@ final class ConservationAnalysis<K> implements AutoCloseable {
     // counts. Give sparse propagation a turn before dense elimination when
     // activation bounded some inputs but left the target open. If no
     // finite input bound propagated, keep conservation first.
+    boolean readyForElimination() {
+        return phase == 1 && ready.isEmpty();
+    }
+
     boolean deferForCountBounds() {
         return phase == 2 && matrix == null && !external.contains(target) &&
                 !upper.isEmpty() && !upper.containsKey(target) && recipes.size() > keys.size() &&
