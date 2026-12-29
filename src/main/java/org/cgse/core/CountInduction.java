@@ -39,7 +39,6 @@ final class CountInduction<K> implements AutoCloseable {
     private final List<GraphRecipe<K>> recipes;
     private final Problem problem;
     private final PlanningBudget budget;
-    private final long allowance;
     private long work, memory, proofMemory;
     private int depth = 1;
     private boolean induction;
@@ -51,14 +50,13 @@ final class CountInduction<K> implements AutoCloseable {
     private BackwardCoverability.Result result;
 
     CountInduction(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
-                   PlanningBudget budget, long maximumWork) {
+                   PlanningBudget budget) {
         this.recipes = recipes;
         this.budget = budget;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 16);
         problem = new Problem(initial, goal,
                 recipes.stream().map(r -> keys.stream().map(k -> BigInteger.valueOf(r.inputs().getOrDefault(k, 0L))).toList()).toList(),
                 recipes.stream().map(r -> keys.stream().map(k -> BigInteger.valueOf(r.outputs().getOrDefault(k, 0L))).toList()).toList());
-        if (allowance < 8192 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs) || !suitable(problem)) {
+        if (recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs) || !suitable(problem)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
@@ -75,11 +73,10 @@ final class CountInduction<K> implements AutoCloseable {
         long before = budget.threadTicks();
         try {
             budget.check();
-            if (work >= allowance || depth > 6) return finish(BackwardCoverability.Result.UNKNOWN);
+            if (depth > 6) return finish(BackwardCoverability.Result.UNKNOWN);
             if (search == null) {
                 encoding = encode(problem, depth, !induction, budget::charge);
-                search = new CountLcg(encoding.rows(), encoding.low(), encoding.high(), budget,
-                        Math.min(32768, Math.max(1024, (allowance - work) / 3)), true);
+                search = new CountLcg(encoding.rows(), encoding.low(), encoding.high(), budget, true);
             }
             if (!search.step()) return false;
             var assignment = search.counts();
@@ -117,8 +114,7 @@ final class CountInduction<K> implements AutoCloseable {
                 induction = true;
             } else if (closed) {
                 proof = new Proof(problem, depth, base, search.certificate());
-                long remaining = allowance - work - charges.pending(budget, before);
-                if (verify(proof, remaining, budget::charge) == CountProof.Verdict.VERIFIED) {
+                if (verify(proof, budget.remainingWork(), budget::charge) == CountProof.Verdict.VERIFIED) {
                     budget.exportProof(sink -> sink.add(proof));
                     return finish(BackwardCoverability.Result.CLOSED);
                 }

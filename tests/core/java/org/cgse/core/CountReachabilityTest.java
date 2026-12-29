@@ -14,6 +14,7 @@ public final class CountReachabilityTest {
     public static void main(String[] args) throws Exception {
         randomConservedNets();
         scopesAndLimits();
+        constructorCancellation();
         rootHandoff();
         System.out.println("Count reachability: 600 exact BFS cases, proof replay, root handoff, stock changes, external/read/configuration arcs, cutoffs and cancellation passed");
     }
@@ -52,14 +53,7 @@ public final class CountReachabilityTest {
                             "BFS mismatch at " + test + "/" + order + ": " + search.result());
                     if (possible) {
                         witnessed++;
-                        var primitives = new LinkedHashMap<String, GraphRecipe<String>>();
-                        recipes.forEach(r -> primitives.put(r.id(), r));
-                        var summary = GraphFixtureRegression.summary(search.witness(), primitives, new IdentityHashMap<>());
-                        for (var key : goals.keySet()) {
-                            var held = BigInteger.valueOf(stock.getOrDefault(key, 0L));
-                            check(held.compareTo(summary.need().getOrDefault(key, BigInteger.ZERO)) >= 0, "unfunded primitive prefix");
-                            check(held.add(summary.delta().getOrDefault(key, BigInteger.ZERO)).compareTo(goals.get(key)) >= 0, "missing goal");
-                        }
+                        verifyWord(recipes, stock, goals, search.witness());
                     } else {
                         closed++;
                         check(journal.executions().size() == 1, "closed root did not export its certificate");
@@ -73,9 +67,70 @@ public final class CountReachabilityTest {
                     search.close(); // Closing an already released optional search is harmless.
                 }
                 check(budget.reservedBytes() == 0, "BFS case leaked");
+                portfolio(recipes, stock, goals, possible);
             }
         }
         check(closed > 100 && witnessed > 100, "oracle lost either positive or negative coverage");
+    }
+
+    private static void verifyWord(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
+                                   Map<String, BigInteger> goals, PlanStep word) {
+        var primitives = new LinkedHashMap<String, GraphRecipe<String>>();
+        recipes.forEach(r -> primitives.put(r.id(), r));
+        var summary = GraphFixtureRegression.summary(word, primitives, new IdentityHashMap<>());
+        for (var key : goals.keySet()) {
+            var held = BigInteger.valueOf(stock.getOrDefault(key, 0L));
+            check(held.compareTo(summary.need().getOrDefault(key, BigInteger.ZERO)) >= 0, "unfunded primitive prefix");
+            check(held.add(summary.delta().getOrDefault(key, BigInteger.ZERO)).compareTo(goals.get(key)) >= 0, "missing goal");
+        }
+    }
+
+    private static void portfolio(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
+                                  Map<String, BigInteger> goals, boolean possible) {
+        var budget = budget();
+        var journal = new CountProof.Journal(16L << 20);
+        budget.proofJournal(journal);
+        var initial = new LinkedHashMap<String, BigInteger>();
+        stock.forEach((key, value) -> initial.put(key, BigInteger.valueOf(value)));
+        try (var search = new BackwardCoverability<>(recipes, initial, goals, Set.of(), List.of(), budget)) {
+            search.retainFrontier();
+            while (!search.step()) {}
+            if (possible) {
+                check(search.result() == BackwardCoverability.Result.WITNESS, "portfolio lost an executable marking");
+                verifyWord(recipes, stock, goals, search.witness());
+                while (search.resumeAfterRejection()) {
+                    while (!search.step()) {}
+                    if (search.witness() != null) verifyWord(recipes, stock, goals, search.witness());
+                    else check(search.result() == BackwardCoverability.Result.UNKNOWN, "rejected proposal proved absence");
+                }
+                check(journal.executions().isEmpty() && journal.inductions().isEmpty(), "unfunded closure exported");
+            } else {
+                check(search.result() == BackwardCoverability.Result.CLOSED, "portfolio lost finite closure");
+                check(journal.executions().size() + journal.inductions().size() == 1, "missing or duplicate closure");
+                for (var proof : journal.executions())
+                    check(ExecutionProof.verify(proof, 1_000_000) == CountProof.Verdict.VERIFIED, "invalid transition closure");
+                for (var proof : journal.inductions())
+                    check(CountInduction.verify(proof, 1_000_000, ignored -> {}) == CountProof.Verdict.VERIFIED, "invalid induction");
+            }
+        }
+        check(budget.reservedBytes() == 0, "portfolio leaked");
+    }
+
+    private static void constructorCancellation() {
+        var rule = recipe("xy", Map.of("x", 1L), Map.of("y", 1L));
+        var actions = List.of(new BackwardCoverability.Action<>(new PlanStep.Batch("xy", 1), SequenceSummary.recipe(rule)));
+        for (int at = 1; ; at++) {
+            int stop = at;
+            int[] visits = {0};
+            var budget = new PlanningBudget(0, 1000, 1L << 20, () -> ++visits[0] == stop, System::nanoTime);
+            try (var search = new ForwardCoverability<>(List.of(rule), List.of("x", "y"),
+                    List.of(BigInteger.ONE, BigInteger.ZERO), List.of(BigInteger.ZERO, BigInteger.ONE), actions, budget)) {
+                check(visits[0] >= 2 && search.result() == null, "construction did not exercise both reservations");
+                break;
+            } catch (CancellationException expected) {
+                check(visits[0] == stop, "wrong cancellation visit");
+            } finally { check(budget.reservedBytes() == 0, "interrupted forward constructor leaked"); }
+        }
     }
 
     private static void scopesAndLimits() {
@@ -110,7 +165,11 @@ public final class CountReachabilityTest {
                 recipe("missing", Map.of("never", 1L), Map.of("goal", 1L)));
         var budget = budget();
         try (var model = RecipeCountModel.forShell(growing, Map.of("goal", BigInteger.ONE), Map.of("a", 1L), Set.of(), budget)) {
-            check(CountReachability.create(model, 1) == null, "tiny allowance was admitted");
+            try (var one = CountReachability.create(model, 1).retained()) {
+                while (!one.step()) { /* yield at the first charged boundary */ }
+                check(one.paused() && one.result() == BackwardCoverability.Result.UNKNOWN,
+                        "one operation must retain its frontier without closing the model");
+            }
             long held = budget.availableBytes();
             budget.reserve(held);
             check(CountReachability.create(model, 32768) == null, "optional memory refusal was ignored");

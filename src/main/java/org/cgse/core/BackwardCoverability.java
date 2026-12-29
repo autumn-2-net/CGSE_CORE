@@ -60,20 +60,29 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private long memory, expanded;
     private Result result;
     private PlanStep witness;
+    private enum Arm { BACKWARD, FORWARD, PDR, INDUCTION }
+    private AnytimeQueue portfolio;
     private PdrCoverability<K> pdr;
-    private boolean pdrTried;
     private ForwardCoverability<K> forward;
-    private boolean forwardTried;
     private CountInduction<K> induction;
-    private boolean inductionTried;
+    private boolean childWitness;
+
+    BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
+                         Set<K> external, Collection<Action<K>> macros, PlanningBudget budget) {
+        this(recipes, stock, goals, external, macros, budget, false);
+    }
+
+    BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
+                         Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, boolean witnessOnly) {
+        this(recipes, stock, goals, external, macros, budget, Long.MAX_VALUE, witnessOnly);
+    }
 
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, long allowance) {
         this(recipes, stock, goals, external, macros, budget, allowance, false);
     }
 
-    /** Restricted optional searches need witnesses, never global absence proofs
-     * or an implicitly larger portfolio after their local quota is exhausted. */
+    /** A caller-specified limit covers all active turns of this search. */
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget, long allowance, boolean witnessOnly) {
         this.recipes = List.copyOf(recipes);
@@ -164,7 +173,11 @@ final class BackwardCoverability<K> implements AutoCloseable {
     }
 
     boolean resumeAfterRejection() {
-        if (!retain || result != Result.WITNESS || active == null) return false;
+        if (!retain || result != Result.WITNESS || active == null && !childWitness) return false;
+        // A relaxed witness failed an extra physical condition. Preserve the
+        // backward alternatives but retire every source of closure claims.
+        closePortfolio();
+        childWitness = false;
         witness = null;
         result = null;
         rejected = true;
@@ -174,7 +187,19 @@ final class BackwardCoverability<K> implements AutoCloseable {
     boolean step() {
         stepStarted = budget.threadTicks();
         try {
-            return advance();
+            if (result != null) return true;
+            if (work >= allowance) return finish(Result.UNKNOWN);
+            // First perform the startup check and the immediate predecessors.
+            // A rejected marking or a witness-only model never opens proof arms.
+            if (portfolio == null && !witnessOnly && !rejected && active == null &&
+                    expanded > 0 && !pending.isEmpty() && keys.size() <= 32 && recipes.size() <= 64) {
+                portfolio = new AnytimeQueue(budget);
+                portfolio.add(Arm.BACKWARD);
+                if (actions.size() <= 64) portfolio.add(Arm.FORWARD);
+                portfolio.add(Arm.PDR);
+                if (keys.size() <= 12 && recipes.size() <= 16) portfolio.add(Arm.INDUCTION);
+            }
+            return portfolio == null ? advance() : visit();
         } finally {
             work += charges.add(budget, stepStarted);
         }
@@ -184,38 +209,52 @@ final class BackwardCoverability<K> implements AutoCloseable {
         return work + charges.pending(budget, stepStarted);
     }
 
-    private boolean advance() {
-        if (result != null) return true;
-        if (forward != null) {
-            if (!forward.step()) return false;
-            Result outcome = forward.result();
-            PlanStep path = forward.witness();
-            forward.close();
-            forward = null;
-            if (outcome == Result.UNKNOWN) return finish(Result.UNKNOWN);
-            result = outcome;
+    private boolean visit() {
+        var ticket = portfolio.select();
+        try (var turn = ticket.begin()) {
+            Result outcome;
+            PlanStep path;
+            switch ((Arm) ticket.key()) {
+                case BACKWARD -> { return advance(); }
+                case FORWARD -> {
+                    if (forward == null) forward = new ForwardCoverability<>(recipes, keys, initial, goal, actions, budget);
+                    if (!forward.step()) return false;
+                    outcome = forward.result();
+                    path = forward.witness();
+                    forward.close();
+                    forward = null;
+                }
+                case PDR -> {
+                    if (pdr == null) pdr = new PdrCoverability<>(recipes, keys, initial, goal, actions, budget);
+                    if (!pdr.step()) return false;
+                    outcome = pdr.result();
+                    path = pdr.witness();
+                    pdr.close();
+                    pdr = null;
+                }
+                case INDUCTION -> {
+                    if (induction == null) induction = new CountInduction<>(recipes, keys, initial, goal, budget);
+                    if (!induction.step()) return false;
+                    outcome = induction.result();
+                    path = induction.witness();
+                    induction.close();
+                    induction = null;
+                }
+                default -> throw new AssertionError();
+            }
+            ticket.finish();
+            if (outcome == Result.UNKNOWN) return false;
+            // Each arm validates and archives its own original-arc closure.
+            // A child result cannot certify the unfinished backward antichain.
             witness = path;
-            close();
-            return true;
-        }
-        if (pdr != null) {
-            if (!pdr.step()) return false;
-            Result outcome = pdr.result();
-            witness = pdr.witness();
-            pdr.close();
-            pdr = null;
-            if (outcome == Result.UNKNOWN) return finish(Result.UNKNOWN);
             result = outcome;
-            close();
+            if (retain && outcome == Result.WITNESS) childWitness = true;
+            else close();
             return true;
         }
-        if (induction != null) {
-            if (!induction.step()) return false;
-            result = induction.result();
-            witness = induction.witness();
-            close();
-            return true;
-        }
+    }
+
+    private boolean advance() {
         try {
             charge();
             if (!startupDone) {
@@ -388,20 +427,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private boolean finish(Result value) {
         boolean completeDomain = !witnessOnly && !rejected;
         if (!completeDomain && value != Result.WITNESS) value = Result.UNKNOWN;
-        if (completeDomain && value == Result.UNKNOWN && !forwardTried && keys.size() <= 32 && actions.size() <= 64) {
-            forwardTried = true;
-            forward = new ForwardCoverability<>(recipes, keys, initial, goal, actions, budget, Math.min(8192, allowance / 4));
-            if (forward.result() == null) return false;
-            forward.close();
-            forward = null;
-        }
-        if (completeDomain && value == Result.UNKNOWN && !pdrTried && keys.size() <= 32 && recipes.size() <= 64) {
-            pdrTried = true;
-            pdr = new PdrCoverability<>(recipes, keys, initial, goal, actions, budget, Math.min(16384, allowance / 2));
-            if (pdr.result() == null) return false;
-            pdr.close();
-            pdr = null;
-        }
         if (value == Result.CLOSED) budget.exportProof(sink -> {
             long cells = (long) keys.size() * (2L * recipes.size() + 2 + basis.size());
             if (!sink.prepare(cells + recipes.size() + basis.size(), 96L * cells)) return;
@@ -413,13 +438,6 @@ final class BackwardCoverability<K> implements AutoCloseable {
             sink.add(new ExecutionProof.Certificate("coverability:captured_stock_goals", startupVerifying ? ExecutionProof.Kind.STARTUP_BOX : ExecutionProof.Kind.BACKWARD_CLOSURE,
                     initial, goal, inputs, outputs, basis.stream().map(Node::required).toList(), startupVerifying ? unbounded.stream().boxed().collect(java.util.stream.Collectors.toSet()) : Set.of()));
         });
-        if (completeDomain && value == Result.UNKNOWN && !inductionTried && keys.size() <= 12 && recipes.size() <= 16) {
-            inductionTried = true;
-            induction = new CountInduction<>(recipes, keys, initial, goal, budget, Math.min(65536, allowance));
-            if (induction.result() == null) return false;
-            induction.close();
-            induction = null;
-        }
         result = value;
         budget.note("backward_cover", "result=" + value + "; antichain=" + basis.size() + "; expanded=" + expanded + "; work=" + usedWork());
         if (!retain || value != Result.WITNESS) close();
@@ -434,14 +452,19 @@ final class BackwardCoverability<K> implements AutoCloseable {
         return witness;
     }
 
-    @Override
-    public void close() {
+    private void closePortfolio() {
+        portfolio = null;
         if (induction != null) induction.close();
         induction = null;
         if (forward != null) forward.close();
         forward = null;
         if (pdr != null) pdr.close();
         pdr = null;
+    }
+
+    @Override
+    public void close() {
+        closePortfolio();
         restricted = null;
         basis.clear();
         pending.clear();

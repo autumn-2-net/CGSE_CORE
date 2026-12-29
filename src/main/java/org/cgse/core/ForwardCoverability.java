@@ -68,6 +68,11 @@ final class ForwardCoverability<K> implements AutoCloseable {
     private PlanStep witness;
 
     ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
+                        List<BackwardCoverability.Action<K>> actions, PlanningBudget budget) {
+        this(recipes, keys, initial, goal, actions, budget, Long.MAX_VALUE, true);
+    }
+
+    ForwardCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
                         List<BackwardCoverability.Action<K>> actions, PlanningBudget budget, long maximumWork) {
         this(recipes, keys, initial, goal, actions, budget, maximumWork, true);
     }
@@ -81,9 +86,9 @@ final class ForwardCoverability<K> implements AutoCloseable {
         this.goal = goal;
         this.actions = List.copyOf(actions);
         this.budget = budget;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 32);
+        allowance = maximumWork;
         order = reduce ? new PartialOrder<>(actions.stream().map(BackwardCoverability.Action::summary).toList(), budget) : null;
-        if (keys.size() > 32 || actions.size() > 64 || allowance < MINIMUM_WORK || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (keys.size() > 32 || actions.size() > 64 || allowance <= 0 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
@@ -98,6 +103,10 @@ final class ForwardCoverability<K> implements AutoCloseable {
             push(initial, null);
         } catch (Stop stopped) {
             result = BackwardCoverability.Result.UNKNOWN;
+        } catch (RuntimeException | Error failure) {
+            // push() can be cancelled after the coordinate index was reserved.
+            close();
+            throw failure;
         }
     }
 
@@ -353,8 +362,7 @@ final class ForwardCoverability<K> implements AutoCloseable {
 
     void resume(long additionalWork) {
         if (!paused() || additionalWork <= 0) throw new IllegalStateException("No retained forward frontier");
-        long extra = Math.min(additionalWork, budget.remainingWork());
-        allowance = work + Math.min(extra, Long.MAX_VALUE - work);
+        allowance = work + Math.min(additionalWork, Long.MAX_VALUE - work);
         paused = false;
         result = null;
         budget.note("forward_resume", "states=" + visited.size() + "; work=" + work + "; allowance=" + allowance + "; checking=" + (checking != null));

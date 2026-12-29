@@ -528,11 +528,10 @@ final class SeedOptimization<K> implements AutoCloseable {
         boolean displaced = funding.displacesIncumbent(purchased);
         var actions = displaced ? alternativeFirst() : allActions;
         var goals = funding.goals(supplied);
-        long room = Math.max(0, Math.min(32_768, allowance - usedWork()));
         searching = output != null
-                ? output.search(actions, supplied, goals, searchExternal(), room)
+                ? output.search(actions, supplied, goals, searchExternal())
                 : new BackwardCoverability<>(actions, supplied, goals, searchExternal(),
-                        displaced ? List.of() : macros, budget, room);
+                        displaced ? List.of() : macros, budget);
         searching.retainFrontier(displaced ? funding::restrictedReturn : null);
         trials++;
         phase = 3;

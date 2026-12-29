@@ -43,25 +43,25 @@ final class PdrCoverability<K> implements AutoCloseable {
     private final Deque<Obligation> obligations = new ArrayDeque<>();
     private final List<BigInteger> initial, goal;
     private final PlanningBudget budget;
-    private final long allowance;
     private long work, memory;
     private int depth = 1, pushFrame = 1, pushIndex, lemmas, generalized;
     private List<List<BigInteger>> pushing;
     private boolean propagating;
+    private ArrayList<BigInteger> generalizing;
+    private int coordinate;
     private ExecutionProof.Certificate invariant;
     private ExecutionProof.Replay checking;
     private BackwardCoverability.Result result;
     private PlanStep witness;
 
     PdrCoverability(List<GraphRecipe<K>> recipes, List<K> keys, List<BigInteger> initial, List<BigInteger> goal,
-                    Collection<BackwardCoverability.Action<K>> macros, PlanningBudget budget, long maximumWork) {
+                    Collection<BackwardCoverability.Action<K>> macros, PlanningBudget budget) {
         this.recipes = recipes;
         this.keys = keys;
         this.initial = initial;
         this.goal = goal;
         this.budget = budget;
-        allowance = Math.min(maximumWork, budget.remainingWork() / 16);
-        if (keys.size() > 32 || recipes.size() > 64 || allowance < 1024 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (keys.size() > 32 || recipes.size() > 64 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
@@ -92,10 +92,12 @@ final class PdrCoverability<K> implements AutoCloseable {
                 pushFrame = 1;
                 pushIndex = 0;
                 pushing = null;
+                reserve(192L);
                 frames.add(new ArrayList<>());
                 return false;
             }
             Obligation active = obligations.peek();
+            if (generalizing != null) return generalize(active);
             if (leq(active.cube, initial)) {
                 List<PlanStep> path = new ArrayList<>();
                 for (Obligation at = active; at.next != null; at = at.next) path.add(at.edge);
@@ -117,9 +119,8 @@ final class PdrCoverability<K> implements AutoCloseable {
                 }
                 return false;
             }
-            List<BigInteger> cube = generalize(active.cube, active.level - 1);
-            for (int i = 1; i <= active.level; i++) add(i, cube);
-            obligations.pop();
+            generalizing = new ArrayList<>(active.cube);
+            coordinate = 0;
             return false;
         } catch (Stop stopped) {
             return finish(BackwardCoverability.Result.UNKNOWN);
@@ -128,7 +129,7 @@ final class PdrCoverability<K> implements AutoCloseable {
 
     private boolean push() {
         if (pushFrame > depth) {
-            if (++depth > 64) return finish(BackwardCoverability.Result.UNKNOWN);
+            depth++;
             propagating = false;
             obligations.push(new Obligation(goal, depth, null, null));
             return false;
@@ -155,9 +156,7 @@ final class PdrCoverability<K> implements AutoCloseable {
     }
 
     private boolean verifyInvariant() {
-        long remaining = allowance - work;
-        if (remaining <= 0) throw new Stop();
-        if (!checking.stepWithin(remaining, units -> {
+        if (!checking.stepWithin(budget.requireSearchRoom(), units -> {
             budget.charge(units);
             work += units;
         })) return false;
@@ -173,17 +172,20 @@ final class PdrCoverability<K> implements AutoCloseable {
         return false;
     }
 
-    private List<BigInteger> generalize(List<BigInteger> original, int relativeTo) {
-        List<BigInteger> cube = new ArrayList<>(original);
-        for (int i = 0; i < cube.size() && work < allowance * 3 / 4; i++) {
-            charge();
-            BigInteger old = cube.get(i);
-            if (old.signum() == 0) continue;
-            cube.set(i, BigInteger.ZERO);
-            if (inductive(cube, relativeTo)) generalized++;
-            else cube.set(i, old);
+    private boolean generalize(Obligation active) {
+        if (coordinate < generalizing.size()) {
+            int i = coordinate++;
+            BigInteger old = generalizing.set(i, BigInteger.ZERO);
+            if (old.signum() == 0) return false;
+            if (inductive(generalizing, active.level - 1)) generalized++;
+            else generalizing.set(i, old);
+            return false;
         }
-        return List.copyOf(cube);
+        var cube = List.copyOf(generalizing);
+        for (int i = 1; i <= active.level; i++) add(i, cube);
+        generalizing = null;
+        obligations.pop();
+        return false;
     }
 
     private boolean inductive(List<BigInteger> cube, int relativeTo) {
@@ -241,7 +243,6 @@ final class PdrCoverability<K> implements AutoCloseable {
     }
 
     private void charge() {
-        if (work >= allowance) throw new Stop();
         budget.check();
         work++;
     }
