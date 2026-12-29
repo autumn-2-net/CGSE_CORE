@@ -312,7 +312,7 @@ final class CapturedSlotMatching<K> implements AutoCloseable {
                 }
                 if (terminalPreview) chargeMissing(matchingIds);
             } else {
-                var deficit = matching.deficit(MAX_SLOTS);
+                var deficit = matching.deficit();
                 if (deficit == null) declined = true;
                 else separate(deficit.slots(), null);
             }

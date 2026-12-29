@@ -101,8 +101,8 @@ public final class StateEntitySingleChoiceTest {
             public long capacity(Integer key) { return 1; }
             public Integer nominalAfterOne(Integer key) { return key; }
         };
-        check(StateEntitySingleChoice.select(demand, wide, any, true, null, null, budget) == null, "Unbounded synchronous scan");
-        wide.remove(128);
+        var last = StateEntitySingleChoice.select(demand, wide, any, true, key -> 128 - key, null, budget);
+        check(last != null && last.pick().state() == 128, "Unscored tail lost the unique best source");
         var picked = StateEntitySingleChoice.select(demand, wide, any, true, key -> 0, key -> Long.MAX_VALUE, budget);
         check(picked.pick().state() == 0, "Unstable source order for equal rank / count / capacity");
         budget.cancel();
@@ -116,7 +116,7 @@ public final class StateEntitySingleChoiceTest {
             StateEntitySingleChoice.select(demand, wide, any, true, key -> { throw new IllegalStateException("callback"); }, null, failed);
             throw new AssertionError("Lost callback failure");
         } catch (IllegalStateException expected) { check(expected.getMessage().equals("callback"), "Unexpected callback failure"); }
-        check(failed.reservedBytes() == 0 && limited.reservedBytes() == 0 && wide.size() == 128, "Interrupted selection leaked / mutated inventory");
+        check(failed.reservedBytes() == 0 && limited.reservedBytes() == 0 && wide.size() == 129, "Interrupted selection leaked / mutated inventory");
     }
 
     private static void lazyCosts() {

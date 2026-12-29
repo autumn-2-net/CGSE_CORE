@@ -47,7 +47,7 @@ public final class StateEntityMinCostTest {
             }
             cases++;
         }
-        wide(); limits(); lowerBoundGate();
+        wide(); limits(); lowerBoundGate(); tailAlternative();
         check(improved > 0, "No alternating-path improvement exercised");
         System.out.println("StateEntityMinCostTest: oracles=" + cases + "; improved=" + improved + "; assertions=" + checks);
     }
@@ -103,19 +103,11 @@ public final class StateEntityMinCostTest {
             while (!work.step()) {} check(work.feasible(), "Cost workspace prevented affordable ordinary flow");
         }
         check(small.reservedBytes() == 0, "Cost memory fallback leaked");
-        var many = new ArrayList<StateEntityAllocation.Demand>(); var stock = new ArrayList<StateEntityAllocation.Supply<Integer>>();
-        boolean[] allowed = new boolean[1024]; java.util.Arrays.fill(allowed, true); long[] flow = new long[1024]; BigInteger[] remaining = new BigInteger[32];
-        for (int i = 0; i < 32; i++) { many.add(new StateEntityAllocation.Demand(i, 1, true)); stock.add(new StateEntityAllocation.Supply<>(i, BigInteger.ONE, 1)); flow[i * 32 + i] = 1; remaining[i] = BigInteger.ZERO; }
-        var budget = budget(1_000_000);
-        try (var work = StateEntityMinCost.create(many, stock, allowed, flow, remaining, (d, s) -> d.slot() == s ? 1 : 0, null, budget)) {
-            check(work != null, "Bounded flow was not admitted"); while (!work.step()) {}
-            for (int i = 0; i < 32; i++) {
-                long used = 0, filled = 0; for (int j = 0; j < 32; j++) { check(flow[i * 32 + j] >= 0 && flow[j * 32 + i] >= 0, "Negative partial flow"); filled += flow[i * 32 + j]; used += flow[j * 32 + i]; }
-                check(filled == 1 && BigInteger.valueOf(used).add(remaining[i]).equals(BigInteger.ONE), "Cutoff exposed partial circulation");
-            }
+        for (boolean whole : List.of(false, true)) {
+            exchange(32, whole, 4_096);
+            exchange(33, whole, 1_000_000);
         }
-        check(budget.reservedBytes() == 0 && budget.nodes() <= 4096, "Local flow cutoff renewed budget / leaked");
-        var cancel = new AtomicBoolean(); budget = new PlanningBudget(0, 1_000_000, 1L << 20, cancel::get, System::nanoTime);
+        var cancel = new AtomicBoolean(); var budget = new PlanningBudget(0, 1_000_000, 1L << 20, cancel::get, System::nanoTime);
         try (var work = StateEntityMatching.create(demands, supplies, (d, s) -> d.slot() == 0 ? s != 1 : s != 2, budget)) {
             work.minimizePreferences((d, s) -> s == 1 ? 1 : 0, null);
             while (!work.step()) if (budget.reservedBytes() > 4000) { cancel.set(true); break; }
@@ -123,6 +115,66 @@ public final class StateEntityMinCostTest {
             try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
         }
         check(budget.reservedBytes() == 0, "Cancelled cycle optimizer leaked");
+    }
+
+    // Each row starts on its own expensive diagonal. A cyclic shift proves
+    // that a zero-cost permutation exists for both unit and whole-key flow.
+    private static void exchange(int size, boolean whole, long limit) {
+        var demands = new ArrayList<StateEntityAllocation.Demand>();
+        var supplies = new ArrayList<StateEntityAllocation.Supply<Integer>>();
+        var allowed = new boolean[size * size]; java.util.Arrays.fill(allowed, true);
+        var flow = new long[allowed.length]; var chosen = new int[size];
+        var remaining = new BigInteger[size];
+        int lot = whole ? 3 : 1;
+        for (int i = 0; i < size; i++) {
+            demands.add(new StateEntityAllocation.Demand(i, lot, !whole));
+            supplies.add(new StateEntityAllocation.Supply<>(i, BigInteger.valueOf(whole ? 5 : 1), 1));
+            flow[i * size + i] = 1; chosen[i] = i; remaining[i] = whole ? BigInteger.TWO : BigInteger.ZERO;
+        }
+        var budget = budget(limit);
+        boolean completed = false;
+        try (var work = whole ?
+                StateEntityMinCost.createWhole(demands, supplies, allowed, chosen, remaining, (d, s) -> d.slot() == s ? 1 : 0, null, budget) :
+                StateEntityMinCost.create(demands, supplies, allowed, flow, remaining, (d, s) -> d.slot() == s ? 1 : 0, null, budget)) {
+            check(work != null, "Admissible circulation was rejected");
+            var queue = new AnytimeQueue(budget);
+            queue.add(work);
+            do {
+                try (var turn = queue.select().begin()) { completed = work.step(); }
+            } while (!completed);
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || limit != 4_096) throw stop;
+        }
+        check(budget.reservedBytes() == 0, "Cost workspace leaked at " + limit);
+        for (int i = 0; i < size; i++) {
+            long used = 0, filled = 0;
+            for (int j = 0; j < size; j++) {
+                long f = whole ? (chosen[i] == j ? lot : 0) : flow[i * size + j];
+                check(f >= 0 && (!completed || i != j || f == 0), "Invalid or unfinished exchange");
+                filled += f;
+                used += whole ? (chosen[j] == i ? lot : 0) : flow[j * size + i];
+            }
+            check(filled == lot && BigInteger.valueOf(used).add(remaining[i]).equals(supplies.get(i).count()),
+                    "Cutoff exposed a partial transfer");
+        }
+    }
+
+    private static void tailAlternative() {
+        var demands = List.of(new StateEntityAllocation.Demand(0, 1, true), new StateEntityAllocation.Demand(1, 1, true));
+        var supplies = new ArrayList<StateEntityAllocation.Supply<Integer>>();
+        for (int s = 0; s < 257; s++) supplies.add(new StateEntityAllocation.Supply<>(s, BigInteger.ONE, 1));
+        var budget = budget(100_000);
+        java.util.function.ToIntBiFunction<StateEntityAllocation.Demand, Integer> rank =
+                (d, s) -> s == 0 ? 0 : d.slot() == 0 ? 1 : 3;
+        try (var work = StateEntityMatching.create(demands, supplies,
+                (d, s) -> s == 0 || s == (d.slot() == 0 ? 256 : 1), rank, budget)) {
+            work.minimizePreferences(rank, null);
+            while (!work.step()) {}
+            check(work.feasible() && work.result().size() == 2, "Lost wide matching");
+            for (var pick : work.result())
+                check(pick.state() == (pick.slot() == 0 ? 256 : 0), "Skipped the cheaper tail exchange");
+        }
+        check(budget.reservedBytes() == 0, "Wide matching retained cost workspace");
     }
 
     private static void lowerBoundGate() {

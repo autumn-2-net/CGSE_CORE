@@ -116,16 +116,6 @@ public final class StateEntityWholeCostTest {
             while (!work.step()) {} check(work.feasible(), "Cost workspace disabled an affordable whole witness");
         }
         check(budget.reservedBytes() == 0, "Cohort memory refusal leaked");
-        var many = new ArrayList<StateEntityAllocation.Demand>(); var stock = new ArrayList<StateEntityAllocation.Supply<Integer>>();
-        var chosen = new int[32]; var remaining = new BigInteger[32]; boolean[] edges = new boolean[1024]; Arrays.fill(edges, true);
-        for (int i = 0; i < 32; i++) { many.add(new StateEntityAllocation.Demand(i, 3, false)); stock.add(new StateEntityAllocation.Supply<>(i, BigInteger.valueOf(5), 1)); chosen[i] = i; remaining[i] = BigInteger.TWO; }
-        budget = budget();
-        try (var work = StateEntityMinCost.createWhole(many, stock, edges, chosen, remaining, (d, s) -> d.slot() == s ? 1 : 0, null, budget)) {
-            check(work != null, "Small unit view not admitted"); while (!work.step()) {}
-            var used = new int[32]; for (int s : chosen) { check(s >= 0 && s < 32, "Lost whole choice on cutoff"); used[s] += 3; }
-            for (int i = 0; i < 32; i++) check(remaining[i].add(BigInteger.valueOf(used[i])).equals(BigInteger.valueOf(5)), "Partial physical exchange escaped");
-        }
-        check(budget.reservedBytes() == 0 && budget.nodes() <= 4096, "Whole optimizer renewed its allowance");
         var cancel = new AtomicBoolean(); budget = new PlanningBudget(0, 1_000_000, 1L << 20, cancel::get, System::nanoTime);
         try (var work = StateEntityMatching.create(demands, supplies, (d, s) -> d.slot() == 0 ? s != 1 : s != 2, budget)) {
             work.minimizePreferences((d, s) -> s == 1 ? 1 : 0, null);
@@ -134,7 +124,7 @@ public final class StateEntityWholeCostTest {
             try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
         }
         check(budget.reservedBytes() == 0, "Cancelled whole optimizer leaked");
-        budget = budget(); chosen = new int[]{0, 1}; remaining = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.TWO};
+        budget = budget(); var chosen = new int[]{0, 1}; var remaining = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.TWO};
         try { StateEntityMinCost.createWhole(demands, supplies, new boolean[]{true, false, true, true, true, false}, chosen, remaining,
                 (d, s) -> { throw new IllegalArgumentException("fixture failure"); }, null, budget); throw new AssertionError("Lost constructor failure"); }
         catch (IllegalArgumentException expected) { checks++; }

@@ -49,7 +49,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
     boolean canMinimizePreferences() {
         // Whole demands are sorted by amount. Equal-size, entirely whole-key
         // allocations have an exact unit-cohort representation; mixed sizes do not.
-        return demands.size() > 1 && demands.size() <= 32 && width > 1 && width <= 256 && allowed.length <= 1024 &&
+        return demands.size() > 1 && width > 1 &&
                 (fixed == 0 || fixed == demands.size() && demands.get(0).amount() == demands.get(fixed - 1).amount());
     }
 
@@ -104,7 +104,7 @@ final class StateEntityMatching<K> implements AutoCloseable {
         width = supplies.size(); int count = demands.size(), indivisible = 0;
         allowed = new boolean[count * width]; flow = new long[allowed.length];
         priority = preference == null && cost == null ? null : new int[allowed.length];
-        nonMinimum = priority != null && count > 1 && count <= 32 && width > 1 && width <= 256 && allowed.length <= 1024 ? new boolean[allowed.length] : null;
+        nonMinimum = priority != null && count > 1 && width > 1 ? new boolean[allowed.length] : null;
         int[] scores = priority == null ? null : new int[width];
         long[] costs = cost == null ? null : new long[width];
         Integer[] order = priority == null ? null : new Integer[width];
@@ -364,19 +364,15 @@ final class StateEntityMatching<K> implements AutoCloseable {
             var deficit = cohorts.deficit();
             if (deficit != null) return new Fragmentation(deficit.slots(), deficit.threshold(), deficit.available());
         }
-        if (demands.size() > 32) return null;
         var slots = new ArrayList<Integer>();
         for (var demand : demands) { budget.check(); slots.add(demand.slot()); }
         return new Fragmentation(List.copyOf(slots), 0, 0);
     }
 
     /** Failed exact or relaxed residual flow exposes a deficient set.
-     * Whole-key branch failures alone are not Hall deficits. Keep feedback
-     * small even when the allocation itself is much larger. */
-    Deficit deficit() { return deficit(32); }
-
-    Deficit deficit(int maximumSlots) {
-        if (!done || feasible || memory == 0 || (!totalShortage && !hallDeficit) || demands.size() > maximumSlots) return null;
+     * Whole-key branch failures alone are not Hall deficits. */
+    Deficit deficit() {
+        if (!done || feasible || memory == 0 || (!totalShortage && !hallDeficit)) return null;
         var slots = new ArrayList<Integer>();
         BigInteger required = BigInteger.ZERO, available = BigInteger.ZERO;
         for (int d = 0; d < demands.size(); d++) {

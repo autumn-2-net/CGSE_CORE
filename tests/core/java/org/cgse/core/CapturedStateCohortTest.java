@@ -43,15 +43,11 @@ public final class CapturedStateCohortTest {
         } else plan = new CapturedCatalog<>(entries).plan("out", amount, stock, false, false, budget).plan();
         check(plan != null && plan.feasible(), "Disjoint stock blocked a funded witness: " + budget.diagnostics());
         replay(plan, entries, stock, amount);
-        // Four-tool cohorts already need >500k work for the first auxiliary
-        // count witness. The later feedback must repair that assignment rather
-        // than paying for several equally expensive fresh count searches.
-        var refinements = java.util.regex.Pattern.compile("refinements=(\\d+)").matcher(budget.diagnostics());
-        check(refinements.find() && Integer.parseInt(refinements.group(1)) <= n + 1,
-                "Replacement feedback scaled with disjoint inventory: n=" + n + "; amount=" + amount + "; surplus=" + surplus +
-                        "; order=" + order + "; direct=" + direct + "; " + budget.diagnostics());
-        check(budget.diagnostics().contains("candidate_state_repair@") && budget.diagnostics().contains("result=verified; recipes="),
-                "Replacement did not reuse a checked auxiliary assignment");
+        // The 2*n-1 shared entities furnish one whole slot, the B-only
+        // stock a second. The remaining A slot needs one forged entity.
+        check(BigInteger.ONE.equals(plan.initialExact().get("metal")) &&
+                BigInteger.valueOf(amount).equals(plan.initialExact().get("raw")),
+                "Wrong physical replacement bill at order " + order + ": " + plan.initialExact());
         check(budget.searchWork() < (n == 2 ? 200_000 : 800_000), "Proposal used over its regression allowance: " + budget.searchWork());
         check(budget.reservedBytes() == 0 && budget.peakBytes() < (32L << 20), "Cohort proposal leaked or ballooned");
         PlanningCostTraceTest.conserved(budget); requests++;
@@ -94,9 +90,9 @@ public final class CapturedStateCohortTest {
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
         try (var task = new CapturedStatePlanning<>(entries, "out", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-            boolean refined = false;
-            while (!task.step()) if (budget.diagnostics().contains("cohort_size=")) { refined = true; break; }
-            check(refined, "Did not reach scoped cohort feedback"); cancel.set(true);
+            while (budget.searchWork() == 0) check(!task.step(), "Finished before any metered state work");
+            check(task.result() == null && budget.reservedBytes() > 0, "No live state work to cancel");
+            cancel.set(true);
             try { task.step(); throw new AssertionError("Ignored cancellation"); } catch (CancellationException expected) {}
         }
         check(budget.reservedBytes() == 0, "Cancelled feedback retained storage"); requests++;

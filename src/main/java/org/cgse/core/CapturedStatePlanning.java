@@ -810,9 +810,9 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
         if (group.family().isEmpty()) return selectMatching(recipe, group);
         var family = families.get(group.family());
         // One whole-key slot has no simultaneous packing search. Scan the
-        // small owned pool with exactly the general allocator's ranking.
+        // owned pool with exactly the general allocator's ranking.
         // Mixed or multi-slot groups retain their existing continuation.
-        if (allocation == null && group.demands().size() == 1 && !group.demands().get(0).mixed() && pool(family).size() <= 128) {
+        if (allocation == null && group.demands().size() == 1 && !group.demands().get(0).mixed()) {
             var preferences = choiceRepair != null && choiceRepair.active() ? choiceRepair : null;
             var single = StateEntitySingleChoice.select(group.demands().get(0), pool(family), family, shared(),
                     preferences == null ? null : state -> preferences.score(family, state),
@@ -844,7 +844,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                     }
                     supplies.add(new StateEntityAllocation.Supply<>(value.getKey(), value.getValue(), capacity));
                 }
-                var preferences = choiceRepair != null && choiceRepair.active() && supplies.size() <= 256 ? choiceRepair : null;
+                var preferences = choiceRepair != null && choiceRepair.active() ? choiceRepair : null;
                 allocation = StateEntityAllocation.create(group.demands(), supplies,
                         preferences == null ? null : state -> preferences.score(family, state),
                         preferences == null || !preferences.costsEnabled() ? null : state -> preferences.cost(family, state), budget);
@@ -883,8 +883,7 @@ final class CapturedStatePlanning<K> implements AutoCloseable {
                     }
                     if (capacity > 0) supplies.add(new StateEntityAllocation.Supply<>(value.getKey(), value.getValue(), capacity));
                 }
-                var preferences = choiceRepair != null && choiceRepair.active() && supplies.size() <= 256 &&
-                        group.demands().size() <= 32 ? choiceRepair : null;
+                var preferences = choiceRepair != null && choiceRepair.active() ? choiceRepair : null;
                 matching = StateEntityMatching.create(group.demands(), supplies, (demand, key) -> {
                     var family = families.get(recipe.slots().get(demand.slot()).key().family());
                     return family.accepts(key) && family.capacity(key) > 0;
