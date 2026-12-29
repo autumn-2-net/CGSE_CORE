@@ -52,7 +52,6 @@ public final class CountScheduleContinuationTest {
             field(search, "unresolved").setBoolean(search, true);
             field(search, "portfolioScheduled").setBoolean(search, true);
             field(search, "repairScheduled").setBoolean(search, true);
-            field(search, "shellPrepared").setBoolean(search, true);
             if (pause) {
                 var first = new FutureTask<Boolean>(() -> search.step());
                 new Thread(first, "schedule-visitor").start();

@@ -90,10 +90,10 @@ public final class NextForkJoinTest {
     private static void reject(Map<String, Long> stock) {
         var b = budget(new AtomicBoolean());
         try (var model = RecipeCountModel.forShell(recipes(), Map.of("target", BigInteger.valueOf(5)), stock, Set.of(), b);
-             var suffix = CountShellCompilation.create(model, "target");
+             var suffix = CountShellProjectionTest.compile(model, "target");
              var work = CountForkJoin.create(model, suffix)) {
             check(work != null, "Expected a catalyst proposal");
-            while (!work.step(WORK)) {}
+            while (!work.step()) {}
             check(work.witness() == null, "Spent unavailable stock");
         }
         check(b.reservedBytes() == 0, "Rejected proposal leaked");
@@ -123,7 +123,7 @@ public final class NextForkJoinTest {
             try (var model = RecipeCountModel.forShell(recipes(), Map.of("target", BigInteger.ONE),
                     Map.of("tool", 2L, "ore", 8L), Set.of(), b)) {
                 if (i == 1) model.graphMode = GraphMode.ACYCLIC;
-                try (var suffix = CountShellCompilation.create(model, "target")) {
+                try (var suffix = CountShellProjectionTest.compile(model, "target")) {
                     if (i < 2) {
                         if (i == 0) check(suffix.targetPeeled() && suffix.possibleForkJoin(), "Missing fork/join structure");
                         try (var work = CountForkJoin.create(model, suffix)) {
@@ -135,9 +135,9 @@ public final class NextForkJoinTest {
                         try { check(CountForkJoin.create(model, suffix) == null, "Memory limit"); }
                         finally { b.release(free); }
                         try (var work = CountForkJoin.create(model, suffix)) {
-                            check(work != null && !work.step(WORK), "No indexing");
+                            check(work != null && !work.step(), "No indexing");
                             stop.set(true);
-                            try { work.step(WORK); throw new AssertionError("Cancellation ignored"); }
+                            try { work.step(); throw new AssertionError("Cancellation ignored"); }
                             catch (CancellationException expected) { /* expected */ }
                         }
                     }

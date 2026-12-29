@@ -97,29 +97,29 @@ public final class NextRendezvousTest {
             if (i == 3) stock.remove("guard");
             try (var model = RecipeCountModel.forShell(chain(9), Map.of("goal", BigInteger.ONE), stock, Set.of(), b)) {
                 if (i == 1) model.graphMode = GraphMode.ACYCLIC;
-                try (var shell = CountShellCompilation.create(model, "goal");
+                try (var shell = CountShellProjectionTest.compile(model, "goal");
                      var search = CountRendezvous.create(model, shell)) {
                     if (i < 2) {
                         if (i == 0) check(shell.targetPeeled() && shell.possibleRendezvous(), "Missing exchange structure");
                         check(search == null, i == 0 ? "Rendezvous entered proof export" : "Rendezvous entered ACYCLIC");
                     } else if (i < 4) {
                         check(search != null, "Missing exchange search for a funding check");
-                        while (!search.step(WORK)) {}
+                        while (!search.step()) {}
                         check(search.witness() == null, "Missing read arc or tail feed");
                     } else {
                         check(search != null, "Missing exchange search for a memory check");
                         long initial = b.reservedBytes();
-                        while (b.reservedBytes() == initial) check(!search.step(WORK), "No frontier");
+                        while (b.reservedBytes() == initial) check(!search.step(), "No frontier");
                         long rest = b.availableBytes();
                         check(b.tryReserve(rest), "Cannot reduce workspace");
                         try {
-                            while (!search.step(WORK)) {}
+                            while (!search.step()) {}
                             check(search.witness() == null, "Allocated beyond limit");
                         } finally { b.release(rest); }
                         try (var again = CountRendezvous.create(model, shell)) {
-                            check(!again.step(WORK), "No retained setup");
+                            check(!again.step(), "No retained setup");
                             stop.set(true);
-                            try { again.step(WORK); throw new AssertionError("Ignored cancellation"); }
+                            try { again.step(); throw new AssertionError("Ignored cancellation"); }
                             catch (CancellationException expected) { /* expected */ }
                         }
                     }
@@ -142,9 +142,9 @@ public final class NextRendezvousTest {
         var stock = Map.of("a", 1L, "b", 1L, "lock", 1L);
         var b = budget(new AtomicBoolean());
         try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), b);
-             var shell = CountShellCompilation.create(model, "goal");
+             var shell = CountShellProjectionTest.compile(model, "goal");
              var probe = CountRendezvous.create(model, shell)) {
-            while (!probe.step(WORK)) {}
+            while (!probe.step()) {}
             check(probe.witness() == null, "Collision was silently merged");
         }
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1, stock,

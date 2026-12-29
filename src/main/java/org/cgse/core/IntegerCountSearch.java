@@ -57,11 +57,11 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private boolean portfolioScheduled;
     private boolean rootSplit;
     private CountShellCompilation<K> shell;
-    private CountShellSearch<K> shellSearch;
+    private AnytimeQueue.Ticket shellLane;
     private CountShellCompilation.Proposal shellProposal;
     private boolean shellPrepared;
     private IntegerCountBranch<K> shellProbe;
-    private long shellWork, shellAllowance;
+    private long shellWork;
     private boolean executionBlocked, reachabilityAttempted;
     private boolean executionScoutRequested, executionScoutAssessed;
     private final AnytimeQueue lanes;
@@ -314,11 +314,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         budget.requireSearchRoom();
         budget.dispatch();
-        if (!shellPrepared) {
-            shellPrepared = true;
-            prepareShell();
-        }
-        if (shell != null) return stepShell();
         if (best == null && executionScoutRequested && !executionScoutAssessed && !reachabilityAttempted && rounds != 0) {
             executionScoutAssessed = true;
             long before = budget.threadTicks();
@@ -334,10 +329,18 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         if (best == null && !reachabilityAttempted &&
                 (executionBlocked || unresolved && pending.isEmpty() && deferred.isEmpty())) prepareReachability();
+        if (best != null && shellLane != null) closeShell();
         if (best != null && reachability != null) closeReachability();
         var lane = lanes.select();
         if (lane == null) return finish(!unresolved && best == null);
         try (var turn = lane.begin()) {
+            if (lane == shellLane) {
+                do {
+                    budget.dispatch();
+                    if (stepShell()) return true;
+                } while (shellLane != null && !turn.yielded());
+                return false;
+            }
             if (lane == originalState) {
                 do {
                     budget.dispatch();
@@ -366,7 +369,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
         if (pending.isEmpty() && deferred.isEmpty()) {
             tree.finish();
-            return reachability == null && finish(!unresolved && best == null);
+            return shellLane == null && reachability == null && finish(!unresolved && best == null);
         }
         int batchWidth = width == 1 ? 1 : width * 2;
         List<IntegerCountBranch<K>> wave = take(batchWidth, Math.max(4, batchWidth));
@@ -669,6 +672,16 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 branch.close();
                 continue;
             }
+            // A root already validating a candidate does not need a duplicate
+            // count model. Offer the structural projection once the ordinary
+            // root starts solving or needs a different physical order.
+            if (compileRecovery && !shellPrepared && best == null && branch.ownsPartition &&
+                    branch.current.isEmpty() && branch.state == IntegerCountBranch.State.OPEN &&
+                    !branch.partitioned && branch.scheduling == null && branch.assembling == null &&
+                    branch.verifying == null && branch.lower != null && branch.upper != null) {
+                shellPrepared = true;
+                shellLane = lanes.add("suffix", (model.incidences + model.recipes.size()) * PlanningBudget.WORK_SCALE, 0);
+            }
             executionBlocked |= branch.needsRepair || branch.executionRefined;
             if (best == null && branch.needsRepair && !repairScheduled) enqueueRepair();
             try {
@@ -861,87 +874,81 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         enqueue(constraints, null);
     }
 
-    private void prepareShell() {
-        // Small models already have cheap propagation. Optional program views
-        // must not recursively start another structural probe of their own.
-        if (!compileRecovery || model.recipes.size() < 16) return;
-        long before = budget.threadTicks();
-        try {
-            shell = CountShellCompilation.create(model, target);
-            if (shell == null) return;
-            boolean small = shell.peeled() < 8 || shell.peeled() * 4L < model.recipes.size();
-            if (!shell.targetPeeled() || small && !shell.possibleForkJoin() && !shell.possibleRendezvous()) {
-                closeShell();
-                return;
-            }
-            shellAllowance = Math.min(131072, budget.remainingWork() / 32);
-            if (shellAllowance < 4096) {
-                closeShell();
-                return;
-            }
-            if (small) {
-                shellProposal = CountForkJoin.create(model, shell);
-                if (shellProposal == null) shellProposal = CountRendezvous.create(model, shell);
-                if (shellProposal == null) closeShell();
-            } else shellSearch = new CountShellSearch<>(model, shell);
-        } finally {
-            work += charges.add(budget, before);
-        }
-    }
-
     private boolean stepShell() {
         long before = budget.threadTicks();
         try {
-            if (shellProbe == null) {
-                if (shellProposal != null ? shellProposal.step(shellAllowance - shellWork) : shellSearch.step()) {
-                    PlanStep witness = shellProposal != null ? shellProposal.witness() : shellSearch.witness();
-                    if (witness == null) {
-                        if (shellProposal instanceof CountForkJoin<?> && shell.possibleRendezvous()) {
-                            closeShellSearch();
-                            shellProposal = CountRendezvous.create(model, shell);
-                            if (shellProposal != null) return false;
-                        }
+            if (shellProbe != null) {
+                shellProbe.run(List.of(), List.of(), List.of(), null, CountPortfolioPolicy.Mode.FIRST_WITNESS,
+                        stopped::get);
+            } else if (shellProposal == null) {
+                if (shell == null) {
+                    shell = CountShellCompilation.create(model, target);
+                    if (shell == null) {
                         closeShell();
                         return false;
                     }
-                    shellProbe = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
-                            preserve, force, budget, started, List.of());
-                    shellProbe.publisher = this;
-                    shellProbe.compiledCandidate(shellProposal != null ? shellProposal.counts() : shellSearch.counts(), witness);
-                    closeShellSearch();
-                    // Verification scales with the original program, not the
-                    // small residual solver. It has its own bounded allowance.
-                    shellAllowance = shellWork + Math.min(1_000_000, budget.remainingWork() / 8);
                 }
-            } else shellProbe.run(Math.max(1, Math.min(4096, shellAllowance - shellWork)), List.of(), List.of(),
-                    List.of(), null, CountPortfolioPolicy.Mode.FIRST_WITNESS, stopped::get);
+                if (!shell.step()) return false;
+                if (!shell.targetPeeled()) {
+                    closeShell();
+                    return false;
+                }
+                nextShellProposal();
+                return false;
+            } else {
+                if (!shellProposal.step()) return false;
+                var witness = shellProposal.witness();
+                if (witness == null) {
+                    nextShellProposal();
+                    return false;
+                }
+                shellProbe = new IntegerCountBranch<>(model, execution, target, amount, stock, seeds, external,
+                        preserve, force, budget, started, List.of());
+                shellProbe.publisher = this;
+                shellProbe.compiledCandidate(shellProposal.counts(), witness);
+                shellProposal.close();
+                shellProposal = null;
+            }
         } finally {
             shellWork += shellCharges.add(budget, before);
             work += charges.add(budget, before);
         }
-        boolean found = shellProbe != null && shellProbe.state == IntegerCountBranch.State.FOUND;
+        if (shellProbe.state == IntegerCountBranch.State.OPEN) return false;
+        boolean found = shellProbe.state == IntegerCountBranch.State.FOUND;
         if (found) retain(shellProbe);
-        if (found || shellProbe != null && shellProbe.state != IntegerCountBranch.State.OPEN || shellWork >= shellAllowance) {
-            budget.note("count_shell_probe", "peeled=" + shell.peeled() + "; witness=" + found + "; work=" + shellWork);
-            // No assumptions, learned rows, failure or optimization bounds from
-            // this restricted view enter the untouched primary count search.
-            closeShell();
-            if (found) return finish(false);
-        }
-        return false;
+        budget.note("count_shell_probe", "peeled=" + shell.peeled() + "; witness=" + found + "; work=" + shellWork);
+        closeShell();
+        return found && finish(false);
     }
 
-    private void closeShellSearch() {
-        if (shellProposal != null) shellProposal.close();
+    private void nextShellProposal() {
+        var previous = shellProposal;
+        if (previous != null) previous.close();
         shellProposal = null;
-        if (shellSearch != null) shellSearch.close();
-        shellSearch = null;
+        if (previous instanceof CountShellSearch<?>) {
+            closeShell();
+            return;
+        }
+        if (previous == null) shellProposal = CountForkJoin.create(model, shell);
+        if (shellProposal == null && !(previous instanceof CountRendezvous<?>))
+            shellProposal = CountRendezvous.create(model, shell);
+        if (shellProposal == null) {
+            // Fork and rendezvous also contribute a physical order. Only
+            // suppress a duplicate generic projection of the active root.
+            var root = pending.size() == 1 && deferred.isEmpty() ? pending.peekFirst() : null;
+            if (root != null && root.ownsPartition && root.current.isEmpty() && shell.alreadyFixed(root.lower, root.upper))
+                closeShell();
+            else shellProposal = new CountShellSearch<>(model, shell);
+        }
     }
 
     private void closeShell() {
+        if (shellLane != null) shellLane.finish();
+        shellLane = null;
         if (shellProbe != null) shellProbe.close();
         shellProbe = null;
-        closeShellSearch();
+        if (shellProposal != null) shellProposal.close();
+        shellProposal = null;
         if (shell != null) shell.close();
         shell = null;
     }
