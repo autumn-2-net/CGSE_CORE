@@ -32,7 +32,7 @@ final class CountSymmetry implements AutoCloseable {
         this.high = high;
         this.budget = budget;
         // These are the independently verified symmetry certificate dimensions.
-        if (low.length > 192 || rows.size() > 1024 || low.length < 2) {
+        if (low.length < 2 || !CountProof.supportsSymmetry(low.length, rows.size(), 1)) {
             complete = true;
             return;
         }
@@ -92,7 +92,7 @@ final class CountSymmetry implements AutoCloseable {
                 }
                 image = null;
                 // The replay format carries up to 16 verified permutations.
-            if (generators.size() == 16) return beginSolve();
+                if (!CountProof.supportsSymmetry(low.length, rows.size(), generators.size() + 1)) return beginSolve();
                 return false;
             }
             undo();
@@ -269,11 +269,7 @@ final class CountSymmetry implements AutoCloseable {
         }
         var proof = new CountProof.Symmetry("count_symmetry", low.length, rows.stream().map(CountProof::row).toList(),
                 generators.stream().map(p -> Arrays.stream(p).boxed().toList()).toList(), leaders.stream().map(CountProof::row).toList());
-        // Replay scans the axioms once, then every term and every index once per generator.
-        long checking = rows.size() + (long) generators.size() *
-                (low.length + rows.stream().mapToLong(r -> r.terms().size()).sum());
-        budget.charge(checking);
-        if (CountProof.verify(proof, checking) != CountProof.Verdict.VERIFIED) {
+        if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) {
             complete = true;
             return true;
         }

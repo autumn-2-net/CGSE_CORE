@@ -173,11 +173,19 @@ public final class CountProof {
         }
     }
 
+    static boolean supportsSymmetry(int variables, int axioms, int permutations) {
+        return variables >= 1 && variables <= 192 && axioms <= 1024 && permutations <= 16;
+    }
+
     public static Verdict verify(Symmetry proof, long maximumWork) {
+        return verify(proof, maximumWork, ignored -> {});
+    }
+
+    static Verdict verify(Symmetry proof, long maximumWork, java.util.function.LongConsumer charged) {
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         if (proof == null) return Verdict.INVALID;
         int n = proof.variables;
-        if (n < 1 || n > 192 || proof.axioms.size() > 1024 || proof.permutations.size() > 16 ||
+        if (!supportsSymmetry(n, proof.axioms.size(), proof.permutations.size()) ||
                 proof.permutations.size() != proof.leaders.size())
             return Verdict.INVALID;
         long[] work = { maximumWork };
@@ -211,6 +219,8 @@ public final class CountProof {
             return Verdict.VERIFIED;
         } catch (CheckLimit limit) {
             return Verdict.INCOMPLETE;
+        } finally {
+            charged.accept(maximumWork - work[0]);
         }
     }
 
