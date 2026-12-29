@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -42,29 +41,39 @@ public final class PublicationRetirementTest {
                     !supplied && !plan.missing().equals(Map.of("raw", 4L))) throw new AssertionError("fixture");
             PlanVerifier.verify(supplied ? plan : plan.fundedForVerification());
 
-            // Only the cleanup of the retired search can touch this set.
-            var seen = GraphPlanningWork.class.getDeclaredField("seen");
-            seen.setAccessible(true);
-            var hit = new java.util.concurrent.atomic.AtomicBoolean();
-            seen.set(work, new HashSet<>() {
-                @Override public void clear() {
-                    if (hit.compareAndSet(false, true)) throw new IllegalStateException("retire", cause);
-                }
-            });
-            GraphPlan<String> answer = null;
+            var answer = async ? scheduler.submit(work, budget).get(5, TimeUnit.SECONDS)
+                    : PlanRetention.solve(work, budget);
+            if (answer != plan || source.latest() != snapshot || compiler.cacheMetrics().activeSearches() != 0)
+                throw new AssertionError("Incorrect retirement");
+
+            var fault = new IllegalStateException("retire", cause);
+            var retirement = PlanRetention.cleanupFailure(work, budget, plan, null, fault);
+            boolean hard = mode == Fault.CANCEL || mode == Fault.CONFLICT || mode == Fault.ERROR;
+            if (hard) {
+                if (PlanRetention.cause(retirement) != cause) throw new AssertionError("Lost " + mode, retirement);
+            } else if (retirement != null || !budget.diagnostics().contains("cleanup")) {
+                throw new AssertionError("Lost plan on " + mode, retirement);
+            }
+
+            // A Work returning precisely the same plan cannot borrow this owner's
+            // approval. Its real close failure must reach the caller in both APIs.
+            var foreign = new PlanningScheduler.Work<GraphPlan<String>>() {
+                public boolean advance(PlanningScheduler.Slice slice) { return true; }
+                public GraphPlan<String> result() { return plan; }
+                public void close() { throw fault; }
+            };
+            var account = new PlanningBudget(0, 1_000_000, () -> false).memory(pool);
             Throwable observed = null;
             try {
-                answer = async ? scheduler.submit(work, budget).get(5, TimeUnit.SECONDS)
-                        : PlanRetention.solve(work, budget);
+                if (async) scheduler.submit(foreign, account).get(5, TimeUnit.SECONDS);
+                else PlanRetention.solve(foreign, account);
             } catch (ExecutionException | RuntimeException | Error failure) {
                 observed = PlanRetention.cause(failure);
+            } finally {
+                account.closeMemory();
             }
-            if (mode == Fault.CANCEL || mode == Fault.CONFLICT || mode == Fault.ERROR) {
-                if (observed != cause) throw new AssertionError("Lost " + mode, observed);
-            } else if (observed != null || answer != plan)
-                throw new AssertionError("Lost plan on " + mode, observed);
-            if (!hit.get() || source.latest() != snapshot || compiler.cacheMetrics().activeSearches() != 0)
-                throw new AssertionError("Incorrect retirement");
+            if (observed != (hard ? cause : fault) || source.latest() != snapshot)
+                throw new AssertionError("foreign approval on " + mode, observed);
         } finally {
             work.close();
             budget.closeMemory();

@@ -3,92 +3,81 @@
 
 package org.cgse.core;
 
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.LongSupplier;
 
-/** Inject a request stop precisely while optional terminal metrics are being read. */
+/** A published witness remains readable even if the caller cancels during terminal reporting. */
 public final class ReportCancelRelayTest {
-    enum Action { OK, CLOCK_FAULT, THROW_CANCEL, NEST_CANCEL, CANCEL, CANCEL_FAULT }
-    static void check(boolean b, String text) { if (!b) throw new AssertionError(text); }
+    private enum Action { OK, CLOCK_FAULT, THROW_CANCEL, NEST_CANCEL, CANCEL, CANCEL_FAULT }
 
-    static final class Clock implements LongSupplier {
+    private static final class Clock implements LongSupplier {
+        final Action action;
         PlanningBudget budget;
         RequestPlanningWork<String> request;
         PlanningSnapshot<String> paid;
-        Action action;
-        boolean sampled;
+
+        Clock(Action action) { this.action = action; }
+
         @Override public long getAsLong() {
-            if (request != null && !sampled && StackWalker.getInstance().walk(s -> s.anyMatch(
-                    f -> f.getClassName().equals(RequestPlanningWork.class.getName()) && f.getMethodName().equals("recordFirst")))) {
-                sampled = true;
-                check(request.result() == null, "too late to exercise a publication boundary");
-                paid = request.latest();
-                check(paid.plan() != null, "no admitted input to the terminal report");
-                switch (action) {
-                    case OK -> {}
-                    case CANCEL -> budget.cancel();
-                    case CLOCK_FAULT -> throw new IllegalStateException("report only");
-                    case THROW_CANCEL -> throw new CancellationException("stop directly");
-                    case NEST_CANCEL -> throw new IllegalStateException("nested stop", new CancellationException("caller"));
-                    case CANCEL_FAULT -> {
-                        budget.cancel();
-                        throw new IllegalStateException("stop with report fault");
-                    }
+            // No deadlines or timing probes. The first elapsed-time read with an
+            // admitted plan, before delivery to the caller, is the optional report.
+            if (request == null || paid != null || request.latest().plan() == null) return 0;
+            if (request.result() != null || request.attempts().primary() != null)
+                throw new AssertionError("late report");
+            paid = request.latest();
+            switch (action) {
+                case OK -> {}
+                case CANCEL -> budget.cancel();
+                case CLOCK_FAULT -> throw new IllegalStateException("report only");
+                case THROW_CANCEL -> throw new CancellationException("stop directly");
+                case NEST_CANCEL -> throw new IllegalStateException("nested stop", new CancellationException("caller"));
+                case CANCEL_FAULT -> {
+                    budget.cancel();
+                    throw new IllegalStateException("stop with report fault");
                 }
             }
-            return System.nanoTime();
+            return 1;
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        for (String config : List.of(
-                "CANCEL false true",
-                "CANCEL true false",
-                "CANCEL_FAULT true true",
-                "THROW_CANCEL false true",
-                "NEST_CANCEL false true",
-                "CLOCK_FAULT false true",
-                "OK false true")) {
-            attempt(config.split(" "));
-        }
+    public static void main(String[] args) {
+        for (var action : Action.values())
+            for (boolean stock : List.of(false, true)) attempt(action, stock);
     }
 
-    private static void attempt(String[] args) {
-        var clock = new Clock();
-        clock.action = Action.valueOf(args[0]);
-        boolean next = Boolean.parseBoolean(args[1]);
-        boolean stock = Boolean.parseBoolean(args[2]);
+    private static void attempt(Action action, boolean stock) {
+        var clock = new Clock(action);
         var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("G", 1L));
-        var budget = clock.budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, clock, next);
-        var request = clock.request = new RequestPlanningWork<>(new GraphCompiler<>(List.of(make)), "G", 1,
+        var compiler = new GraphCompiler<>(List.of(make));
+        var budget = clock.budget = new PlanningBudget(0, 1_000_000, 2_000_000, 8192, 64L << 20, () -> false, clock);
+        var request = clock.request = new RequestPlanningWork<>(compiler, "G", 1,
                 stock ? Map.of("raw", 1L) : Map.of(), Set.of(), null, false, false, "DEFAULT",
                 CatalystPolicy.MINIMAL, false, false, budget, () -> false,
                 ignored -> { throw new AssertionError("unexpected fallback"); });
-        String key = clock.action + " next=" + next + " stock=" + stock;
+        var source = request.updates();
         boolean cancelled = false;
         try {
-            int remaining = 100_000;
-            try {
-                while (!request.advance(null)) check(--remaining > 0, "stalled");
-            } catch (CancellationException stop) {
-                cancelled = true;
-            }
-            check(clock.sampled && clock.paid != null, "terminal report not observed");
-            var original = clock.paid.plan();
-            check(original.feasible() == stock && original.amount() == 1 && original.target().equals("G"), "wrong witness");
-            if (!stock) check(original.missing().equals(Map.of("raw", 1L)), "wrong bill");
-            PlanVerifier.verifyRuntimeInventory(stock ? original : original.fundedForVerification());
-            check(request.latest().plan() != null, "lost the historical witness");
-            System.out.println(key + " revision=" + clock.paid.revision() + " explicitCancel=" +
-                    budget.explicitlyCancelled() + " threwCancel=" + cancelled + " result=" +
-                    (request.result() == null ? "-" : request.result().result()));
-            boolean stop = clock.action != Action.OK && clock.action != Action.CLOCK_FAULT;
-            check(stop == cancelled, "request stop bypassed at result handoff");
-            check((request.result() == null) == stop, "wrong terminal result visibility");
+            while (!request.advance(null)) {}
+        } catch (CancellationException stop) {
+            cancelled = true;
         } finally {
             request.close();
-            check(budget.reservedBytes() == 0, "residual " + budget.reservedBytes());
         }
+        if (budget.reservedBytes() != 0 || compiler.cacheMetrics().activeSearches() != 0)
+            throw new AssertionError("retained work");
+        if (clock.paid == null || source.latest().plan() != clock.paid.plan())
+            throw new AssertionError("lost the historical witness");
+        var original = clock.paid.plan();
+        if (original.feasible() != stock || original.amount() != 1 || !original.target().equals("G") ||
+                !original.missing().equals(stock ? Map.of() : Map.of("raw", 1L))) throw new AssertionError("wrong witness");
+        PlanVerifier.verifyRuntimeInventory(original.fundedForVerification());
+        boolean stop = action != Action.OK && action != Action.CLOCK_FAULT;
+        if (stop != cancelled || request.result() != (stop ? null : original))
+            throw new AssertionError("handoff " + action + ", stock=" + stock);
+        if ((action == Action.CLOCK_FAULT || action == Action.CANCEL_FAULT) && !budget.diagnostics().contains("report_clock"))
+            throw new AssertionError("unreported timing failure");
     }
 }

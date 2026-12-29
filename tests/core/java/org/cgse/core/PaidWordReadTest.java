@@ -3,76 +3,63 @@
 
 package org.cgse.core;
 
-import java.util.*;
+import java.math.BigInteger;
+import java.util.List;
+import java.util.Map;
 
-/** A request key can signal an ordinary adapter failure on an avoidable extra
- * lookup. Only trigger after the phase completed in the actual planning entry. */
+/** Receipt reads after physical validation must not repeat host-key lookups. */
 public final class PaidWordReadTest {
-    private static String at;
-    private static boolean touched;
     private static final class Item {
         final String id;
+        boolean frozen;
         Item(String id) { this.id = id; }
 
         @Override public int hashCode() {
-            if (!touched && id.equals("plate") && (at.equals("verifyCandidate") || at.equals("verifyShortage"))) {
-                var st = Thread.currentThread().getStackTrace();
-                for (int i = 1; i < st.length; i++) {
-                    if (!st[i].getClassName().equals(GraphPlanningWork.class.getName()) ||
-                        !st[i].getMethodName().equals(at) ||
-                        !st[i-1].getClassName().equals(SequenceSummary.class.getName()) ||
-                        !st[i-1].getMethodName().equals("delta")) continue;
-                    touched = true;
-                    throw new IllegalStateException("post-check target read " + st[i]);
-                }
-            }
+            if (frozen) throw new AssertionError("target hash after verification");
             return id.hashCode();
         }
+
         @Override public boolean equals(Object other) {
-            if (!touched && this == other && id.equals("plate") && at.equals("sameWitness")) {
-                for (var f : Thread.currentThread().getStackTrace()) {
-                    if (!f.getClassName().equals(PlanRetention.class.getName()) || !f.getMethodName().equals(at)) continue;
-                    touched = true;
-                    throw new IllegalStateException("same target is already identical");
-                }
-            }
+            if (frozen) throw new AssertionError("target comparison after verification");
             return other instanceof Item item && id.equals(item.id);
         }
-        @Override public String toString() { return id; }
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "normal normalold force forceold bill billold labels labelsold copy".split(" ") : args)
-            sample(mode);
+        for (boolean shortfall : List.of(false, true))
+            for (boolean force : List.of(false, true)) sample(shortfall, force);
     }
 
-    private static void sample(String mode) {
-        touched = false;
-        boolean shortfall = mode.startsWith("bill") || mode.startsWith("labels");
-        boolean force = mode.startsWith("force") || mode.startsWith("labels");
-        at = mode.startsWith("labels") || mode.startsWith("copy") ? "sameWitness" :
-                shortfall ? "verifyShortage" : "verifyCandidate";
+    private static void sample(boolean shortfall, boolean force) {
         var ore = new Item("ore");
         var plate = new Item("plate");
         var press = new GraphRecipe<>("press", "press", List.of(new GraphRecipe.Slot<>(ore, 1)), Map.of(plate, 1L));
-        var c = new GraphCompiler<>(List.of(press));
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false, () -> 1L, !mode.endsWith("old"));
-        var owner = new GraphPlanningWork<>(c, plate, 1, shortfall ? Map.of() : Map.of(ore,1L),false,force,b);
+        var compiler = new GraphCompiler<>(List.of(press));
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 16L << 20, () -> false, () -> 1L);
+        var owner = new GraphPlanningWork<>(compiler, plate, 1, shortfall ? Map.of() : Map.of(ore, 1L), false, force, budget);
         try {
             while (!owner.step()) {}
             var result = owner.result();
             if (shortfall) {
-                if (!PlanRetention.preview(result) || !result.missing().equals(Map.of(ore,1L)))
+                if (!PlanRetention.preview(result) || !result.missing().equals(Map.of(ore, 1L)))
                     throw new AssertionError("lost bill " + result.result());
             } else if (!result.feasible()) throw new AssertionError("lost paid plan " + result.result());
-            PlanVerifier.verify(result.fundedForVerification());
-            if (mode.startsWith("copy")) {
-                var copy = result.withSeedOptimality(new GraphPlan.SeedOptimality(0,0,true,true,false));
-                if (!PlanRetention.sameWitness(result, copy)) throw new AssertionError("metadata copy changed word");
+            var funded = result.fundedForVerification();
+            PlanVerifier.verify(funded);
+            var copy = result.withSeedOptimality(new GraphPlan.SeedOptimality(0, 0, true, true, shortfall));
+            try (var check = PlanVerification.delivery(funded, budget, force)) {
+                while (!check.step()) {}
+                if (!check.verifiedDelta(ore).equals(BigInteger.ONE.negate())) throw new AssertionError("lost consumption");
+                plate.frozen = true;
+                if (!check.verifiedDelta(plate).equals(BigInteger.ONE) || !check.provesNetPrefix(result) ||
+                        !PlanRetention.sameWitness(result, copy)) throw new AssertionError("lost paid target or word");
+            } finally {
+                plate.frozen = false;
             }
+            if (shortfall && PlanRetention.sameWitness(result, funded)) throw new AssertionError("changed funding accepted");
         } finally {
             owner.close();
-            if (b.reservedBytes()!=0) throw new AssertionError("leak " + b.reservedBytes());
+            if (budget.reservedBytes() != 0) throw new AssertionError("leak " + budget.reservedBytes());
         }
     }
 }

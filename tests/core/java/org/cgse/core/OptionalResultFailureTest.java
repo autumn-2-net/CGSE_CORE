@@ -3,84 +3,100 @@
 
 package org.cgse.core;
 
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
-/** A failed diagnostic clock must not erase a verified order. Solver/cancellation faults stay observable. */
+/** An unavailable diagnostic clock cannot demote a paid result or a full inventory proof. */
 public final class OptionalResultFailureTest {
-    private static final class Clock implements LongSupplier {
-        final String trigger;
-        int hits;
+    private enum Stage { EARLY, VALIDATION, CACHE, PROOF, RETRY }
 
-        Clock(String mode) { trigger = mode; }
+    private static final class Clock implements LongSupplier {
+        final IllegalStateException fault = new IllegalStateException("diagnostic clock unavailable");
+        final Stage stage;
+        PlanningBudget budget;
+        RequestPlanningWork<String> request;
+        boolean reported, failed;
+        long cacheWork;
+
+        Clock(Stage stage) { this.stage = stage; }
 
         public long getAsLong() {
-            String site = switch (trigger) {
-                case "time", "missing", "proof", "cancel" -> "RequestPlanningWork.recordFirst";
-                case "retry" -> "RequestPlanningWork.releaseFallbackWork";
-                case "validation" -> "PlanningBudget$CandidateObservation.finish";
-                case "cache" -> "GraphPlan.prepareExecutionGraph";
-                default -> "PlanningBudget.start";
+            if (request == null || failed) return 0;
+            var snapshot = request.latest();
+            if (snapshot.plan() == null) cacheWork = budget.cachePreparationWork();
+            boolean fire = switch (stage) {
+                case EARLY -> true;
+                case VALIDATION -> budget.candidates().firstVerifiedSearchWork() >= 0;
+                case CACHE -> snapshot.plan() != null && budget.cachePreparationWork() > cacheWork;
+                case PROOF -> snapshot.originalInfeasible() && snapshot.plan() == null;
+                case RETRY -> reported;
             };
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                if (!(frame.getClassName() + "." + frame.getMethodName()).endsWith("." + site)) continue;
-                hits++;
-                if (trigger.equals("cancel")) throw new CancellationException("request cancelled");
-                throw new IllegalStateException("clock unavailable during " + site);
+            if (fire) {
+                failed = true;
+                throw fault;
             }
             return 0;
         }
     }
 
-    private static void trial(String mode) throws Exception {
-        var clock = new Clock(mode);
-        var memory = new PlanningMemory(4L << 20);
-        var account = new PlanningBudget(40, 320000, 320000, 8192, 4L << 20, () -> false, clock, true).memory(memory);
+    private static void trial(Stage stage) throws Exception {
+        var clock = new Clock(stage);
+        var pool = new PlanningMemory(4L << 20);
+        var budget = clock.budget = new PlanningBudget(stage == Stage.CACHE ? 40 : 0, 320000, 320000, 8192,
+                4L << 20, () -> false, clock).memory(pool);
+        if (stage == Stage.VALIDATION) budget.enableMetrics();
         var recipe = new GraphRecipe<>("P", "P", List.of(new GraphRecipe.Slot<>("I", 1)), Map.of("T", 1L));
-        boolean missing = mode.equals("missing"), proof = mode.equals("proof"), retry = mode.equals("retry");
-        var c = new GraphCompiler<>(List.of(recipe));
-        var work = new RequestPlanningWork<>(c, "T", 3, Map.of("I", missing || proof ? 2L : 3L),
-                Set.of(), null, false, false, "test", CatalystPolicy.MINIMAL, retry, false, account,
-                () -> false, r -> {});
-        if (proof) {
-            // Get a real, unrestricted stock contradiction without subsequently
-            // constructing a missing-input preview for this test.
-            var slot = RequestPlanningWork.class.getDeclaredField("current");
-            slot.setAccessible(true);
-            slot.set(work, new GraphPlanningWork<>(c, "T", 3, Map.of("I", 2L), false, true, account)
-                    .missingPreview(false));
-        }
+        var compiler = new GraphCompiler<>(List.of(recipe));
+        var work = clock.request = new RequestPlanningWork<>(compiler, "T", 3, Map.of("I", stage == Stage.PROOF ? 2L : 3L),
+                Set.of(), null, false, false, "test", CatalystPolicy.MINIMAL, stage == Stage.RETRY, false, budget,
+                () -> false, r -> clock.reported = true);
         try (var scheduler = new PlanningScheduler(1, 1, 10, 1_000_000L)) {
             try {
-                var answer = retry ? work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) :
-                        scheduler.submit(work, account).get(10, TimeUnit.SECONDS);
-                if (proof || mode.equals("early") || mode.equals("cancel")) throw new AssertionError("spurious plan");
-                if (answer.feasible() == missing || !answer.missingExact().equals(missing ?
-                        Map.of("I", java.math.BigInteger.ONE) : Map.of())) throw new AssertionError("changed result");
-                PlanVerifier.verify(answer.fundedForVerification());
-                if (work.attempts().primary() == null || retry && work.attempts().fallback() == null)
+                if (stage == Stage.PROOF) {
+                    while (!work.latest().originalInfeasible() && !work.advance(null)) {}
+                    if (!work.latest().originalInfeasible() || work.latest().plan() != null)
+                        throw new AssertionError("no independent proof before preview " + work.latest());
+                }
+                var answer = stage == Stage.RETRY || stage == Stage.PROOF ?
+                        work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)) :
+                        scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
+                if (stage == Stage.PROOF || stage == Stage.EARLY) throw new AssertionError("spurious plan");
+                if (!answer.feasible() || !answer.patternTimes().equals(Map.of("P", 3L)) ||
+                        work.latest().plan() != answer) throw new AssertionError("changed result");
+                PlanVerifier.verify(answer);
+                if (stage == Stage.CACHE && answer.executionGraph() == null) throw new AssertionError("unusable execution");
+                if (stage == Stage.VALIDATION && (budget.candidates().firstVerifiedSearchWork() < 0 ||
+                        budget.candidates().firstVerifiedElapsedNanos() != 0)) throw new AssertionError("validation timing");
+                if (work.attempts().primary() == null || (work.attempts().fallback() != null) != (stage == Stage.RETRY))
                     throw new AssertionError("attempt reports");
-            } catch (ExecutionException | CancellationException e) {
-                Throwable root = e instanceof ExecutionException ? e.getCause() : e;
-                if (proof) {
-                    if (PlanningFailure.result(root) != GraphPlan.Result.INFEASIBLE ||
-                            !work.attempts().primary().fullInfeasibilityProven()) throw new AssertionError("lost proof", e);
-                } else if (mode.equals("cancel")) {
-                    if (!(root instanceof CancellationException)) throw e;
-                } else if (!mode.equals("early") || !(root instanceof IllegalStateException)) throw e;
+            } catch (ExecutionException | RuntimeException e) {
+                if (stage == Stage.PROOF) {
+                    if (PlanningFailure.result(e) != GraphPlan.Result.INFEASIBLE ||
+                            !work.attempts().primary().fullInfeasibilityProven() || !work.latest().originalInfeasible())
+                        throw new AssertionError("lost proof", e);
+                } else if (stage != Stage.EARLY || PlanRetention.cause(e) != clock.fault) throw e;
             }
-            if (clock.hits == 0) throw new AssertionError("test did not reach " + mode);
-            if (!mode.equals("early") && !mode.equals("cancel") && !account.diagnostics().contains("retained_result"))
-                throw new AssertionError("optional failure not recorded " + account.diagnostics());
+            if (!clock.failed) throw new AssertionError("test did not reach " + stage);
+            if (stage != Stage.EARLY && !budget.diagnostics().contains("retained_result"))
+                throw new AssertionError("optional failure not recorded " + budget.diagnostics());
+            if (stage == Stage.CACHE && !budget.diagnostics().contains("execution_index"))
+                throw new AssertionError("wrong cache " + budget.diagnostics());
         } finally {
-            if (retry) { work.close(); account.closeMemory(); }
+            // Only manually driven stops still belong to this caller.
+            if (stage == Stage.RETRY || stage == Stage.PROOF) {
+                work.close();
+                budget.closeMemory();
+            }
         }
-        if (memory.used() != 0 || c.cacheMetrics().activeSearches() != 0) throw new AssertionError("leak");
+        if (pool.used() != 0 || budget.reservedBytes() != 0 || work.activeBudget().reservedBytes() != 0 ||
+                compiler.cacheMetrics().activeSearches() != 0) throw new AssertionError("leak");
     }
 
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"time","missing","proof","retry","cache","validation","cancel","early"} : args)
-            trial(mode);
+        for (var stage : Stage.values()) trial(stage);
     }
 }
