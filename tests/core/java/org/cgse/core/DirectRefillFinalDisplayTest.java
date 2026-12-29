@@ -10,12 +10,7 @@ import java.util.concurrent.CancellationException;
 /** A paid display belongs to the final selected receipt. Frozen input and actual stock
  * are replayed here independently of the planner, including all published alternatives. */
 public final class DirectRefillFinalDisplayTest {
-    private static final List<GraphRecipe<String>> ROWS = List.of(
-            new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>("A",1),
-                    new GraphRecipe.Slot<>("feed",1)),Map.of("B",1L)),
-            new GraphRecipe<>("return","return",List.of(new GraphRecipe.Slot<>("B",1)),Map.of("A",2L)),
-            new GraphRecipe<>("finish","finish",List.of(new GraphRecipe.Slot<>("A",10)),Map.of("G",1L)),
-            new GraphRecipe<>("fuel","fuel",List.of(new GraphRecipe.Slot<>("ore",1)),Map.of("feed",2L)));
+    private static final List<GraphRecipe<String>> ROWS = OrderUnionTest.CATALOG;
 
     private static void run(PlanStep step,GraphPlan<String> plan,Map<String,BigInteger> stock) {
         if (step instanceof PlanStep.Sequence seq) {
@@ -53,67 +48,82 @@ public final class DirectRefillFinalDisplayTest {
         PlanVerifier.verify(plan.feasible()?plan:plan.fundedForVerification());
     }
 
-    @SuppressWarnings("unchecked")
-    static void test(String mode) throws Exception {
-        boolean force=!mode.contains("Free");
-        boolean cancel=mode.startsWith("cancel"),cut=mode.startsWith("cut");
-        boolean funded=mode.startsWith("funded");
-        Map<String,Long> stock=mode.contains("Target")?Map.of("G",1L):
-                mode.contains("Partial")?Map.of("B",2L):funded?Map.of("B",5L):Map.of();
-        var b=new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime,mode.endsWith("Next"));
-        var work=new GraphPlanningWork<>(new GraphCompiler<>(ROWS),"G",1,stock,false,force,b).catalysts(CatalystPolicy.MINIMAL);
-        var display=GraphPlanningWork.class.getDeclaredField("display");
-        display.setAccessible(true);
-        GraphPlan<String> paid=null,answer=null;
+    static void checkDisplay(GraphPlan<String> answer, Map<String, Long> stock, boolean force) {
+        replay(answer, stock, force);
+        var prices = new HashSet<Map<String, Long>>();
+        prices.add(answer.missing());
+        for (var q : answer.alternatives()) {
+            replay(q, stock, force);
+            if (!q.alternatives().isEmpty() || !prices.add(q.missing())) throw new AssertionError("Unmerged receipt");
+        }
+        if (stock.getOrDefault("B", 0L) >= 5 || !force && stock.containsKey("G")) {
+            if (!answer.feasible() || !answer.refillCycles().isEmpty()) throw new AssertionError("Stock not used");
+        } else if (stock.containsKey("B")) {
+            if (answer.missingExact().isEmpty() || prices.stream().noneMatch(bill ->
+                    bill.size() == 1 && bill.getOrDefault("B", Long.MAX_VALUE) <= 3))
+                throw new AssertionError("Missing partial-stock offer " + prices);
+        } else if (answer.refillCycles().size() != 1 || !answer.missing().equals(Map.of("B", 5L))
+                || answer.missingBoundary("B").source() != GraphPlan.MissingSource.CYCLE_BOUNDARY
+                || !prices.containsAll(OrderUnionTest.EXPECTED)) throw new AssertionError("Lost display " + prices);
+    }
+
+    private enum Exit { FINISH, LIMIT, CANCEL_STEP, CANCEL_LIMIT }
+
+    // Record an uninterrupted run and cut the same deterministic request at
+    // the last observable yield. No assumption about the display's internals.
+    private static long test(boolean owner, boolean force, Map<String, Long> stock, Exit exit, long cut) {
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+        var compiler = new GraphCompiler<>(ROWS);
+        var direct = owner ? null : new GraphPlanningWork<>(compiler,"G",1,stock,false,force,b)
+                .catalysts(CatalystPolicy.MINIMAL);
+        var parent = !owner ? null : new CatalystPlanningWork<String>(CatalystPolicy.STOCK, b,
+                policy -> new GraphPlanningWork<>(compiler,"G",1,stock,false,force,b).catalysts(policy));
+        PlanningScheduler.Work<GraphPlan<String>> work = owner ? parent : direct;
+        java.util.function.BooleanSupplier step = owner ? parent::step : direct::step;
+        long yielded = 0;
         try {
-            while (!work.step()) {
-                var view=(RefillBoundaryDiagnostics<String>)display.get(work);
-                if (view==null || view.result().refillCycles().isEmpty()) continue;
-                paid=view.result();
-                if (cancel) {
-                    b.cancel();
-                    work.step();
-                    throw new AssertionError("cancellation lost");
+            while (!step.getAsBoolean()) {
+                if (++yielded != cut) continue;
+                var paid = (owner ? parent.latest() : direct.latest()).plan();
+                if (paid == null) throw new AssertionError("No receipt at final yield");
+                if (exit != Exit.LIMIT) b.cancel();
+                long before = b.nodes();
+                if (exit == Exit.CANCEL_STEP) step.getAsBoolean();
+                else {
+                    var answer = work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                    if (exit == Exit.LIMIT) {
+                        checkDisplay(answer, stock, force);
+                        if (b.nodes() != before || !PlanRetention.sameWitness(answer, paid))
+                            throw new AssertionError("Unpaid or changed primary");
+                        for (var choice : paid.alternatives())
+                            if (answer.alternatives().stream().noneMatch(q -> PlanRetention.sameWitness(choice, q)))
+                                throw new AssertionError("Lost alternative " + choice.missing());
+                        return yielded;
+                    }
                 }
-                if (cut) {
-                    answer=work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                    break;
-                }
+                throw new AssertionError("Cancellation ignored");
             }
-            if (answer==null) answer=work.result();
-            System.out.println(mode+" stock="+stock+" display="+(paid!=null)+" force="+force+" bill="+answer.missingExact()+
-                    " cycles="+answer.refillCycles().size()+" options="+answer.alternatives().size()+" result="+answer.result());
-            replay(answer,stock,force);
-            for (var option:answer.alternatives()) replay(option,stock,force);
-            if (funded || !force && stock.containsKey("G")) {
-                if (!answer.feasible() || !answer.refillCycles().isEmpty() || paid!=null)
-                    throw new AssertionError("funded plan should not go through refill display");
-            } else if (mode.contains("Partial")) {
-                if (answer.missingExact().isEmpty() || answer.missingExact().getOrDefault("B",BigInteger.ZERO).compareTo(BigInteger.valueOf(3))>0)
-                    throw new AssertionError("ignored existing stock");
-            } else {
-                if (paid==null || cancel) throw new AssertionError("final display not reached");
-                if (!PlanRetention.sameWitness(paid,answer) || answer.refillCycles().size()!=1 ||
-                        !answer.missingExact().equals(Map.of("B",BigInteger.valueOf(5))) ||
-                        answer.missingBoundary("B").source()!=GraphPlan.MissingSource.CYCLE_BOUNDARY ||
-                        answer.alternatives().size()!=2 || paid.alternatives().size()!=answer.alternatives().size())
-                    throw new AssertionError("final receipt lost");
-                for (int i=0;i<paid.alternatives().size();i++)
-                    if (!PlanRetention.sameWitness(paid.alternatives().get(i),answer.alternatives().get(i)))
-                        throw new AssertionError("alternative changed");
-            }
-        } catch (CancellationException stop) {
-            if (!cancel || paid==null) throw stop;
+            if (exit != Exit.FINISH) throw new AssertionError("Missed interruption");
+            checkDisplay(work.result(), stock, force);
+            return yielded;
+        } catch (CancellationException signal) {
+            if (yielded != cut || !b.requestCancelled()) throw signal;
+            return yielded;
         } finally {
             work.close();
-            if (b.reservedBytes()!=0) throw new AssertionError("residual "+b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("Display charge leak");
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = ("whole cut wholeNext cutNext wholeFree cutFree wholeFreeNext cutFreeNext wholeTarget cutTarget " +
-                "wholeTargetNext cutTargetNext wholeTargetFree wholePartial wholePartialNext funded fundedNext " +
-                "cancel cancelNext").split(" ");
-        for (String mode:args) test(mode);
+    public static void main(String[] args) {
+        for (var owner : List.of(false, true)) for (var force : List.of(false, true))
+            for (var stock : List.of(Map.<String,Long>of(), Map.of("G", 1L), Map.of("B", 2L), Map.of("B", 5L))) {
+                long last = test(owner, force, stock, Exit.FINISH, -1);
+                if (stock.isEmpty() || force && stock.containsKey("G")) {
+                    test(owner, force, stock, Exit.LIMIT, last);
+                    test(owner, force, stock, Exit.CANCEL_STEP, last);
+                    test(owner, force, stock, Exit.CANCEL_LIMIT, last);
+                }
+            }
     }
 }
