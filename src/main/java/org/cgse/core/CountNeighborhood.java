@@ -40,6 +40,7 @@ final class CountNeighborhood implements AutoCloseable {
     private final List<Integer> repairMoves = new ArrayList<>();
     private int repairMove, repairCandidates;
     private CountLcg failureSearch;
+    private CountRepairDomains repair;
 
     /** Candidate-only neighborhoods of a failed executable ordering, in the caller's coordinates. */
     CountNeighborhood failureRegion(BitSet region) {
@@ -188,7 +189,7 @@ final class CountNeighborhood implements AutoCloseable {
     }
 
     private boolean repairFailure() {
-        if (failureSearch == null) {
+        if (failureSearch == null && repair == null) {
             if (repairMove >= Math.min(16, repairMoves.size()) || repairCandidates >= 4)
                 return finish("failure_region_unresolved; moves=" + repairMove);
             BigInteger[] low = lower.clone(), high = upper.clone();
@@ -207,8 +208,14 @@ final class CountNeighborhood implements AutoCloseable {
             // learning an exclusion for the old vector or the original request.
             if (move > 0) low[id] = point[id].numerator().add(BigInteger.ONE);
             else high[id] = point[id].numerator().subtract(BigInteger.ONE);
-            int released = CountRepairDomains.widen(rows, lower, upper, low, high, fixed, budget);
-            if (released != 0) budget.note("count_repair_domains", "released=" + released + "; scope=restricted_candidate");
+            repair = new CountRepairDomains(rows, lower, upper, low, high, fixed, budget);
+        }
+        if (repair != null) {
+            if (!repair.step()) return false;
+            var low = repair.lower;
+            var high = repair.upper;
+            repair.close();
+            repair = null;
             failureSearch = new CountLcg(rows, low, high, budget);
         }
         if (!failureSearch.step()) return false;
@@ -378,6 +385,8 @@ final class CountNeighborhood implements AutoCloseable {
     @Override
     public void close() {
         ranking = null;
+        if (repair != null) repair.close();
+        repair = null;
         if (failureSearch != null) failureSearch.close();
         failureSearch = null;
         if (incumbentSearch != null) incumbentSearch.close();

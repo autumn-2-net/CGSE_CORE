@@ -641,6 +641,16 @@
       "migration": "Independently expand 5,000 tiny before/after programs, including shared, cyclic and consumed-configuration inputs. Sweep the real request cutoff across a compact turnover.",
       "source_artifact_sha256": "e4fadd328dd7f60387cde178fd43daf5dd619eae40111a296048304bb1ec2aaf",
       "original_sha256_lf": "29696250d6082055a218297d0761e75e1ad70578dd99a8dcc1ba548c8b2364e1"
+    },
+    {
+      "id": "RepairDomainsSafety-7d6564094ab5",
+      "original_path": "probes/java/budget-learning-20261007/RepairDomainsSafety-7d6564094ab5/RepairDomainsSafety.java",
+      "replacement": "probes/maintained/RepairDomainsSafety.java",
+      "class": "org.cgse.core.RepairDomainsSafety",
+      "migration": "Use the resumable restricted-domain cursor with the same 4096 signed-row samples, cancellation and memory profiles. Check exact restoration of released variables and preservation of every other bound even after interruption.",
+      "source_artifact_sha256": "7d6564094ab5b4b787c3b4afa511f4868bf18d2330afeb6ae5e78ed0e5ab5255",
+      "original_sha256_lf": "ff662e2834b89f567abc727019a8fcbb95086e902157dc0cfb4e2639b0f5cf1f",
+      "isolated": true
     }
   ]
 }
