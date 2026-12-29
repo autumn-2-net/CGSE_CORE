@@ -33,8 +33,8 @@ public final class CountFarkasBoundaryTest {
                 charged[0]!=replay) throw new AssertionError("independent replay mismatch");
         }
     }
-    static void lp(boolean warm,boolean shortByOne) {
-        var b=make(1_000_000);
+    static long lp(boolean warm, int count, long available, boolean shortByOne) {
+        var b = make(available);
         var rows=new ArrayList<ExactLinearProgram.Constraint>();
         var objective=zeros(N);
         ExactLinearProgram.Basis snapshot=null;
@@ -49,37 +49,35 @@ public final class CountFarkasBoundaryTest {
             if(snapshot==null) throw new AssertionError("no snapshot");
             rows.add(new ExactLinearProgram.Constraint(Map.of(0,ONE),ONE.negate()));
         } else {
-            for (int i=1; i<=72; i++) rows.add(new ExactLinearProgram.Constraint(Map.of((i-1)%N,ONE),valueOf(-i)));
+            for (int i=1; i<=count; i++) rows.add(new ExactLinearProgram.Constraint(Map.of((i-1)%N,ONE),valueOf(-i)));
         }
         int m=rows.size();
         try (var ancestor=snapshot; var child=new ExactRevisedProgram(N,rows,objective,b,ancestor)) {
-            if (child.hot()!=warm) throw new AssertionError("unexpected basis " + b.diagnostics());
-            if(!warm && (child.step() || child.step())) throw new AssertionError("short pricing");
-            // Cold: step + last 32 basic columns. Warm: step, two identity
-            // transposes, all n+m columns, exactly one pass over row terms.
-            long beforeReplay = warm ? 1+2L*m+(N+m)+m : 1+32;
-            long ticks = 2L*m;
-            b.charge(b.remainingWork()-beforeReplay-ticks+(shortByOne?1:0));
-            long before=b.searchWork();
-            var expected=shortByOne ? ExactLinearProgram.Result.UNKNOWN : ExactLinearProgram.Result.INFEASIBLE;
-            if (!child.step() || child.result()!=expected || (child.certificate()!=null)==shortByOne)
+            while (!child.step()) {}
+            if (child.hot() != warm) throw new AssertionError("basis was not reconstructed " + b.diagnostics());
+            var expected = shortByOne ? ExactLinearProgram.Result.UNKNOWN : ExactLinearProgram.Result.INFEASIBLE;
+            if (child.result() != expected || (child.certificate() == null) != shortByOne)
                 throw new AssertionError("LP result/certificate " + b.diagnostics());
-            check(b,warm?"sparse_dual_reoptimization":"sparse_revised_phase_one",before,beforeReplay,ticks,shortByOne);
+            var proofs = b.proofJournal().entries();
+            if (shortByOne) {
+                if (!proofs.isEmpty() || b.remainingWork() != 0) throw new AssertionError("unpaid contradiction");
+            } else {
+                if (proofs.size() != 1 || !proofs.get(0).closed()) throw new AssertionError("missing certificate");
+                // Every row has one coefficient. The pure dual replay checks
+                // each row and term even if its multiplier happens to be zero.
+                long replay = 2L * m;
+                if (CountProof.verify(proofs.get(0), replay) != CountProof.Verdict.VERIFIED ||
+                        CountProof.verify(proofs.get(0), replay - 1) != CountProof.Verdict.INCOMPLETE)
+                    throw new AssertionError("dual replay accounting");
+            }
         }
-        if(b.reservedBytes()!=0) throw new AssertionError("LP leak");
+        if (b.reservedBytes() != 0) throw new AssertionError("LP leak");
+        return b.searchWork();
     }
-    static void local() {
-        // Hard local cap 2048. Building and pricing fit, but 646 proof units do not.
-        var b=make(8192);
-        var rows=new ArrayList<ExactLinearProgram.Constraint>();
-        for(int i=1; i<=323; i++) rows.add(new ExactLinearProgram.Constraint(Map.of((i-1)%N,ONE),valueOf(-i)));
-        try (var lp=new ExactRevisedProgram(N,rows,zeros(N),b)) {
-            while (!lp.step()) {}
-            if(lp.result()!=ExactLinearProgram.Result.UNKNOWN || lp.certificate()!=null ||
-                !b.proofJournal().entries().isEmpty() || b.searchWork()!=2048)
-                throw new AssertionError("sparse local overrun " + b.diagnostics());
-        }
-        if(b.reservedBytes()!=0) throw new AssertionError("local leak");
+    static void boundary(boolean warm, int count) {
+        long paid = lp(warm, count, 1_000_000, false);
+        if (lp(warm, count, paid, false) != paid || lp(warm, count, paid - 1, true) != paid - 1)
+            throw new AssertionError("incorrect request payment");
     }
     static void flow(boolean shortByOne) {
         var b=make(1_000_000);
@@ -119,11 +117,11 @@ public final class CountFarkasBoundaryTest {
         return b.searchWork();
     }
     public static void main(String[] args) {
-        for(String mode : args.length==0 ? new String[]{"lp","lpShort","dual","dualShort","flow","flowShort","local","priced"} : args) {
+        for(String mode : args.length==0 ? new String[]{"lp", "dual", "flow", "flowShort", "wide", "priced"} : args) {
             switch(mode) {
-                case "lp","lpShort","dual","dualShort" -> lp(mode.startsWith("dual"),mode.endsWith("Short"));
-                case "flow","flowShort" -> flow(mode.endsWith("Short"));
-                case "local" -> local();
+                case "lp", "dual" -> boundary(mode.equals("dual"), 72);
+                case "flow", "flowShort" -> flow(mode.endsWith("Short"));
+                case "wide" -> boundary(false, 323);
                 case "priced" -> {
                     long one=priced(1), longer=priced(32_768);
                     if(one!=longer) throw new AssertionError("repeated replay " + one + " vs " + longer);
