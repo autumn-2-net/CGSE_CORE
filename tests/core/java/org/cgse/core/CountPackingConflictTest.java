@@ -198,7 +198,7 @@ public final class CountPackingConflictTest {
         var lower = new BigInteger[] {BigInteger.TEN, BigInteger.ZERO};
         var upper = new BigInteger[] {BigInteger.valueOf(11), BigInteger.ONE};
         try (var offset = new CountCdcl(List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.TEN)),
-                lower, upper, budget, 65536).retained()) {
+                lower, upper, budget)) {
             check(offset.copyBooleanConflicts(2, new long[64], new long[64]) == 0, "Offset domain became Boolean bits");
         }
         check(budget.reservedBytes() == 0, "Bounded snapshot leaked");
@@ -331,7 +331,7 @@ public final class CountPackingConflictTest {
         }
         var low = new BigInteger[a[0].length]; var high = low.clone();
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
-        return new CountCdcl(rows, low, high, budget, 262144).retained();
+        return new CountCdcl(rows, low, high, budget);
     }
 
     private static boolean valid(long[][] a, long[] b, long mask) {

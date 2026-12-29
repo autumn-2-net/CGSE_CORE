@@ -17,8 +17,8 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     private final List<ExactLinearProgram.Constraint> original;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private final int[] start, width;
-    private final List<Integer> owner = new ArrayList<>(), threshold = new ArrayList<>();
+    private int[] start, width, owner;
+    private Encoding encoding;
     private final List<CountConflict> learned = new ArrayList<>();
     private CountCdcl search;
     private CountLcg lazy;
@@ -39,29 +39,18 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
-        // Fixed columns have width zero. They shift the RHS but contribute
-        // no literals. Keep the raw matrix within normal indexing limits,
-        // and test the PB limits on its exact order encoding below.
-        boolean projected = !CountCdcl.supportsShape(lower.length, rows.size(), 0);
-        if (projected) {
-            long bytes = 64L + 16L * lower.length;
-            if (!CountCdcl.supportsShape(0, rows.size(), 0) ||
-                    !CountModelViews.admissible(lower.length, rows.size(),
-                            rows.stream().mapToLong(r -> r.terms().size()).sum(), budget) ||
-                    !budget.tryReserve(bytes)) {
-                start = width = null;
-                complete = true;
-                return;
-            }
-            memory = bytes;
-        }
+        // The source map exists even if most columns are fixed. The order
+        // encoding itself is priced using its nonzero widths, below.
+        long index = 64L + 16L * lower.length;
+        if (!budget.tryReserve(index)) { complete = true; return; }
+        memory = index;
         long before = budget.threadSearchTicks();
         try {
             start = new int[lower.length];
             width = new int[lower.length];
             int variables = 0, links = 0;
             for (int i = 0; i < lower.length; i++) {
-                if (projected) budget.operation(PlanningBudget.Operation.SCAN, 0);
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
                 start[i] = variables;
                 if (lower[i].equals(upper[i])) continue;
                 BigInteger span = upper[i] == null ? null : upper[i].subtract(lower[i]);
@@ -69,21 +58,17 @@ final class CountDomainSearch implements CountContinuation.WithProof {
                     complete = true;
                     return;
                 }
-                if (span == null || span.bitLength() > 31 || span.intValue() > Integer.MAX_VALUE - variables ||
-                        !CountCdcl.supportsShape(variables + span.intValue(), rows.size(), 0)) {
+                if (span == null || span.bitLength() > 31 || span.intValue() > Integer.MAX_VALUE - variables) {
                     compact();
                     return;
                 }
                 width[i] = span.intValueExact();
                 variables += width[i];
                 links += width[i] - 1;
-                if (projected && !CountCdcl.supportsShape(variables, rows.size() + links, 0)) {
-                    complete = true;
-                    return;
-                }
             }
             // Every adjacent pair of ordered literals adds one two-term row.
             // Size and price the matrix actually handed to the PB solver.
+            if (links > Integer.MAX_VALUE - 8L - rows.size()) { compact(); return; }
             int encodedRows = rows.size() + links;
             if (!CountCdcl.supportsShape(variables, encodedRows, 0)) {
                 compact();
@@ -91,46 +76,22 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             }
             long terms = 2L * links;
             for (var row : rows) for (int id : row.terms().keySet()) {
-                if (projected) budget.operation(PlanningBudget.Operation.SCAN, 0);
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
                 terms += width[id];
-                if (!CountCdcl.supportsShape(variables, encodedRows, terms)) {
-                    compact();
-                    return;
-                }
             }
-            long bytes = 2048 + 256L * variables + 192L * encodedRows + 128L * terms;
-            if (!budget.tryReserve(bytes)) {
-                complete = true;
+            long pb = CountCdcl.workspace(variables, encodedRows, terms);
+            long bytes = 2048 + 256L * variables + 192L * encodedRows;
+            if (pb == Long.MAX_VALUE || terms > (Long.MAX_VALUE - bytes) / 128L) { compact(); return; }
+            bytes += 128L * terms;
+            // A fitting matrix alone is useless if it crowds out its own
+            // solver. Keep the original domain available for lazy bounds.
+            if (pb > budget.availableBytes() - bytes || !budget.tryReserveSpare(bytes)) {
+                compact();
                 return;
             }
             memory += bytes;
-            List<ExactLinearProgram.Constraint> encoded = new ArrayList<>();
-            for (int i = 0; i < lower.length; i++) for (int k = 1; k <= width[i]; k++) {
-                budget.check();
-                int id = start[i] + k - 1;
-                owner.add(i);
-                threshold.add(k);
-                if (k > 1) encoded.add(new ExactLinearProgram.Constraint(Map.of(id, BigInteger.ONE, id - 1, BigInteger.ONE.negate()), BigInteger.ZERO));
-            }
-            for (var row : rows) {
-                BigInteger bound = row.upper();
-                Map<Integer, BigInteger> entries = new LinkedHashMap<>();
-                for (var term : row.terms().entrySet()) {
-                    budget.check();
-                    int id = term.getKey();
-                    bound = bound.subtract(term.getValue().multiply(lower[id]));
-                    for (int k = 0; k < width[id]; k++) {
-                        budget.check();
-                        entries.put(start[id] + k, term.getValue());
-                    }
-                }
-                encoded.add(new ExactLinearProgram.Constraint(entries, bound));
-            }
-            BigInteger[] low = new BigInteger[variables], high = new BigInteger[variables];
-            Arrays.fill(low, BigInteger.ZERO);
-            Arrays.fill(high, BigInteger.ONE);
-            search = new CountCdcl(encoded, low, high, budget, branching);
-            symmetryAttempted = branching != CountCdcl.Branching.ACTIVITY;
+            owner = new int[variables];
+            encoding = new Encoding(branching, encodedRows);
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -138,10 +99,75 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     }
 
     private void compact() {
-        // A newly admitted fixed-column projection is only an encoding
-        // opportunity. Do not restart the large original LCG model here.
-        if (!CountCdcl.supportsShape(lower.length, original.size(), 0)) complete = true;
-        else lazy = new CountLcg(original, lower, upper, budget);
+        start = width = null;
+        budget.release(memory);
+        memory = 0;
+        lazy = new CountLcg(original, lower, upper, budget);
+    }
+
+    // A single variable can expand into thousands of bound literals.
+    // Retain both the implication cursor and the partially translated row.
+    private final class Encoding {
+        final CountCdcl.Branching branching;
+        final List<ExactLinearProgram.Constraint> rows;
+        int column, row, offset;
+        BigInteger bound;
+        Map<Integer, BigInteger> entries;
+        Iterator<Map.Entry<Integer, BigInteger>> terms;
+        Map.Entry<Integer, BigInteger> term;
+
+        Encoding(CountCdcl.Branching branching, int rowCount) {
+            this.branching = branching;
+            rows = new ArrayList<>(rowCount);
+        }
+
+        void advance() {
+            while (column < width.length) {
+                if (offset == width[column]) { offset = 0; column++; continue; }
+                budget.check();
+                int id = start[column] + offset++;
+                owner[id] = column;
+                if (offset > 1) rows.add(new ExactLinearProgram.Constraint(Map.of(
+                        id, BigInteger.ONE, id - 1, BigInteger.ONE.negate()), BigInteger.ZERO));
+                if (budget.yieldRequested()) return;
+            }
+            while (row < original.size()) {
+                if (terms == null) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    terms = original.get(row).terms().entrySet().iterator();
+                    bound = original.get(row).upper();
+                    entries = new LinkedHashMap<>();
+                }
+                while (term != null || terms.hasNext()) {
+                    if (term == null) {
+                        term = terms.next();
+                        budget.check();
+                        bound = bound.subtract(term.getValue().multiply(lower[term.getKey()]));
+                    }
+                    int id = term.getKey();
+                    while (offset < width[id]) {
+                        budget.check();
+                        entries.put(start[id] + offset++, term.getValue());
+                        if (budget.yieldRequested()) return;
+                    }
+                    offset = 0;
+                    term = null;
+                    if (budget.yieldRequested()) return;
+                }
+                rows.add(new ExactLinearProgram.Constraint(entries, bound));
+                terms = null;
+                entries = null;
+                row++;
+                if (budget.yieldRequested()) return;
+            }
+            var low = new BigInteger[owner.length];
+            var high = new BigInteger[owner.length];
+            Arrays.fill(low, BigInteger.ZERO);
+            Arrays.fill(high, BigInteger.ONE);
+            search = new CountCdcl(rows, low, high, budget, branching);
+            symmetryAttempted = branching != CountCdcl.Branching.ACTIVITY;
+            encoding = null;
+        }
     }
 
     public boolean step() {
@@ -152,6 +178,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     }
 
     private boolean advance() {
+        if (encoding != null) { encoding.advance(); return false; }
         if (symmetry != null) {
             if (!symmetry.step()) return false;
             counts = symmetry.counts();
@@ -198,25 +225,21 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         // Learned clauses are for continuing an unresolved search. Once
         // a checked point is available, yield it before optional mapping.
         if (counts == null && !infeasible) for (var conflict : search.learnedConflicts()) {
-            // Long threshold clauses are valuable inside the encoded search,
-            // but can flood the small cross-strategy pool with nearly identical
-            // interval combinations. Export short implications in that case.
-            if (owner.size() > 2L * lower.length && conflict.assumptions().size() > 2) continue;
+            long bytes = 128L + 144L * conflict.assumptions().size();
+            if (!budget.tryReserveSpare(bytes)) continue;
+            memory += bytes;
             var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
             for (var row : conflict.assumptions()) {
                 budget.check();
                 var term = row.terms().entrySet().iterator().next();
-                int literal = term.getKey(), id = owner.get(literal);
+                int literal = term.getKey(), id = owner[literal];
                 boolean minimum = term.getValue().signum() < 0;
-                BigInteger bound = lower[id].add(BigInteger.valueOf(threshold.get(literal) - (minimum ? 0L : 1L)));
+                BigInteger bound = lower[id].add(BigInteger.valueOf(literal - start[id] + (minimum ? 1L : 0L)));
                 assumptions.add(new ExactLinearProgram.Constraint(Map.of(id, minimum ? BigInteger.ONE.negate() : BigInteger.ONE), minimum ? bound.negate() : bound));
             }
-            long bytes = 128L + 144L * assumptions.size();
-            if (!budget.tryReserve(bytes)) break;
-            memory += bytes;
             learned.add(new CountConflict(assumptions));
         }
-        if (counts == null && !infeasible && !symmetryAttempted && owner.size() == lower.length) {
+        if (counts == null && !infeasible && !symmetryAttempted && owner.length == lower.length) {
             symmetryAttempted = true;
             search.close();
             search = null;
@@ -224,7 +247,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             return false;
         }
         complete = true;
-        budget.note("count_order_encoding", "variables=" + lower.length + "->" + owner.size() + "; trial=false; witness=" + (counts != null) + "; proven_infeasible=" + infeasible);
+        budget.note("count_order_encoding", "variables=" + lower.length + "->" + owner.length + "; trial=false; witness=" + (counts != null) + "; proven_infeasible=" + infeasible);
         return true;
     }
 
@@ -249,6 +272,8 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     @Override
     public void close() {
         complete = true;
+        encoding = null;
+        start = width = owner = null;
         if (symmetry != null) symmetry.close();
         symmetry = null;
         if (search != null) search.close();

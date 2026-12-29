@@ -71,7 +71,7 @@ public final class CountDomainEncodingTest {
                 throw new AssertionError("Invalid local proof");
     }
 
-    private static void shifted(BigInteger width, boolean impossible) {
+    private static void shifted(BigInteger width, boolean impossible, long bytes) {
         // The unique upper endpoint is well beyond long. A neighboring
         // fixed column changes the row bound without adding any literals.
         var floor = ONE.shiftLeft(90);
@@ -79,7 +79,7 @@ public final class CountDomainEncodingTest {
         var high = new BigInteger[]{floor.add(width), TWO};
         var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, TWO),
                 valueOf(impossible ? 3 : 4).subtract(high[0])));
-        var b = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+        var b = new PlanningBudget(0, 1_000_000, bytes, () -> false, System::nanoTime);
         try (var search = new CountDomainSearch(rows, low, high, b)) {
             while (!search.step()) {}
             if (search.infeasible() != impossible || search.work() != b.searchWork())
@@ -123,7 +123,12 @@ public final class CountDomainEncodingTest {
         symmetricBox(true);
         for (boolean rows : List.of(true, false)) for (boolean impossible : List.of(true, false)) solve(rows, impossible);
         for (var width : List.of(valueOf(33), valueOf(129), ONE.shiftLeft(80)))
-            for (boolean impossible : List.of(true, false)) shifted(width, impossible);
+            for (boolean impossible : List.of(true, false)) shifted(width, impossible, 32L << 20);
+        for (boolean impossible : List.of(true, false)) {
+            // The order matrix alone fits, but adding CDCL does not.
+            shifted(valueOf(700), impossible, 1L << 20);
+            shifted(valueOf(Integer.MAX_VALUE), impossible, 1L << 20);
+        }
         System.out.println("Order encoding row and term boundaries preserved witnesses, proofs and charges");
     }
 }
