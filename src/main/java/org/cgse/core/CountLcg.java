@@ -2372,8 +2372,8 @@ final class CountLcg implements AutoCloseable {
         }
         if (retainProof && !checkImportedClause(value.assumptions().stream().map(CountProof::row).toList())) return false;
         long bytes = 448L + 512L * value.assumptions().size();
-        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
-                !cursor.reserve(budget, bytes, 8)) return false;
+        if (cursor == null ? !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes)) return false;
         memory += bytes;
         imported.add(value);
         if (retainProof) proofSteps.add(value);
@@ -2392,7 +2392,7 @@ final class CountLcg implements AutoCloseable {
         long mark = nestedMark();
         try {
             var proof = CountAffineConflictProof.clause(rootLow.length, scope, clause);
-            return CountProof.verify(proof, Math.min(16384, budget.remainingWork() / 32), budget::charge)
+            return CountProof.replay(proof, budget, CountProof::verify)
                     == CountProof.Verdict.VERIFIED;
         } finally { finishNested(mark); }
     }
@@ -2423,8 +2423,8 @@ final class CountLcg implements AutoCloseable {
         if (importedRows.isEmpty() && !learnedRelaxation) bytes += 16L * rows.size();
         int capacity = rows.size() >= rowActivity.length ? rows.size() + 16 : rowActivity.length;
         bytes += 32L + 8L * (capacity - rowActivity.length);
-        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
-                !cursor.reserve(budget, bytes, 8)) return false;
+        if (cursor == null ? !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes)) return false;
         memory += bytes;
         if (importedRows.isEmpty() && !learnedRelaxation) rows = new ArrayList<>(rows);
         int id = rows.size();

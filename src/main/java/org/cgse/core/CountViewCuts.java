@@ -23,25 +23,7 @@ final class CountViewCuts implements AutoCloseable {
     private final Set<ExactLinearProgram.Constraint> known = new HashSet<>();
     private final Map<CountModelViews.View, Coordinate[]> lifts = new IdentityHashMap<>();
     private long memory;
-    private long started, allowance;
     private int wideFacts;
-
-    private static final class Stop extends RuntimeException {
-
-        Stop() {
-            super(null, null, false, false);
-        }
-    }
-
-    private void start() {
-        started = budget.threadTicks();
-        allowance = Math.min(65536, budget.remainingWork() / 32);
-    }
-
-    private void check() {
-        if (budget.workSince(started) >= allowance) throw new Stop();
-        budget.check();
-    }
 
     private CountViewCuts(PlanningBudget budget, long bytes, CountModelViews.View original) {
         this.budget = budget;
@@ -55,7 +37,7 @@ final class CountViewCuts implements AutoCloseable {
 
     static CountViewCuts create(PlanningBudget budget, CountModelViews.View original) {
         long bytes = 262144; // Bounded certificate accumulation and affine lift scratch.
-        return bytes <= budget.availableBytes() / 8 && budget.tryReserve(bytes) ? new CountViewCuts(budget, bytes, original) : null;
+        return budget.tryReserve(bytes) ? new CountViewCuts(budget, bytes, original) : null;
     }
 
     int version() {
@@ -74,23 +56,11 @@ final class CountViewCuts implements AutoCloseable {
             cursor.next = cuts.size();
             return;
         }
-        start();
         int from = cursor.next;
-        int prepared = lifts.size();
-        try {
-            publishChecked(view, cuts, cursor, origin);
-        } catch (Stop ignored) {
-            // A complete fresh allowance could not check even one cut.
-            // A newly prepared lift can make it cheaper on the next visit.
-            if (from == cursor.next && prepared == lifts.size()) cursor.advance();
-        }
-    }
-
-    private void publishChecked(CountModelViews.View view, List<CountLpLearning.Cut> cuts,
-                                CountFactCursor cursor, Object origin) {
         var journal = budget.proofJournal();
         for (; cursor.next < cuts.size() && facts.size() < MAX_FACTS; cursor.advance()) {
-            check();
+            budget.check();
+            if (cursor.next != from && budget.yieldRequested()) break;
             var cut = cuts.get(cursor.next);
             if (!certified(view.rows(), cut)) continue;
             var row = view.substitution() == null ? cut.row() : lift(view, cut.row(), cursor);
@@ -103,7 +73,7 @@ final class CountViewCuts implements AutoCloseable {
             long bytes = 256L + 512L * row.terms().size() + (row.upper().bitLength() + 7L) / 8;
             if (journal != null) bytes += 512L + 192L * view.rows().size() + 384L * view.shape().terms() +
                     (view.substitution() == null ? 0 : 512L * view.substitution().coordinates().size());
-            if (!cursor.reserve(budget, bytes, 8)) break;
+            if (!cursor.reserve(budget, bytes)) break;
             memory += bytes;
             known.add(row);
             CountProof.Derivation proof = journal == null ? null : new CountProof.Derivation("affine_cut:" + view.name(),
@@ -123,7 +93,7 @@ final class CountViewCuts implements AutoCloseable {
         BigInteger upper = BigInteger.ZERO;
         int terms = 0;
         for (var parent : cut.parents().entrySet()) {
-            check();
+            budget.check();
             int id = parent.getKey();
             BigInteger weight = parent.getValue();
             if (id < 0 || id >= source.size() || weight.signum() < 0 || weight.bitLength() > MAX_BITS) return false;
@@ -134,7 +104,7 @@ final class CountViewCuts implements AutoCloseable {
             upper = upper.add(row.upper().multiply(weight));
             if (upper.bitLength() > MAX_BITS) return false;
             for (var term : row.terms().entrySet()) {
-                check();
+                budget.check();
                 BigInteger value = sum.getOrDefault(term.getKey(), BigInteger.ZERO).add(term.getValue().multiply(weight));
                 if (value.bitLength() > MAX_BITS) return false;
                 if (value.signum() == 0) sum.remove(term.getKey());
@@ -145,7 +115,7 @@ final class CountViewCuts implements AutoCloseable {
             }
         }
         for (var term : sum.entrySet()) {
-            check();
+            budget.check();
             var qr = term.getValue().divideAndRemainder(cut.divisor());
             if (qr[1].signum() != 0) return false;
             term.setValue(qr[0]);
@@ -159,12 +129,12 @@ final class CountViewCuts implements AutoCloseable {
         Coordinate[] coordinates = lifts.get(view);
         if (coordinates == null) {
             long bytes = 256L + 96L * view.lower().length;
-            if (!cursor.reserve(budget, bytes, 1)) return null;
+            if (!cursor.reserve(budget, bytes)) return null;
             try {
                 coordinates = new Coordinate[view.lower().length];
                 var expressions = view.substitution().coordinates();
                 for (int i = 0; i < expressions.size(); i++) {
-                    check();
+                    budget.check();
                     var expression = expressions.get(i);
                     if (expression.terms().size() != 1 || expression.constant().bitLength() > MAX_BITS) continue;
                     var term = expression.terms().entrySet().iterator().next();
@@ -182,7 +152,7 @@ final class CountViewCuts implements AutoCloseable {
         }
         BigInteger multiplier = BigInteger.ONE;
         for (int id : row.terms().keySet()) {
-            check();
+            budget.check();
             if (id < 0 || id >= coordinates.length || coordinates[id] == null) return null;
             BigInteger divisor = coordinates[id].scale.abs();
             multiplier = multiplier.divide(multiplier.gcd(divisor)).multiply(divisor);
@@ -191,7 +161,7 @@ final class CountViewCuts implements AutoCloseable {
         BigInteger upper = row.upper().multiply(multiplier);
         Map<Integer, BigInteger> terms = new TreeMap<>();
         for (var term : row.terms().entrySet()) {
-            check();
+            budget.check();
             Coordinate c = coordinates[term.getKey()];
             BigInteger coefficient = term.getValue().multiply(multiplier.divide(c.scale));
             upper = upper.add(coefficient.multiply(c.offset));
@@ -211,34 +181,27 @@ final class CountViewCuts implements AutoCloseable {
         if (!cursor.ready(facts.size(), budget)) return 0;
         int after = cursor.next;
         int imported = 0;
-        start();
-        try {
-            for (; cursor.next < facts.size(); cursor.advance()) {
-                check();
-                Fact fact = facts.get(cursor.next);
-                if (fact.origin == consumer) continue;
-                var row = view.substitution() == null ? fact.row : view.substitution().row(fact.row, budget);
-                if (!bounded(row)) continue;
-                row = CountReduction.normalize(row);
-                if (journal != null && !cursor.recorded(journal)) {
-                    if (original == null || fact.source == null || Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
-                            Arrays.stream(view.lower()).anyMatch(v -> v.signum() < 0))
-                        continue;
-                    var proof = new CountAffineProof.Certificate(original.lower().length, CountAffineProof.axioms(original),
-                            fact.source, fact.mapping, CountProof.row(fact.row), view.lower().length,
-                            CountAffineProof.axioms(view), CountAffineProof.mapping(view), CountProof.row(row));
-                    long left = Math.max(0, allowance - (budget.workSince(started)));
-                    if (left <= 0) throw new Stop();
-                    var verdict = CountAffineProof.verify(proof, left, budget::charge);
-                    if (verdict == CountProof.Verdict.INCOMPLETE) throw new Stop();
-                    if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
-                    cursor.recordedAt(journal);
-                }
-                if (accept.test(row)) imported++;
-                if (cursor.waiting()) break;
+        for (; cursor.next < facts.size(); cursor.advance()) {
+            budget.check();
+            if (cursor.next != after && budget.yieldRequested()) break;
+            Fact fact = facts.get(cursor.next);
+            if (fact.origin == consumer) continue;
+            var row = view.substitution() == null ? fact.row : view.substitution().row(fact.row, budget);
+            if (!bounded(row)) continue;
+            row = CountReduction.normalize(row);
+            if (journal != null && !cursor.recorded(journal)) {
+                if (original == null || fact.source == null || Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
+                        Arrays.stream(view.lower()).anyMatch(v -> v.signum() < 0))
+                    continue;
+                var proof = new CountAffineProof.Certificate(original.lower().length, CountAffineProof.axioms(original),
+                        fact.source, fact.mapping, CountProof.row(fact.row), view.lower().length,
+                        CountAffineProof.axioms(view), CountAffineProof.mapping(view), CountProof.row(row));
+                var verdict = CountProof.replay(proof, budget, CountAffineProof::verify);
+                if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
+                cursor.recordedAt(journal);
             }
-        } catch (Stop ignored) {
-            if (cursor.next == after) cursor.advance();
+            if (accept.test(row)) imported++;
+            if (cursor.waiting()) break;
         }
         return imported;
     }
@@ -246,7 +209,7 @@ final class CountViewCuts implements AutoCloseable {
     private boolean bounded(ExactLinearProgram.Constraint row) {
         if (row.terms().size() > MAX_TERMS || row.upper().bitLength() > MAX_BITS) return false;
         for (var coefficient : row.terms().values()) {
-            check();
+            budget.check();
             if (coefficient.bitLength() > MAX_BITS) return false;
         }
         return true;

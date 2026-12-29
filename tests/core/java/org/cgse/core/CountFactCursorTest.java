@@ -39,7 +39,15 @@ public final class CountFactCursorTest {
         check(!models.publishBounds(foreign, view.lower(), cap), "foreign bound accepted");
         check(models.publishBounds(view, view.lower(), cap), "initial publication failed");
         check(models.importProofBounds(foreign, cursor, solver) == 0, "foreign bound reader");
-        int received = models.importProofBounds(view, cursor, solver);
+        // Yield at the first certified implication. No grant chosen by a
+        // verifier can skip the rest of the immutable version.
+        var queue = new AnytimeQueue(budget);
+        var job = queue.add("proof");
+        int received;
+        try (var turn = queue.select().begin()) {
+            received = models.importProofBounds(view, cursor, solver);
+        }
+        job.finish();
         check(received > 0 && received < FACTS - 1, "expected a partial first delivery");
         // A new fact behind the reader must not displace the unread tail.
         cap[0] = ONE;

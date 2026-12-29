@@ -124,9 +124,11 @@ public final class CountScopeEventsTest {
             search.resume(16384);
             check(search.hasGroupedPartition(), "A late singleton did not re-open the partition");
             check(budget.diagnostics().contains("count_vector_partition"), "Expected a vector allocation");
-            long bytes = budget.reservedBytes();
             high[1] = ZERO;
             models.publishBounds(models.original(), low, high);
+            // A newly tightened side now pays for its own storage at the
+            // publication event. Re-observing it must remain entirely free.
+            long bytes = budget.reservedBytes();
             long paid = budget.nodes();
             for (int i = 0; i < 10; i++) search.resume(16384);
             check(search.hasGroupedPartition() && bytes == budget.reservedBytes() && paid == budget.nodes(),
@@ -165,19 +167,29 @@ public final class CountScopeEventsTest {
     }
 
     private static void shortTransfer() {
-        var budget = new PlanningBudget(0, 2048, 64L << 20, () -> false, System::nanoTime);
         var view = view();
-        try (var pool = CountViewCuts.create(budget, view)) {
-            long before = budget.reservedBytes();
-            for (int i = 0; i < 4; i++) {
-                pool.publish(view, List.of(cut(view)), 0, view);
-                check(budget.peakBytes() > before, "Fixture did not begin a lift");
-                check(pool.version() == 0, "Partial publication advanced the shared version");
-                check(budget.reservedBytes() == before, "Stopped lift retained " +
-                        (budget.reservedBytes() - before) + " bytes");
+        // A genuinely interrupted lift cannot publish or retain a half-map.
+        // A completed lift at 2048 was previously discarded by a 1/32 grant.
+        for (int limit : new int[]{32, 64, 128, 256, 2048}) {
+            var budget = new PlanningBudget(0, limit, 64L << 20, () -> false, System::nanoTime);
+            try (var pool = CountViewCuts.create(budget, view)) {
+                var cursor = new CountFactCursor();
+                long before = budget.reservedBytes();
+                try {
+                    pool.publish(view, List.of(cut(view)), cursor, view);
+                    check(limit >= 128 && cursor.next == 1 && pool.version() == 1, "Lost or skipped complete lift");
+                    long bytes = budget.reservedBytes(), work = budget.searchWork();
+                    for (int i = 0; i < 4; i++) pool.publish(view, List.of(cut(view)), cursor, view);
+                    check(pool.version() == 1 && bytes == budget.reservedBytes() && work == budget.searchWork(),
+                            "Replayed a completed cut");
+                } catch (PlanningBudget.Exhausted stop) {
+                    check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && limit < 256, "Unexpected lift cutoff");
+                    check(pool.version() == 0 && cursor.next == 0, "Interrupted publication skipped its row");
+                    check(budget.peakBytes() > before && budget.reservedBytes() == before, "Partial lift retained workspace");
+                }
             }
+            check(budget.reservedBytes() == 0, "Cut owner retained memory");
         }
-        check(budget.reservedBytes() == 0, "Cut owner retained memory");
     }
 
     private static final class Interrupt implements BooleanSupplier {

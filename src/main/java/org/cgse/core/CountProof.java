@@ -106,6 +106,19 @@ public final class CountProof {
         }
     }
 
+    @FunctionalInterface
+    interface Replay<P> {
+        Verdict verify(P proof, long maximumWork, java.util.function.LongConsumer charged);
+    }
+
+    // Public replay has its own caller-provided ceiling. An in-request
+    // implication is one atomic certificate: the verifier sees exactly the
+    // request's current room and debits actual service, also on rejection.
+    // An incomplete replay never licenses a cut.
+    static <P> Verdict replay(P proof, PlanningBudget budget, Replay<P> checker) {
+        return checker.verify(proof, budget.requireSearchRoom(), budget::charge);
+    }
+
     public enum Verdict {
         VERIFIED,
         INVALID,

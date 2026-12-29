@@ -1098,13 +1098,13 @@ final class CountCdcl implements AutoCloseable {
             long before = budget.threadTicks();
             var proof = CountAffineConflictProof.clause(values.length, axioms,
                     value.assumptions().stream().map(CountProof::row).toList());
-            var verdict = CountProof.verify(proof, budget.remainingWork(), budget::charge);
+            var verdict = CountProof.replay(proof, budget, CountProof::verify);
             work += charges.add(budget, before);
             if (verdict != CountProof.Verdict.VERIFIED) return false;
         }
         long bytes = 256L + 512L * value.assumptions().size();
-        if (cursor == null ? bytes > budget.availableBytes() / 8 || !budget.tryReserve(bytes) :
-                !cursor.reserve(budget, bytes, 8)) return false;
+        if (cursor == null ? !budget.tryReserve(bytes) :
+                !cursor.reserve(budget, bytes)) return false;
         memory += bytes;
         imported.add(value);
         if (proofScope != null) proofSteps.add(value);

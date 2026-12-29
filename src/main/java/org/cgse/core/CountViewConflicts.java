@@ -37,7 +37,7 @@ final class CountViewConflicts implements AutoCloseable {
     static CountViewConflicts create(PlanningBudget budget, CountModelViews.View original) {
         // Includes transient mapping/normalization of one short conjunction.
         long bytes = 32768;
-        return bytes <= budget.availableBytes() / 8 && budget.tryReserve(bytes) ? new CountViewConflicts(budget, bytes, original) : null;
+        return budget.tryReserve(bytes) ? new CountViewConflicts(budget, bytes, original) : null;
     }
 
     int version() {
@@ -78,9 +78,10 @@ final class CountViewConflicts implements AutoCloseable {
         }
         Coordinate[] lift = view.substitution() == null ? null : lift(view, cursor);
         if (view.substitution() != null && lift == null) return;
-        int before = facts.size();
+        int before = facts.size(), start = cursor.next;
         for (; cursor.next < learned.size() && facts.size() < MAX_FACTS; cursor.advance()) {
             budget.check();
+            if (cursor.next != start && budget.yieldRequested()) break;
             var assumptions = learned.get(cursor.next).assumptions();
             if (assumptions.size() + guards.size() > MAX_ATOMS) continue;
             var guarded = new ArrayList<>(guards);
@@ -115,8 +116,7 @@ final class CountViewConflicts implements AutoCloseable {
                     bytes += 1024L * (1L + expression.terms().size());
                 }
             }
-            // Optional knowledge must leave workspace for the active engine.
-            if (!cursor.reserve(budget, bytes, 8)) break;
+            if (!cursor.reserve(budget, bytes)) break;
             memory += bytes;
             var proof = journal == null ? null : CountAffineConflictProof.clause(lower.length,
                     CountAffineProof.axioms(view), sourceClause.assumptions().stream().map(CountProof::row).toList());
@@ -139,19 +139,14 @@ final class CountViewConflicts implements AutoCloseable {
         if (!cursor.ready(facts.size(), budget)) return 0;
         int after = cursor.next;
         int imported = 0;
-        long started = budget.threadTicks(), allowance = Math.min(32768, budget.remainingWork() / 32);
         for (; cursor.next < facts.size(); cursor.advance()) {
             budget.check();
+            if (cursor.next != after && budget.yieldRequested()) break;
             Fact fact = facts.get(cursor.next);
             if (fact.origin == consumer) continue;
             CountConflict value = view.substitution() == null ? fact.conflict : view.substitution().conflict(fact.conflict, budget);
             value = canonical(value.assumptions(), view.lower().length);
             if (value != null && journal != null && !cursor.recorded(journal)) {
-                long left = allowance - (budget.workSince(started));
-                if (left <= 0) {
-                    if (cursor.next == after) cursor.advance();
-                    break;
-                }
                 if (original == null || fact.source == null || original.lower().length > 1024 || view.lower().length > 1024 ||
                         original.rows().size() > 2048 || view.rows().size() > 2048 ||
                         Arrays.stream(original.lower()).anyMatch(v -> v.signum() < 0) ||
@@ -161,8 +156,7 @@ final class CountViewConflicts implements AutoCloseable {
                         fact.source, fact.mapping, fact.conflict.assumptions().stream().map(CountProof::row).toList(),
                         view.lower().length, CountAffineProof.axioms(view), CountAffineProof.mapping(view),
                         value.assumptions().stream().map(CountProof::row).toList());
-                var verdict = CountAffineConflictProof.verify(proof, left, budget::charge);
-                if (verdict == CountProof.Verdict.INCOMPLETE && cursor.next != after) break;
+                var verdict = CountProof.replay(proof, budget, CountAffineConflictProof::verify);
                 if (verdict != CountProof.Verdict.VERIFIED || !new CountProof.Export(journal, budget).add(proof)) continue;
                 cursor.recordedAt(journal);
             }
@@ -176,7 +170,7 @@ final class CountViewConflicts implements AutoCloseable {
         Coordinate[] result = lifts.get(view);
         if (result != null) return result;
         long bytes = 256L + 96L * view.lower().length;
-        if (!cursor.reserve(budget, bytes, 1)) return null;
+        if (!cursor.reserve(budget, bytes)) return null;
         try {
             result = new Coordinate[view.lower().length];
             var expressions = view.substitution().coordinates();

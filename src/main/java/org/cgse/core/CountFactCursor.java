@@ -52,12 +52,12 @@ class CountFactCursor {
     boolean waiting() { return waiting != 0; }
 
     void includeScratch(long bytes) {
-        if (waiting()) waiting += bytes;
+        if (waiting()) waiting += Math.min(bytes, Long.MAX_VALUE - waiting);
     }
 
-    boolean reserve(PlanningBudget budget, long bytes, int share) {
-        if (bytes <= budget.availableBytes() / share && budget.tryReserve(bytes)) return true;
-        waiting = bytes * share;
+    boolean reserve(PlanningBudget budget, long bytes) {
+        if (budget.tryReserve(bytes)) return true;
+        waiting = bytes;
         return false;
     }
 }
