@@ -42,12 +42,11 @@ public final class CountBatchBandTest {
         exact.set(0, 5);
         var budget = new PlanningBudget(0, 500000, () -> false);
         int steps = 0;
-        try (var route = CountRouteSupports.open(rows, exact, lo, hi, budget, 300000, slice)) {
+        try (var route = CountRouteSupports.open(rows, exact, lo, hi, budget)) {
             check(route != null);
             for (;;) {
                 if (steps++ == stop) budget.cancel();
-                if (route.paused()) route.resume(slice);
-                if (!route.step() || route.paused()) continue;
+                if (!CountFrontierChecks.visit(budget, slice, route::step)) continue;
                 check(stop < 0 && route.counts() != null);
                 int[] physical = {0, 3, 0, 2, 2, 2};
                 for (int i = 0; i < physical.length; i++)

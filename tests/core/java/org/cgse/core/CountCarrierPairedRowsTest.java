@@ -82,13 +82,11 @@ public final class CountCarrierPairedRowsTest {
     static Outcome run(Case m, int work, long bytes, int quantum, int cancelAt) {
         var b = new PlanningBudget(0,work,work,8192,bytes,()->false,System::nanoTime);
         boolean hit = false, exhausted = false, cancelled = false;
-        try (var p=CountCarrierProjection.create(m.rows,m.low,m.high,b,quantum)) {
+        try (var p=CountCarrierProjection.create(m.rows,m.low,m.high,b,null)) {
             if (p != null) {
                 for (int i=0; ; i++) {
                     if (i==cancelAt) b.cancel();
-                    if (p.paused()) p.resume(quantum);
-                    while (!p.step()) {}
-                    if (!p.paused()) break;
+                    if (CountFrontierChecks.visit(b, quantum, p::step)) break;
                     require(p.counts()==null);
                 }
                 if (p.counts()!=null) {

@@ -66,15 +66,12 @@ public final class CountTransitTest {
 
     private static long solve(Model m, boolean feasible, ExecutorService executor) throws Exception {
         var b = budget(new AtomicBoolean(), 16L << 20);
-        long quantum = executor == null ? Long.MAX_VALUE : 1;
-        try (var worker = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b, quantum)) {
+        try (var worker = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b)) {
             int pauses = 0;
-            while (true) {
-                if (worker.paused()) worker.resume(quantum);
-                if (executor != null && (pauses & 1) == 0) {
-                    executor.submit(() -> { while (!worker.step()) {} }).get();
-                } else while (!worker.step()) {}
-                if (!worker.paused()) break;
+            if (executor == null) while (!worker.step()) {}
+            else while (!((pauses & 1) == 0
+                    ? executor.submit(() -> CountFrontierChecks.visit(b, 1, worker::step)).get()
+                    : CountFrontierChecks.visit(b, 1, worker::step))) {
                 b.check();
                 require(++pauses <= b.searchWork() && worker.counts() == null);
             }
@@ -111,15 +108,11 @@ public final class CountTransitTest {
     private static void resources(Model m) {
         var stop = new AtomicBoolean();
         var b = budget(stop, 16L << 20);
-        try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b, 1)) {
-            do {
-                if (arm.paused()) arm.resume(1);
-                while (!arm.step()) {}
-                require(arm.paused());
-            } while (b.searchWork() < 20);
+        try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b)) {
+            while (b.searchWork() < 20) require(!arm.step());
             stop.set(true);
             try {
-                arm.resume(1);
+                arm.step();
                 throw new AssertionError("cancel ignored");
             } catch (CancellationException expected) {
                 require(arm.counts() == null);
@@ -127,8 +120,8 @@ public final class CountTransitTest {
         }
         require(b.reservedBytes() == 0);
         var tiny = budget(new AtomicBoolean(), 128);
-        try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), tiny, 10)) {
-            require(arm.step() && !arm.paused() && arm.counts() == null);
+        try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), tiny)) {
+            require(arm.step() && arm.counts() == null);
         }
         require(tiny.reservedBytes() == 0);
     }
@@ -137,7 +130,7 @@ public final class CountTransitTest {
         long work = solve(m, true, null);
         for (long cap : new long[] {work, work - 1}) {
             var b = new PlanningBudget(0, cap, cap, 0, 16L << 20, () -> false, System::nanoTime);
-            try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b, cap)) {
+            try (var arm = new CountTransit(m.rows, m.lo, m.hi, m.terms(), b)) {
                 try {
                     while (!arm.step()) {}
                     if (cap == work) require(m.valid(arm.counts()) && b.remainingWork() == 0);
@@ -158,9 +151,9 @@ public final class CountTransitTest {
             require(search.counts() == null && !search.infeasible());
             // Pricing remains eligible after a declined transport. A fresh
             // negative trial cannot claim the original proof domain.
-            require(search.startPricedSearch(null));
+            require(search.startPricedSearch(null, null));
             while (!search.step()) {}
-            require(search.counts() == null && !search.infeasible() && !search.startPricedSearch(null));
+            require(search.counts() == null && !search.infeasible() && !search.startPricedSearch(null, null));
             require(search.resumable());
         }
         require(b.reservedBytes() == 0);

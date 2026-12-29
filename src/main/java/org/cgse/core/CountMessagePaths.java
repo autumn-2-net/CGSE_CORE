@@ -335,10 +335,40 @@ final class CountMessagePaths {
 
     // Exact contribution of each variable to one resource balance.
     // The input row has checked nonnegative total span fitting in an int.
+    // After zero terms have been removed, fixing the first column
+    // of a pair forces the second. This also covers a unary residue.
+    private static int forced(int[] ids, int[] a, int rhs, int[] mask, PlanningBudget budget) {
+        int x = ids[0], left = 0;
+        if (ids.length == 1) {
+            budget.wordOperations(4, 1);
+            long v = (long) rhs / a[0];
+            if (rhs % a[0] != 0 || v < 0 || v >= Integer.SIZE || (mask[x] & (1 << v)) == 0) return -1;
+            if (mask[x] == (1 << v)) return 0;
+            mask[x] = 1 << v;
+            return 1;
+        }
+        int y = ids[1], right = 0;
+        budget.wordOperations(6 * Integer.bitCount(mask[x]), 2);
+        for (int z = mask[x]; z != 0; z &= z - 1) {
+            long rest = rhs - (long) a[0] * Integer.numberOfTrailingZeros(z);
+            long v = rest / a[1];
+            if (v >= 0 && v < Integer.SIZE && rest % a[1] == 0 && (mask[y] & (1 << v)) != 0) {
+                left |= Integer.lowestOneBit(z);
+                right |= 1 << v;
+            }
+        }
+        if (left == 0) return -1;
+        if (mask[x] == left && mask[y] == right) return 0;
+        mask[x] = left;
+        mask[y] = right;
+        return 1;
+    }
+
     // Paths use positions relative to the current minimum. A fixed term
     // contributes no width, and the shorter tail always fits the initial
     // owner's scratch. No mutable state is shared between two solvers.
     static int tight(int[] ids, int[] a, int rhs, int[] mask, long[][] layers, long[] scratch, PlanningBudget budget) {
+        if (ids.length == 1 || ids.length == 2) return forced(ids, a, rhs, mask, budget);
         int terms = 0;
         long low = rhs;
         int span = 0, largest = 0;

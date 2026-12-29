@@ -163,7 +163,7 @@ final class CountViewSearch implements AutoCloseable {
                 if (specialist.paused()) specialist.resume(quantum);
             }
             else if (engine == Engine.TRANSPORT) {
-                specialist = new CountTransit(view.rows(), domains.lower(), domains.upper(), view.shape().terms(), budget, quantum);
+                specialist = new CountTransit(view.rows(), domains.lower(), domains.upper(), view.shape().terms(), budget);
             }
             else if (engine == Engine.RESOURCE_FLOW) {
                 covering = true; // An infeasible relaxation excludes the view.
@@ -359,11 +359,6 @@ final class CountViewSearch implements AutoCloseable {
         return true;
     }
 
-    /** A bounded first visit, retaining the same frontier on a quiet batch. */
-    boolean startPricedSearch(BitSet tight) {
-        return startPricedSearch(tight,null);
-    }
-
     boolean startPricedSearch(BitSet tight, BitSet mirrored) {
         var view = models.original();
         var shape = view.shape();
@@ -378,20 +373,24 @@ final class CountViewSearch implements AutoCloseable {
             else if (s.engine != Engine.TRANSPORT) return false;
         }
         if (!table && tight == null) return false;
-        long trial = Math.max(1, shape.cost());
-        long allowance = budget.requireSearchRoom();
         var domains = models.domains(view);
         CountContinuation frontier = table ? CountCarrierProjection.create(view.rows(),
-                domains.lower(), domains.upper(), budget, trial, mirrored) : null;
+                domains.lower(), domains.upper(), budget, mirrored) : null;
         Engine engine = Engine.PRICED_TABLE;
         if (frontier == null && tight != null) {
             engine = Engine.TIGHT_FACE;
-            if (shape.unfixed() > tight.cardinality())
-                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget, allowance, trial);
+            // Prefer the sparse support trial on the higher-dimensional
+            // face. Dimension predicts cost, not applicability: a declined
+            // basis or interval search still leaves finite supports.
+            boolean routesFirst = shape.unfixed() > tight.cardinality();
+            if (routesFirst)
+                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
             if (frontier == null)
                 frontier = CountTightFace.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
             if (frontier == null)
                 frontier = CountTightBox.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
+            if (frontier == null && !routesFirst)
+                frontier = CountRouteSupports.open(view.rows(), tight, domains.lower(), domains.upper(), budget);
         }
         if (frontier == null) return false;
         var search = new Search(view, engine);

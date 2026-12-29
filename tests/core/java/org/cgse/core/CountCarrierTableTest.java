@@ -68,7 +68,7 @@ public final class CountCarrierTableTest {
         var b = budget();
         var model = rows(capacity);
         try (var views = CountModelViews.create(model, LOW, HIGH, b); var search = new CountViewSearch(views, b)) {
-            require(search.startPricedSearch(null));
+            require(search.startPricedSearch(null, null));
             while (!search.step()) {
                 require(search.counts() == null && !search.infeasible());
             }
@@ -95,16 +95,13 @@ public final class CountCarrierTableTest {
         var b = budget();
         var stale = new ArrayList<>(rows(5));
         stale.add(row(0, 0, 1)); // A deliberately unpropagated active unary row.
-        try (var search = CountCarrierProjection.create(stale, LOW, HIGH, b, 1)) {
-            do {
-                if (search.paused()) search.resume(1);
-                while (!search.step()) {}
-            } while (search.paused());
+        try (var search = CountCarrierProjection.create(stale, LOW, HIGH, b, null)) {
+            CountFrontierChecks.finish(b, 1, search::step);
             require(search.counts() == null);
         }
         try (var views = CountModelViews.create(rows(5), LOW, HIGH, b); var search = new CountViewSearch(views, b)) {
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            require(!search.startPricedSearch(null));
+            require(!search.startPricedSearch(null, null));
         }
         require(b.reservedBytes() == 0);
     }
@@ -118,21 +115,16 @@ public final class CountCarrierTableTest {
 
     private static long migrate(ExecutorService executor) throws Exception {
         var b = budget();
-        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, b, 1)) {
+        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, b, null)) {
             int visits = 0;
-            while (true) {
-                if (arm.paused()) arm.resume(1);
-                while (!arm.step()) {}
-                if (!arm.paused()) break;
+            while (!CountFrontierChecks.visit(b, 1, arm::step)) {
                 // The next step can run anywhere. Unrelated work between
                 // steps belongs to this request but not to the table arm.
                 b.charge(1);
-                if (executor != null && (++visits & 1) != 0) executor.submit(() -> {
+                if (executor != null && (++visits & 1) != 0 && executor.submit(() -> {
                     b.charge(5);
-                    arm.resume(1);
-                    while (!arm.step()) {}
-                }).get();
-                if (!arm.paused()) break;
+                    return CountFrontierChecks.visit(b, 1, arm::step);
+                }).get()) break;
             }
             require(Arrays.equals(arm.counts(), EXPECT));
             return arm.work();
@@ -149,11 +141,11 @@ public final class CountCarrierTableTest {
             worker.shutdownNow();
         }
         var b = budget();
-        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, b, 1)) {
-            while (!arm.step()) {}
+        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, b, null)) {
+            require(!arm.step());
             b.cancel();
             try {
-                arm.resume(1);
+                arm.step();
                 throw new AssertionError("ignored cancellation");
             } catch (CancellationException expected) {
                 require(arm.counts() == null);
@@ -161,10 +153,10 @@ public final class CountCarrierTableTest {
         }
         require(b.reservedBytes() == 0);
         var small = new PlanningBudget(0, 16384, 4096, () -> false, System::nanoTime);
-        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, small, 16384)) {
+        try (var arm = CountCarrierProjection.create(rows(5), LOW, HIGH, small, null)) {
             require(arm != null);
             while (!arm.step()) {}
-            require(!arm.paused() && arm.counts() == null);
+            require(arm.counts() == null);
         }
         require(small.reservedBytes() == 0);
     }

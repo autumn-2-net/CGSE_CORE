@@ -45,14 +45,13 @@ public final class CountOrientedCapacityTest {
         }
         if (missing) hi[0] = null;
         var b = new PlanningBudget(0,100000,() -> false);
-        try (var a = CountCarrierProjection.create(rows,lo,hi,b,1,mirror)) {
+        try (var a = CountCarrierProjection.create(rows,lo,hi,b,mirror)) {
             check(a != null);
             mirror.flip(0,4);
             int i = 0;
             while (true) {
                 boolean done = (i&1)==0 ? a.step() : worker.submit(a::step).get();
-                if (done && !a.paused()) break;
-                if (a.paused()) a.resume(1);
+                if (done) break;
                 check(++i < 2000 && a.counts() == null);
             }
             if (missing) check(a.counts() == null);

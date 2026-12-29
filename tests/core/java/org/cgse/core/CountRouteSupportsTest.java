@@ -78,17 +78,18 @@ public final class CountRouteSupportsTest {
         var lower = LO.clone();
         var prices = (BitSet) TIGHT.clone();
         var rows = new ArrayList<>(ROWS);
-        try (var a = CountRouteSupports.open(rows, prices, lower, HI, b, 500000, quantum)) {
+        try (var a = CountRouteSupports.open(rows, prices, lower, HI, b)) {
             check(a != null);
             rows.clear();
             lower[0] = TEN;
             prices.clear();
             int i = 0, charges = 0;
             while (true) {
-                boolean done = executor != null && (i++ & 1) == 0 ? executor.submit(a::step).get() : a.step();
-                if (done && !a.paused()) break;
+                boolean done = executor != null && (i++ & 1) == 0 ?
+                        executor.submit(() -> CountFrontierChecks.visit(b, quantum, a::step)).get() :
+                        CountFrontierChecks.visit(b, quantum, a::step);
+                if (done) break;
                 check(a.counts() == null);
-                if (a.paused()) a.resume(quantum);
                 b.charge(1);
                 check(++charges < 100000);
             }
@@ -114,35 +115,30 @@ public final class CountRouteSupportsTest {
         var b = new PlanningBudget(0, 100000, () -> false);
         var missing = HI.clone();
         missing[0] = null;
-        check(CountRouteSupports.open(ROWS, TIGHT, LO, missing, b, 99000, 1) == null);
+        check(CountRouteSupports.open(ROWS, TIGHT, LO, missing, b) == null);
         missing[0] = valueOf(28);
-        check(CountRouteSupports.open(ROWS, TIGHT, LO, missing, b, 99000, 1) == null);
+        check(CountRouteSupports.open(ROWS, TIGHT, LO, missing, b) == null);
         var small = new PlanningBudget(0, 100000, 512, () -> false, System::nanoTime);
-        check(CountRouteSupports.open(ROWS, TIGHT, LO, HI, small, 99000, 1) == null);
+        check(CountRouteSupports.open(ROWS, TIGHT, LO, HI, small) == null);
         check(small.reservedBytes() == 0);
-        try (var a = CountRouteSupports.open(ROWS, TIGHT, LO, HI, b, 99000, 1)) {
-            while (!a.step()) {
-            }
-            check(a.paused());
+        try (var a = CountRouteSupports.open(ROWS, TIGHT, LO, HI, b)) {
+            check(!a.step());
             b.cancel();
             try {
-                a.resume(1);
+                a.step();
                 throw new AssertionError();
             } catch (CancellationException expected) {
                 check(b.reservedBytes() == 0 && a.counts() == null);
             }
         }
         for (int limit = 1; limit <= 1500; limit += 17) {
-            var local = new PlanningBudget(0, 100000, () -> false);
-            try (var a = CountRouteSupports.open(ROWS, TIGHT, LO, HI, local, limit, 8)) {
-                if (a != null) {
-                    for (;;) {
-                        if (!a.step()) continue;
-                        if (!a.paused()) break;
-                        a.resume(8);
-                    }
-                    check(a.counts() == null || a.counts().length == LO.length);
-                }
+            var local = new PlanningBudget(0, limit, () -> false);
+            try (var a = CountRouteSupports.open(ROWS, TIGHT, LO, HI, local)) {
+                check(a != null);
+                CountFrontierChecks.finish(local, 8, a::step);
+                check(a.counts() != null && a.counts().length == LO.length);
+            } catch (PlanningBudget.Exhausted expected) {
+                check(local.remainingWork() == 0);
             }
             check(local.reservedBytes() == 0);
         }

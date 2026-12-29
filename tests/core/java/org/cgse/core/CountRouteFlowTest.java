@@ -82,16 +82,13 @@ public final class CountRouteFlowTest {
         for (int step = 0; step < 2; step++) {
             long mem = step == 0 ? 4L << 20 : 7000;
             var b = new PlanningBudget(0, 300000, mem, () -> false, System::nanoTime);
-            try (var a = CountRouteSupports.open(rows, exact, lo, hi, b, 250000, 1)) {
+            try (var a = CountRouteSupports.open(rows, exact, lo, hi, b)) {
                 if (a == null) {
                     ok(step == 1);
                     continue;
                 }
-                do {
-                    if (a.paused()) a.resume(1 + r.nextInt(64));
-                    while (!a.step()) {
-                    }
-                } while (a.paused());
+                var slices = new Random(index);
+                while (!CountFrontierChecks.visit(b, 1 + slices.nextInt(64), a::step)) ok(a.counts() == null);
                 if (step == 0) ok(exists == (a.counts() != null));
                 if (a.counts() != null) {
                     ok(exists && legal(a.counts(), rows, exact));
@@ -103,9 +100,9 @@ public final class CountRouteFlowTest {
         }
     }
 
-    // Two inputs with a wide balance and a long row with small amounts
-    // can share the forward and backward buffers even in a small arena.
-    private static void layers() {
+    // A pair with a large coefficient has at most one partner per
+    // live value. It does not set the dense layer width of other rows.
+    private static void layers(long scale) {
         int n = 80;
         var lo = new BigInteger[n];
         var hi = new BigInteger[n];
@@ -113,15 +110,15 @@ public final class CountRouteFlowTest {
         Arrays.fill(hi, ONE);
         var total = new LinkedHashMap<Integer, BigInteger>();
         for (int j = 0; j < n; j++) total.put(j, ONE);
-        var rows = List.of(new Constraint(Map.of(0, valueOf(100003), 1, valueOf(100007)), valueOf(100003)),
+        var rows = List.of(new Constraint(Map.of(0, valueOf(scale+3), 1, valueOf(scale+7)), valueOf(scale+3)),
                 new Constraint(total, valueOf(40)));
         var exact = BitSet.valueOf(new long[] {3});
         var b = new PlanningBudget(0, 2_000_000, 160L << 10, () -> false, System::nanoTime);
-        try (var a = CountRouteSupports.open(rows, exact, lo, hi, b, 1_500_000, 1_500_000)) {
+        try (var a = CountRouteSupports.open(rows, exact, lo, hi, b)) {
             ok(a != null);
             while (!a.step()) {
             }
-            ok(!a.paused() && a.counts() != null && legal(a.counts(), rows, exact));
+            ok(a.counts() != null && legal(a.counts(), rows, exact));
             ok(a.counts()[0].equals(ONE) && a.counts()[1].equals(ZERO));
         }
         ok(b.reservedBytes() == 0);
@@ -130,6 +127,7 @@ public final class CountRouteFlowTest {
     public static void main(String[] args) {
         var r = new Random(6288421);
         for (int i = 0; i < 560; i++) check(r, i);
-        layers();
+        layers(100_000);
+        layers(1_000_000_000);
     }
 }

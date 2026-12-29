@@ -34,16 +34,15 @@ final class CountTransit implements CountContinuation {
     private Integer[] touched;
     private int current, selected, initialized, length, affected, row;
     private Iterator<Map.Entry<Integer, BigInteger>> anchors;
-    private long bytes, limit, progress;
-    private boolean paused, done, safe;
+    private long bytes, progress;
+    private boolean done, safe;
 
     CountTransit(List<Constraint> rows, BigInteger[] low, BigInteger[] high, long terms,
-                 PlanningBudget budget, long grant) {
+            PlanningBudget budget) {
         this.rows = rows;
         this.lower = low;
         this.upper = high;
         this.budget = budget;
-        resume(grant);
         long memory = 4096 + 512L * low.length + 640L * rows.size() + 192L * terms;
         if (!budget.tryReserve(memory)) done = true;
         else bytes = memory;
@@ -51,16 +50,12 @@ final class CountTransit implements CountContinuation {
 
     @Override public long work() { return meter.search(); }
     @Override public long progress() { return progress + (seed == null ? 0 : seed.progress()); }
-    @Override public boolean paused() { return paused; }
     @Override public BigInteger[] counts() { return result == null ? null : result.clone(); }
     @Override public boolean matches(List<Constraint> rows, BigInteger[] low, BigInteger[] high) {
         return rows == this.rows && Arrays.equals(low, this.lower) && Arrays.equals(high, this.upper);
     }
-    @Override public void resume(long grant) {
-        limit = CountContinuation.deadline(work(), grant, budget);
-        paused = false;
-    }
     @Override public void close() {
+        done = true;
         if (seed != null) seed.close();
         seed = null;
         budget.release(bytes);
@@ -69,8 +64,8 @@ final class CountTransit implements CountContinuation {
 
     @Override public boolean step() {
         if (done) return true;
-        if (work() >= limit) return paused = true;
         try (var ignored = meter.enter(budget)) {
+            budget.checkpoint();
             if (point == null) {
                 if (seed == null) return done = !prepare();
                 if (!seed.step()) return false;
@@ -103,6 +98,9 @@ final class CountTransit implements CountContinuation {
                 return restart();
             }
             return false;
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
     }
 
