@@ -114,8 +114,7 @@ final class CountPayments<K> implements AutoCloseable {
 
     private void receiveSeeds(GraphPlan<K> plan) {
         if (plan != null && (PlanRetention.sameWitness(plan, request) || seeds.productionVerifiedResult(plan))) {
-            var current = book.result();
-            book.offer(plan, true, current != null && PlanRetention.sameWitness(current, request));
+            book.offer(plan, true);
         }
     }
 
@@ -165,12 +164,12 @@ final class CountPayments<K> implements AutoCloseable {
                 imported = true;
                 if (!prefix.goalConstruction()) {
                     if (unchanged) book.restore();
-                    else book.offer(request, false, false);
+                    else book.offer(request, false);
                     return false;
                 }
             }
             if (carry != null) {
-                book.offer(carry, true, false);
+                book.offer(carry, true);
                 consumed = carry;
                 carry = null;
                 return false;
@@ -258,7 +257,7 @@ final class CountPayments<K> implements AutoCloseable {
             ranked = order != null;
             if (initialResult != null && (initialResult != request || !prefix.terminalOriginal())) {
                 boolean trusted = prefix.summary() != null && (prefix.goalConstruction() || unchanged);
-                book.offer(initialResult, trusted, !unchanged && !prefix.goalConstruction());
+                book.offer(initialResult, trusted);
             }
         }
         initial = true;
@@ -374,9 +373,7 @@ final class CountPayments<K> implements AutoCloseable {
         private boolean offer(GraphPlan<K> plan, boolean done) {
             if (plan == null || plan == base || plan == offered) return done;
             offered = plan;
-            boolean promote = PlanRetention.sameWitness(base, book.result()) &&
-                    (kind == Task.PERIOD || kind == Task.LOAN || kind == Task.TRANSFER);
-            book.offer(plan, false, promote);
+            book.offer(plan, false);
             awaiting = this;
             return done;
         }

@@ -38,7 +38,7 @@ public final class NormalizedArchiveTest {
             Map<String, Long> stock, Set<String> excluded, PlanningBudget budget) {
         var book = new PaymentBook<>(compiler, original, stock, Set.of(), Map.of(), excluded, true,
                 key -> !compiler.producers(key).isEmpty(), budget);
-        book.offer(original, false, false);
+        book.offer(original, false);
         return book;
     }
 

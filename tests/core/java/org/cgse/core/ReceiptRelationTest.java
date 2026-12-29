@@ -64,10 +64,10 @@ public final class ReceiptRelationTest {
         var budget = new PlanningBudget(0, 4096, 1L << 20, () -> false, System::nanoTime);
         try (var book = new PaymentBook<>(c, imported ? candidate : saved, STOCK,
                 Set.of(), Map.of(), Set.of(), true, k -> false, budget)) {
-            book.offer(saved, false, false);
+            book.offer(saved, false);
             while (book.busy()) book.step();
             if (book.result() == null) throw new AssertionError("Missing initial witness");
-            book.offer(candidate, false, false);
+            book.offer(candidate, false);
             GraphPlan<String> previous = null;
             do {
                 book.step();

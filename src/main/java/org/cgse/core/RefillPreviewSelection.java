@@ -13,9 +13,12 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     private GraphPlan<K> result;
     private final Predicate<K> sources;
     private final Map<K, Long> stock;
+    private final GraphCompiler<K> compiler;
+    private boolean growing;
+    private int oldIntermediate, newIntermediate, oldCarry, newCarry;
     private int oldProduced, newProduced, oldAbsent, newAbsent;
-    private boolean largerOpening, smallerOpening, increasesReserve;
-    private boolean shiftedSource, higherDraw, lowerDraw;
+    private boolean largerOpening, smallerOpening;
+    private boolean higherDraw, lowerDraw;
     private final Share held = new Share(), replacement = new Share();
 
     /** A dimensionless tie break between stocked cycle forms. A change of
@@ -36,12 +39,13 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
     }
 
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget) {
-        this(retained, proposed, budget, null, Map.of());
+        this(retained, proposed, budget, null, Map.of(), null);
     }
 
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget,
-                           Predicate<K> sources, Map<K, Long> stock) {
+                           Predicate<K> sources, Map<K, Long> stock, GraphCompiler<K> compiler) {
         super(proposed, retained, budget);
+        this.compiler = compiler;
         this.sources = sources;
         this.stock = stock;
         this.retained = retained; this.proposed = proposed;
@@ -52,11 +56,21 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         boolean terminal = plan.missingBoundary(key).source() ==
                 GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE;
         if (sources != null && sources.test(key)) {
-            increasesReserve |= comparison > 0 && retained.seeds().containsKey(key);
-            shiftedSource |= reverse ? !proposed.missingExact().containsKey(key) : !retained.missingExact().containsKey(key);
             largerOpening |= comparison > 0;
             smallerOpening |= comparison < 0;
             var opening = PlanningInventory.exactAmount(stock, key);
+            var producers = compiler.producers(key);
+            if (producers.size() == 1) {
+                var r = producers.get(0);
+                growing |= r.inputs().containsKey(key);
+                if (r.outputs().size() > 1) {
+                    if (reverse) oldCarry++; else newCarry++;
+                }
+                if (r.inputs().size() == 1 && r.outputs().size() == 1 &&
+                        r.outputs().get(key).equals(r.inputs().values().iterator().next())) {
+                    if (reverse) oldIntermediate++; else newIntermediate++;
+                }
+            }
             if (reverse) oldProduced++;
             else newProduced++;
             if (opening.signum() == 0) {
@@ -69,7 +83,7 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
                 // Giving up a feed entirely can make a bill shorter
                 // merely by buying the product of that feed instead.
                 var smaller = comparison > 0 ? retained : proposed;
-                if (smaller.initialExact().getOrDefault(key, BigInteger.ZERO).compareTo(available) >= 0) {
+                if (smaller.initialExact().getOrDefault(key, BigInteger.ZERO).signum() > 0) {
                     higherDraw |= comparison > 0;
                     lowerDraw |= comparison < 0;
                 }
@@ -88,33 +102,26 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         // changes which source boundary is visible. Incomparable bills
         // retain the existing terminal and catalyst policy priorities.
         if (less != more) result = less ? proposed : retained;
-        // Prefer a feed that actually fits the inventory. A change of
-        // cycle form may still tie on both kinds of opening shortage.
-        // Neither this display choice nor its converse prunes an option.
-        else if (oldProduced > 0 && higherDraw != lowerDraw && !increasesReserve &&
-                (!shiftedSource || newProduced == oldProduced && newAbsent == oldAbsent &&
-                        !held.smallerThan(replacement) && !replacement.smallerThan(held)))
-            result = lowerDraw ? proposed : retained;
-        // After Pareto comparison, still prefer a pure terminal bill.
-        // When both borrow intermediates, fewer cycle types alone can
-        // hide new purchases scattered over many different raw inputs.
-        else if (sources != null && smallerOpening != largerOpening)
-            result = smallerOpening ? proposed : retained;
-        // A required final reserve cannot be spent to pay another key.
-        // Do not compound conversions of one obligation into a larger
-        // one around a lossy cycle just to shorten the shopping list.
-        else if (sources != null && oldProduced > 0 && newProduced > 0 && increasesReserve)
-            result = retained;
-        else if (sources != null && oldProduced != newProduced)
+        // A price recommendation never eliminates a witness. Prefer raw
+        // inputs and existing inventory. Between equivalent openings,
+        // avoid buying an internal one-for-one conversion in preference
+        // to a carrier supplied with the output. A self-replenishing
+        // ingredient can replace multiple purchases.
+        else if (oldProduced != newProduced)
             result = oldProduced < newProduced ? retained : proposed;
-        else if (sources != null && (oldAbsent == 0) != (newAbsent == 0))
+        else if (oldAbsent != newAbsent)
             result = oldAbsent < newAbsent ? retained : proposed;
-        else if (sources != null && !smallerOpening && !largerOpening &&
-                oldProduced != 0 && retained.missingExact().size() != proposed.missingExact().size())
+        else if (oldCarry != newCarry)
+            result = oldCarry > newCarry ? retained : proposed;
+        else if (oldIntermediate != newIntermediate)
+            result = oldIntermediate < newIntermediate ? retained : proposed;
+        else if (!growing && oldProduced > 0 && retained.missingExact().size() != proposed.missingExact().size())
             result = retained.missingExact().size() < proposed.missingExact().size() ? retained : proposed;
-        else if (sources != null && oldAbsent == 0 && oldProduced == retained.missingExact().size() &&
-                newProduced == proposed.missingExact().size() &&
-                (held.smallerThan(replacement) || replacement.smallerThan(held)))
+        else if (oldProduced > 0 && higherDraw != lowerDraw)
+            result = lowerDraw ? proposed : retained;
+        else if (smallerOpening != largerOpening)
+            result = smallerOpening ? proposed : retained;
+        else if (sources != null && oldAbsent == 0 && (held.smallerThan(replacement) || replacement.smallerThan(held)))
             result = held.smallerThan(replacement) ? retained : proposed;
         else if (sources != null && !less && !more && proposed.recipes().size() < retained.recipes().size())
             result = proposed;

@@ -83,7 +83,7 @@ public final class RescheduledArchiveTest {
                 true, key -> !compiler.producers(key).isEmpty(), b)) {
             book.restore();
             try {
-                book.offer(after, false, false);
+                book.offer(after, false);
                 while (book.busy()) {
                     book.step();
                     if (book.result().missing().equals(improved) && firstIssued == 0) firstIssued = b.searchWork();

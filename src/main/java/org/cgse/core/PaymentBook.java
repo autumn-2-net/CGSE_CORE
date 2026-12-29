@@ -19,12 +19,13 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     private final Map<K, Long> stock;
     private final Predicate<K> produces;
     private final boolean force;
+    private final GraphCompiler<K> catalog;
     private final ReceiptOptions.Storage storage;
     private GraphPlan<K> current, accepted, candidate, bundle, receipt;
     private RefillPreviewSelection<K> ranking;
     private RefillFrontier.Relation price;
     private RefillFrontier<K> merge;
-    private boolean prefer, verify;
+    private boolean verify;
     private int option;
 
     PaymentBook(GraphCompiler<K> compiler, GraphPlan<K> request, Map<K, Long> stock,
@@ -34,6 +35,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
         this.stock = stock;
         this.produces = produces;
         this.force = force;
+        this.catalog = compiler;
         this.budget = budget;
         storage = new ReceiptOptions.Storage(budget);
         check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
@@ -41,14 +43,13 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
 
     /** Trusted offers were assembled and replayed for this exact request.
      * A replay stamp alone does not allow import across domains. */
-    void offer(GraphPlan<K> plan, boolean trusted, boolean prefer) {
+    void offer(GraphPlan<K> plan, boolean trusted) {
         if (busy()) throw new IllegalStateException("Pending receipt");
         receipt = null;
         if (plan == null || plan == current || complete()) return;
         bundle = plan;
         option = -1;
         verify = !trusted;
-        this.prefer = prefer;
         next();
     }
 
@@ -107,15 +108,15 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             candidate = null;
             return;
         }
-        boolean promote = price != null && price.improvesMissing() || prefer && option < 0;
+        boolean promote = price != null && price.improvesMissing();
         accepted = price != null ? price.provisional(current, candidate, promote, budget) :
                 promote ? RefillPublication.interrupted(candidate, current, budget)
                         : RefillPublication.interrupted(current, candidate, budget);
         // Equal bills can still differ in their productive support. Only
         // strict dominance makes a comparison of representatives redundant.
-        if (!promote && option < 0 && (price == null || price.leftBetter() == price.rightBetter()))
-            ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock);
-        else sweep(promote);
+        if (!promote && (price == null || price.leftBetter() == price.rightBetter())) {
+            ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock, catalog);
+        } else sweep(promote);
     }
 
     private void sweep(boolean promote) {
