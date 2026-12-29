@@ -47,7 +47,7 @@ final class CountLpLearning {
 
         Session(boolean integerDomains) {
             this.integerDomains = integerDomains;
-            numerical = new CountNumericRelaxation.Session(true);
+            numerical = new CountNumericRelaxation.Session();
         }
 
         Result solve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
@@ -56,7 +56,7 @@ final class CountLpLearning {
                 numerical.close();
                 clearProjection();
                 clearStructure();
-                numerical = new CountNumericRelaxation.Session(true);
+                numerical = new CountNumericRelaxation.Session();
                 this.budget = budget;
             }
             try {

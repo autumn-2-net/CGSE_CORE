@@ -20,7 +20,7 @@ final class QuantityPotential<K> implements AutoCloseable {
     private final long allowance;
     private final int targetRow;
     private final BitSet selected = new BitSet();
-    private final CountNumericRelaxation.Session numerical = new CountNumericRelaxation.Session(true);
+    private final CountNumericRelaxation.Session numerical = new CountNumericRelaxation.Session();
     private List<Map<Integer, BigInteger>> full;
     private BigInteger[] objective, costs;
     private List<ExactLinearProgram.Constraint> rows;

@@ -24,7 +24,7 @@ public final class ColdLpContinuationTest {
                     check(reference != null, "Reference did not complete: " + seed);
                 }
                 var budget = budget(4_000_000, 64L << 20);
-                try (var session = new CountNumericRelaxation.Session(true)) {
+                try (var session = new CountNumericRelaxation.Session()) {
                     CountNumericRelaxation.Result result = null;
                     int visits = 0;
                     while (result == null && visits++ < 512) {
@@ -186,7 +186,7 @@ public final class ColdLpContinuationTest {
         var model = model(3);
         for (int mutation = 0; mutation < 4; mutation++) {
             var budget = budget(4_000_000, 64L << 20);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 check(LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) == null && session.pending(), "No pending model");
                 var rows = new ArrayList<>(model.rows);
                 var costs = model.cost.clone();
@@ -224,7 +224,7 @@ public final class ColdLpContinuationTest {
             var checks = new AtomicInteger();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20,
                     () -> checks.incrementAndGet() >= stop, System::nanoTime);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 try {
                     for (int i = 0; i < 512; i++) if (LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) != null) break;
                 } catch (CancellationException expected) {
@@ -235,7 +235,7 @@ public final class ColdLpContinuationTest {
         }
         for (long limit : new long[] {1, 500, 2500, 10000}) {
             var budget = budget(limit, 64L << 20);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 try {
                     for (int i = 0; i < 512; i++) if (LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget)) != null) break;
                 } catch (PlanningBudget.Exhausted expected) {
@@ -247,7 +247,7 @@ public final class ColdLpContinuationTest {
         }
         for (long memory : new long[] {1, 1024, 65536}) {
             var budget = budget(4_000_000, memory);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 LpTurns.visit(budget, () -> session.solve(model.n, model.rows, model.cost, budget));
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");

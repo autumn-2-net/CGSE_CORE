@@ -37,7 +37,7 @@ public final class CountSparsePhaseTest {
             }
             Collections.shuffle(rows, random);
             var budget = new PlanningBudget(0, 1_000_000, 4L << 20, () -> false, System::nanoTime);
-            try (var session = new CountNumericRelaxation.Session(true, true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 for (int trial = 0; trial < 4; trial++) {
                     if (trial != 0) {
                         for (int i = 0; i < rows.size(); i++) {
@@ -49,27 +49,32 @@ public final class CountSparsePhaseTest {
                     }
                     var target = optimum(rows, p, q);
                     var constraints = rows.stream().map(Row::constraint).toList();
-                    var answer = session.solve(2, constraints, costs, budget);
-                    if (answer == null) throw new AssertionError("No answer " + iteration + "/" + trial);
-                    if (target == Double.NEGATIVE_INFINITY) {
-                        if (!answer.phaseOneInfeasible() || answer.point() != null)
-                            throw new AssertionError("Accepted infeasible polygon");
-                        continue;
+                    check(rows, p, q, target, session.solve(2, constraints, costs, budget));
+                    try (var projection = new CountNumericRelaxation.Projection(budget, true)) {
+                        check(rows, p, q, target, projection.solveDense(constraints, costs));
                     }
-                    feasible++;
-                    var pt = answer.point();
-                    if (answer.phaseOneInfeasible() || pt == null ||
-                            !(Math.abs(p * pt[0] + q * pt[1] - target) < 1e-6))
-                        throw new AssertionError("Objective changed " + target + " vs " + Arrays.toString(pt));
-                    for (var r : rows) {
-                        if (!(r.a * pt[0] + r.b * pt[1] <= r.c + 1e-6)) throw new AssertionError("Invalid row " + r);
-                    }
+                    if (target != Double.NEGATIVE_INFINITY) feasible++;
                 }
             }
             if (budget.reservedBytes() != 0) throw new AssertionError("Leaked basis");
         }
         if (feasible < 960 || feasible == 1280) throw new AssertionError("Lost phase-I coverage " + feasible);
         System.out.println("CountSparsePhaseTest PASS feasible=" + feasible + "/1280");
+    }
+
+    private static void check(List<Row> rows, long p, long q, double target, CountNumericRelaxation.Result answer) {
+        if (answer == null) throw new AssertionError("No proposal for " + rows);
+        if (target == Double.NEGATIVE_INFINITY) {
+            if (!answer.phaseOneInfeasible() || answer.point() != null)
+                throw new AssertionError("Accepted infeasible polygon");
+            return;
+        }
+        var pt = answer.point();
+        if (answer.phaseOneInfeasible() || pt == null || !(Math.abs(p * pt[0] + q * pt[1] - target) < 1e-6))
+            throw new AssertionError("Objective changed " + target + " vs " + Arrays.toString(pt));
+        for (var r : rows) {
+            if (!(r.a * pt[0] + r.b * pt[1] <= r.c + 1e-6)) throw new AssertionError("Invalid row " + r);
+        }
     }
 
     private static double optimum(List<Row> rows, long p, long q) {

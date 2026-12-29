@@ -73,7 +73,7 @@ public final class CountGrowingLpTest {
 
     private static void paired(int k, int seed) {
         var b = new PlanningBudget(0, 100_000, () -> false);
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             var old = projection(k, seed, false, 0);
             var now = projection(k, seed, true, 0);
             check(complete(session, old, b, false), old);
@@ -86,7 +86,7 @@ public final class CountGrowingLpTest {
     private static void staleScope() {
         for (int changed = 1; changed <= 5; changed++) {
             var b = new PlanningBudget(0, 100_000, () -> false);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 var old = projection(8, 5, false, 0);
                 var now = projection(8, 5, true, changed);
                 check(complete(session, old, b, false), old);
@@ -123,7 +123,7 @@ public final class CountGrowingLpTest {
             c.add(new ExactLinearProgram.Constraint(terms, BigInteger.valueOf(8)));
         }
         var b = new PlanningBudget(0, 100_000, () -> false);
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             var old = new Projection(List.copyOf(a), costs, null, Arrays.copyOf(optimum, width));
             var now = new Projection(List.copyOf(c), extended, map, optimum);
             check(complete(session, old, b, false), old);
@@ -135,7 +135,7 @@ public final class CountGrowingLpTest {
 
     private static void phaseOne() {
         var b = new PlanningBudget(0, 100_000, () -> false);
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             var constraint = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.ONE.negate());
             var limit = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);
             var impossible = new Projection(List.of(constraint, limit), new BigInteger[]{BigInteger.ONE.negate()}, null, null);
@@ -156,7 +156,7 @@ public final class CountGrowingLpTest {
         for (int after = -1; after <= 32; after++) {
             var countdown = new AtomicInteger(Integer.MAX_VALUE);
             var b = new PlanningBudget(0, 100_000, () -> countdown.getAndDecrement() == 0);
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 check(complete(session, old, b, false), old);
                 if (after < 0) {
                     long held = b.availableBytes() - 128;

@@ -20,7 +20,7 @@ public final class WarmLpContinuationTest {
                 var referenceBudget = budget();
                 var budget = budget();
                 try (var reference = new CountNumericRelaxation.Session();
-                     var retained = new CountNumericRelaxation.Session(true)) {
+                     var retained = new CountNumericRelaxation.Session()) {
                     same(reference.solve(model.n, model.rows, model.cost, referenceBudget),
                             retained.solve(model.n, model.rows, model.cost, budget));
                     coldWork += budget.nodes();
@@ -71,7 +71,7 @@ public final class WarmLpContinuationTest {
         }
         var rows = List.copyOf(changed);
         var budget = budget();
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             check(session.solve(n, List.copyOf(root), cost, budget) != null, "No cheap initial basis");
             CountNumericRelaxation.Result result = null;
             for (int visit = 0; result == null && visit < 4096; visit++)
@@ -89,7 +89,7 @@ public final class WarmLpContinuationTest {
             var model = model(7);
             var budget = budget();
             var nextBudget = mutation == 4 ? budget() : budget;
-            try (var session = new CountNumericRelaxation.Session(true)) {
+            try (var session = new CountNumericRelaxation.Session()) {
                 check(session.solve(model.n, model.rows, model.cost, budget) != null, "Missing initial basis");
                 var original = changed(model, 0);
                 check(LpTurns.visit(budget, () -> session.solve(model.n, original, model.cost, budget)) == null && session.pending(), "Missing warm frontier");
@@ -114,7 +114,7 @@ public final class WarmLpContinuationTest {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         var model = model(3);
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             check(session.solve(model.n, model.rows, model.cost, budget) != null, "Missing cancellation basis");
             var rows = changed(model, 0);
             check(LpTurns.visit(budget, () -> session.solve(model.n, rows, model.cost, budget)) == null && session.pending(), "Missing cancellation frontier");

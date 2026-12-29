@@ -35,7 +35,7 @@ public final class NumericPivotBatchTest {
     }
 
     private static CountNumericRelaxation.Result run(Model model, PlanningBudget budget, boolean sliced) {
-        try (var session = new CountNumericRelaxation.Session(true)) {
+        try (var session = new CountNumericRelaxation.Session()) {
             CountNumericRelaxation.Result result;
             do {
                 result = sliced ? LpTurns.visit(budget, () -> session.solve(model.costs.length, model.rows, model.costs, budget))

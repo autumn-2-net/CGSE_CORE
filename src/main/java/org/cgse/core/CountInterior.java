@@ -22,7 +22,7 @@ final class CountInterior implements AutoCloseable {
     private final List<ExactLinearProgram.Constraint> scaled = new ArrayList<>();
     private final BigInteger[] low, high, cost;
     private final PlanningBudget budget;
-    private final CountNumericRelaxation.Session simplex = new CountNumericRelaxation.Session(true);
+    private final CountNumericRelaxation.Session simplex = new CountNumericRelaxation.Session();
     private final Margin margin;
     private final int dimension, exponent;
     private final BigInteger unit;

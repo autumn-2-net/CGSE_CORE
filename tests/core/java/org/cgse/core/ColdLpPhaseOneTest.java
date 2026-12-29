@@ -42,7 +42,7 @@ public final class ColdLpPhaseOneTest {
                 }
                 check(reference != null && reference.phaseOneInfeasible() && reference.point() == null, "phase-I reference missing: " + seed);
                 var slicedBudget = budget();
-                try (var sliced = new CountNumericRelaxation.Session(true)) {
+                try (var sliced = new CountNumericRelaxation.Session()) {
                     CountNumericRelaxation.Result actual = null;
                     int visits = 0;
                     while (actual == null && visits++ < 512) {
