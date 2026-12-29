@@ -40,6 +40,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private RefillFrontier.Comparison<K> sharedCountsComparison;
     private final K target;
     private final PlanChannel<K> outcomes;
+    private ProgramPortfolio<K> programs;
+    private boolean searchDone;
 
     /** Read the last admitted evidence without driving or finishing the search. */
     public PlanningSnapshot<K> latest() { return outcomes.latest(); }
@@ -391,7 +393,23 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private boolean step(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs) {
-        if (!drive(slice, costs)) return false;
+        if (programs != null && !programs.primary(slice, !searchDone)) return false;
+        if (!searchDone) {
+            long dispatch = programs == null ? 0 : budget.serviceTicks();
+            searchDone = drive(slice, costs);
+            if (published != null && published == result) return true;
+            if (programs != null) programs.charged(budget.serviceTicks() - dispatch);
+            if (completeDomain() && waitingFor() == null) {
+                var paid = searchDone && PlanRetention.usable(result) ? result : latest().plan();
+                if (paid != null && paid.amount() == amount && (programs != null || ProgramPortfolio.applicable(paid))) {
+                    if (programs == null) programs = new ProgramPortfolio<>(budget, compiler, outcomes, stock, external,
+                            requiredSeeds, forceCraft, catalystPolicy, started);
+                    programs.observe(paid);
+                    if (searchDone) outcomes.selectArchive(programs.retained(publishDomainResult(paid)), true);
+                }
+            }
+            if (!searchDone || programs != null && !programs.idle()) return false;
+        }
         // Completion precedes any later result(), limited() or slice admission.
         result();
         return true;
@@ -3205,6 +3223,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     @Override
     public CompletableFuture<?> waitingFor() {
+        if (programs != null && programs.waitingFor() != null) return programs.waitingFor();
         if (disjoint != null) {
             var waiting = disjoint.waitingFor();
             if (waiting != null) return waiting;
@@ -3239,6 +3258,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private GraphPlan<K> publish(GraphPlan<K> answer) {
         if (originalProofComplete()) outcomes.proveOriginal();
+        if (programs != null) answer = programs.retained(answer);
         result = published = outcomes.settle(answer);
         return published;
     }
@@ -3495,6 +3515,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public void close() {
         outcomes.retire();
+        if (programs != null) { programs.close(); programs = null; }
         if (paymentExchange != null) { paymentExchange.close(); paymentExchange = null; }
         if (countDemand != null) countDemand.close();
         countDemand = null;
