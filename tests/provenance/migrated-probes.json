@@ -741,6 +741,24 @@
       "migration": "Keep seed 928155 for 2000 weighted models and 2000 numerical basis proposals. Compare the production integer model to enumeration and check exact primal and dual objectives by integer cross-products.",
       "source_artifact_sha256": "0ed7d9b57bd73af0efa95c8faaada41189f80ca227b198aa7fd5a34da53e2617",
       "original_sha256_lf": "b465aa8b0932eef49ac37a76c1a3dfdae6b67d58f9d7c2a620fd786aec63af30"
+    },
+    {
+      "id": "CoverAdmissionProbe-c7a3069dab01",
+      "original_path": "probes/java/solver-hardcases-20261003/CoverAdmissionProbe-c7a3069dab01/CoverAdmissionProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoverCutsTest.java",
+      "class": "org.cgse.core.HistoricalCoverCutsTest",
+      "migration": "Preserve 513 columns, 1025 rows, 20000 work, 1024 bytes and interruption. Check independent violated resources, withheld memory and cancellation instead of requiring no reads past old static size gates.",
+      "source_artifact_sha256": "c7a3069dab0175d3a94fd8edecb245739f59bb3ca17f5298bb16d84ee61be0eb",
+      "original_sha256_lf": "760659119bde8efa3cd924f43ac5eb105f019f7630d4a68ad515d9d9ff4b90e9"
+    },
+    {
+      "id": "CoverFairProbe-a512556c0a20",
+      "original_path": "probes/java/solver-hardcases-20261003/CoverFairProbe-a512556c0a20/CoverFairProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoverCutsTest.java",
+      "class": "org.cgse.core.HistoricalCoverCutsTest",
+      "migration": "Preserve the 1200 signed models in seed 15392172 draw order and the 24-row late resource. Enumerate binary assignments, replay every lifted and basic cut and test reversed input order, scarce memory and cancellation without imposing an eight-cut quota.",
+      "source_artifact_sha256": "a512556c0a2010135b18c31ecb96221a3183432b48da74dfe9caa093f18821f5",
+      "original_sha256_lf": "176c210b8135d383adb00c38f7a29dfa7cdeb89434dcd48147badf58e70a5a55"
     }
   ]
 }
