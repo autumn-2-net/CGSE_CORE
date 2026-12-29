@@ -23,10 +23,12 @@ final class CountProbing implements AutoCloseable {
     private final List<Integer> choices = new ArrayList<>();
     private CountBounds propagating;
     private CountBounds.Seed seed;
+    private CountProof.Sweep replay;
+    private int replayRow;
     private ExactLinearProgram.Constraint assumption;
     private BigInteger pivot;
     private int index, side, probes;
-    private long memory, work;
+    private long memory, replayBytes, work;
     private boolean initialized, complete, infeasible;
 
     CountProbing(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
@@ -102,6 +104,7 @@ final class CountProbing implements AutoCloseable {
         if (index == choices.size()) return finish("complete");
         long before = budget.threadTicks();
         try {
+            if (replay != null) return replayBound();
             budget.check();
             if (!initialized) {
                 if (propagating == null) propagating = new CountBounds(lower.length, base, budget, base.size());
@@ -119,23 +122,15 @@ final class CountProbing implements AutoCloseable {
                 propagating.close();
                 propagating = null;
                 probes++;
-                if (blocked && certify()) {
-                    Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-                    assumption.terms().forEach((id, value) -> terms.put(id, value.negate()));
-                    var cut = new ExactLinearProgram.Constraint(terms, assumption.upper().negate().subtract(BigInteger.ONE));
-                    cuts.add(cut);
-                    int id = choices.get(index);
-                    if (side == 0) lower[id] = lower[id].max(pivot.add(BigInteger.ONE));
-                    else upper[id] = upper[id] == null ? pivot : upper[id].min(pivot);
-                    if (upper[id] != null && lower[id].compareTo(upper[id]) > 0) {
-                        infeasible = true;
-                        return finish("proven_infeasible");
-                    }
-                }
-                if (++side == 2) {
-                    side = 0;
-                    index++;
-                }
+                if (!blocked) return conclude(false);
+                // The live checker owns two endpoints and two signed
+                // displacement vectors only while a split needs verification.
+                long bytes = 256L + 320L * lower.length;
+                if (!budget.tryReserve(bytes)) return conclude(false);
+                replayBytes = bytes;
+                budget.charge(1L + lower.length);
+                replay = new CountProof.Sweep(lower.length, budget::charge);
+                replayRow = 0;
                 return false;
             }
             int id = choices.get(index);
@@ -158,15 +153,41 @@ final class CountProbing implements AutoCloseable {
         }
     }
 
-    private boolean certify() {
-        var clause = new CountConflict(List.of(assumption));
-        var candidates = new ArrayList<>(learned);
-        candidates.add(clause);
-        var proof = CountProof.certificate("bound_probe", lower.length, base, candidates, null, false);
-        if (CountProof.replay(proof, budget, CountProof::verify) != CountProof.Verdict.VERIFIED) return false;
-        learned.add(clause);
-        budget.exportProof(sink -> sink.add(proof));
-        return true;
+    /** Independent row replay against this immutable box and the already
+     * verified prefix only. Trial bounds and propagation state are not premises. */
+    private boolean replayBound() {
+        int i = replayRow++;
+        var row = i < base.size() ? base.get(i)
+                : i - base.size() < cuts.size() ? cuts.get(i - base.size()) : assumption;
+        if (replay.rejects(row.terms(), row.upper())) return conclude(true);
+        if (i - base.size() < cuts.size()) return false;
+        if (replay.inductive()) return conclude(true);
+        if (!replay.advance()) return conclude(false);
+        replayRow = 0;
+        return false;
+    }
+
+    private boolean conclude(boolean verified) {
+        replay = null;
+        budget.release(replayBytes);
+        replayBytes = 0;
+        if (verified) {
+            learned.add(new CountConflict(List.of(assumption)));
+            budget.exportProof(sink -> sink.addCertificate("bound_probe", lower.length, base, learned, null, false));
+            int id = choices.get(index);
+            if (side == 0) lower[id] = lower[id].max(pivot.add(BigInteger.ONE));
+            else upper[id] = upper[id] == null ? pivot : upper[id].min(pivot);
+            cuts.add(bound(id, side == 0 ? lower[id] : upper[id], side == 0));
+            if (upper[id] != null && lower[id].compareTo(upper[id]) > 0) {
+                infeasible = true;
+                return finish("proven_infeasible");
+            }
+        }
+        if (++side == 2) {
+            side = 0;
+            index++;
+        }
+        return false;
     }
 
     private boolean finish(String detail) {
@@ -191,9 +212,10 @@ final class CountProbing implements AutoCloseable {
     public void close() {
         if (propagating != null) propagating.close();
         propagating = null;
+        replay = null;
         if (seed != null) seed.close();
         seed = null;
-        budget.release(memory);
-        memory = 0;
+        budget.release(memory + replayBytes);
+        memory = replayBytes = 0;
     }
 }
