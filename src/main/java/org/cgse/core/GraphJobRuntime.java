@@ -583,6 +583,13 @@ public final class GraphJobRuntime<K> {
         for (int work = 0; pushed < workBudget && work < checkBudget && canDispatch(); work++) {
             if (work > 0 && clock.getAsLong() - deadline >= 0) break;
             checks++;
+            // This limit covers the entire job. Leave every ready node in
+            // place until a receipt retires a ticket, without imposing the
+            // provider's retry delay on an unrelated machine.
+            if (!obligations.capacityAvailable() && !pendingWork.runs.isEmpty()) {
+                reason = "WAIT_IN_FLIGHT_LIMIT";
+                break;
+            }
             PlanStep.Batch step = jit != null ? jit.poll(tick, heldAmount, forecastAmount) :
                     dag == null ? pipeline.poll(tick, this::forecast, owned::get) : dag.poll(tick);
             if (step == null) {
@@ -590,11 +597,6 @@ public final class GraphJobRuntime<K> {
                 break;
             }
             GraphRecipe<K> recipe = plan.recipes().get(step.recipe());
-            if (!obligations.capacityAvailable()) {
-                reason = "WAIT_IN_FLIGHT_LIMIT";
-                retry(tick + 5);
-                break;
-            }
             long batch = step.runs();
             var ports = recipe.dispatch();
             K missing = null, fullOutput = null;
@@ -624,7 +626,12 @@ public final class GraphJobRuntime<K> {
                     long future = CheckedAmounts.add(owned.get(output.key()), inFlight(output.key()));
                     long debit = output.withdrawn();
                     if (future > debit) batch = Math.min(batch, (Long.MAX_VALUE - (future - debit)) / net);
-                    if (batch == 0) fullOutput = output.key();
+                    if (batch == 0) {
+                        // Subscribe to the port that actually blocked this run.
+                        // Later outputs may have room and never release any.
+                        fullOutput = output.key();
+                        break;
+                    }
                 }
             }
             if (batch == 0) {
@@ -1260,9 +1267,11 @@ public final class GraphJobRuntime<K> {
             BigInteger spare = BigInteger.valueOf(owned.get(key)).subtract(reserved);
             if (spare.signum() <= 0) continue;
             long available = spare.longValueExact();
+            boolean freed = false;
             if (key.equals(plan.target()) && remainingDelivery > 0) {
                 long sent = transfer(adapter, key, Math.min(available, remainingDelivery), true);
                 if (sent < 0) return;
+                freed = sent > 0;
                 available -= sent;
                 transfers++;
                 if (cancelRequested) {
@@ -1275,14 +1284,20 @@ public final class GraphJobRuntime<K> {
             if (available > 0 && transfers < limit) {
                 long sent = transfer(adapter, key, available, false);
                 if (sent < 0) return;
+                freed |= sent > 0;
                 transfers++;
                 if (cancelRequested) {
                     cancel();
                     return;
                 }
             }
-            markChanged(key);
-            resourceChanged(key);
+            if (freed) {
+                markChanged(key);
+                // An early delivery or refund frees output room just like a
+                // consumer debit. It cannot make an input subscriber payable.
+                if (jit != null) jit.roomReleased(key, this::allOutputsFit, heldAmount);
+                else resourceChanged(key);
+            }
         }
     }
 

@@ -1325,6 +1325,11 @@ final class JitGraphScheduler<K> {
         for (K key : spent) material.freeSpace(key, fits, id -> activate(materialNodes.get(id), owned));
     }
 
+    void roomReleased(K key, java.util.function.Predicate<K> fits, ToLongFunction<K> owned) {
+        if (waiting.hasCapacityWaiters()) wake(key, true);
+        if (waitingForSpace()) material.freeSpace(key, fits, id -> activate(materialNodes.get(id), owned));
+    }
+
     private void waitFor(K missing, boolean capacity) {
         if (active < 0) return;
         if (declineAdvance()) return;
