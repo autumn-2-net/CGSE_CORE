@@ -13,6 +13,7 @@ public final class ParallelEdgeHandoffTest {
     private static final int N = 512;
 
     private static final class Fault implements BooleanSupplier {
+        volatile GraphCompilation<String> owner;
         final Throwable problem;
         final AtomicBoolean fired = new AtomicBoolean();
         Fault(String mode) {
@@ -22,13 +23,15 @@ public final class ParallelEdgeHandoffTest {
                     : mode.endsWith("Fault") ? new IllegalArgumentException("edge") : null;
         }
         public boolean getAsBoolean() {
-            if (problem != null && !fired.get() && StackWalker.getInstance().walk(frames ->
-                    frames.anyMatch(f -> f.getClassName().equals(GraphCompilation.class.getName())
-                            && f.getMethodName().equals("collectEdges"))) && fired.compareAndSet(false, true)) {
+            if (problem == null || fired.get() || owner == null) return false;
+            // Only a live parallel batch can report its dependency. Read after
+            // the fork publishes ownership, before either serial join path.
+            synchronized (owner) {
+                var pending = owner.waitingFor();
+                if (pending == null || pending.isDone() || !fired.compareAndSet(false, true)) return false;
                 if (problem instanceof Error error) throw error;
                 throw (RuntimeException) problem;
             }
-            return false;
         }
     }
 
@@ -52,6 +55,7 @@ public final class ParallelEdgeHandoffTest {
         var fault = new Fault(mode);
         var b = budget(fault, memory);
         var graph = compiler.begin("m0", Map.of(), Set.of(), b);
+        fault.owner = graph;
         var scheduled = mode.startsWith("scheduled");
         var transfer = new CompletableFuture<CompletableFuture<?>>();
         var done = new CompletableFuture<Void>();
@@ -80,9 +84,7 @@ public final class ParallelEdgeHandoffTest {
                 var settled = signal.handle((v, error) -> PlanRetention.cause(error)).get(5, TimeUnit.SECONDS);
                 if (settled != fault.problem) throw new AssertionError("unexpected worker outcome", settled);
                 try (var timing = b.work(b.phase())) {
-                    int turns = 0;
-                    while (!(mode.startsWith("null") ? graph.step(null) : graph.step()))
-                        if (++turns > 50_000) throw new AssertionError("stalled continuation");
+                    while (!(mode.startsWith("null") ? graph.step(null) : graph.step())) {}
                 } catch (Throwable failure) {
                     received = PlanRetention.cause(failure);
                 }
@@ -106,7 +108,7 @@ public final class ParallelEdgeHandoffTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = "scheduled manual null scheduledFault manualFault manualLimit manualCancel manualFatal".split(" ");
+        if (args.length == 0) args = "scheduled manual null scheduledFault scheduledLimit scheduledCancel scheduledFatal manualFault manualLimit manualCancel manualFatal nullFault nullLimit nullCancel nullFatal".split(" ");
         for (String mode : args) run(mode);
     }
 }

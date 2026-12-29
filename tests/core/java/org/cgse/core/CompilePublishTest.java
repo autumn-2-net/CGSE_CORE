@@ -12,11 +12,13 @@ public final class CompilePublishTest {
         final String id;
         final String fault;
         boolean fired;
+        GraphCompiler<Key> armed;
         Key(String id, String fault) { this.id = id; this.fault = fault; }
         public int hashCode() {
-            if (!fired && fault != null) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (!frame.getClassName().equals(GraphCompiler.class.getName()) ||
-                        !frame.getMethodName().equals(fault.startsWith("read") ? "cachedOwned" : "publishOwned")) continue;
+            // Reads precede compilation. A cacheable compile first retains its
+            // topology, then hashes the target for the owning graph cache.
+            if (armed != null && !fired && fault != null &&
+                    (fault.startsWith("read") || armed.cacheMetrics().caches().get("topology").entries() > 0)) {
                 fired = true;
                 if (fault.endsWith("cancel")) throw new CancellationException("cancel");
                 if (fault.endsWith("fatal")) throw new CompletionException(new LinkageError("hard signal"));
@@ -29,17 +31,25 @@ public final class CompilePublishTest {
 
     public static void main(String[] args) {
         for (String mode : args.length == 0 ? new String[]{"clean", "direct", "read", "readcancel", "readfatal", "cancel", "fatal", "plan", "legacy",
-                "bill", "planold", "billold"} : args) run(mode);
+                "bill"} : args) run(mode);
     }
 
-    private static void run(String arg) {
-        String mode = arg.replace("old", "");
+    private static void run(String mode) {
         var raw = new Key("raw", null);
         var goal = new Key("goal", mode.equals("clean") ? null : mode);
-        var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(goal, 1L));
-        var compiler = new GraphCompiler<>(List.of(recipe));
+        var part = new Key("part", null);
+        var prepare = new GraphRecipe<>("prepare", "prepare", List.of(new GraphRecipe.Slot<>(raw, 1)), Map.of(part, 1L));
+        var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>(part, 1)), Map.of(goal, 1L));
+        var compiler = new GraphCompiler<>(List.of(prepare, recipe));
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false,
-                System::nanoTime, !arg.endsWith("old"));
+                System::nanoTime);
+        if (mode.equals("legacy")) {
+            try (var domain = compiler.beginDomain(goal, Set.of(), GraphMode.ACYCLIC, b)) {
+                while (!domain.step()) {}
+                compiler = domain.result();
+            }
+        }
+        if (!mode.startsWith("read")) goal.armed = compiler;
         try {
             if (mode.equals("plan") || mode.equals("legacy") || mode.equals("bill")) {
                 boolean bill = mode.equals("bill");
@@ -54,17 +64,20 @@ public final class CompilePublishTest {
                 var graph = compiler.compile(goal, Map.of(), Set.of(), b);
                 if (graph.selected().get(goal) != recipe || graph.recipes().get("make") != recipe)
                     throw new AssertionError("damaged graph");
+                if (mode.startsWith("read")) goal.armed = compiler;
                 var second = compiler.compile(goal, Map.of(), Set.of(), b);
                 if (!graph.equals(second) || compiler.cached(goal, Map.of(), Set.of()) != second)
                     throw new AssertionError("cache did not recover");
             }
             if (mode.endsWith("cancel") || mode.endsWith("fatal")) throw new AssertionError("hard signal suppressed");
+            if (goal.fired && !b.diagnostics().contains(mode.startsWith("read") ? "compiled_cache_read" : "compiled_cache_write"))
+                throw new AssertionError("failed outside optional cache " + b.diagnostics());
         } catch (CancellationException | LinkageError | CompletionException problem) {
             Throwable cause = PlanRetention.cause(problem);
             if (!(mode.endsWith("cancel") && cause instanceof CancellationException) &&
                     !(mode.endsWith("fatal") && cause instanceof LinkageError)) throw problem;
         } finally {
-            if (goal.fired == mode.equals("clean")) throw new AssertionError("inactive cache fault");
+            if (goal.fired == mode.equals("clean")) throw new AssertionError("inactive cache fault " + mode);
             if (b.reservedBytes() != 0 || compiler.cacheMetrics().activeSearches() != 0)
                 throw new AssertionError("compile owner leak");
         }
