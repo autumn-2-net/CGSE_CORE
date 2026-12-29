@@ -41,10 +41,10 @@ final class CountGroupedPartition implements CountContinuation {
     private CountDiophantine scalar;
     private int[] scalarOrder;
     private long scalarMemory;
-    private long[] reachable;
-    private long[][] predecessorMasks;
-    private long memory, tableMemory, work, signatures;
-    private int bin, attempt, chunk, word, cap, floor, selected = -1, verifyRow;
+    private CountSubsetSums sums;
+    private BigInteger scalarLow, scalarHigh;
+    private long memory, work, signatures;
+    private int bin, attempt, chunk, verifyRow;
     private boolean complete, complement, verifying;
 
     CountGroupedPartition(Input input, CountAllocationLayout layout, PlanningBudget budget, long bytes) {
@@ -105,36 +105,18 @@ final class CountGroupedPartition implements CountContinuation {
                 return finish("verified_candidate");
             }
             if (scalar != null) { stepScalar(); return complete; }
-            if (reachable == null) { beginBin(); return complete; }
-            if (selected >= 0) { recover(); return complete; }
+            if (sums == null) { beginBin(); return complete; }
+            if (sums.refused()) {
+                clearTable();
+                beginScalar(scalarLow, scalarHigh);
+                return complete;
+            }
+            if (sums.selected() >= 0) { recover(); return complete; }
             if (chunk == chunks.size()) { retry(); return complete; }
-            var item = chunks.get(chunk);
-            if (word < 0) { chunk++; word = reachable.length - 1; return false; }
-            int source = word - (item.weight >>> 6), bits = item.weight & 63;
-            long moved = source < 0 ? 0 : reachable[source] << bits;
-            if (bits != 0 && source > 0) moved |= reachable[source - 1] >>> (64 - bits);
-            if (word == reachable.length - 1) moved &= -1L >>> (63 - (cap & 63));
-            long added = moved & ~reachable[word];
-            reachable[word] |= moved;
-            if (predecessorMasks != null) {
-                // One ownership bit per newly reached value. Recover through
-                // chunk masks later instead of writing a predecessor per bit.
-                predecessorMasks[chunk][word] = added;
-                signatures += Long.bitCount(added);
-                long eligible = word < (floor >>> 6) ? 0 : word == (floor >>> 6) ? added & (-1L << (floor & 63)) : added;
-                if (selected < 0 && eligible != 0) selected = (word << 6) + Long.numberOfTrailingZeros(eligible);
-                word--;
-                return false;
-            }
-            while (added != 0) {
-                charge();
-                int sum = (word << 6) + Long.numberOfTrailingZeros(added);
-                parent[sum] = chunk + 1;
-                signatures++;
-                if (sum >= floor && selected < 0) selected = sum;
-                added &= added - 1;
-            }
-            word--;
+            long before = budget.threadTicks();
+            signatures += sums.step(chunk, chunks.get(chunk).weight);
+            work += charges.add(budget, before);
+            if (sums.shifted()) chunk++;
             return false;
         } catch (Declined ignored) { return finish("range_declined"); }
     }
@@ -177,7 +159,7 @@ final class CountGroupedPartition implements CountContinuation {
             beginScalar(originalLo, originalHi);
             return;
         }
-        floor = lo.intValueExact(); cap = hi.intValueExact();
+        int floor = lo.intValueExact(), cap = hi.intValueExact();
         chunks.clear();
         for (int i = 0; i < groups.size(); i++) {
             // Explore bin order before changing predecessor order as well.
@@ -195,36 +177,17 @@ final class CountGroupedPartition implements CountContinuation {
                 if (weight.compareTo(BigInteger.valueOf(cap)) <= 0) chunks.add(new Chunk(g, take, weight.intValueExact()));
             }
         }
-        int words = (cap >>> 6) + 1;
-        long maskBytes = 128L + 8L * words + chunks.size() * (32L + 8L * words);
-        long parentBytes = 64L + 4L * (cap + 1L) + 8L * words;
-        // Mask recovery may scan each predecessor list once per used
-        // chunk. Prefer it when that is cheaper than writing every value.
-        long room = budget.availableBytes();
-        boolean masks = maskBytes <= room &&
-                (parentBytes > room || (long) chunks.size() * chunks.size() < cap);
-        long bytes = masks ? maskBytes : parentBytes;
-        if (!budget.tryReserveSpare(bytes)) {
-            beginScalar(originalLo, originalHi);
-            return;
-        }
-        tableMemory = bytes;
-        if (masks) predecessorMasks = new long[chunks.size()][words];
-        else parent = new int[cap + 1];
-        reachable = new long[words]; reachable[0] = 1;
-        chunk = 0; word = reachable.length - 1; selected = floor == 0 ? 0 : -1;
+        scalarLow = originalLo;
+        scalarHigh = originalHi;
+        sums = new CountSubsetSums(chunks.size(), floor, cap, budget);
+        chunk = 0;
     }
 
     private void recover() {
         Arrays.fill(used, 0);
-        for (int sum = selected; sum > 0;) {
+        for (int sum = sums.selected(); sum > 0;) {
             charge();
-            int id;
-            if (predecessorMasks == null) id = parent[sum] - 1;
-            else {
-                id = Math.min(chunk, chunks.size() - 1);
-                while (id >= 0 && (predecessorMasks[id][sum >>> 6] & (1L << (sum & 63))) == 0) { charge(); id--; }
-            }
+            int id = sums.predecessor(sum);
             if (id < 0 || id >= chunks.size()) throw new IllegalStateException("Invalid grouped partition predecessor");
             Chunk item = chunks.get(id);
             used[item.group] += item.quantity;
@@ -318,8 +281,9 @@ final class CountGroupedPartition implements CountContinuation {
         if (scalar != null) { scalar.close(); scalar = null; }
         scalarOrder = null;
         budget.release(scalarMemory); scalarMemory = 0;
-        reachable = null; parent = null; predecessorMasks = null; chunks.clear();
-        budget.release(tableMemory); tableMemory = 0;
+        if (sums != null) sums.close();
+        sums = null;
+        chunks.clear();
     }
     @Override public BigInteger[] counts() { return complete && counts != null ? counts.clone() : null; }
     @Override public boolean matches(List<ExactLinearProgram.Constraint> other, BigInteger[] low, BigInteger[] high) {

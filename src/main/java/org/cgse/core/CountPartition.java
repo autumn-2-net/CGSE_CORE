@@ -26,13 +26,9 @@ final class CountPartition implements AutoCloseable {
     private BigInteger conservedUpper = BigInteger.ZERO;
     private BigInteger[] weights, counts;
     private boolean[] flipped;
-    private long[] reachable;
-    private int[] parent;
+    private CountSubsetSums sums;
     private long memory, work;
-    private int phase, rowIndex, pairs, choice, word, cap, floor, selected = -1;
-    private int pinned, previousMax;
-    private int shift, firstWord;
-    private boolean adding;
+    private int phase, rowIndex, pairs, choice, cap, pinned;
     private boolean complete;
 
     CountPartition(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
@@ -150,38 +146,15 @@ final class CountPartition implements AutoCloseable {
                 }
             }
             case 3 -> {
-                if (choice == weights.length) return finish(null);
-                if (!adding) {
-                    BigInteger weight = weights[choice];
-                    if (weight.signum() == 0 || weight.compareTo(BigInteger.valueOf(cap)) > 0) {
-                        choice++;
-                        return false;
-                    }
-                    shift = weight.intValueExact();
-                    // Bits outside [shift, oldMaximum + shift] cannot change.
-                    previousMax = (int) Math.min(cap, previousMax + (long) shift);
-                    word = previousMax >>> 6;
-                    firstWord = shift >>> 6;
-                    adding = true;
-                }
-                int source = word - firstWord, bits = shift & 63;
-                long moved = source < 0 ? 0 : reachable[source] << bits;
-                if (bits != 0 && source > 0) moved |= reachable[source - 1] >>> (64 - bits);
-                if (word == reachable.length - 1) moved &= -1L >>> (63 - (cap & 63));
-                long added = moved & ~reachable[word];
-                reachable[word] |= moved;
-                while (added != 0) {
-                    charge();
-                    int sum = (word << 6) + Long.numberOfTrailingZeros(added);
-                    parent[sum] = choice + 1;
-                    if (sum >= floor && selected < 0) selected = sum;
-                    added &= added - 1;
-                }
-                if (--word < firstWord) {
+                if (sums.refused() || choice == weights.length) return finish(null);
+                BigInteger weight = weights[choice];
+                if (weight.signum() == 0 || weight.compareTo(BigInteger.valueOf(cap)) > 0) {
                     choice++;
-                    adding = false;
+                    return false;
                 }
-                if (selected >= 0) recover();
+                sums.step(choice, weight.intValueExact());
+                if (sums.shifted()) choice++;
+                if (sums.selected() >= 0) recover();
             }
             case 4 -> {
                 if (rowIndex < rows.size()) {
@@ -262,30 +235,22 @@ final class CountPartition implements AutoCloseable {
             for (int i = 0; i < flipped.length; i++) flipped[i] = !flipped[i];
         }
         if (low.signum() == 0) {
-            selected = 0;
             recover();
             return false;
         }
-        // parent indexes inclusive normalized sums. Keep the array length
-        // representable, and never evict other frontiers to allocate this table.
-        if (high.compareTo(BigInteger.valueOf(Integer.MAX_VALUE - 9)) > 0) return finish(null);
+        // The interval and recovered predecessor coordinates are int-based.
+        if (high.bitLength() > 31) return finish(null);
         cap = high.intValueExact();
-        floor = low.intValueExact();
-        long bytes = 64L + 4L * (cap + 1) + 8L * ((cap >>> 6) + 1);
-        if (!budget.tryReserveSpare(bytes)) return finish(null);
-        memory += bytes;
-        parent = new int[cap + 1];
-        reachable = new long[(cap >>> 6) + 1];
-        reachable[0] = 1;
+        sums = new CountSubsetSums(weights.length, low.intValueExact(), cap, budget);
         phase = 3;
         return false;
     }
 
     private void recover() {
         boolean[] chosen = new boolean[weights.length];
-        for (int sum = selected; sum != 0;) {
+        for (int sum = sums == null ? 0 : sums.selected(); sum != 0;) {
             charge();
-            int id = parent[sum] - 1;
+            int id = sums.predecessor(sum);
             if (id < 0 || chosen[id]) throw new IllegalStateException("Invalid partition witness");
             chosen[id] = true;
             sum -= weights[id].intValueExact();
@@ -319,8 +284,8 @@ final class CountPartition implements AutoCloseable {
 
     @Override
     public void close() {
-        reachable = null;
-        parent = null;
+        if (sums != null) sums.close();
+        sums = null;
         reduced.clear();
         budget.release(memory);
         memory = 0;
