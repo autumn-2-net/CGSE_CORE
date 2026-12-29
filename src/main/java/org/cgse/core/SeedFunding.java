@@ -193,6 +193,18 @@ final class SeedFunding<K> {
     // producer independent of this key. A closed optimistic reachability
     // check rules out only the extra collateral, never the ordinary loan.
     void restrictCollateral(Map<K, BigInteger> supply, SeedSupport<K> support) {
+        // A forced word must gain the target. If the optimistic closure
+        // without target readers cannot produce it, trace any such gain
+        // through its input producers: some active path must read the
+        // target itself. SeedLoops then charges the whole required prefix
+        // as a loan. Leave the rest of the original stock aside for
+        // delivery, which goals() still accounts for via forcedGain().
+        if (force && physicalTargetInput && !externalTarget && original.feasible()) {
+            K key = original.target();
+            var limit = limits.getOrDefault(key, BigInteger.ZERO);
+            if (supply.getOrDefault(key, BigInteger.ZERO).compareTo(limit) > 0 &&
+                    !support.independent(key, supply)) supply.put(key, limit);
+        }
         for (var entry : held.entrySet()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
             K key = entry.getKey();
