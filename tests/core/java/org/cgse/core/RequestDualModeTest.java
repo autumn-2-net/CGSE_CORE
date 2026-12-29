@@ -28,7 +28,7 @@ public final class RequestDualModeTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static RequestPlanningWork<String> request(PlanningBudget budget, boolean captured, long raw, boolean less) {
@@ -90,7 +90,7 @@ public final class RequestDualModeTest {
 
     private static void transition(boolean captured) {
         var clock = new AtomicLong();
-        var b = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, clock::get, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, clock::get);
         b.charge(17);
         b.compilationCharge(13);
         clock.set(101);
@@ -111,11 +111,12 @@ public final class RequestDualModeTest {
         }
     }
 
-    private static void exits() throws Exception {
+    private static void exits() {
         var b = budget();
-        try (var owner = new Owner(request(b, false, 7, false))) {
+        try (var owner = new Owner(request(b, false, 0, false))) {
             var work = owner.work();
-            inject(work, GraphPlan.Result.INFEASIBLE);
+            while (!work.latest().originalInfeasible()) check(!work.advance(null), "expected a live proof");
+            check(work.latest().plan() == null, "expected a proof-only interval");
             try { work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.TIMEOUT)); throw new AssertionError(); }
             catch (PlanningFailure proof) {
                 var report = work.attempts().primary();
@@ -127,18 +128,9 @@ public final class RequestDualModeTest {
         b = budget();
         try (var owner = new Owner(request(b, false, 7, false))) {
             var work = owner.work();
-            inject(work, GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS);
-            try { work.limited(new PlanningBudget.Exhausted()); throw new AssertionError("retried unsupported model"); }
-            catch (PlanningFailure failure) {
-                check(failure.result() == GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS &&
-                        work.costs().fallback() == null, "unsupported model");
-            }
-        }
-        b = budget();
-        try (var owner = new Owner(request(b, false, 7, false))) {
-            var work = owner.work();
-            inject(work, GraphPlan.Result.UNKNOWN);
-            check(!work.advance(null) && work.activeBudget() != b, "new account");
+            b.compilationCharge(b.remainingCompilationWork());
+            while (work.activeBudget() == b) check(!work.advance(null), "no second account");
+            check(work.attempts().primary().result() == GraphPlan.Result.SEARCH_LIMIT, "wrong refusal");
             b.cancel();
             try { work.activeBudget().checkpoint(); throw new AssertionError("cancel lost"); }
             catch (CancellationException expected) { /* cancellation is not a proof */ }
@@ -158,19 +150,6 @@ public final class RequestDualModeTest {
             try { work.limited(limit); throw new AssertionError("retried queue failure"); }
             catch (PlanningBudget.Exhausted reported) { check(limit == reported && work.costs().fallback() == null, "queue"); }
         }
-    }
-
-    private static void inject(RequestPlanningWork<String> work, GraphPlan.Result outcome) throws Exception {
-        var field = RequestPlanningWork.class.getDeclaredField("current");
-        field.setAccessible(true);
-        field.set(work, new PlanningScheduler.Work<GraphPlan<String>>() {
-            public boolean advance(PlanningScheduler.Slice ignored) { return true; }
-            public GraphPlan<String> result() {
-                return new GraphPlan<>(TARGET, 7, false, new PlanStep.Sequence(List.of()), Map.of(),
-                        Map.of(), Map.of(), Map.of(), outcome, 0, 0);
-            }
-            public GraphPlan<String> limited(PlanningBudget.Exhausted ignored) { return result(); }
-        });
     }
 
     private record Owner(RequestPlanningWork<String> work) implements AutoCloseable {

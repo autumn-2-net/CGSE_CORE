@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -127,67 +126,64 @@ public final class RequestCoverageTest {
         }
     }
 
-    private static void completedProofBoundaries() throws Exception {
-        // Inject only the already-completed child outcome at the publication
-        // boundary; public end-to-end coverage is exercised separately above.
-        for (boolean bounded : new boolean[]{false, true}) {
-            for (boolean attempted : new boolean[]{false, true}) {
-                var b = budget(1_000_000);
-                var request = request(chain(), Map.of(), attempted, bounded, b, report -> {});
-                set(request, "selected", outcome(GraphPlan.Result.INFEASIBLE, Map.of()));
-                set(request, "fallbackAttempted", attempted);
-                expectFinish(request, bounded ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.INFEASIBLE);
-                request.close();
-            }
-        }
-        var b = budget(1_000_000);
-        var request = request(chain(), Map.of(), true, true, b, report -> {});
-        set(request, "selected", outcome(GraphPlan.Result.INFEASIBLE, Map.of()));
-        finish(request);
-        check(request.fallbackMode() && !request.result().missingExact().isEmpty(), "Fallback of restricted proof did not produce scoped preview");
-        request.close();
-
-        // A verified bill survives a later limit with conditional coverage;
-        // missing alternatives do not erase an already checked physical word.
-        for (boolean attempted : new boolean[]{false, true}) {
-            b = budget(1_000_000);
-            request = request(chain(), Map.of(), attempted, true, b, report -> {});
-            var supply = new GraphPlanner<>(new GraphCompiler<>(chain())).plan("x0", 1, Map.of(), false, true, budget(1_000_000));
-            funded(supply);
-            set(request, "selected", supply);
-            set(request, "partialSearch", true);
-            set(request, "fallbackAttempted", attempted);
+    private static void completedProofBoundaries() {
+        for (boolean fallback : new boolean[]{false, true}) {
+            // The complete model has a visible contradiction before its verified bill.
+            // Stop the bounded copy at exactly the same search prefix.
+            var b = budget(1_000_000);
+            var restrictedBudget = budget(1_000_000);
+            var complete = request(chain(), Map.of(), fallback, false, b, report -> {});
+            var restricted = request(chain(), Map.of(), fallback, true, restrictedBudget, report -> {});
             try {
-                var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                check(retained.conditionalPreview() && !request.fallbackMode(), "Verified conditional bill was replaced");
-                check(retained.missingExact().equals(supply.missingExact()), "Retained bill changed at limit");
-                funded(retained);
-            } finally { request.close(); }
+                while (!complete.latest().originalInfeasible()) {
+                    check(!complete.advance(null) && !restricted.advance(null), "ended before proof handoff");
+                }
+                check(complete.latest().plan() == null && restricted.latest().plan() == null,
+                        "Expected a live proof before either receipt");
+                check(!restricted.latest().originalInfeasible(), "Restricted proof became global");
+                var stop = new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+                try {
+                    complete.limited(stop);
+                    throw new AssertionError("Complete contradiction returned a plan");
+                } catch (PlanningFailure proof) {
+                    check(proof.result() == GraphPlan.Result.INFEASIBLE &&
+                            complete.attempts().primary().fullInfeasibilityProven() &&
+                            complete.attempts().fallback() == null, "Full proof lost or retried");
+                }
+                try {
+                    var bill = restricted.limited(stop);
+                    check(fallback && restricted.fallbackMode() && bill.conditionalPreview(),
+                            "Expected scoped recovery after restricted proof");
+                    funded(bill);
+                } catch (PlanningBudget.Exhausted limit) {
+                    check(!fallback && limit == stop, "Wrong restricted attempt outcome");
+                }
+                check(!restricted.attempts().primary().fullInfeasibilityProven() &&
+                        !restricted.latest().originalInfeasible(), "Incomplete support proved a shortage");
+            } finally {
+                complete.close();
+                restricted.close();
+            }
+            check(b.reservedBytes() == 0 && restrictedBudget.reservedBytes() == 0, "Proof handoff leaked");
         }
     }
 
-    private static void resourceLimits() throws Exception {
+    private static void resourceLimits() {
         for (var limit : PlanningBudget.Limit.values()) {
-            for (boolean attempted : new boolean[]{false, true}) {
+            for (boolean bounded : new boolean[]{false, true}) {
                 var b = budget(1_000_000);
-                var request = request(chain(), Map.of(), attempted, true, b, report -> {});
-                set(request, "fallbackAttempted", attempted);
+                var request = request(chain(), Map.of(), false, bounded, b, report -> {});
                 var exhausted = new PlanningBudget.Exhausted(limit);
                 try {
                     request.limited(exhausted);
                     throw new AssertionError("Resource failure escaped");
                 } catch (PlanningBudget.Exhausted failure) {
                     check(failure == exhausted, "Capture guard replaced actual resource limit " + limit);
+                    check(request.attempts().primary().stoppedBy() == limit && !request.latest().originalInfeasible(),
+                            "Lost resource reason or claimed proof");
                 } finally { request.close(); }
+                check(b.reservedBytes() == 0, "Request account leaked");
             }
-        }
-        for (var result : List.of(GraphPlan.Result.SEARCH_LIMIT, GraphPlan.Result.MEMORY_LIMIT,
-                GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS, GraphPlan.Result.AMOUNT_LIMIT)) {
-            var b = budget(1_000_000);
-            var request = request(chain(), Map.of(), false, true, b, report -> {});
-            set(request, "selected", outcome(result, Map.of()));
-            expectFinish(request, result);
-            request.close();
         }
     }
 
@@ -331,21 +327,27 @@ public final class RequestCoverageTest {
         // A larger craft-less probe can finish a negative proof just as it
         // reaches the budget. That must not overwrite an earlier funded amount.
         var b = budget(1_000_000);
-        var best = new GraphPlanner<>(new GraphCompiler<>(chain())).plan("x0", 1, Map.of("x4", 1L), false, true, b);
-        var request = domainRequest(chain(), catalog, 10, Map.of("x4", 1L), Set.of(), null, true, b);
-        set(request, "selected", best);
-        set(request, "selectedIncomplete", false);
-        set(request, "partialSearch", true);
-        set(request, "currentIncomplete", false);
-        set(request, "current", new PlanningScheduler.Work<GraphPlan<String>>() {
-            @Override public boolean advance(PlanningScheduler.Slice slice) { return true; }
-            @Override public GraphPlan<String> result() { return outcome(GraphPlan.Result.INFEASIBLE, Map.of()); }
-            @Override public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return result(); }
-        });
-        var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-        check(retained.feasible() && retained.amount() == 1, "Negative larger probe overwrote funded smaller plan");
-        PlanVerifier.verify(retained);
-        request.close();
+        var request = domainRequest(chain(), new CapturedCatalog<>(entries), 10, Map.of("x4", 1L), Set.of(), null, true, b);
+        var reference = domainRequest(chain(), new CapturedCatalog<>(entries), 10, Map.of("x4", 1L),
+                Set.of(), null, true, budget(1_000_000));
+        try {
+            long first = -1;
+            while (!reference.advance(null)) {
+                check(!request.advance(null), "request settled before control");
+                var plan = request.latest().plan();
+                if (plan != null && plan.feasible() && first == -1) first = b.nodes();
+            }
+            check(first >= 0 && first < b.nodes(), "missing larger probe after funded small delivery");
+            var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+            check(retained.feasible() && retained.amount() == 1 && retained.initial().equals(Map.of("x4", 1L)),
+                    "Negative larger probe overwrote funded smaller plan");
+            PlanVerifier.verify(retained);
+            PlanVerifier.verifyRuntimeInventory(retained);
+        } finally {
+            request.close();
+            reference.close();
+        }
+        check(b.reservedBytes() == 0 && reference.activeBudget().reservedBytes() == 0, "Reduced order leaked");
     }
 
     private static RequestPlanningWork<String> domainRequest(List<GraphRecipe<String>> prefix, CapturedCatalog<String> catalog,
@@ -356,34 +358,10 @@ public final class RequestCoverageTest {
                 .capturedCatalog(catalog);
     }
 
-    private static void expectFinish(RequestPlanningWork<String> request, GraphPlan.Result result) throws Exception {
-        try {
-            finish(request);
-            throw new AssertionError("Expected request failure " + result);
-        } catch (InvocationTargetException failure) {
-            check(PlanningFailure.result(failure) == result, "Wrong boundary outcome " + PlanningFailure.result(failure));
-        }
-    }
-
-    private static void finish(RequestPlanningWork<String> request) throws Exception {
-        var method = RequestPlanningWork.class.getDeclaredMethod("finish");
-        method.setAccessible(true);
-        method.invoke(request);
-    }
-
-    private static void set(Object receiver, String name, Object value) throws Exception {
-        var field = RequestPlanningWork.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(receiver, value);
-    }
-
-    private static GraphPlan<String> outcome(GraphPlan.Result result, Map<String, Long> missing) {
-        return new GraphPlan<>("x0", 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(), Map.of(), missing, result, 0, 0);
-    }
-
     private static void funded(GraphPlan<String> plan) {
-        PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, plan.searchNodes(), plan.planningNanos()));
+        var supplied = plan.fundedForVerification();
+        PlanVerifier.verify(supplied);
+        PlanVerifier.verifyRuntimeInventory(supplied);
     }
 
     private static List<GraphRecipe<String>> chain() {

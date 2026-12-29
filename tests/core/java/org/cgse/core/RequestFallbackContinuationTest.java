@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -36,8 +35,10 @@ public final class RequestFallbackContinuationTest {
                 else check(expected.equals(plan.missingExact()), "Same input changed with scheduler delay");
             }
             verify(plan);
-            check(scenario.budget.searchWork() == 0, "Recovery charged the independent primary search account");
-            check(scenario.request.costs().fallback().searchWork() <= 1_000_001, "Recovery exceeded the primary configured work cap");
+            check(scenario.request.attempts().primary().stoppedBy() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                    scenario.budget.workRejected() && scenario.budget.searchWork() == scenario.primarySearch &&
+                    scenario.budget.compilationWork() == scenario.primaryCompilation, "Recovery charged the independent primary search account");
+            check(scenario.request.costs().fallback().searchWork() <= 1_000_000, "Recovery exceeded the primary configured work cap");
             check(scenario.reports.get() == 1, "Fallback result was published more than once");
             if (delay > 0) check(scenario.clock.get() > 250_000_000L, "Slow scheduling control never crossed old cutoff");
             scenario.checkClosed();
@@ -78,6 +79,7 @@ public final class RequestFallbackContinuationTest {
         final long delay;
         final boolean cancel;
         int fallbackAdvances;
+        long primarySearch = -1, primaryCompilation = -1;
 
         Scenario(long deadline, long fallbackMillis, long delay, boolean funded, boolean cancel) {
             this.delay = delay; this.cancel = cancel;
@@ -89,19 +91,9 @@ public final class RequestFallbackContinuationTest {
                     "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, cancelled::get,
                     ignored -> reports.incrementAndGet());
             if (fallbackMillis != 0) request.fallbackLimits(new RequestPlanningWork.FallbackLimits(fallbackMillis, 131_072, 16L << 20));
-            // Inject only the primary phase's exhausted result. Recovery then
+            // Spend only the primary compilation budget. Recovery then
             // runs the real solver through the scheduler with a fresh account.
-            set(request, "current", new PlanningScheduler.Work<GraphPlan<String>>() {
-                public boolean advance(PlanningScheduler.Slice ignored) {
-                    throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
-                }
-                public GraphPlan<String> result() { return stopped(); }
-                public GraphPlan<String> limited(PlanningBudget.Exhausted ignored) { return stopped(); }
-                private GraphPlan<String> stopped() {
-                    return new GraphPlan<>("x30", 2, false, new PlanStep.Sequence(List.of()), Map.of(),
-                            Map.of(), Map.of(), Map.of(), GraphPlan.Result.SEARCH_LIMIT, 0, 0);
-                }
-            });
+            budget.compilationCharge(budget.remainingCompilationWork());
         }
 
         GraphPlan<String> run() throws Exception {
@@ -109,13 +101,18 @@ public final class RequestFallbackContinuationTest {
                 return scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                     public boolean advance(PlanningScheduler.Slice slice) {
                         clock.addAndGet(delay);
-                        if (get(request, "fallbackWork") != null) {
-                            fallbackAdvances++;
+                        if (request.activeBudget() != budget) {
+                            if (fallbackAdvances == 0) {
+                            primarySearch = budget.searchWork();
+                            primaryCompilation = budget.compilationWork();
+                        }
+                        fallbackAdvances++;
                             if (cancel && fallbackAdvances == 3) cancelled.set(true);
                         }
                         return request.advance(slice);
                     }
                     public GraphPlan<String> result() { return request.result(); }
+                public PlanningBudget activeBudget() { return request.activeBudget(); }
                     public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return request.limited(limit); }
                     public void close() { request.close(); }
                     public CompletableFuture<?> waitingFor() { return request.waitingFor(); }
@@ -125,61 +122,55 @@ public final class RequestFallbackContinuationTest {
 
         void checkClosed() {
             check(budget.reservedBytes() == 0, "Primary workspace leaked");
-            var fallback = (PlanningBudget) get(request, "fallbackBudget");
-            check(fallback != null && fallback.reservedBytes() == 0, "Fallback workspace leaked");
+            var fallback = request.activeBudget();
+            check(fallback != budget && fallback.reservedBytes() == 0, "Fallback workspace leaked");
         }
     }
 
     private static void retainedQuantity() {
         var b = new PlanningBudget(0, 1000, () -> false);
         var compiler = new GraphCompiler<>(List.of(recipe("make", "raw", "G", 1)));
-        var request = new RequestPlanningWork<>(compiler, "G", 10, Map.of("raw", 10L), Set.of(), null,
+        var request = new RequestPlanningWork<>(compiler, "G", 10, Map.of("raw", 8L), Set.of(), null,
                 false, true, "CRAFT_LESS", CatalystPolicy.MINIMAL, true, false, b, () -> false,
                 ignored -> { throw new AssertionError("Fallback replaced retained funded quantity"); });
-        var larger = bill(8, 1, false);
-        var smaller = bill(2, 1, false);
-        PlanVerifier.verify(larger); PlanVerifier.verify(smaller);
-        set(request, "selected", larger); set(request, "partialSearch", true);
-        set(request, "current", new PlanningScheduler.Work<GraphPlan<String>>() {
-            public boolean advance(PlanningScheduler.Slice ignored) { return true; }
-            public GraphPlan<String> result() { return smaller; }
-            public GraphPlan<String> limited(PlanningBudget.Exhausted ignored) { return smaller; }
-        });
         try {
+            while (true) {
+                boolean done = request.advance(null);
+                var event = request.latest().plan();
+                if (event != null && event.feasible() && event.amount() == 8) break;
+                check(!done, "did not reach the available quantity");
+            }
             var retained = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-            check(retained.feasible() && retained.amount() == 8, "Smaller child overwrote larger verified incumbent");
+            check(retained.feasible() && retained.amount() == 8, "Lost largest verified incumbent");
+            PlanVerifier.verify(retained);
+            PlanVerifier.verifyRuntimeInventory(retained);
+
+            var smallBudget = new PlanningBudget(0, 1000, () -> false);
+            var smaller = new GraphPlanner<>(compiler).plan("G", 2, Map.of("raw", 8L), false, true, smallBudget);
+            PlanVerifier.verify(smaller);
+            check(smaller.amount() == 2 && smaller.feasible() && smallBudget.reservedBytes() == 0, "invalid small probe");
+            check(PlanRetention.interrupted(retained, smaller) == retained &&
+                    PlanRetention.interrupted(smaller, retained) == retained, "Smaller probe displaced larger incumbent");
         } finally { request.close(); }
+        check(b.reservedBytes() == 0, "Quantity probe leaked workspace");
     }
 
     private static void provedMissingKeepsCheaperWord() throws Exception {
-        for (String proof : List.of("quantityBlocked", "stockBlocked")) {
+        var cheap = recipe("make1", "raw", "G", 1);
+        var costly = recipe("make5", "raw", "G", 5);
+        for (var rows : List.of(List.of(cheap, costly), List.of(costly, cheap))) {
             var b = new PlanningBudget(0, 1_000_000, () -> false);
-            var cheap = bill(2, 1, true);
-            var costly = bill(2, 5, true);
-            verify(cheap); verify(costly);
-            var work = new GraphPlanningWork<>(new GraphCompiler<>(List.of(recipe("make1", "raw", "G", 1),
-                    recipe("make5", "raw", "G", 5))), "G", 2, Map.of(), Set.of(), Map.of(), false, true, b)
-                    .catalysts(CatalystPolicy.MINIMAL);
-            set(work, "candidate", costly); set(work, "best", cheap);
-            set(work, "quantityBlocked", proof.equals("quantityBlocked"));
-            set(work, proof, true);
-            // Reach the actual proof handoff with an independently replayed
-            // retained word; do not rely on incidental source traversal order.
-            var method = GraphPlanningWork.class.getDeclaredMethod("afterSolve"); method.setAccessible(true); method.invoke(work);
+            var work = new GraphPlanningWork<>(new GraphCompiler<>(rows), "G", 2, Map.of(), Set.of(), Map.of(),
+                    false, true, b).catalysts(CatalystPolicy.MINIMAL);
             try (var scheduler = new PlanningScheduler(1, 4, 64, 1_000_000)) {
                 var result = scheduler.submit(work, b).get(20, TimeUnit.SECONDS);
-                check(result.missingExact().equals(Map.of("raw", BigInteger.valueOf(2))), proof + " erased cheaper verified word");
+                check(result.missingExact().equals(Map.of("raw", BigInteger.TWO)) &&
+                        result.patternTimes().equals(Map.of("make1", 2L)), "Erased cheaper verified word");
+                check(work.latest().originalInfeasible(), "Missing original-stock proof");
                 verify(result);
             }
             check(b.reservedBytes() == 0, "Proof handoff leaked workspace");
         }
-    }
-
-    private static GraphPlan<String> bill(long amount, int cost, boolean missing) {
-        var recipe = recipe("make" + cost, "raw", "G", cost);
-        var materials = Map.of("raw", BigInteger.valueOf(amount * cost));
-        return new GraphPlan<>("G", amount, false, new PlanStep.Batch(recipe.id(), amount), Map.of(recipe.id(), recipe),
-                materials, Map.of(), missing ? materials : Map.of(), missing ? GraphPlan.Result.MISSING_INPUT : GraphPlan.Result.FEASIBLE, 0, 0);
     }
 
     private static GraphRecipe<String> recipe(String id, String input, String output, long cost) {
@@ -187,23 +178,14 @@ public final class RequestFallbackContinuationTest {
     }
 
     private static void verify(GraphPlan<String> plan) {
-        PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(), plan.recipes(),
-                plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
+        var paid = plan.feasible() ? plan : plan.fundedForVerification();
+        PlanVerifier.verify(paid);
+        PlanVerifier.verifyRuntimeInventory(paid);
         checks++;
     }
 
     private static boolean noWitness(GraphPlan<String> plan) {
         return plan == null || !plan.feasible() && plan.missingExact().isEmpty();
-    }
-
-    private static Object get(Object owner, String name) {
-        try { Field field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner); }
-        catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
-    }
-
-    private static void set(Object owner, String name, Object value) {
-        try { Field field = owner.getClass().getDeclaredField(name); field.setAccessible(true); field.set(owner, value); }
-        catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
 
     private static void check(boolean condition, String detail) { checks++; if (!condition) throw new AssertionError(detail); }

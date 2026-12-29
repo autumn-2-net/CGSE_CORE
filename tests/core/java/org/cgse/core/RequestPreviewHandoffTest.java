@@ -11,16 +11,17 @@ import java.util.Set;
 public final class RequestPreviewHandoffTest {
     private static int checks;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
             for (boolean bounded : List.of(false, true)) {
                 var b = budget();
                 var request = request(5, false, bounded, b);
                 try {
-                    var child = child(request, 5);
-                    while (!child.step()) {}
-                    check(child.result().missing().equals(Map.of("raw", 10L)), "No verified child refill");
-                    set(request, "current", child);
+                while (request.latest().plan() == null) {
+                    boolean done = request.advance(null);
+                    check(!done || request.latest().plan() != null, "no refill in committed order");
+                }
+                check(request.latest().plan().missing().equals(Map.of("raw", 10L)), "No verified refill");
                     var exhausted = new PlanningBudget.Exhausted(limit);
                     try {
                         var retained = request.limited(exhausted);
@@ -40,27 +41,26 @@ public final class RequestPreviewHandoffTest {
             var b = budget();
             var request = request(5, true, true, b);
             try {
-                GraphPlan<String> full, reduced;
-                var fullChild = child(request, 5);
+                // Advance one turn behind a cold replica. It pays for a one-unit
+                // probe after the full bill, without touching the test account.
+                var probeBudget = budget();
+                var probe = request(5, true, true, probeBudget);
+                long first = -1;
                 try {
-                    while (!fullChild.step()) {}
-                    full = conditional(fullChild.result());
-                } finally { fullChild.close(); }
-                var reducedChild = child(request, 1);
-                try {
-                    while (!reducedChild.step()) {}
-                    reduced = conditional(reducedChild.result());
-                } finally { reducedChild.close(); }
-                set(request, "selected", full);
-                set(request, "partialSearch", true);
-                set(request, "current", new PlanningScheduler.Work<GraphPlan<String>>() {
-                    public boolean advance(PlanningScheduler.Slice slice) { return true; }
-                    public GraphPlan<String> result() { return reduced; }
-                    public GraphPlan<String> limited(PlanningBudget.Exhausted ignored) { return reduced; }
-                });
+                    while (!probe.advance(null)) {
+                        check(!request.advance(null), "request settled before control");
+                        var paid = request.latest().plan();
+                        if (paid == null) continue;
+                        check(paid.amount() == 5 && paid.missing().equals(Map.of("raw", 10L)), "probe displaced full receipt");
+                        if (first == -1) first = b.nodes();
+                    }
+                    check(first >= 0 && b.nodes() > first, "no optional probe work after the full receipt");
+                    check(probe.result().conditionalPreview() && probe.result().amount() == 5, "control lost its larger bill");
+                } finally { probe.close(); }
+                check(probeBudget.reservedBytes() == 0, "replica leaked workspace");
                 var retained = request.limited(new PlanningBudget.Exhausted(limit));
                 check(retained.amount() == 5 && retained.missing().equals(Map.of("raw", 10L)), "Smaller unfunded probe replaced full-order preview");
-                check(retained.conditionalPreview() && !retained.feasible(), "Retained refill lost its scope");
+                check(retained.conditionalPreview() && !retained.feasible() && request.attempts().fallback() == null, "Retained refill lost its scope");
                 verify(retained);
             } finally { request.close(); }
             check(b.reservedBytes() == 0, "Partial handoff leaked workspace");
@@ -68,33 +68,18 @@ public final class RequestPreviewHandoffTest {
         System.out.println("RequestPreviewHandoffTest: assertions=" + checks);
     }
 
-    private static GraphPlan<String> conditional(GraphPlan<String> p) {
-        return new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(), p.seeds(),
-                p.missingExact(), GraphPlan.Result.INCOMPLETE_MODEL, p.searchNodes(), p.planningNanos());
-    }
-
     private static void verify(GraphPlan<String> p) {
         check(!p.feasible(), "Unfunded preview became executable");
         check(p.patternTimes().equals(Map.of("make", p.amount())), "Supplied target replaced actual manufacturing");
-        PlanVerifier.verify(new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(),
-                p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, p.searchNodes(), p.planningNanos()));
-    }
-
-    @SuppressWarnings("unchecked")
-    private static CatalystPlanningWork<String> child(RequestPlanningWork<String> request, long amount) throws Exception {
-        var method = RequestPlanningWork.class.getDeclaredMethod("calculation", long.class);
-        method.setAccessible(true);
-        return (CatalystPlanningWork<String>) method.invoke(request, amount);
-    }
-
-    private static void set(RequestPlanningWork<String> request, String name, Object value) throws Exception {
-        var field = RequestPlanningWork.class.getDeclaredField(name); field.setAccessible(true); field.set(request, value);
+        var funded = p.fundedForVerification();
+        PlanVerifier.verify(funded);
+        PlanVerifier.verifyRuntimeInventory(funded);
     }
 
     private static RequestPlanningWork<String> request(long amount, boolean craftLess, boolean bounded, PlanningBudget b) {
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 2)), Map.of("book", 1L));
         return new RequestPlanningWork<>(new GraphCompiler<>(List.of(recipe)), "book", amount, Map.of(), Set.of(), null,
-                false, craftLess, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, false, bounded, b, () -> false,
+                false, craftLess, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, bounded, b, () -> false,
                 report -> { throw new AssertionError("Unexpected fallback"); });
     }
 

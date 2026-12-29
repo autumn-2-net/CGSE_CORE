@@ -3,16 +3,14 @@
 
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /** Stop between the producer's last publication and its synchronous adapter. */
 public final class AnytimeHandoffTest {
-    enum Signal { LIMIT, MEMORY, REPORT, FAIL_RESULT, LOWER, CANCEL, WRAP_CANCEL, FATAL, RUN }
+    enum Signal { LIMIT, MEMORY, REPORT, CANCEL, WRAP_CANCEL, FATAL, RUN }
     enum Kind { WORD, BILL, PROOF, PORTION }
     static GraphCompiler<String> graph(Kind k) {
         if (k == Kind.WORD)
@@ -34,7 +32,9 @@ public final class AnytimeHandoffTest {
         if (p == null) return;
         require(p.target().equals("C") && p.preserveSeeds()==ok, "identity");
         require(!bounded || p.seedOptimality()==null && p.result()!=GraphPlan.Result.FEASIBLE,"restricted optimum");
-        PlanVerifier.verify(p.feasible()?p:p.fundedForVerification());
+        var paid = p.feasible() ? p : p.fundedForVerification();
+        PlanVerifier.verify(paid);
+        PlanVerifier.verifyRuntimeInventory(paid);
         if (ok) {
             require(p.amount()==100 && p.seeds().getOrDefault("C",0L)>=1,"growth witness");
             for(var key:p.initial().keySet()) {
@@ -55,7 +55,7 @@ public final class AnytimeHandoffTest {
         return switch(s) {
             case LIMIT -> new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
             case MEMORY -> new PlanningBudget.Exhausted(PlanningBudget.Limit.MEMORY_LIMIT);
-            case REPORT, FAIL_RESULT -> new IllegalStateException("report");
+            case REPORT -> new IllegalStateException("report");
             case CANCEL -> new CancellationException("control");
             case WRAP_CANCEL -> new CompletionException(new IllegalStateException("stage", new CancellationException("nested")));
             case FATAL -> new CompletionException(new IllegalStateException("stage", new AssertionError("fatal control")));
@@ -70,35 +70,49 @@ public final class AnytimeHandoffTest {
             case PORTION -> s.plan()!=null && s.plan().feasible() && s.plan().amount()<s.requestedAmount();
         };
     }
-    @SuppressWarnings("unchecked")
-    private static void run(Kind kind, Signal failure, boolean next, boolean bounded) throws Exception {
-        var b=new PlanningBudget(0,1_500_000,4_000_000,8192,64L<<20,()->false,System::nanoTime,next);
+    private static void run(Kind kind, Signal failure, boolean bounded) {
+        // The request signal is polled at entry, then the production search owns
+        // budget checkpoints. Never replace the search or construct its result.
+        class Fault implements java.util.function.BooleanSupplier {
+            RequestPlanningWork<String> owner;
+            PlanningSnapshot<String> paid;
+            boolean entered, injected;
+
+            @Override public boolean getAsBoolean() {
+                if (!entered || paid != null || owner.attempts().primary() != null) return false;
+                var event = owner.latest();
+                if (!cut(kind, event)) return false;
+                paid = event;
+                if (failure == Signal.RUN) return false;
+                injected = true;
+                throw signal(failure);
+            }
+        }
+        var gate = new Fault();
+        var b = new PlanningBudget(0, 1_500_000, 4_000_000, 8192, 64L << 20, gate, System::nanoTime);
         var c=graph(kind);
         var r=new RequestPlanningWork<>(c,"C",kind==Kind.WORD?100L:kind==Kind.PORTION?8L:1L,
                 supply(kind),Set.of(),null,kind==Kind.WORD,kind==Kind.PORTION,"DEFAULT",
-                kind==Kind.WORD?new CatalystPolicy(16,10):CatalystPolicy.MINIMAL,true,bounded,b,()->false,x->{});
-        var key=kind+"/"+failure+"/next="+next+"/bounded="+bounded;
-        var field=RequestPlanningWork.class.getDeclaredField("current");
-        field.setAccessible(true);
-        PlanningSnapshot<String> paid=null;
+                kind==Kind.WORD?new CatalystPolicy(16,10):CatalystPolicy.MINIMAL,true,bounded,b,()->{gate.entered=true;return false;},x->{});
+        gate.owner = r;
+        var key = kind + "/" + failure + "/bounded=" + bounded;
         var first=r.latest();
         var last=first;
-        boolean injected=false, observed=false;
         try {
             require(last.revision()==0 && last.plan()==null && !last.originalInfeasible(),"new");
-            for(int i=0; i<400000; i++) {
+            while (true) {
                 boolean done;
-                try { done=r.advance(null); }
+                try { gate.entered=false; done=r.advance(null); }
                 catch(CompletionException | CancellationException interrupted){
                     Throwable fatal=PlanRetention.cause(interrupted);
-                    if(injected && fatal instanceof CancellationException && (failure==Signal.CANCEL||failure==Signal.WRAP_CANCEL) ||
-                            injected && failure==Signal.FATAL && fatal instanceof AssertionError) return;
+                    if(gate.injected && fatal instanceof CancellationException && (failure==Signal.CANCEL||failure==Signal.WRAP_CANCEL) ||
+                            gate.injected && failure==Signal.FATAL && fatal instanceof AssertionError) return;
                     throw interrupted;
                 } catch(AssertionError e){
-                    if (injected && failure==Signal.FATAL && e.getMessage().equals("fatal control")) return;
+                    if (gate.injected && failure==Signal.FATAL && e.getMessage().equals("fatal control")) return;
                     throw e;
                 } catch(PlanningFailure terminal) {
-                    require(injected && kind==Kind.PROOF && terminal.result()==GraphPlan.Result.INFEASIBLE &&
+                    require(gate.injected && kind==Kind.PROOF && terminal.result()==GraphPlan.Result.INFEASIBLE &&
                             r.latest().originalInfeasible() && r.attempts().primary().fullInfeasibilityProven(),key+" "+terminal);
                     return;
                 }
@@ -113,69 +127,60 @@ public final class AnytimeHandoffTest {
                     last=event;
                 }
                 if(done) break;
-                if (kind==Kind.BILL && !observed && field.get(r)!=null) {
-                    // A fast order can publish and retire the child in one advance.
-                    // Yield just before result(), without fabricating an event.
-                    var inner=(PlanningScheduler.Work<GraphPlan<String>>)field.get(r);
-                    field.set(r,new PlanningScheduler.Work<GraphPlan<String>>() {
-                        boolean complete;
-                        public boolean advance(PlanningScheduler.Slice slice) {
-                            if(complete)return true;
-                            complete=inner.advance(slice);
-                            return false;
-                        }
-                        public GraphPlan<String> result(){return inner.result();}
-                        public GraphPlan<String> limited(PlanningBudget.Exhausted l){return inner.limited(l);}
-                        public void close(){inner.close();}
-                    });
-                    observed=true;
-                }
-                if(paid!=null||!cut(kind,event)) continue;
-                paid=event;
-                if(failure==Signal.RUN) continue;
-                var owner=(PlanningScheduler.Work<GraphPlan<String>>)field.get(r);
-                if(owner==null) throw new AssertionError(key+" no current");
-                field.set(r,new PlanningScheduler.Work<GraphPlan<String>>() {
-                    public boolean advance(PlanningScheduler.Slice slice) {
-                        if (failure==Signal.FAIL_RESULT || failure==Signal.LOWER) return true;
-                        throw signal(failure);
-                    }
-                    public GraphPlan<String> result() {
-                        if (failure==Signal.LOWER)
-                            return new GraphPlan<>("C",event.requestedAmount(),kind==Kind.WORD,
-                                    new PlanStep.Sequence(List.of()), Map.of(), Map.of(),Map.of(),Map.of(),
-                                    GraphPlan.Result.UNKNOWN,b.nodes(),0);
-                        throw signal(failure);
-                    }
-                    public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { throw limit; }
-                    public void close() {owner.close();}
-                });
-                injected=true;
             }
-            require(failure == Signal.RUN || injected && paid != null, key + " checkpoint missed");
+            require(failure == Signal.RUN || gate.injected && gate.paid != null, key + " checkpoint missed");
             require(r.result()!=null && r.latest().plan()==r.result(),key+" terminal status mismatch");
-            require(!injected || failure!=Signal.CANCEL && failure!=Signal.WRAP_CANCEL && failure!=Signal.FATAL,key+" swallowed signal");
-            if (injected) {
+            require(!gate.injected || failure!=Signal.CANCEL && failure!=Signal.WRAP_CANCEL && failure!=Signal.FATAL,key+" swallowed signal");
+            if (gate.injected) {
                 require(!r.fallbackMode() && r.attempts().fallback()==null,key+" restarted");
-                require(r.result().amount()==paid.plan().amount()&&r.result().feasible()==paid.plan().feasible(),key+" downgraded");
+                require(r.result().amount()==gate.paid.plan().amount()&&r.result().feasible()==gate.paid.plan().feasible(),key+" downgraded");
             }
         } finally {
             r.close();
             require(first.revision()==0 && first.plan()==null,"historical snapshot changed");
             require(c.cacheMetrics().activeSearches()==0 && b.reservedBytes()==0, key+" leaked "+b.reservedBytes());
-            if(paid!=null) checkPlan(paid,kind,bounded);
-            System.out.println(key+" edge="+(paid==null?"none":paid.revision())+" injected="+injected);
+            if(gate.paid!=null) checkPlan(gate.paid,kind,bounded);
         }
     }
+    private static void adapterResultFault(Signal failure) throws Exception {
+        var budget = new PlanningBudget(0, 1_500_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
+        var owner = new RequestPlanningWork<>(graph(Kind.BILL), "C", 1, Map.of(), Set.of(), null,
+                false, false, "DEFAULT", CatalystPolicy.MINIMAL, true, false, budget, () -> false, report -> {});
+        var fault = signal(failure);
+        try (var scheduler = new PlanningScheduler(1, 4, 32, 1_000_000)) {
+            var job = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                public boolean advance(PlanningScheduler.Slice slice) { return owner.advance(slice); }
+                public CompletableFuture<?> waitingFor() { return owner.waitingFor(); }
+                public GraphPlan<String> result() {
+                    require(owner.result() == owner.latest().plan() && owner.result() != null, "missing paid answer");
+                    throw fault;
+                }
+                public GraphPlan<String> limited(PlanningBudget.Exhausted cap) { return owner.limited(cap); }
+                public void close() { owner.close(); }
+            }, budget);
+            try {
+                var delivered = job.get(10, TimeUnit.SECONDS);
+                require(fault instanceof PlanningBudget.Exhausted && delivered == owner.result(), "wrong scheduler delivery");
+            } catch (ExecutionException rejected) {
+                require(rejected.getCause() == fault && failure == Signal.REPORT, "lost adapter failure");
+            }
+            checkPlan(owner.latest(), Kind.BILL, false);
+            require(owner.result() == owner.latest().plan() && owner.result() != null && owner.attempts().fallback() == null,
+                    "adapter failure revoked receipt");
+            require(budget.reservedBytes() == 0, "adapter leaked memory");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        for (var failure : List.of(Signal.LIMIT, Signal.MEMORY, Signal.REPORT)) adapterResultFault(failure);
         int errors=0;
-        for(Kind k:Kind.values())for(boolean next:List.of(false,true)) for(boolean bounded:List.of(false,true))
+        for(Kind k:Kind.values())for(boolean bounded:List.of(false,true))
             for(Signal s:Signal.values()) {
-                if (bounded && k==Kind.PROOF || k==Kind.PROOF && s==Signal.RUN) continue;
-                try {run(k,s,next,bounded);}
+                if (k == Kind.PROOF && (bounded || s == Signal.RUN)) continue;
+                try {run(k,s,bounded);}
                 catch(AssertionError|RuntimeException error){
                     errors++;
-                    System.err.println("BAD "+k+" "+s+" "+next+" "+bounded+" "+error);
+                    System.err.println("BAD "+k+" "+s+" "+bounded+" "+error);
                 }
             }
         if(errors>0)throw new AssertionError("failures="+errors);

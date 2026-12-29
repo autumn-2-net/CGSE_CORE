@@ -1,6 +1,5 @@
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -14,9 +13,10 @@ public final class RequestRecoveryEntryTest {
         budgetIdentity();
         reviewAfterRecovery();
         for (int workers : new int[]{1, 4}) {
-            for (String cause : List.of("work", "compilation", "time", "memory", "graph", "unknown"))
+            for (String cause : List.of("work", "compilation", "time", "memory", "graph"))
                 transition(cause, workers);
             stopsOnResult(workers);
+            unknownTarget(workers);
             ordinaryRecoveryDoesNotInferSeeds(workers);
         }
         failedRecovery();
@@ -51,21 +51,20 @@ public final class RequestRecoveryEntryTest {
     private static void reviewAfterRecovery() {
         for (boolean limited : List.of(true, false)) for (boolean cancel : List.of(false, true)) {
             var stop = new java.util.concurrent.atomic.AtomicBoolean();
-            var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, stop::get, System::nanoTime, true);
+            var budget = new PlanningBudget(0, WORK, WORK, 8192, BYTES, stop::get, System::nanoTime);
             budget.enableMetrics();
             var request = new RequestPlanningWork<>(new GraphCompiler<>(chain(1)), "k1", 1, Map.of(), Set.of(), null,
                     true, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, budget, stop::get, ignored -> {});
             PlanningBudget review;
             try {
-                if (limited) {
-                    // Pause at the scheduler boundary with a verified bill on the
-                    // second frontier, then harvest it through limited() below.
-                    set(request, "advancing", true);
-                    request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
-                    set(request, "advancing", false);
-                    var step = (java.util.function.BooleanSupplier) get(request, "fallbackStep");
-                    while (!step.getAsBoolean()) {}
+            if (limited) {
+                budget.compilationCharge(WORK);
+                while (request.activeBudget() == budget) check(!request.advance(null), "missing recovery attempt");
+                while (request.latest().plan() == null) {
+                    boolean done = request.advance(null);
+                    check(!done || request.latest().plan() != null, "no checked recovery bill");
                 }
+            }
                 var plan = request.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
                 check(request.fallbackMode() && !plan.missingExact().isEmpty(), "Expected a restricted supply preview");
                 review = request.activeBudget();
@@ -94,59 +93,81 @@ public final class RequestRecoveryEntryTest {
         var budget = new PlanningBudget(cause.equals("time") ? 20 : 0, WORK, BYTES, () -> false, clock::get);
         budget.enableMetrics();
         var request = request(chain(540), "k540", budget);
-        if (cause.equals("work")) for (int i = 0; i < WORK; i++) budget.check();
-        if (cause.equals("compilation")) for (int i = 0; i < WORK; i++) budget.compilationCheck();
+        if (cause.equals("work")) budget.charge(WORK);
+        if (cause.equals("compilation")) budget.compilationCharge(WORK);
         if (cause.equals("time")) { budget.start(); clock.set(20_000_000L); }
-        if (cause.equals("memory")) {
-            budget.reserve(BYTES);
-            set(request, "current", new PlanningScheduler.Work<GraphPlan<String>>() {
-                public boolean advance(PlanningScheduler.Slice slice) { budget.reserve(1); return false; }
-                public GraphPlan<String> result() { throw new AssertionError(); }
-                public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return failure("k540", GraphPlan.Result.MEMORY_LIMIT); }
-                public void close() { budget.release(BYTES); }
-            });
-        }
-        if (cause.equals("graph") || cause.equals("unknown"))
-            set(request, "current", completed(failure("k540", cause.equals("graph") ? GraphPlan.Result.GRAPH_LIMIT : GraphPlan.Result.UNKNOWN)));
+        var memory = cause.equals("memory");
+        if (memory) budget.reserve(BYTES);
         try (var scheduler = new PlanningScheduler(workers, 4, 32, 1_000_000L)) {
-            var plan = scheduler.submit(request, budget).get(45, TimeUnit.SECONDS);
+            var plan = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
+                boolean held = memory;
+
+                public boolean advance(PlanningScheduler.Slice slice) {
+                    if (cause.equals("graph")) throw new PlanningBudget.Exhausted(PlanningBudget.Limit.GRAPH_LIMIT);
+                    try { return request.advance(slice); }
+                    finally { if (request.activeBudget() != budget) release(); }
+                }
+
+                public GraphPlan<String> result() { return request.result(); }
+                public GraphPlan<String> limited(PlanningBudget.Exhausted stop) { return request.limited(stop); }
+                public PlanningBudget activeBudget() { return request.activeBudget(); }
+                public CompletableFuture<?> waitingFor() { return request.waitingFor(); }
+                public void close() { release(); request.close(); }
+
+                private void release() {
+                    if (held) {
+                        held = false;
+                        budget.release(BYTES);
+                    }
+                }
+            }, budget).get(45, TimeUnit.SECONDS);
             check(plan.feasible() && plan.patternTimes().size() == 540, cause + ": fresh solve failed");
             PlanVerifier.verify(plan);
             check(request.fallbackMode(), cause + ": no ACYCLIC result");
         }
-        var second = (PlanningBudget) get(request, "fallbackBudget");
-        check(second != null && second.searchWork() > 0 && second.compilationWork() > 0, cause + ": no second account");
+        var second = request.activeBudget();
+        check(second != budget && second.searchWork() > 0 && second.compilationWork() > 0, cause + ": no second account");
         check(second.searchWork() <= WORK && second.compilationWork() <= WORK, cause + ": wrong caps");
         check(budget.reservedBytes() == 0 && second.reservedBytes() == 0, cause + ": leaked memory");
-        check(budget.diagnostics().contains("mode=ACYCLIC"), "Missing progress diagnostic");
+        var expected = switch (cause) {
+            case "memory" -> PlanningBudget.Limit.MEMORY_LIMIT;
+            case "graph" -> PlanningBudget.Limit.GRAPH_LIMIT;
+            case "time" -> PlanningBudget.Limit.TIMEOUT;
+            default -> PlanningBudget.Limit.SEARCH_LIMIT;
+        };
+        check(request.attempts().primary().stoppedBy() == expected &&
+                request.attempts().fallback().mode() == GraphMode.ACYCLIC, "wrong handoff " + request.attempts());
+    }
+
+    private static void unknownTarget(int workers) throws Exception {
+        var budget = new PlanningBudget(0, WORK, BYTES, () -> false, System::nanoTime);
+        var work = request(chain(1), "absent", budget);
+        try (var scheduler = new PlanningScheduler(workers, 4, 32, 1_000_000)) {
+            try {
+                scheduler.submit(work, budget).get(10, TimeUnit.SECONDS);
+                throw new AssertionError("no pattern produced the requested target");
+            } catch (ExecutionException stopped) {
+                check(PlanningFailure.result(stopped) == GraphPlan.Result.UNKNOWN &&
+                        work.attempts().fallback() != null && !work.latest().originalInfeasible(), "unknown " + work.attempts());
+            }
+        }
+        check(work.activeBudget().reservedBytes() == 0 && budget.reservedBytes() == 0, "No-pattern leak");
     }
 
     private static void stopsOnResult(int workers) throws Exception {
-        var compiler = new GraphCompiler<>(chain(1));
-        GraphPlan<String> supply;
-        try (var planning = new WorkClose<>(new GraphPlanningWork<>(compiler, "k1", 1, Map.of(), false, true,
-                new PlanningBudget(0, WORK, () -> false)))) {
-            while (!planning.work.step()) {}
-            supply = planning.work.result();
+        var b = new PlanningBudget(0, WORK, () -> false);
+        var request = new RequestPlanningWork<>(new GraphCompiler<>(chain(1)), "k1", 1, Map.of(), Set.of(), null,
+                false, false, "REPORT_MISSING_ITEMS", CatalystPolicy.MINIMAL, true, false, b, () -> false,
+                ignored -> { throw new AssertionError("verified full bill entered recovery"); });
+        try (var scheduler = new PlanningScheduler(workers, 4, 32, 1_000_000)) {
+            var paid = scheduler.submit(request, b).get(10, TimeUnit.SECONDS);
+            check(paid.missing().equals(Map.of("k0", 1L)) && paid.patternTimes().equals(Map.of("r0", 1L)),
+                    "Expected exact shortage");
+            PlanVerifier.verify(paid.fundedForVerification());
+            PlanVerifier.verifyRuntimeInventory(paid.fundedForVerification());
         }
-        check(!supply.missingExact().isEmpty(), "Expected verified supply bill");
-        PlanVerifier.verify(new GraphPlan<>(supply.target(), supply.amount(), supply.preserveSeeds(), supply.steps(),
-                supply.recipes(), supply.initialExact(), supply.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
-        for (var plan : List.of(supply, failure("k1", GraphPlan.Result.INFEASIBLE),
-                failure("k1", GraphPlan.Result.UNSUPPORTED_PATTERN_SEMANTICS))) {
-            var b = new PlanningBudget(0, WORK, () -> false);
-            var r = request(chain(1), "k1", b);
-            set(r, "current", completed(plan));
-            try (var scheduler = new PlanningScheduler(workers, 4, 32, 1_000_000)) {
-                try {
-                    var actual = scheduler.submit(r, b).get(10, TimeUnit.SECONDS);
-                    check(actual == supply, "Invalid negative became success");
-                } catch (ExecutionException e) {
-                    check(plan != supply && e.getCause() instanceof PlanningFailure, "Wrong final result: " + e.getCause());
-                }
-            }
-            check(get(r, "fallbackBudget") == null, "Valid preview/proof/unsupported started second solve");
-        }
+        check(b.reservedBytes() == 0 && request.activeBudget() == b && request.latest().originalInfeasible() &&
+                request.attempts().fallback() == null, "Valid preview or proof started a second solve");
     }
 
     private static void failedRecovery() throws Exception {
@@ -158,7 +179,7 @@ public final class RequestRecoveryEntryTest {
                 check(expected.getCause() instanceof PlanningBudget.Exhausted, "Lost original limit or null-work crash: " + expected.getCause());
             }
         }
-        check(get(r, "fallbackBudget") != null, "Limit did not start recovery");
+        check(r.activeBudget() != b && r.attempts().fallback() != null, "Limit did not start recovery");
     }
 
     private static void ordinaryRecoveryDoesNotInferSeeds(int workers) throws Exception {
@@ -188,8 +209,8 @@ public final class RequestRecoveryEntryTest {
                 check(plan.feasible() != explicitReserve, "Ordinary reserve bill became executable");
                 PlanVerifier.verify(new GraphPlan<>(plan.target(), plan.amount(), plan.preserveSeeds(), plan.steps(),
                         plan.recipes(), plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
-                var second = (PlanningBudget) get(request, "fallbackBudget");
-                check(!second.diagnostics().contains("catalysts"), "Recovery ran catalyst-policy trials");
+                var second = request.activeBudget();
+                check(second != budget && request.attempts().fallback().mode() == GraphMode.ACYCLIC, "Recovery used wrong graph mode");
                 check(budget.reservedBytes() == 0 && second.reservedBytes() == 0, "Ordinary recovery leaked workspace");
             }
         }
@@ -205,28 +226,9 @@ public final class RequestRecoveryEntryTest {
                 List.of(new GraphRecipe.Slot<>("k" + i, 1)), Map.of("k" + (i + 1), 1L)));
         return result;
     }
-    private static GraphPlan<String> failure(String target, GraphPlan.Result reason) {
-        return new GraphPlan<>(target, 1, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of(), Map.of(), Map.of(), reason, 0, 0);
-    }
-    private static PlanningScheduler.Work<GraphPlan<String>> completed(GraphPlan<String> plan) {
-        return new PlanningScheduler.Work<>() {
-            public boolean advance(PlanningScheduler.Slice slice) { return true; }
-            public GraphPlan<String> result() { return plan; }
-            public GraphPlan<String> limited(PlanningBudget.Exhausted limit) { return plan; }
-        };
-    }
-    private record WorkClose<K>(GraphPlanningWork<K> work) implements AutoCloseable { public void close() { work.close(); } }
     private static void expectLimit(Runnable action, PlanningBudget.Limit expected) {
         try { action.run(); throw new AssertionError("Expected " + expected); }
         catch (PlanningBudget.Exhausted e) { check(e.limit() == expected, "Wrong limit " + e.limit()); }
     }
     private static void check(boolean value, String why) { checks++; if (!value) throw new AssertionError(why); }
-    private static Object get(Object obj, String name) {
-        try { Field f = obj.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(obj); }
-        catch (ReflectiveOperationException e) { throw new AssertionError(e); }
-    }
-    private static void set(Object obj, String name, Object value) {
-        try { Field f = obj.getClass().getDeclaredField(name); f.setAccessible(true); f.set(obj, value); }
-        catch (ReflectiveOperationException e) { throw new AssertionError(e); }
-    }
 }
