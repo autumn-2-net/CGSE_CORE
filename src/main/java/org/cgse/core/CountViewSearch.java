@@ -509,7 +509,8 @@ final class CountViewSearch implements AutoCloseable {
     private boolean stepLp(Search scout) {
         var view = scout.view;
         var domains = scout.probeDomains;
-        try (var result = scout.probe.solve(view.rows(), domains.lower(), domains.upper(), scout.lpFocus, budget)) {
+        try (var result = scout.probe.pending() ? scout.probe.resume() :
+                scout.probe.solve(view.rows(), domains.lower(), domains.upper(), scout.lpFocus, budget)) {
             if (result == null) return !scout.probe.pending();
             if (mode != CountPortfolioPolicy.Mode.PROOF && retainLpProposal(scout, view, domains, result.integerPoint)) return true;
             if (result.cut != null && !view.rows().contains(result.cut.row())) {

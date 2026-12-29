@@ -68,24 +68,7 @@ final class CountLpLearning {
                 }
                 var helper = new CountLpLearning(budget, integerDomains);
                 if (projection != null) {
-                    if (projection.matches(rows, lower, upper, helper)) {
-                        // A suspended tableau owns the projected matrix. Only the
-                        // dual weights, exact row sum and lifted point need scratch.
-                        long bytes = 4096L + 1024L * lower.length + 640L * rows.size();
-                        if (!budget.tryReserve(bytes)) {
-                            numerical.close();
-                            clearProjection();
-                            return null;
-                        }
-                        try {
-                            var result = helper.solveProjected(rows, lower, upper, bytes, numerical, projection, this);
-                            if (result != null) bytes = 0;
-                            return result;
-                        } finally {
-                            budget.release(bytes);
-                            if (!pending()) clearProjection();
-                        }
-                    }
+                    if (projection.matches(rows, lower, upper, helper)) return resume();
                     // Even if preparation of the new model fails, no old cold
                     // state may keep its owner waiting for a different scope.
                     numerical.close();
@@ -111,6 +94,39 @@ final class CountLpLearning {
                 clearProjection();
                 clearStructure();
                 throw failure;
+            }
+        }
+
+        /** Continue the immutable projected problem, without rescanning caller-owned arrays.
+         * Clients with mutable inputs must use solve() to check for a changed problem. */
+        Result resume() {
+            if (projection == null || !pending()) throw new IllegalStateException("No suspended LP");
+            long bytes = 4096L + 1024L * projection.map().length + 640L * projection.rows().size();
+            long held = 0;
+            try {
+                if (!budget.tryReserveAfterCache(bytes)) {
+                    numerical.close();
+                    clearProjection();
+                    return null;
+                }
+                held = bytes;
+                var helper = new CountLpLearning(budget, integerDomains);
+                var result = helper.solveProjected(projection.rows(), projection.low(), projection.high(),
+                        bytes, numerical, projection, this);
+                if (result != null) held = 0;
+                return result;
+            } catch (Stop unsupported) {
+                numerical.close();
+                clearProjection();
+                return null;
+            } catch (RuntimeException | Error failure) {
+                numerical.close();
+                clearProjection();
+                clearStructure();
+                throw failure;
+            } finally {
+                budget.release(held);
+                if (!pending()) clearProjection();
             }
         }
 

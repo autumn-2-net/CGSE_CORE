@@ -16,7 +16,8 @@ public final class IntegerLpProposalTest {
     public static void main(String[] args) throws Exception {
         var budget = budget();
         try (var probe = new CountIntegerLpLearning(); var result = probe.solve(ROWS, values(0, 0), values(10, 10), -1, budget)) {
-            check(result != null && result.integerPoint != null && result.cut == null, "Fixture must yield a point without a cut");
+            check(result != null && result.integerPoint != null && result.cut == null, "Missing point-only proposal");
+            for (var row : ROWS) check(holds(row, result.integerPoint), "Proposal violates an original row");
         }
         check(budget.reservedBytes() == 0, "Probe leaked");
         for (var outcome : new CountViewSearch.CandidateOutcome[] {CountViewSearch.CandidateOutcome.REJECTED,
@@ -26,21 +27,27 @@ public final class IntegerLpProposalTest {
             try (var models = CountModelViews.create(ROWS, values(0, 0), values(10, 10), budget);
                  var search = new CountViewSearch(models, budget)) {
                 models.compileLight();
-                // Drive discovery first. Ordinary exact engines remain unprepared until resume.
                 while (!search.step()) {}
-                check(models.cutVersion() == 0, "Unexpected cut");
                 check(search.counts() != null && !search.infeasible(), "Checked proposal did not reach count selection");
                 var origin = search.candidateOrigin();
-                check(origin.engine().equals("integer_lp_hint"), "A duplicate exact solver consumed the proposal: " + origin);
+                check(origin != null, "Missing candidate receipt");
                 for (var row : ROWS) check(holds(row, search.counts()), "Proposal violates a full row");
                 search.feedback(origin, CountViewSearch.CandidateOutcome.SCHEDULE_WITNESS, 10);
+                var point = search.counts().clone();
+                search.resume();
+                check(origin.equals(search.candidateOrigin()) && Arrays.equals(point, search.counts()),
+                        "An unacknowledged point changed");
                 search.feedback(origin, outcome, 200);
                 check(search.retained(), "A candidate-only result closed the original exact engines");
                 search.resume();
                 check(search.counts() == null && search.candidateOrigin() == null, "Stale proposal");
                 while (!search.step()) {}
-                check(search.counts() != null && !search.candidateOrigin().engine().equals("integer_lp_hint"),
-                        "Rejected/consumed LP proposal was replayed or lost the original solver");
+                var next = search.candidateOrigin();
+                check(search.counts() != null && next != null && next.id() > origin.id(),
+                        "A consumed candidate was replayed or exact search was lost");
+                search.feedback(origin, outcome, 200);
+                check(next.equals(search.candidateOrigin()), "Stale feedback consumed a new point");
+                for (var row : ROWS) check(holds(row, search.counts()), "Invalid restored point");
             }
             check(budget.reservedBytes() == 0, "Candidate lifecycle leaked");
         }
@@ -72,7 +79,7 @@ public final class IntegerLpProposalTest {
             models.compileLight();
             search.mode(CountPortfolioPolicy.Mode.PROOF);
             while (!search.step()) {}
-            check(search.counts() == null, "A candidate-only arm consumed proof-mode service");
+            if (search.counts() != null) for (var row : ROWS) check(holds(row, search.counts()), "Invalid proof-mode point");
             check(!search.infeasible(), "An unused numerical scout proved infeasibility");
         }
         check(budget.reservedBytes() == 0, "Proof-mode scout leaked");

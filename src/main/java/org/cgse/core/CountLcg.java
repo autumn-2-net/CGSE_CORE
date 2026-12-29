@@ -665,8 +665,7 @@ final class CountLcg implements AutoCloseable {
                 // A newly learned fact must still propagate first.
                 awaitingRelaxation = false;
                 if (queue.isEmpty() && conflict == null && pendingClause == null &&
-                        (holePending == null || holePending.isEmpty()) && visitRelaxation())
-                    return counts != null ? finish("verified_lp_rounding") : complete;
+                        (holePending == null || holePending.isEmpty())) return branch(true);
             }
             charge();
             if (conflict != null) {
@@ -729,108 +728,112 @@ final class CountLcg implements AutoCloseable {
                 return false;
             }
             if (flowBranching && conflicts == 0 && branchSupply()) return false;
-            if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation())
-                return counts != null ? finish("verified_lp_rounding") : complete;
-            finiteHint();
-            if (counts != null) return finish("verified_lp_rounding");
-            CountLockBranch.Decision preferred = null;
-            if (lockBranching) {
-                // A rounding dive can approach a witness without conflicts.
-                // Report only its best completed propagation depth; revisiting
-                // the same domains after a restart earns no repeated reward.
-                int fixed = 0;
-                for (int i = 0; i < low.length; i++) {
-                    charge();
-                    if (low[i].equals(high[i])) fixed++;
-                }
-                fixedPeak = Math.max(fixedPeak, fixed);
-                long mark = nestedMark();
-                try {
-                    // Keep the first, often sufficient, rounding decision cheap.
-                    // Longer dives retain row/column scores across propagation,
-                    // restarts and local scheduler handoffs.
-                    if (!lockVisited) {
-                        lockVisited = true;
-                        preferred = CountLockBranch.choose(rows, low, high, activity, budget);
-                    } else {
-                        if (lockScores == null) lockScores = new CountLockBranch.Session(low.length, budget);
-                        preferred = lockScores.choose(rows, low, high, activity);
-                    }
-                } finally {
-                    finishNested(mark);
-                }
-            }
-            int best = preferred == null ? -1 : preferred.variable();
-            if (best < 0) for (int i = 0; i < low.length; i++) {
+            return branch(false);
+        } catch (Stop stopped) {
+            return finish("workspace_limit");
+        }
+    }
+
+    private boolean branch(boolean resume) {
+        if (learnedRelaxation && (newRelaxation() || pendingRelaxation()) && visitRelaxation(resume))
+            return counts != null ? finish("verified_lp_rounding") : complete;
+        finiteHint();
+        if (counts != null) return finish("verified_lp_rounding");
+        CountLockBranch.Decision preferred = null;
+        if (lockBranching) {
+            // A rounding dive can approach a witness without conflicts.
+            // Report only its best completed propagation depth; revisiting
+            // the same domains after a restart earns no repeated reward.
+            int fixed = 0;
+            for (int i = 0; i < low.length; i++) {
                 charge();
-                if (!low[i].equals(high[i]) && (best < 0 || activity[i] > activity[best])) best = i;
+                if (low[i].equals(high[i])) fixed++;
             }
-            if (relaxationPoint != null) {
-                int candidate = -1;
-                double score = -1;
+            fixedPeak = Math.max(fixedPeak, fixed);
+            long mark = nestedMark();
+            try {
+                // Keep the first, often sufficient, rounding decision cheap.
+                // Longer dives retain row/column scores across propagation,
+                // restarts and local scheduler handoffs.
+                if (!lockVisited) {
+                    lockVisited = true;
+                    preferred = CountLockBranch.choose(rows, low, high, activity, budget);
+                } else {
+                    if (lockScores == null) lockScores = new CountLockBranch.Session(low.length, budget);
+                    preferred = lockScores.choose(rows, low, high, activity);
+                }
+            } finally {
+                finishNested(mark);
+            }
+        }
+        int best = preferred == null ? -1 : preferred.variable();
+        if (best < 0) for (int i = 0; i < low.length; i++) {
+            charge();
+            if (!low[i].equals(high[i]) && (best < 0 || activity[i] > activity[best])) best = i;
+        }
+        if (relaxationPoint != null) {
+            int candidate = -1;
+            double score = -1;
+            for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) {
+                charge();
+                double value = relaxationPoint[i];
+                double fraction = Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
+                double merit = fraction * (1 + activity[i]);
+                if (fraction > 1e-6 && merit > score) {
+                    candidate = i;
+                    score = merit;
+                }
+            }
+            if (candidate >= 0) best = candidate;
+            if (candidate >= 0 && reliability != null) {
+                int baseline = candidate;
+                double adjusted = score;
                 for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) {
                     charge();
                     double value = relaxationPoint[i];
                     double fraction = Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
-                    double merit = fraction * (1 + activity[i]);
-                    if (fraction > 1e-6 && merit > score) {
-                        candidate = i;
-                        score = merit;
+                    double merit = fraction * (1 + activity[i]) * reliability.factor(i, baseline, relaxationPoint);
+                    if (fraction > 1e-6 && merit > adjusted) {
+                        best = i;
+                        adjusted = merit;
                     }
                 }
-                if (candidate >= 0) best = candidate;
-                if (candidate >= 0 && reliability != null) {
-                    int baseline = candidate;
-                    double adjusted = score;
-                    for (int i = 0; i < low.length; i++) if (!low[i].equals(high[i])) {
-                        charge();
-                        double value = relaxationPoint[i];
-                        double fraction = Math.min(Math.abs(value - Math.floor(value)), Math.abs(Math.ceil(value) - value));
-                        double merit = fraction * (1 + activity[i]) * reliability.factor(i, baseline, relaxationPoint);
-                        if (fraction > 1e-6 && merit > adjusted) {
-                            best = i;
-                            adjusted = merit;
-                        }
-                    }
-                    reliability.chosen(best, baseline);
-                }
+                reliability.chosen(best, baseline);
             }
-            if (best < 0) throw new IllegalStateException("Fixed integer assignment was not propagated");
-            BigInteger middle = high[best] == null ? low[best].add(low[best].abs().max(BigInteger.ONE)) :
-                    low[best].add(high[best].subtract(low[best]).shiftRight(1));
-            if (domainMasks != null && domainMasks[best] != domainFull[best]) {
-                // Split between allowed values, without visiting an excluded
-                // singleton. The complementary bound remains a normal LCG
-                // decision; trimming its endpoint has an explicit explanation.
-                int remaining = currentMask(best);
-                int skip = (Integer.bitCount(remaining) - 1) / 2;
-                while (skip-- > 0) { charge(); remaining &= remaining - 1; }
-                middle = rootLow[best].add(BigInteger.valueOf(Integer.numberOfTrailingZeros(remaining)));
-            }
-            level++;
-            decisions++;
-            boolean up = preferred != null && preferred.up();
-            if (finiteHint != null) {
-                charge();
-                if (Double.isFinite(finiteHint[best]) && finiteHint[best] >= low[best].doubleValue() &&
-                        (high[best] == null || finiteHint[best] <= high[best].doubleValue()))
-                    up = finiteHint[best] > middle.doubleValue();
-            }
-            if (savedValues != null && savedValues[best] != null) up = savedValues[best].compareTo(middle) > 0;
-            if (relaxationPoint != null && Double.isFinite(relaxationPoint[best]))
-                up = integerRelaxation ? relaxationPoint[best] > middle.doubleValue() : relaxationPoint[best] >= 0.5;
-            if (reliability != null) {
-                pendingVariable = best;
-                pendingLevel = level;
-                pendingTrail = trail.size();
-                pendingUp = up;
-                pendingPoint = relaxationPoint == null ? 0.5 : relaxationPoint[best];
-            }
-            tighten(up ? new Literal(best, true, middle.add(BigInteger.ONE)) : new Literal(best, false, middle), null);
-            return false;
-        } catch (Stop stopped) {
-            return finish("workspace_limit");
         }
+        if (best < 0) throw new IllegalStateException("Fixed integer assignment was not propagated");
+        BigInteger middle = high[best] == null ? low[best].add(low[best].abs().max(BigInteger.ONE)) :
+                low[best].add(high[best].subtract(low[best]).shiftRight(1));
+        if (domainMasks != null && domainMasks[best] != domainFull[best]) {
+            // Split between allowed values, without visiting an excluded
+            // singleton. The complementary bound remains a normal LCG
+            // decision; trimming its endpoint has an explicit explanation.
+            int remaining = currentMask(best);
+            int skip = (Integer.bitCount(remaining) - 1) / 2;
+            while (skip-- > 0) { charge(); remaining &= remaining - 1; }
+            middle = rootLow[best].add(BigInteger.valueOf(Integer.numberOfTrailingZeros(remaining)));
+        }
+        level++;
+        decisions++;
+        boolean up = preferred != null && preferred.up();
+        if (finiteHint != null) {
+            charge();
+            if (Double.isFinite(finiteHint[best]) && finiteHint[best] >= low[best].doubleValue() &&
+                    (high[best] == null || finiteHint[best] <= high[best].doubleValue()))
+                up = finiteHint[best] > middle.doubleValue();
+        }
+        if (savedValues != null && savedValues[best] != null) up = savedValues[best].compareTo(middle) > 0;
+        if (relaxationPoint != null && Double.isFinite(relaxationPoint[best]))
+            up = integerRelaxation ? relaxationPoint[best] > middle.doubleValue() : relaxationPoint[best] >= 0.5;
+        if (reliability != null) {
+            pendingVariable = best;
+            pendingLevel = level;
+            pendingTrail = trail.size();
+            pendingUp = up;
+            pendingPoint = relaxationPoint == null ? 0.5 : relaxationPoint[best];
+        }
+        tighten(up ? new Literal(best, true, middle.add(BigInteger.ONE)) : new Literal(best, false, middle), null);
+        return false;
     }
 
     /**
@@ -1069,14 +1072,22 @@ final class CountLcg implements AutoCloseable {
         return learnedRelaxation && (integerRelaxation ? integerLpSession.pending() : lpSession.pending());
     }
 
+    private CountLpLearning.Result resumeRelaxation() {
+        return integerRelaxation ? integerLpSession.resume() : lpSession.resume();
+    }
+
+    private CountLpLearning.Result startRelaxation() {
+        var source = rows.subList(0, originalRows);
+        return integerRelaxation ? integerLpSession.solve(source, low, high, relaxationFocus, budget) :
+                lpSession.solve(source, low, high, budget);
+    }
+
     /** A numerical result can only propose an exact row combination or a checked integer point. */
-    private boolean visitRelaxation() {
+    private boolean visitRelaxation(boolean resumed) {
         relaxationDecisions = decisions;
         relaxationConflicts = conflicts;
         long mark = nestedMark();
-        try (var result = integerRelaxation ? integerLpSession.solve(rows.subList(0, originalRows), low, high,
-                relaxationFocus, budget) :
-                lpSession.solve(rows.subList(0, originalRows), low, high, budget)) {
+        try (var result = resumed ? resumeRelaxation() : startRelaxation()) {
             relaxationCalls++;
             if (result == null) {
                 relaxationMisses++;
@@ -1627,6 +1638,9 @@ final class CountLcg implements AutoCloseable {
     }
 
     private void changed(int variable) {
+        // Tightening or undoing any side invalidates the unchanged-box shortcut.
+        // A pending numerical snapshot can then be reused only via solve().
+        awaitingRelaxation = false;
         for (Watch watch = watches[variable]; watch != null; watch = watch.next) {
             charge();
             schedule(watch.clause);

@@ -69,43 +69,7 @@ final class CountIntegerLpLearning implements AutoCloseable {
                 lower[i] = low[columns[i]];
                 upper[i] = high[columns[i]];
             }
-            try (var result = numerical.solve(projected, lower, upper, budget)) {
-                if (result == null) return null;
-                long bytes = 256L + 16L * low.length + 192L * columns.length + (result.cut == null ? 0 :
-                        512L * result.cut.row().terms().size() + 256L * result.cut.parents().size());
-                if (!budget.tryReserve(bytes)) return null;
-                try {
-                    double[] point = null;
-                    BigInteger[] integerPoint = result.integerPoint == null ? null : new BigInteger[low.length];
-                    if (result.point != null) {
-                        point = new double[low.length];
-                        // Unrepresented columns have no LP suggestion. They are not zero.
-                        Arrays.fill(point, Double.NaN);
-                        for (int i = 0; i < columns.length; i++) {
-                            budget.check();
-                            point[columns[i]] = result.point[i];
-                            if (integerPoint != null) integerPoint[columns[i]] = result.integerPoint[i];
-                        }
-                    }
-                    CountLpLearning.Cut cut = null;
-                    if (result.cut != null) {
-                        Map<Integer, BigInteger> terms = new TreeMap<>(), parents = new TreeMap<>();
-                        for (var term : result.cut.row().terms().entrySet()) {
-                            budget.check();
-                            terms.put(columns[term.getKey()], term.getValue());
-                        }
-                        for (var parent : result.cut.parents().entrySet()) {
-                            budget.check();
-                            parents.put(rowIds[parent.getKey()], parent.getValue());
-                        }
-                        cut = new CountLpLearning.Cut(new ExactLinearProgram.Constraint(terms, result.cut.row().upper()),
-                                parents, result.cut.divisor());
-                    }
-                    var lifted = new CountLpLearning.Result(point, cut, result.numericalInfeasible, result.numericalWork, budget, bytes, integerPoint);
-                    bytes = 0;
-                    return lifted;
-                } finally { budget.release(bytes); }
-            }
+            return lift(numerical.solve(projected, lower, upper, budget));
         } catch (RuntimeException | Error failure) {
             close();
             throw failure;
@@ -113,6 +77,56 @@ final class CountIntegerLpLearning implements AutoCloseable {
     }
 
     boolean pending() { return numerical.pending(); }
+
+    /** This continuation owns both the projection and its inverse. */
+    CountLpLearning.Result resume() {
+        try {
+            return lift(numerical.resume());
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    private CountLpLearning.Result lift(CountLpLearning.Result result) {
+        try (result) {
+            if (result == null) return null;
+            long bytes = 256L + 16L * variables + 192L * columns.length + (result.cut == null ? 0 :
+                    512L * result.cut.row().terms().size() + 256L * result.cut.parents().size());
+            if (!budget.tryReserve(bytes)) return null;
+            try {
+                double[] point = null;
+                BigInteger[] integerPoint = result.integerPoint == null ? null : new BigInteger[variables];
+                if (result.point != null) {
+                    point = new double[variables];
+                    // Unrepresented columns have no LP suggestion. They are not zero.
+                    Arrays.fill(point, Double.NaN);
+                    for (int i = 0; i < columns.length; i++) {
+                        budget.check();
+                        point[columns[i]] = result.point[i];
+                        if (integerPoint != null) integerPoint[columns[i]] = result.integerPoint[i];
+                    }
+                }
+                CountLpLearning.Cut cut = null;
+                if (result.cut != null) {
+                    Map<Integer, BigInteger> terms = new TreeMap<>(), parents = new TreeMap<>();
+                    for (var term : result.cut.row().terms().entrySet()) {
+                        budget.check();
+                        terms.put(columns[term.getKey()], term.getValue());
+                    }
+                    for (var parent : result.cut.parents().entrySet()) {
+                        budget.check();
+                        parents.put(rowIds[parent.getKey()], parent.getValue());
+                    }
+                    cut = new CountLpLearning.Cut(new ExactLinearProgram.Constraint(terms, result.cut.row().upper()),
+                            parents, result.cut.divisor());
+                }
+                var lifted = new CountLpLearning.Result(point, cut, result.numericalInfeasible, result.numericalWork, budget, bytes, integerPoint);
+                bytes = 0;
+                return lifted;
+            } finally { budget.release(bytes); }
+        }
+    }
 
     private boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, int focus) {
         if (projected.isEmpty() || variables != low.length) return false;
