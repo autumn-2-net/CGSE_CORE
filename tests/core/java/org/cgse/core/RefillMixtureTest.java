@@ -15,12 +15,12 @@ public final class RefillMixtureTest {
     private static final Field IMPROVEMENT, PHASE, SOURCES;
     static {
         try {
-            IMPROVEMENT = MissingMaterialExpansion.class.getDeclaredField("improvement"); IMPROVEMENT.setAccessible(true);
-            PHASE = MissingMaterialExpansion.class.getDeclaredField("phase"); PHASE.setAccessible(true);
-            SOURCES = MissingMaterialExpansion.class.getDeclaredField("sourceSearch"); SOURCES.setAccessible(true);
+            IMPROVEMENT = CountPayments.class.getDeclaredField("improvement"); IMPROVEMENT.setAccessible(true);
+            PHASE = CountPayments.class.getDeclaredField("phase"); PHASE.setAccessible(true);
+            SOURCES = CountPayments.class.getDeclaredField("sourceSearch"); SOURCES.setAccessible(true);
         } catch (ReflectiveOperationException failure) { throw new ExceptionInInitializerError(failure); }
     }
-    private static Object child(MissingMaterialExpansion<?> expansion) throws IllegalAccessException { return IMPROVEMENT.get(expansion); }
+    private static Object child(CountPayments<?> expansion) throws IllegalAccessException { return IMPROVEMENT.get(expansion); }
     private static GraphRecipe<String> r(String id, Map<String, Long> in, Map<String, Long> out) {
         return MissingMaterialExpansionTest.recipe(id, in, out);
     }
@@ -140,7 +140,7 @@ public final class RefillMixtureTest {
                 r("r5-1", ordered("k0", 3, "raw0", 2), Map.of("k5", 1L)),
                 r("finish", ordered("k5", 2, "k4", 8), Map.of("G", 1L)));
         var stock = Map.of("raw0", 4L, "raw3", 10L); var b = MissingMaterialExpansionTest.budget(4_000_000);
-        try (var work = new MissingMaterialExpansion<>(new GraphCompiler<>(incomparable), suffix(incomparable, stock),
+        try (var work = new CountPayments<>(new GraphCompiler<>(incomparable), suffix(incomparable, stock),
                 stock, Set.of(), Set.of(), true, false, b)) {
             while (SOURCES.get(work) == null) check(!work.step(), "Source refinement was not reached");
             // Retain the original mixture-stage oracle: an incomparable partial
@@ -157,7 +157,7 @@ public final class RefillMixtureTest {
     private static void boundaries() {
         var recipes = simple(10); var stock = Map.of("R", 5L, "S", 5L); var compiler = new GraphCompiler<>(recipes);
         var b = MissingMaterialExpansionTest.budget(100_000);
-        try (var expansion = new MissingMaterialExpansion<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of("two"), true, false, b)) {
+        try (var expansion = new CountPayments<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of("two"), true, false, b)) {
             while (!expansion.step()) {}
             check(expansion.result().missing().equals(Map.of("R", 5L)), "Used an excluded source");
         }
@@ -165,7 +165,7 @@ public final class RefillMixtureTest {
         var externalRecipes = List.of(r("one", ordered("R", 1, "external", 100), Map.of("A", 1L)),
                 r("two", ordered("S", 1, "external", 200), Map.of("A", 1L)), recipes.get(2));
         b = MissingMaterialExpansionTest.budget(100_000);
-        try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(externalRecipes), suffix(externalRecipes, stock), stock,
+        try (var expansion = new CountPayments<>(new GraphCompiler<>(externalRecipes), suffix(externalRecipes, stock), stock,
                 Set.of("external"), Set.of(), true, false, b)) {
             while (!expansion.step()) {}
             check(expansion.result().feasible(), "External supply incorrectly capped a mixture");
@@ -191,7 +191,7 @@ public final class RefillMixtureTest {
         var original = new GraphPlan<>("G", 2, false, new PlanStep.Batch("finish", 2), Map.of("finish", finish),
                 Map.of("A", demand), Map.of(), Map.of("A", demand), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var b = MissingMaterialExpansionTest.budget(100_000);
-        try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
+        try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
             while (!expansion.step()) {}
             var plan = expansion.result();
             check(plan.feasible(), "Exact mixture clipped to long");
@@ -205,7 +205,7 @@ public final class RefillMixtureTest {
         for (String mode : List.of("work", "time", "memory", "cancel")) {
             var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
             var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, clock::get); long held = 0;
-            try (var expansion = new MissingMaterialExpansion<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
+            try (var expansion = new CountPayments<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
                 while (child(expansion) == null) check(!expansion.step(), "No optional mixture phase");
                 var retained = expansion.result(); check(retained.missing().equals(Map.of("R", 5L)), "Missing verified incumbent");
                 MissingMaterialExpansionTest.verify(retained, stock);
@@ -228,7 +228,7 @@ public final class RefillMixtureTest {
         }
         for (long work : new long[] {80, 128, 600, 1000}) {
             var b = MissingMaterialExpansionTest.budget(work);
-            try (var expansion = new MissingMaterialExpansion<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
+            try (var expansion = new CountPayments<>(compiler, suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
                 while (!expansion.step()) {}
                 var plan = expansion.result(); MissingMaterialExpansionTest.verify(plan, stock);
                 check(plan.feasible() || plan.missing().equals(Map.of("R", 5L)), "Soft cutoff published a partial mixture");
@@ -243,7 +243,7 @@ public final class RefillMixtureTest {
         var recipes = List.of(r("one", inputs, Map.of("A", 1L)), r("two", Map.of("S", 1L), Map.of("A", 1L)),
                 r("finish", Map.of("A", 10L), Map.of("G", 1L)));
         var cancelled = new AtomicBoolean(); var b = new PlanningBudget(0, 100_000, 4L << 20, cancelled::get, System::nanoTime);
-        try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
+        try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), suffix(recipes, stock), stock, Set.of(), Set.of(), true, false, b)) {
             for (int i = 0; child(expansion) == null || !PHASE.get(child(expansion)).toString().equals("FUNDING"); i++)
                 check(i < 10_000 && !expansion.step(), "Never suspended a wide funding scan");
             long before = b.nodes(); var entered = new CountDownLatch(1); var released = new CountDownLatch(1);

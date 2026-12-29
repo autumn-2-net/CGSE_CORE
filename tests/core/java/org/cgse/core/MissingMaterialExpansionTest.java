@@ -26,7 +26,7 @@ public final class MissingMaterialExpansionTest {
     }
     static GraphPlan<String> expand(List<GraphRecipe<String>> recipes, GraphPlan<String> plan, Map<String, Long> stock) {
         var b = budget(4_000_000); GraphPlan<String> result;
-        try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), plan, stock, Set.of(), Set.of(), true, false, b)) {
+        try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), plan, stock, Set.of(), Set.of(), true, false, b)) {
             while (!expansion.step()) {} result = expansion.result();
         }
         check(b.reservedBytes() == 0, "refill workspace leaked"); verify(result, stock); return result;
@@ -145,7 +145,7 @@ public final class MissingMaterialExpansionTest {
     static void limits() {
         var finish=recipe("finish",Map.of("A",1L),Map.of("G",1L));var recipes=List.of(finish,recipe("a",Map.of("raw",1L),Map.of("A",1L)));
         for(int limit=1;limit<160;limit++){
-            var b=budget(limit);try(var e=new MissingMaterialExpansion<>(new GraphCompiler<>(recipes),partial(finish,Map.of()),Map.of(),Set.of(),Set.of(),true,false,b)){
+            var b=budget(limit);try(var e=new CountPayments<>(new GraphCompiler<>(recipes),partial(finish,Map.of()),Map.of(),Set.of(),Set.of(),true,false,b)){
                 try{while(!e.step()){}check(e.result().missing().equals(Map.of("raw",1L)),"partial boundary published");}catch(PlanningBudget.Exhausted expected){}
             }check(b.reservedBytes()==0,"limited expansion leaked "+limit);
         }
@@ -184,7 +184,7 @@ public final class MissingMaterialExpansionTest {
         var count=BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
         var plan=new GraphPlan<>("G",2,true,new PlanStep.Batch("finish",2),Map.of("finish",finish),Map.of("A",count),Map.of(),Map.of("A",count),GraphPlan.Result.MISSING_INPUT,0,0);
         var b=budget(5000);
-        try(var e=new MissingMaterialExpansion<>(new GraphCompiler<>(List.of(finish,make)),plan,Map.of(),Set.of(),Set.of(),true,false,b)){
+        try(var e=new CountPayments<>(new GraphCompiler<>(List.of(finish,make)),plan,Map.of(),Set.of(),Set.of(),true,false,b)){
             while(!e.step()){}
             var p=e.result();check(p.missingExact().equals(Map.of("raw",count.multiply(BigInteger.TWO))),"wide refill lost units");
             check(p.patternTimesExact().get("make").equals(count),"wide prefix count changed");

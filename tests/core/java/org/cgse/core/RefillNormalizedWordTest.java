@@ -132,7 +132,7 @@ public final class RefillNormalizedWordTest {
    var f=fixture(parts,width,factor,3,2,3,separated,reverse,shape);var catalog=new ArrayList<>(f.plan.recipes().values());
    for(int i=0;i<8;i++)catalog.add(MissingMaterialExpansionTest.recipe("feed"+i,Map.of(i==7?"raw":"feed"+(i+1),1L),Map.of(i==0?"feed":"feed"+i,1L)));
    var b=budget();
-   try(var e=new MissingMaterialExpansion<>(new GraphCompiler<>(catalog),f.plan,f.stock,Set.of(),Set.of(),true,false,b)) {
+   try(var e=new CountPayments<>(new GraphCompiler<>(catalog),f.plan,f.stock,Set.of(),Set.of(),true,false,b)) {
     while(!e.step()){}var p=e.result();RefillWordPruningTest.literalVerify(p,f.stock,Set.of());
     check(p.missingExact().keySet().stream().allMatch(k->k.equals("A")||k.equals("raw")||k.startsWith("rawSide")),"Left a craftable intermediate shortage");
     check(p.missingExact().get("raw").compareTo(BigInteger.valueOf((f.needed+2)*factor))<=0,"Worsened terminal supply");

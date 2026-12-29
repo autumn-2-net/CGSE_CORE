@@ -76,21 +76,17 @@ public final class RebuiltBillTest {
         boolean[] expired={false};
         var b=new PlanningBudget(1000,1_000_000,1_000_000,8192,16L<<20,
                 ()->false,()->expired[0]?2_000_000_000L:0L,mode.endsWith("Next"));
-        try(var order=new RefillProducerOrder<>(c,first.missingExact().keySet(),Set.of(),Set.of(),b)) {
-            while(!order.step()) {}
-            try(var search=new RefillPlanningSearch<>(c,first,order,Map.of(),Set.of(),Set.of(),true,false,b)
-                    .retainTrades(true)) {
-                while (!search.step()) {
-                    var now = search.result();
-                    if (duplicate(now) || !keeps(first, now)) throw new AssertionError("Non-atomic replacement");
-                    if (!mode.contains("whole") && now != first) expired[0] = true;
-                }
-                if (!mode.contains("whole") && !expired[0]) throw new AssertionError("Missed replacement");
-                var p=search.result();
-                rows(p).forEach(RebuiltBillTest::check);
-                if(!keeps(first,p)) throw new AssertionError("Duplicate consumed a place and evicted a paid alternative");
-                if(duplicate(p)) throw new AssertionError("Same execution counts, reserves and bill occur twice");
+        try(var search=new CountPayments<>(c,first,Map.of(),Set.of(),Set.of(),true,false,b)) {
+            while (!search.step()) {
+                var now = search.result();
+                if (duplicate(now) || !keeps(first, now)) throw new AssertionError("Non-atomic replacement");
+                if (!mode.contains("whole") && now != first) expired[0] = true;
             }
+            if (!mode.contains("whole") && !expired[0]) throw new AssertionError("Missed replacement");
+            var p=search.result();
+            rows(p).forEach(RebuiltBillTest::check);
+            if(!keeps(first,p)) throw new AssertionError("Duplicate consumed a place and evicted a paid alternative");
+            if(duplicate(p)) throw new AssertionError("Same execution counts, reserves and bill occur twice");
         }
         if(b.reservedBytes()!=0) throw new AssertionError("ledger leak");
     }

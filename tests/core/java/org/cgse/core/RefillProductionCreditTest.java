@@ -55,7 +55,7 @@ public final class RefillProductionCreditTest {
             var original = new GraphPlan<>("T", 1, false, new PlanStep.Batch("old", 1),
                     Map.of("old", expensive), initial, Map.of(), initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
             var budget = new PlanningBudget(0, 131072, 16L << 20, () -> false, System::nanoTime);
-            try (var search = new RefillSourceSearch<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, budget)) {
+            try (var search = new CountSourceMoves<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, budget, null)) {
                 while (!search.step()) {}
                 var plan = search.result();
                 check(plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), mode + " preserved unnecessary old production: " + plan.missingExact());

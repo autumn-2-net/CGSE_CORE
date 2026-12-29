@@ -57,16 +57,13 @@ public final class RefillBoundarySearchTest {
 
         var cancel = new AtomicBoolean(); var budget = new PlanningBudget(0, 4_000_000, 64L << 20, cancel::get, System::nanoTime);
         var compiler = new GraphCompiler<>(recipes);
-        try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) {}
-            long held = budget.reservedBytes();
-            try (var search = new RefillPlanningSearch<>(compiler, original, order, Map.of(), Set.of(), Set.of(), true, false, budget)) {
-                cancel.set(true);
-                try { search.step(); throw new AssertionError("Cancellation ignored"); }
-                catch (CancellationException expected) { }
-            }
-            check(budget.reservedBytes() == held, "cancelled search leaked"); cancel.set(false);
+        long held = budget.reservedBytes();
+        try (var search = new CountPayments<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, budget)) {
+            cancel.set(true);
+            try { search.step(); throw new AssertionError("Cancellation ignored"); }
+            catch (CancellationException expected) { }
         }
+        check(budget.reservedBytes() == held, "cancelled search leaked"); cancel.set(false);
         check(budget.reservedBytes() == 0, "support charge leaked");
         System.out.println("RefillBoundarySearchTest PASS: base-only, funded cycle, concentrated cycle and cancellation");
     }
@@ -109,17 +106,14 @@ public final class RefillBoundarySearchTest {
                     GraphPlan.Result.MISSING_INPUT, 0, 0);
             var compiler = new GraphCompiler<>(recipes);
             var b = new PlanningBudget(0, 1_000_000, 8L << 20, () -> false, System::nanoTime);
-            try (var order = new RefillProducerOrder<>(compiler, initial.keySet(), Set.of(), Set.of(), b)) {
-                while (!order.step()) {}
-                try (var search = new RefillPlanningSearch<>(compiler, original, order, Map.of("A", 1L),
-                        Set.of(), Set.of(), true, false, b).retainTrades(true)) {
-                    while (!search.step()) {}
-                    check(search.result().missingExact().equals(Map.of("ore", BigInteger.valueOf(9))),
-                            "Canonical candidate skipped the terminal-funded solve: " + search.result().missingExact());
-                    check(search.result().alternatives().stream().anyMatch(p -> p.missingExact().equals(original.missingExact())),
-                            "Canonical reconstruction discarded the incomparable original supply option");
-                    RefillWordPruningTest.literalVerify(search.result(), Map.of("A", 1L), Set.of());
-                }
+            try (var search = new CountPayments<>(compiler, original, Map.of("A", 1L),
+                    Set.of(), Set.of(), true, false, b)) {
+                while (!search.step()) {}
+                check(search.result().missingExact().equals(Map.of("ore", BigInteger.valueOf(9))),
+                        "Canonical candidate skipped the terminal-funded solve: " + search.result().missingExact());
+                check(search.result().alternatives().stream().anyMatch(p -> p.missingExact().equals(original.missingExact())),
+                        "Canonical reconstruction discarded the incomparable original supply option");
+                RefillWordPruningTest.literalVerify(search.result(), Map.of("A", 1L), Set.of());
             }
             check(b.reservedBytes() == 0, "Canonical continuation leaked");
         }
@@ -129,12 +123,9 @@ public final class RefillBoundarySearchTest {
         var compiler = new GraphCompiler<>(recipes);
         var budget = new PlanningBudget(0, 8_000_000, 128L << 20, () -> false, System::nanoTime);
         GraphPlan<String> result;
-        try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) {}
-            try (var search = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), Set.of(), true, false, budget)) {
-                while (!search.step()) {} result = search.result();
-                check(search.step() && search.result() == result, "completed search restarted");
-            }
+        try (var search = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget)) {
+            while (!search.step()) {} result = search.result();
+            check(search.step() && search.result() == result, "completed search restarted");
         }
         check(budget.reservedBytes() == 0, "refill workspace leaked");
         return result;

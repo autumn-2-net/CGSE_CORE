@@ -39,12 +39,9 @@ public final class ConditionalReplayTest {
             held = new GraphPlan<>("T",1,false,new PlanStep.Batch("finish",1),Map.of("finish",finish),
                     finish.inputs(),Map.of(),finish.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
             PlanVerifier.verify(held.fundedForVerification());
-            try (var order = new RefillProducerOrder<>(c,held.missing().keySet(),Set.of(),Set.of(),b)) {
-                while (!order.step()) {}
-                try (var work = new RefillPlanningSearch<>(c,held,order,stock,Set.of(),Set.of(),true,false,b)) {
-                    steps = complete(b, stop, work::step);
-                    answer = work.result();
-                }
+            try (var work = new CountPayments<>(c,held,stock,Set.of(),Set.of(),true,false,b)) {
+                steps = complete(b, stop, work::step);
+                answer = work.result();
             }
         } else {
             var cheap = make("cheap",Map.of("A",1L,"R",1L),Map.of("A",1L,"T",1L));

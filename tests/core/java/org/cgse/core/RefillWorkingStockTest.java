@@ -31,7 +31,7 @@ public final class RefillWorkingStockTest {
             } else {
                 if (tail.initial().get("tool") != floor || !tail.missing().equals(Map.of("X", (long) amount)))
                     throw new AssertionError("Optional copies leaked into an unpaid word " + tail.initial());
-                try (var fill = new MissingMaterialExpansion<>(compiler, tail, stock, Set.of(), Set.of(),
+                try (var fill = new CountPayments<>(compiler, tail, stock, Set.of(), Set.of(),
                         true, false, budget).requestedSeeds(seeds)) {
                     while (!fill.step()) { }
                     var plan = fill.result();

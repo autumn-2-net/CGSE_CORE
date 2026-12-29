@@ -8,17 +8,6 @@ import java.util.*;
 /** A repriced alternative can become fully executable when the target stock
  * is a real physical loan. Recheck scope and production before selecting it. */
 public final class RebasedOptionTest {
-    private static void set(Object owner, String name, Object value) throws ReflectiveOperationException {
-        var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); f.set(owner, value);
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void complete(MissingMaterialExpansion<String> work, GraphPlan<String> archive) throws Exception {
-        var f = work.getClass().getDeclaredField("phase");
-        set(work,"phase",Enum.valueOf((Class) f.getType(),"DONE"));
-        set(work,"result",archive);
-    }
-
     private static GraphRecipe<String> borrow(long n) {
         return new GraphRecipe<>("loan", "loan",
                 List.of(new GraphRecipe.Slot<>("T",1), new GraphRecipe.Slot<>("X",1)), Map.of("T",1+n));
@@ -30,7 +19,6 @@ public final class RebasedOptionTest {
         boolean fake = mode.equals("stock");
         boolean alias = mode.equals("foreign");
         boolean wrong = mode.equals("amount");
-        boolean boundary = mode.equals("boundary");
         boolean accept = !control && !shorted && !fake && !alias && !wrong;
         var budget = new PlanningBudget(0,1_000_000,64L << 20,() -> false,System::nanoTime);
         var source = new GraphRecipe<>("source","source",List.of(new GraphRecipe.Slot<>("Y",1)),Map.of("T",1L));
@@ -49,24 +37,18 @@ public final class RebasedOptionTest {
         PlanVerifier.verify(option.fundedForVerification());
         if (!fake) option.markNetProductionVerified();
         var archive = control ? p : p.withAlternatives(List.of(option));
-        var expansion = new MissingMaterialExpansion<>(c,archive,stock,Set.of(),Set.of(),true,true,budget);
-        complete(expansion,archive);
         GraphPlan<String> answer;
-        if (boundary) {
-            try (var owner = new RefillPlanningSearch<>(c,p,null,stock,Set.of(),Set.of(),true,false,budget)) {
-                set(owner,"canonical",expansion);
-                while (!owner.step()) {}
-                answer = owner.result();
+        try (var normal = new RefillDeficitNormalization<>(archive, stock, Set.of(), false, budget)
+                .recheckOptions(new RefillWitnessCheck<>(c, stock, Set.of(), Map.of(), Set.of(), true, budget))) {
+            while (!normal.step()) {
+                var partial = normal.result();
+                if (partial != null) {
+                    if (partial.feasible() && !accept) throw new AssertionError("Early promotion");
+                    PlanVerifier.verify(partial.fundedForVerification());
+                    for (var o : partial.alternatives()) PlanVerifier.verify(o.fundedForVerification());
+                }
             }
-        } else {
-            var owner = new GraphPlanningWork<>(c,"T",1,stock,false,true,budget);
-            try {
-                set(owner,"missingExpansion",expansion);
-                set(owner,"missingExpansionRequiresDeficits",true);
-                set(owner,"phase",21);
-                while (!owner.step()) {}
-                answer = owner.result();
-            } finally { owner.close(); }
+            answer = normal.result();
         }
         System.out.println(mode + " spent=" + budget.nodes() + " result=" + answer.result() +
                 " bill=" + answer.missing() + " options=" + answer.alternatives().stream().map(GraphPlan::result).toList());
@@ -80,8 +62,60 @@ public final class RebasedOptionTest {
         if (budget.reservedBytes()!=0) throw new AssertionError("rebase leak " + budget.reservedBytes());
     }
 
+    // Sweep the actual charge curve. Before the new ledger is complete,
+    // the old payment is the only admissible one. A *completed* ledger
+    // must survive even an interruption in its option transfer.
+    private static void rebaseCuts(boolean covered) {
+        var costly = new GraphRecipe<>("costly", "costly", List.of(new GraphRecipe.Slot<>("X",2)), Map.of("T",1L));
+        var loan = borrow(1);
+        var c = new GraphCompiler<>(List.of(costly, loan));
+        var stock = covered ? Map.of("T",1L, "X",1L) : Map.of("T",1L);
+        var held = new GraphPlan<>("T",1,false,new PlanStep.Batch("costly",1),Map.of("costly",costly),
+                costly.inputs(),Map.of(),Map.of("X", covered ? 1L : 2L), GraphPlan.Result.MISSING_INPUT,0,0);
+        var next = new GraphPlan<>("T",1,false,new PlanStep.Batch("loan",1),Map.of("loan",loan),
+                loan.inputs(),Map.of(),covered ? Map.of("T",1L) : loan.inputs(),GraphPlan.Result.MISSING_INPUT,0,0);
+        PlanVerifier.verify(held.fundedForVerification());
+        PlanVerifier.verify(next.fundedForVerification());
+        held.markNetProductionVerified();
+        next.markNetProductionVerified();
+        var archive = next.withAlternatives(List.of(held));
+        long complete = -1;
+        boolean early = false, late = false;
+        for (long bytes = 1L << 16; ; ) {
+            var b = new PlanningBudget(0, 65_536, bytes, () -> false, System::nanoTime);
+            try (var normal = new RefillDeficitNormalization<>(archive, stock, Set.of(), false, b)
+                    .recheckOptions(new RefillWitnessCheck<>(c, stock, Set.of(), Map.of(), Set.of(), true, b))) {
+                boolean stopped = false;
+                try {
+                    while (!normal.step()) {}
+                } catch (PlanningBudget.Exhausted ex) {
+                    if (ex.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw ex;
+                    stopped = true;
+                }
+                var answer = normal.result();
+                if (answer == null) {
+                    if (!stopped) throw new AssertionError("unreported ledger loss");
+                    early = true;
+                    answer = held;
+                } else {
+                    if (stopped) late = true;
+                    if (!answer.steps().equals(next.steps()) || answer.feasible() != covered ||
+                            !answer.missing().equals(covered ? Map.of() : Map.of("X",1L)))
+                        throw new AssertionError("Incomplete rebase at " + bytes);
+                }
+                PlanVerifier.verify(answer.fundedForVerification());
+            }
+            if (b.reservedBytes() != 0 || b.peakBytes() > bytes) throw new AssertionError("Memory at " + bytes);
+            if (complete < 0) { complete = b.peakBytes(); bytes = 1; }
+            else if (++bytes > complete) break;
+        }
+        if (!early || !late) throw new AssertionError("Did not interrupt both sides of commit");
+    }
+
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"primary","short","stock","foreign","amount","valid","boundary"} : args)
+        rebaseCuts(true);
+        rebaseCuts(false);
+        for (String mode : args.length == 0 ? new String[]{"primary","short","stock","foreign","amount","valid"} : args)
             run(mode);
     }
 }

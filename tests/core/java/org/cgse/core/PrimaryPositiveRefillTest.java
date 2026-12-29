@@ -272,8 +272,8 @@ public final class PrimaryPositiveRefillTest {
                 // certificate is injected; the actual MME constructs/verifies
                 // the physical word and the real normalizer restores its bill.
                 Method begin = GraphPlanningWork.class.getDeclaredMethod("beginMissingPreview"); begin.setAccessible(true); begin.invoke(work);
-                @SuppressWarnings("unchecked") var child = (MissingMaterialExpansion<String>) get(work, "missingExpansion");
-                child.refineCycles(false).refineSources(false);
+                @SuppressWarnings("unchecked") var child = (CountPayments<String>) get(work, "missingExpansion");
+                child.bootstrap();
                 while (get(work, "missingDeficits") == null) check(!work.step(), "goal import did not require target-stock rebasing");
                 check(child.result().missing().containsKey("T"), "goal-builder zero-target convention was not exercised");
                 var normalization = (RefillDeficitNormalization<?>) get(work, "missingDeficits");

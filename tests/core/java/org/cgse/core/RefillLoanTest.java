@@ -136,7 +136,7 @@ public final class RefillLoanTest {
         var stock = new java.util.HashMap<>(f.stock());
         stock.put("Y", 1L);
         var b = budget(1_000_000);
-        try (var e = new MissingMaterialExpansion<>(new GraphCompiler<>(rows), f.plan(), stock, Set.of(),
+        try (var e = new CountPayments<>(new GraphCompiler<>(rows), f.plan(), stock, Set.of(),
                 Set.of(), true, false, b)) {
             while (!e.step()) {
             }

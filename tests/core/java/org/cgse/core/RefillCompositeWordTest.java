@@ -83,7 +83,7 @@ public final class RefillCompositeWordTest {
    var f=fixture(parts,width,factor,3,2,3,shared,reverse,shape);var catalog=new ArrayList<>(f.plan.recipes().values());
    for(int i=0;i<8;i++)catalog.add(MissingMaterialExpansionTest.recipe("feed"+i,Map.of(i==7?"raw":"feed"+(i+1),1L),Map.of(i==0?"feed":"feed"+i,1L)));
    var b=budget();
-   try(var e=new MissingMaterialExpansion<>(new GraphCompiler<>(catalog),f.plan,f.stock,Set.of(),Set.of(),true,false,b)) {
+   try(var e=new CountPayments<>(new GraphCompiler<>(catalog),f.plan,f.stock,Set.of(),Set.of(),true,false,b)) {
     while(!e.step()){}var p=e.result();RefillWordPruningTest.literalVerify(p,f.stock,Set.of());
     check(p.missingExact().equals(Map.of("A",BigInteger.valueOf(3L*factor),"raw",BigInteger.valueOf((f.needed-1)*factor))),"Expanded bill not reduced to terminal supply");
    }check(b.reservedBytes()==0,"Expanded workspace");

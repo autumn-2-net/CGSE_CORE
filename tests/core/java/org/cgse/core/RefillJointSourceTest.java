@@ -29,7 +29,7 @@ public final class RefillJointSourceTest {
         else if (entry.equals("fallback")) answer = GraphFallback.plan(compiler, "G", 1, stock, Set.of(), Map.of(), false, true, b);
         else {
             var finish = recipes.stream().filter(r -> r.id().equals("finish")).findFirst().orElseThrow();
-            try (var work = new MissingMaterialExpansion<>(compiler, MissingMaterialExpansionTest.partial(finish, stock),
+            try (var work = new CountPayments<>(compiler, MissingMaterialExpansionTest.partial(finish, stock),
                     stock, Set.of(), Set.of(), true, false, b)) {
                 while (!work.step()) {}
                 answer = work.result();
@@ -40,7 +40,9 @@ public final class RefillJointSourceTest {
         return answer;
     }
     public static void main(String[] args) throws Exception {
-        entries(); exactCorners(); scopes(); largeCounts(); limits(); scheduler();
+        entries(); exactCorners(); scopes(); largeCounts(); scheduler();
+        var recipes = routes(1, false);
+        OpeningLifecycle.sources(recipes, old(recipes));
         System.out.println("RefillJointSourceTest: assertions=" + checks);
     }
     private static void entries() {
@@ -122,7 +124,7 @@ public final class RefillJointSourceTest {
     }
     private static GraphPlan<String> refine(List<GraphRecipe<String>> recipes, GraphPlan<String> old, Set<String> excluded, Set<String> external, PlanningBudget budget) {
         GraphPlan<String> result;
-        try (var work = RefillSourceSearch.joint(new GraphCompiler<>(recipes), old, Map.of(), external, excluded, true, false, budget, null)) {
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), old, Map.of(), external, excluded, true, false, budget, null)) {
             while (!work.step()) {}
             result = work.result();
         }
@@ -193,36 +195,6 @@ public final class RefillJointSourceTest {
         for (var recipe : recipes) check(counts.get(recipe.id()).equals(recipe.id().equals("finish") ? amount : branch),
                 "Actual required BigInteger count narrowed: " + recipe.id());
         PlanVerifier.verify(GraphPlan.ownedRefill(answer, answer.steps(), answer.recipes(), answer.initialExact(), Map.of(), GraphPlan.Result.FEASIBLE, 0));
-    }
-    private static void limits() throws Exception {
-        for (boolean published : List.of(false, true)) for (String stop : List.of("work", "memory", "time", "cancel")) {
-            var clock = new AtomicLong(); var cancel = new AtomicBoolean();
-            var budget = new PlanningBudget(1, 100_000, 1L << 20, cancel::get, clock::get);
-            var recipes = routes(1, false); var original = old(recipes); long held = 0;
-            try (var work = RefillSourceSearch.joint(new GraphCompiler<>(recipes), original, Map.of(), Set.of(), Set.of(), true, false, budget, null)) {
-                if (published) for (int n = 0; work.result() == original; n++) check(n < 1000 && !work.step(), "No joint publication");
-                else {
-                    var child = RefillSourceSearch.class.getDeclaredField("expansion"); child.setAccessible(true);
-                    var pair = MissingMaterialExpansion.class.getDeclaredField("pair"); pair.setAccessible(true);
-                    for (int n = 0; child.get(work) == null || pair.get(child.get(work)) == null; n++)
-                        check(n < 1000 && !work.step(), "Never reached pair continuation");
-                }
-                var retained = work.result();
-                switch (stop) {
-                    case "work" -> budget.charge(budget.remainingWork());
-                    case "memory" -> { held = budget.availableBytes(); budget.reserve(held); }
-                    case "time" -> clock.set(2_000_000);
-                    case "cancel" -> cancel.set(true);
-                }
-                try {
-                    while (!work.step()) {}
-                    check(!stop.equals("cancel"), "Swallowed cancellation");
-                    check(work.result() == retained || stop.equals("memory"), "Lost incumbent");
-                } catch (CancellationException expected) { check(stop.equals("cancel"), "Unexpected cancellation"); }
-                RefillWordPruningTest.literalVerify(work.result(), Map.of(), Set.of());
-            } finally { budget.release(held); }
-            check(budget.reservedBytes() == 0, "Interrupted joint workspace " + stop);
-        }
     }
     private static void scheduler() throws Exception {
         var recipes = routes(17, false); var b = budget();

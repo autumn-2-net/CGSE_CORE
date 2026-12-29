@@ -55,7 +55,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
     private Set<String> tradeoffExcluded;
     private boolean trading;
     private RefillFrontier<K> frontier;
-    private MissingMaterialExpansion<K> refining;
+    private CountPrefix<K> refining;
     private Iterator<BackwardCoverability.Action<K>> optionActions;
     private BackwardCoverability.Action<K> optionAction;
     private BigInteger optionRuns, optionFundedRuns;
@@ -175,7 +175,7 @@ final class RefillSupplySearch<K> implements AutoCloseable {
                 if (candidate.feasible()) { result = candidate; return complete(); }
                 if (trading) {
                     verifying.close(); verifying = null;
-                    refining = MissingMaterialExpansion.alternative(tradeoffCompiler, candidate, stock, external,
+                refining = CountPrefix.alternative(tradeoffCompiler, candidate, stock, external,
                             tradeoffExcluded, force, ignoreTargetStock, budget, order);
                     phase = Phase.REFINE;
                 } else {

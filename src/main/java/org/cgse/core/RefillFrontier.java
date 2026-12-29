@@ -5,41 +5,26 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Bounded archive. Display priority and removal have distinct partial orders. */
+/** The metered comparison cursor for one proposal. Display order can promote
+ * an incomparable proposal, but cannot evict another incomparable word.
+ * Changes are private until every surviving option has been compared. */
 final class RefillFrontier<K> {
-    static final int MAX_OPTIONS = 4;
     private final PlanningBudget budget;
     private GraphPlan<K> primary, published, candidate;
-    private final List<GraphPlan<K>> options = new ArrayList<>();
-    private static final int SEED_OPTIONS = 32;
-    private enum Choice { RANK, REDUCE, SEED }
-    private final Choice choice;
-    private final boolean[] removed;
+    private ReceiptOptions<K> options, kept;
     private Comparison<K> comparison;
-    private int at;
-    private boolean promote, preferTrade;
+    private int at, start;
+    private boolean promote, replace, preferTrade, preferSeed;
 
-    RefillFrontier(GraphPlan<K> primary, PlanningBudget budget) {
-        this(primary, budget, Choice.RANK);
-        if (!primary.alternatives().isEmpty()) throw new IllegalArgumentException("Existing frontier must be retained by its owner");
-    }
-
-    // Stage an update to a verified archive as part of proposal selection.
-    // Its owner only publishes the staged result after physical replay.
-    private RefillFrontier(GraphPlan<K> current, PlanningBudget budget, Choice choice) {
+    RefillFrontier(GraphPlan<K> current, PlanningBudget budget) {
         this.budget = budget;
-        this.choice = choice;
-        removed = new boolean[1 + Math.max(current.alternatives().size(),
-                choice == Choice.SEED ? SEED_OPTIONS : MAX_OPTIONS)];
-        primary = current.alternatives().isEmpty() ? current : current.withAlternatives(List.of());
-        options.addAll(current.alternatives());
+        primary = flat(current);
+        options = ReceiptOptions.copy(current.alternatives());
         published = current;
     }
 
-    static <K> RefillFrontier<K> reduction(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
-        var trial = new RefillFrontier<>(current, budget, Choice.REDUCE);
-        trial.offer(proposal);
-        return trial;
+    static <K> GraphPlan<K> flat(GraphPlan<K> plan) {
+        return plan.alternatives().isEmpty() ? plan : plan.withAlternatives(List.of());
     }
 
     static <K> RefillFrontier<K> trade(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
@@ -47,62 +32,78 @@ final class RefillFrontier<K> {
     }
 
     static <K> RefillFrontier<K> trade(GraphPlan<K> current, GraphPlan<K> proposal, boolean prefer, PlanningBudget budget) {
-        var trial = new RefillFrontier<>(current, budget, Choice.RANK);
+        var trial = new RefillFrontier<>(current, budget);
         trial.offer(proposal, prefer, null);
         return trial;
     }
 
     static <K> RefillFrontier<K> seed(GraphPlan<K> current, GraphPlan<K> proposal, PlanningBudget budget) {
-        var trial = new RefillFrontier<>(current, budget, Choice.SEED);
-        trial.offer(proposal);
+        var trial = trade(current, proposal, budget);
+        trial.preferSeed = true;
         return trial;
     }
 
     void offer(GraphPlan<K> plan) { offer(plan, false, null); }
 
     void offer(GraphPlan<K> plan, boolean preferTrade, GraphCompiler<K> sources) {
+        if (candidate != null || !plan.alternatives().isEmpty()) throw new IllegalArgumentException("Pending or nested receipt");
         this.preferTrade = preferTrade;
-        if (!plan.alternatives().isEmpty()) throw new IllegalArgumentException("Nested refill frontier");
-        candidate = plan; at = -1; promote = false; Arrays.fill(removed, false);
+        candidate = plan;
+        at = -1;
+        start = 0;
+        kept = ReceiptOptions.empty();
+        promote = replace = preferSeed = false;
         comparison = new Comparison<>(candidate, primary, budget);
         if (primary.conditionalPreview() && !candidate.conditionalPreview()) comparison.sources = sources;
     }
+
     boolean step() {
         if (candidate == null) return true;
         if (!comparison.step()) return false;
-        // Equality collapses one archive entry. A preferred candidate
-        // can be an exact match for a former secondary; keep its new rank
-        // without duplicating the entry or weakening the certificate.
-        boolean replaceEqual = comparison.leftDominates() &&
-                (comparison.right.conditionalPreview() && !candidate.conditionalPreview() ||
-                        at >= 0 && promote && comparison.right.conditionalPreview() == candidate.conditionalPreview());
-        if (choice == Choice.REDUCE && at < 0 && !comparison.improvesMissing() ||
-                choice != Choice.SEED && comparison.rightDominates() && !replaceEqual) {
-            candidate = null;
-            comparison = null;
-            return true;
+        // Equal vectors are one family. Retain its proof-bearing representative.
+        boolean equivalent = comparison.leftDominates() && comparison.rightDominates();
+        boolean stronger = comparison.right.conditionalPreview() && !candidate.conditionalPreview();
+        boolean equalScope = comparison.right.conditionalPreview() == candidate.conditionalPreview();
+        if (comparison.rightDominates() && !(equivalent &&
+                (stronger || equalScope && (at < 0 ? preferTrade || preferSeed : promote)))) return complete();
+
+        if (at < 0) {
+            replace = comparison.leftDominates();
+            promote = replace || preferSeed || comparison.improvesMissing() ||
+                    candidate.feasible() && !primary.feasible() ||
+                    (preferTrade || comparison.replacesIntermediateBill()) && !comparison.worsensMissing();
+        } else if (comparison.leftDominates()) {
+            // Share surviving runs rather than allocate a mark for every word.
+            kept = kept.concat(options.range(start, at));
+            start = at + 1;
         }
-        removed[at + 1] = comparison.leftDominates();
-        if (at < 0) promote = choice == Choice.SEED || comparison.leftDominates() || comparison.improvesMissing() ||
-                candidate.feasible() && !primary.feasible() ||
-                (preferTrade || comparison.replacesIntermediateBill()) && !comparison.worsensMissing();
-        if (++at < options.size()) { comparison = new Comparison<>(candidate, options.get(at), budget); return false; }
-        // This is a bounded publication, after all
-        // comparisons have completed. Interrupted comparisons cannot mutate it.
-        for (int i = options.size() - 1; i >= 0; i--) if (removed[i + 1]) options.remove(i);
+        if (++at < options.size()) {
+            comparison = new Comparison<>(candidate, options.get(at), budget);
+            return false;
+        }
+
+        options = kept.concat(options.range(start, options.size()));
         if (promote) {
-            if (!removed[0]) {
-                if (options.size() == removed.length - 1) options.remove(options.size() - 1);
-                options.add(0, primary);
-            }
+            if (!replace) options = options.append(primary);
             primary = candidate;
-        } else if (options.size() < removed.length - 1) options.add(candidate);
-        published = options.isEmpty() ? primary : primary.withAlternatives(options);
-        candidate = null; comparison = null;
+        } else options = options.append(candidate);
+        var next = options.isEmpty() ? primary : published.alternativesCompared()
+                ? primary.comparedAlternatives(options) : primary.withAlternatives(options);
+        if (candidate.alternativesLimited() || published.alternativesLimited()) next = next.withLimitedAlternatives();
+        published = next;
+        return complete();
+    }
+
+    private boolean complete() {
+        candidate = null;
+        comparison = null;
+        kept = null;
         return true;
     }
+
     GraphPlan<K> primary() { return primary; }
     GraphPlan<K> result() { return published; }
+
 
     /** At most one comparison slice for an already verified handoff. This is
      * publication work, not search. Never call from limit/cleanup handlers. */
@@ -152,18 +153,9 @@ final class RefillFrontier<K> {
             if (leftBetter && rightBetter) return false;
             // Optimality of a particular promise says nothing about a
             // different return vector. Compare all named obligations first.
-            if (!leftBetter && !rightBetter && (dimension == 3 ||
-                    dimension == 2 && left.seeds().isEmpty() != right.seeds().isEmpty())) {
+            if (!leftBetter && !rightBetter && dimension == 3) {
                 leftBetter = PlanRetention.strongerSeedEvidence(left, right);
                 rightBetter = PlanRetention.strongerSeedEvidence(right, left);
-                if (leftBetter || rightBetter) return false;
-                // Same opening and price, and only one plan specifies
-                // guaranteed returns. Keep its verified word as a whole.
-                if (dimension == 2 && left.preserveSeeds() && right.preserveSeeds()) {
-                    leftBetter = !left.seeds().isEmpty();
-                    rightBetter = !right.seeds().isEmpty();
-                    return false;
-                }
             }
             if (dimension == 3) return false;
             if (dimension == 1) compare(left.initialExact(), right.initialExact());

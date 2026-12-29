@@ -102,6 +102,13 @@ final class RefillProducerOrder<K> implements AutoCloseable {
         return node;
     }
     Node get(K key) { return indexed.get(key); }
+    // The positive-gain supply index already accounts for exclusions and
+    // external inputs. Projecting purchase domains needs no catalogue rescan.
+    Iterator<Node> materials() { return nodes.iterator(); }
+    boolean produces(K key) {
+        var node = indexed.get(key);
+        return node != null && !node.sources.isEmpty();
+    }
     boolean hasCycles() { return cyclic; }
     int rank(K key) { Node node = get(key); return node == null ? 0 : node.rank; }
 

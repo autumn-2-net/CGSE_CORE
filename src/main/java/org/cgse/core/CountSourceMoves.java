@@ -1,0 +1,406 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.math.BigInteger;
+import java.util.*;
+
+/**
+ * Preferences for the common backwards count projection. Scan catalogue
+ * support once, irrespective of whether the previous word used one, both,
+ * or neither of two producers. No product of choices, and no absence proof.
+ */
+final class CountSourceMoves<K> implements AutoCloseable {
+    private enum Stage { CHECK, KEYS, PORTS, PRODUCERS, GOALS, DEMAND, ORDER, ANCHOR, TRIAL, DONE }
+
+    private final class Group {
+        final K key;
+        final List<GraphRecipe<K>> choices = new ArrayList<>(), joint = new ArrayList<>();
+        int raw, other, funded;
+        boolean indirect;
+
+        Group(K key) { this.key = key; }
+
+        void add(GraphRecipe<K> producer) {
+            if (excluded.contains(producer.id()) || finiteBatchConfiguration(producer) ||
+                    producer.outputs().getOrDefault(key, 0L) <= producer.inputs().getOrDefault(key, 0L)) return;
+            var fixed = original.recipes().get(producer.id());
+            if (fixed != null && !fixed.equals(producer)) return;
+            reserve(48);
+            choices.add(producer);
+            if (producer.outputs().size() > 1) joint.add(producer);
+            if (payment != null && RefillBatchCounts.ordinary(producer, key)) {
+                if (producer.inputs().containsKey(payment)) raw++;
+                else {
+                    other++;
+                    var input = producer.inputs().entrySet().iterator().next();
+                    if (PlanningInventory.exactAmount(stock, input.getKey()).compareTo(BigInteger.valueOf(input.getValue())) >= 0)
+                        funded++;
+                }
+            }
+        }
+
+        void ready() {
+            if (choices.size() < 2) return;
+            multiple = true;
+            if (exchange) {
+                if (raw > 0 && other > 0) substitutions.add(this);
+                return;
+            }
+            boolean split = raw > 1 && other > 0 || raw == 1 && funded > 1;
+            stockChoice |= split;
+            if (joint.size() >= 2) pairs.add(this);
+            if (indirect || joint.size() > 1) coupled = true;
+            // Same-input and independent raw-input covers have exact pricing
+            // in the prefix itself. Avoid a full re-expansion per raw lot.
+            if (indirect || joint.size() == 1 || split) moves.add(this);
+        }
+    }
+
+    private final GraphCompiler<K> compiler;
+    private final GraphPlan<K> original;
+    private final Map<K, Long> stock;
+    private final Set<K> external;
+    private final Set<String> excluded;
+    private final boolean force, ignoreTargetStock;
+    private final PlanningBudget budget;
+    private final K payment;
+    private final BigInteger credit;
+    private final Set<K> seen = new HashSet<>();
+    private final List<Group> moves = new ArrayList<>(), pairs = new ArrayList<>();
+    private final Map<K, String> preferences = new HashMap<>();
+    private final Map<K, BigInteger> initial = new ReceiptAmounts<>(), deficits = new ReceiptAmounts<>();
+    private Stage stage = Stage.CHECK;
+    private GraphPlan<K> result, boundary, guide;
+    private boolean multiple, guideComparison;
+    private long guideBytes, resultBytes;
+    private PlanVerification<K> verification;
+    private RefillProducerOrder<K> order;
+    private final boolean borrowed;
+    private Iterator<GraphRecipe<K>> recipes, producers;
+    private Iterator<K> ports, inputs;
+    private GraphRecipe<K> current;
+    private PlanStep tail;
+    private Group group;
+    private boolean exchange;
+    private final List<Group> substitutions = new ArrayList<>();
+    private final Set<K> priced = new HashSet<>();
+    private GraphPlan<K> replacement;
+    private Iterator<Map.Entry<K, Long>> seeds;
+    private Iterator<Map.Entry<K, BigInteger>> needs;
+    private boolean ranked, outputs, stockChoice, coupled, normalize = true;
+    private boolean replayTarget, stockTried;
+    private K changed;
+    private String prior;
+    private int atGroup, at, jointGroup, first, second;
+    private RefillPairCounts.Choice<K> pair;
+    private CountPrefix<K> attempt;
+    private RefillFrontier.Comparison<K> comparison;
+    private long memory;
+
+    CountSourceMoves(GraphCompiler<K> compiler, GraphPlan<K> original, Map<K, Long> stock,
+                     Set<K> external, Set<String> excluded, boolean force, boolean ignoreTargetStock,
+                     PlanningBudget budget, RefillProducerOrder<K> shared) {
+        this.compiler = compiler;
+        this.original = this.result = original;
+        this.stock = stock;
+        this.external = external;
+        this.excluded = excluded;
+        this.force = force;
+        this.ignoreTargetStock = ignoreTargetStock;
+        this.budget = budget;
+        order = shared;
+        borrowed = ranked = shared != null;
+        payment = original.missingExact().size() == 1 ? original.missingExact().keySet().iterator().next() : null;
+        credit = force ? BigInteger.valueOf(original.amount()) : BigInteger.ZERO;
+        recipes = original.recipes().values().iterator();
+    }
+
+    /** A tight unit bound closes quantity improvement, not the set of
+     * currencies. Reprice each active raw input once, using the same lot
+     * cover and physical prefix as ordinary mixed-source substitution. */
+    void exchangeUnits() { exchange = true; }
+
+    boolean step() {
+        if (stage == Stage.DONE) return true;
+        budget.checkpoint();
+        if (attempt != null) return expand();
+        if (verification != null) {
+            if (!verification.step()) return false;
+            // The old word can rely on a non-net forced production proof.
+            // This restricted substitution only transfers net production.
+            boolean canReplace = verification.verifiedDelta(original.target()).compareTo(credit) >= 0;
+            verification.close();
+            verification = null;
+            if (!canReplace) return done();
+            return false;
+        }
+        do {
+            budget.check();
+            switch (stage) {
+                case CHECK -> {
+                    if (recipes.hasNext()) {
+                        if (finiteBatchConfiguration(recipes.next())) return done();
+                    } else {
+                        recipes = original.recipes().values().iterator(); stage = Stage.KEYS;
+                    }
+                }
+                case KEYS -> {
+                    if (recipes.hasNext()) {
+                        current = recipes.next();
+                        ports = current.inputs().keySet().iterator();
+                        outputs = false; stage = Stage.PORTS;
+                    } else {
+                    if (!multiple || exchange && substitutions.isEmpty()) return done();
+                        reserve(768);
+                        seeds = original.seeds().entrySet().iterator();
+                        stage = Stage.GOALS;
+                        if (force && !original.netProductionVerified())
+                            verification = PlanVerification.refill(original.fundedForVerification(), budget);
+                        return false;
+                    }
+                }
+                case PORTS -> {
+                    if (!ports.hasNext()) {
+                        if (outputs) stage = Stage.KEYS;
+                        else {
+                            ports = current.outputs().keySet().iterator();
+                            outputs = true;
+                        }
+                        break;
+                    }
+                    var key = ports.next();
+                    if (external.contains(key) || compiler.producers(key).size() < 2 || !seen.add(key)) break;
+                    reserve(352);
+                    group = new Group(key);
+                    producers = compiler.producers(key).iterator();
+                    stage = Stage.PRODUCERS;
+                }
+                case PRODUCERS -> {
+                    if (inputs != null && inputs.hasNext() && !group.indirect) {
+                        var input = inputs.next();
+                        group.indirect = !external.contains(input) && !compiler.producers(input).isEmpty();
+                    } else if (producers.hasNext()) {
+                        var r = producers.next();
+                        group.add(r);
+                        inputs = r.inputs().keySet().iterator();
+                    } else {
+                        group.ready();
+                        inputs = null;
+                        group = null;
+                        stage = Stage.PORTS;
+                    }
+                }
+                case GOALS -> {
+                    reserve(256);
+                    if (seeds.hasNext()) {
+                        var goal = seeds.next();
+                        initial.put(goal.getKey(), BigInteger.valueOf(goal.getValue()));
+                    } else {
+                        initial.merge(original.target(), BigInteger.valueOf(original.amount()), BigInteger::add);
+                        needs = initial.entrySet().iterator();
+                        stage = Stage.DEMAND;
+                    }
+                }
+                case DEMAND -> {
+                    if (needs.hasNext()) {
+                        var e = needs.next();
+                        var have = ignoreTargetStock && original.target().equals(e.getKey()) ?
+                                BigInteger.ZERO : PlanningInventory.exactAmount(stock, e.getKey());
+                        var missing = e.getValue().subtract(have);
+                        if (missing.signum() > 0 && !external.contains(e.getKey())) deficits.put(e.getKey(), missing);
+                    } else {
+                        boundary = GraphPlan.ownedRefill(original, new PlanStep.Sequence(List.of()), original.recipes(),
+                                initial, deficits, original.result(), budget.nodes());
+                        if (!ranked) order = new RefillProducerOrder<>(compiler, initial.keySet(), external, excluded, budget);
+                        stage = ranked ? Stage.TRIAL : Stage.ORDER;
+                    }
+                }
+                case ORDER -> {
+                    if (!order.step()) return false;
+                    ranked = true; stage = Stage.TRIAL;
+                    return false;
+                }
+                // Hold the incumbent's final producer when changing its inputs.
+                // Otherwise an incidental coproduct can make every upstream
+                // preference invisible, even on a two-level network.
+                case ANCHOR -> {
+                    if (tail instanceof PlanStep.Sequence s && !s.children().isEmpty()) {
+                        tail = s.children().get(s.children().size() - 1);
+                    } else if (tail instanceof PlanStep.Repeat r) {
+                        tail = r.body();
+                    } else {
+                        if (tail instanceof PlanStep.Batch b) {
+                            var producer = original.recipes().get(b.recipe());
+                            K goal = original.target();
+                            if (producer != null && producer.outputs().getOrDefault(goal, 0L) >
+                                    producer.inputs().getOrDefault(goal, 0L)) preferences.put(goal, b.recipe());
+                        }
+                        tail = null;
+                        stage = Stage.TRIAL;
+                    }
+                }
+                case TRIAL -> {
+                    if (result.feasible()) return done();
+                    if (exchange) {
+                        if (atGroup == substitutions.size()) return done();
+                        var g = substitutions.get(atGroup);
+                        if (at == g.choices.size()) { atGroup++; at = 0; break; }
+                        var lot = g.choices.get(at++);
+                        if (!RefillBatchCounts.ordinary(lot, g.key)) break;
+                        var key = lot.inputs().keySet().iterator().next();
+                        if (key.equals(payment) || external.contains(key) || priced.contains(key)) break;
+                        reserve(96);
+                        priced.add(key);
+                        build();
+                        attempt.refillInput(key);
+                    } else if (normalize) {
+                        normalize = false;
+                        build();
+                    } else if (stockChoice && !stockTried) {
+                        stockTried = stockTriedSpecial = true;
+                        build();
+                        attempt.refillInput(payment);
+                    } else if (jointGroup < pairs.size()) {
+                        var g = pairs.get(jointGroup);
+                        if (second == first) second++;
+                        if (second == g.joint.size()) {
+                            second = 0;
+                            if (++first == g.joint.size()) { jointGroup++; first = 0; }
+                            break;
+                        }
+                        pair = new RefillPairCounts.Choice<>(g.key, g.joint.get(first), g.joint.get(second++));
+                        build();
+                    } else if (atGroup < moves.size()) {
+                        if (!anchored) {
+                            anchored = true;
+                            if (compiler.producers(original.target()).size() > 1) {
+                                tail = original.steps();
+                                stage = Stage.ANCHOR;
+                                break;
+                            }
+                        }
+                        var g = moves.get(atGroup);
+                        if (at == g.choices.size()) { atGroup++; at = 0; break; }
+                        var id = g.choices.get(at++).id();
+                        if (id.equals(preferences.get(g.key))) break;
+                        changed = g.key;
+                        prior = preferences.put(changed, id);
+                        build();
+                    } else return done();
+                    return false;
+                }
+                default -> throw new IllegalStateException("Source cursor");
+            }
+        } while (budget.continueTurn());
+        return false;
+    }
+
+    private void build() {
+        attempt = pair == null ? CountPrefix.sourceAlternative(compiler, boundary, stock, external, excluded,
+                force, ignoreTargetStock, budget, order, credit, preferences) :
+                CountPrefix.jointAlternative(compiler, boundary, stock, external, excluded,
+                        force, ignoreTargetStock, budget, order, credit, pair);
+        if (!exchange && !canGuide()) attempt.requireImprovement(result.missingExact());
+    }
+
+    private boolean expand() {
+        if (comparison == null) {
+            if (!attempt.step()) return false;
+            var offer = attempt.result();
+            if (offer == null || force && attempt.prefixProduction().compareTo(credit) < 0) return settle(false);
+            if (offer.feasible()) return settle(true);
+            if (exchange) {
+                if (PlanRetention.unitBill(offer) && !offer.missingExact().containsKey(payment)) {
+                    replacement = offer;
+                    memory += attempt.takeResultCharge();
+                }
+                return settle(false);
+            }
+            comparison = new RefillFrontier.Comparison<>(offer, result, budget);
+            return false;
+        }
+        if (!comparison.step()) return false;
+        boolean improved = comparison.improvesMissing();
+        if (!improved && !guideComparison && canGuide()) {
+            if (guide == null) return settle(false, true);
+            comparison = new RefillFrontier.Comparison<>(attempt.result(), guide, budget);
+            guideComparison = true;
+            return false;
+        }
+        return settle(!guideComparison && improved, improved);
+    }
+
+    // Coordinate descent works in the space of regenerated prefixes. Its first
+    // point may be worse than the mixed incumbent in other coordinates. Retain
+    // one private guide while moves compose, without publishing a regression.
+    private boolean canGuide() {
+        return result == original && moves.size() > 1 && pair == null && !stockTriedSpecial;
+    }
+    private boolean anchored, conditionalAccepted, stockTriedSpecial;
+    private boolean settle(boolean accept) { return settle(accept, accept); }
+    private boolean settle(boolean accept, boolean keepChoice) {
+        if (keepChoice) {
+            budget.release(guideBytes);
+            guide = null; guideBytes = 0;
+            if (accept) {
+                budget.release(resultBytes);
+                result = attempt.result();
+                resultBytes = attempt.takeResultCharge();
+            } else {
+                guide = attempt.result();
+                guideBytes = attempt.takeResultCharge();
+            }
+        }
+        guideComparison = false;
+        boolean retry = !result.feasible() && !replayTarget && attempt.preferredTargetPlateau();
+        attempt.close(); attempt = null;
+        comparison = null;
+        if (retry) {
+            conditionalAccepted = keepChoice;
+            replayTarget = true;
+            build();
+            attempt.preferCompleteTarget();
+            return false;
+        }
+        stockTriedSpecial = false;
+        if (changed != null && !keepChoice && !conditionalAccepted) {
+            if (prior == null) preferences.remove(changed);
+            else preferences.put(changed, prior);
+        }
+        pair = null; prior = null; changed = null;
+        conditionalAccepted = replayTarget = false;
+        return result.feasible() && done();
+    }
+
+    private boolean done() { stage = Stage.DONE; return true; }
+    GraphPlan<K> result() { return result.feasible() || replacement == null ? result : replacement; }
+    boolean coupled() { return coupled; }
+    RefillProducerOrder<K> completedOrder() { return ranked ? order : null; }
+    long takeResultCharge() {
+        long charge = resultBytes;
+        resultBytes = 0;
+        return charge;
+    }
+    private void reserve(long bytes) { budget.reserve(bytes); memory += bytes; }
+
+    private boolean finiteBatchConfiguration(GraphRecipe<K> recipe) {
+        if (!recipe.batchSensitiveInputs()) return false;
+        for (var entry : recipe.configurationInputs().entrySet()) {
+            budget.check();
+            if (entry.getValue() > recipe.reusableInputs().getOrDefault(entry.getKey(), 0L) && !external.contains(entry.getKey()))
+                return true;
+        }
+        return false;
+    }
+
+    @Override public void close() {
+        if (verification != null) { verification.close(); verification = null; }
+        if (attempt != null) { attempt.close(); attempt = null; }
+        if (order != null && !borrowed) order.close();
+        order = null;
+        budget.release(memory + resultBytes + guideBytes);
+        memory = resultBytes = guideBytes = 0;
+    }
+}

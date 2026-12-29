@@ -58,24 +58,21 @@ public final class RollingHandoffTest {
         GraphPlan<String> answer;
         long promotion=-1;
         boolean cancelled=false;
-        try (var order=new RefillProducerOrder<>(compiler,original.missingExact().keySet(),Set.of(),Set.of(),b)) {
-            while(!order.step()) {}
-            try (var search=new RefillPlanningSearch<>(compiler,original,order,Map.of(),Set.of(),
-                    Set.of(),true,false,b).retainTrades(true)) {
-                try {
-                    while (!search.step()) {
-                        if (promotion>=0 || !Collections.disjoint(search.result().missing().keySet(),prior)) continue;
-                        promotion=b.nodes();
-                        if (mode.startsWith("yield")) break;
-                        if (mode.startsWith("cut")) stop[0]=true;
-                        if (mode.startsWith("cancel")) b.cancel();
-                    }
-                } catch (CancellationException signal) {
-                    if(!mode.startsWith("cancel")) throw signal;
-                    cancelled=true;
+        try (var search=new CountPayments<>(compiler,original,Map.of(),Set.of(),
+                Set.of(),true,false,b)) {
+            try {
+                while (!search.step()) {
+                    if (promotion>=0 || !Collections.disjoint(search.result().missing().keySet(),prior)) continue;
+                    promotion=b.nodes();
+                    if (mode.startsWith("yield")) break;
+                    if (mode.startsWith("cut")) stop[0]=true;
+                    if (mode.startsWith("cancel")) b.cancel();
                 }
-                answer=search.result();
+            } catch (CancellationException signal) {
+                if(!mode.startsWith("cancel")) throw signal;
+                cancelled=true;
             }
+            answer=search.result();
         }
         if (b.reservedBytes()!=0) throw new AssertionError("search leak " + b.reservedBytes());
         if (promotion < 0) throw new AssertionError("No paid promotion during comparison");

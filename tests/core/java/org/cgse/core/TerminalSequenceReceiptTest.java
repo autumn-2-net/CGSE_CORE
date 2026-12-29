@@ -69,7 +69,7 @@ public final class TerminalSequenceReceiptTest {
             boolean done = false;
             while (!done && get(work,"missingExpansion")==null) done = advance(work, beforeSettlement);
             var initial=(GraphPlan<String>)get(work,"verified");
-            var child=(MissingMaterialExpansion<String>)get(work,"missingExpansion");
+            var child=(CountPayments<String>)get(work,"missingExpansion");
             verify(initial,rules,stock,mandatory,force,partial);
             var receipt = work.latest().plan();
             if (!PlanRetention.sameWitness(initial,receipt) ||

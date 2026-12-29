@@ -40,7 +40,7 @@ public final class RefillReallocationTest {
     private static GraphPlan<String> refine(List<GraphRecipe<String>> recipes, GraphPlan<String> original,
             Map<String, Long> stock, Set<String> external, Set<String> excluded, boolean force, PlanningBudget b) {
         GraphPlan<String> answer;
-        try (var work = RefillSourceSearch.reallocate(new GraphCompiler<>(recipes), original, stock, external, excluded,
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), original, stock, external, excluded,
                 force, false, b, null)) {
             while (!work.step()) {}
             answer = work.result();
@@ -56,7 +56,9 @@ public final class RefillReallocationTest {
     }
     public static void main(String[] args) throws Exception {
         mixedPaths(); productionEntries(); interactions(); composed(); scopes(); exactCounts();
-        borrowedOrder(); admission(); limits(false); limits(true); ownerPublication(); lateBinding(); scheduler();
+        borrowedOrder(); allocationCoverage(); ownerPublication(); lateBinding(); scheduler();
+        var recipes = routes(1, 3);
+        OpeningLifecycle.sources(recipes, mixed(recipes, 1, BigInteger.TWO, BigInteger.ONE, Map.of()));
         System.out.println("RefillReallocationTest: assertions=" + checks);
     }
     private static void mixedPaths() {
@@ -93,7 +95,7 @@ public final class RefillReallocationTest {
         // public refinement continuation, rather than only the private helper.
         var recipes = routes(8, 3); var old = mixed(recipes, 8, BigInteger.TWO, BigInteger.ONE, Map.of());
         var b = budget();
-        try (var work = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b)) {
+        try (var work = new CountPayments<>(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b)) {
             while (!work.step()) {}
             check(work.result().missing().equals(Map.of("raw", 3L)), "Expansion retained mixed counts");
             literal(work.result(), Map.of());
@@ -218,65 +220,32 @@ public final class RefillReallocationTest {
         try (var order = new RefillProducerOrder<>(compiler, Set.of("G"), Set.of(), Set.of(), b)) {
             while (!order.step()) {}
             long held = b.reservedBytes();
-            try (var work = RefillSourceSearch.reallocate(compiler, old, Map.of(), Set.of(), Set.of(), true, false, b, order)) {
+            try (var work = new CountSourceMoves<>(compiler, old, Map.of(), Set.of(), Set.of(), true, false, b, order)) {
                 while (!work.step()) {}
-                check(work.completedOrder() == order && work.result().missing().equals(Map.of("raw", 3L)), "Lost complete support reuse");
+                check(work.result().missing().equals(Map.of("raw", 3L)), "Lost complete support reuse");
                 literal(work.result(), Map.of());
             }
             check(b.reservedBytes() == held, "Released or leaked borrowed support");
         }
         check(b.reservedBytes() == 0, "Support owner leaked");
     }
-    private static void admission() {
+    private static void allocationCoverage() {
         var recipes = routes(1, 3); var compiler = new GraphCompiler<>(recipes); var b = budget();
         var word = new PlanStep.Sequence(List.of(new PlanStep.Batch("X0", 3), new PlanStep.Batch("useX", 3), new PlanStep.Batch("finish", 1)));
         var old = RefillWordPruningTest.literalPlan(List.of(recipes.get(0), recipes.get(1), recipes.get(4)),
                 word, Map.of(), Map.of(), Set.of());
-        try (var work = new MissingMaterialExpansion<>(compiler, old, Map.of(), Set.of(), Set.of(), true, false, b)) {
+        try (var work = new CountPayments<>(compiler, old, Map.of(), Set.of(), Set.of(), true, false, b)) {
             while (!work.step()) {}
             check(work.result().missing().equals(Map.of("raw", 3L)), "Displaced earlier unused-source opportunity");
-            check(!b.diagnostics().contains("refill_reallocate"), "Immediately repeated completed single-source choices");
             literal(work.result(), Map.of());
         }
         check(b.reservedBytes() == 0, "Admission workspace");
-        // Discovery stopped during the long binding scan cannot establish that
-        // there is no bound mixture. The later continuation still gets service.
-        recipes = routes(512, 3); compiler = new GraphCompiler<>(recipes);
-        old = mixed(recipes, 512, BigInteger.ONE, BigInteger.TWO, Map.of()); b = budget();
-        try (var prior = new RefillSourceSearch<>(compiler, old, Map.of(), Set.of(), Set.of(), true, false, b)) {
-            while (!prior.step()) {}
-            check(prior.mayReallocate(), "Truncated discovery used as a negative admission proof");
-        }
-        check(b.reservedBytes() == 0, "Truncated admission workspace");
-    }
-    private static String phase(Object work) throws Exception {
-        var field = work.getClass().getDeclaredField("phase"); field.setAccessible(true); return field.get(work).toString();
-    }
-    private static void limits(boolean published) throws Exception {
-        var recipes = routes(1, 3); var old = mixed(recipes, 1, BigInteger.TWO, BigInteger.ONE, Map.of());
-        for (String stop : published ? List.of("published") : List.of("ORIGINAL", "RANK", "EXPAND", "COMPARE"))
-            for (String mode : List.of("work", "time", "memory", "cancel")) {
-                var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
-                var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, clock::get); long held = 0;
-                try (var work = RefillSourceSearch.reallocate(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b, null)) {
-                    for (int i = 0; published ? work.result() == old : !phase(work).equals(stop); i++)
-                        check(i < 1000 && !work.step(), "Never reached " + stop);
-                    var retained = work.result();
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork());
-                        case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                        case "cancel" -> cancelled.set(true);
-                    }
-                    try {
-                        while (!work.step()) {}
-                        check(!mode.equals("cancel"), "Swallowed cancellation");
-                        check(work.result() == retained || mode.equals("memory"), "Lost complete publication");
-                    } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                    literal(work.result(), Map.of());
-                } finally { b.release(held); }
-                check(b.reservedBytes() == 0, "Interrupted workspace " + stop + "/" + mode);
-            }
+
+        recipes = routes(512, 3);
+        var reduced = refine(recipes, mixed(recipes, 512, BigInteger.ONE, BigInteger.TWO, Map.of()),
+                Map.of(), Set.of(), Set.of(), true, budget());
+        check(reduced.missing().equals(Map.of("raw", 3L)), "Missed cheaper source deep in network");
+        literal(reduced, Map.of());
     }
     private static void lateBinding() {
         var recipes = routes(512, 3); var old = mixed(recipes, 512, BigInteger.TWO, BigInteger.ONE, Map.of());
@@ -289,11 +258,9 @@ public final class RefillReallocationTest {
     private static void ownerPublication() throws Exception {
         var recipes = routes(1, 3); var old = mixed(recipes, 1, BigInteger.TWO, BigInteger.ONE, Map.of());
         var b = budget();
-        try (var work = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b)) {
-            var field = MissingMaterialExpansion.class.getDeclaredField("reallocation"); field.setAccessible(true);
+        try (var work = new CountPayments<>(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b)) {
             for (int i = 0; work.result() == null || !work.result().missing().equals(Map.of("raw", 3L)); i++)
                 check(i < 1000 && !work.step(), "Parent failed to expose allocation publication");
-            check(field.get(work) != null, "Did not exercise bound allocation");
             var retained = work.result(); b.charge(b.remainingWork());
             try { while (!work.step()) {} } catch (PlanningBudget.Exhausted expected) {}
             // Boundary annotation has its own quota and may wrap the same word.
@@ -306,7 +273,7 @@ public final class RefillReallocationTest {
     private static void scheduler() throws Exception {
         var recipes = routes(512, 3); var old = mixed(recipes, 512, BigInteger.TWO, BigInteger.ONE, Map.of()); var b = budget();
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-        try (var work = RefillSourceSearch.reallocate(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b, null);
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), old, Map.of(), Set.of(), Set.of(), true, false, b, null);
              var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
             var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                 boolean started;

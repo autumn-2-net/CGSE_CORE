@@ -59,8 +59,8 @@ public final class RefillWordPruningTest {
             check(p.patternTimesExact().equals(Map.of("grow", BigInteger.valueOf(seed + 1), "finish", ONE)), "Growth count " + p.patternTimesExact());
             check(p.missingExact().equals(held == 0 ? Map.of("A", BigInteger.valueOf(1000), "raw", BigInteger.valueOf(seed + 1)) : Map.of("raw", BigInteger.valueOf(seed + 1))), "Growth bill");
             var b = MissingMaterialExpansionTest.budget(100_000);
-            check(MissingMaterialExpansion.needed(compiler, old), "Terminal-only raw shortage bypassed whole-word refinement");
-            try (var expansion = new MissingMaterialExpansion<>(compiler, old, stock, Set.of(), Set.of(), force, false, b)) {
+            check(CountPayments.needed(compiler, old, true), "Terminal-only raw shortage bypassed whole-word refinement");
+            try (var expansion = new CountPayments<>(compiler, old, stock, Set.of(), Set.of(), force, false, b)) {
                 while (!expansion.step()) {}
                 check(expansion.result().missingExact().equals(p.missingExact()), "Expansion integration");
             }
@@ -263,7 +263,8 @@ public final class RefillWordPruningTest {
         var compiler = new GraphCompiler<>(growthRecipes()); var stock = Map.of("A", 1000L);
         var terminal = literalPlan(growthRecipes(), word(1001), Map.of(), stock, Set.of());
         var b = MissingMaterialExpansionTest.budget(1); b.charge(1);
-        try (var expansion = new MissingMaterialExpansion<>(compiler, terminal, stock, Set.of(), Set.of(), true, false, b)) {
+        try (var expansion = new CountPayments<>(compiler, terminal, stock, Set.of(), Set.of(), true, false, b)) {
+            expansion.retainUnchanged(false);
             try { while (!expansion.step()) {} }
             catch (PlanningBudget.Exhausted e) { check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong terminal cutoff"); }
             check(expansion.result().steps() == terminal.steps() &&

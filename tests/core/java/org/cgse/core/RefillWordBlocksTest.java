@@ -77,7 +77,7 @@ public final class RefillWordBlocksTest {
                 // Exercise growth after normal upstream expansion.
                     for (int i = 0; i < 8; i++) catalog.add(MissingMaterialExpansionTest.recipe("feed" + i,
                             Map.of(i == 7 ? "raw" : "feed" + (i + 1), 1L), Map.of(i == 0 ? "feed" : "feed" + i, 1L)));
-                    try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(catalog), f.plan, stock, Set.of(), Set.of(), true, false, b)) {
+                    try (var expansion = new CountPayments<>(new GraphCompiler<>(catalog), f.plan, stock, Set.of(), Set.of(), true, false, b)) {
                         while (!expansion.step()) {}
                         var expected = new LinkedHashMap<>(p.missingExact()); expected.put("raw", expected.remove("feed"));
                         check(expansion.result().missingExact().equals(expected), "Expansion result " + length + "/" + gain + "/" + seed + "/" + joint + ": " + expansion.result().missingExact() + " != " + expected + "; work=" + b.nodes());

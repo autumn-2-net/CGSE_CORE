@@ -21,19 +21,19 @@ public final class RefillPruningRetentionTest {
         var compiler = new GraphCompiler<>(recipes);
         long paid;
         var b = budget();
-        try (var expansion = new MissingMaterialExpansion<>(compiler, old, stock, Set.of(), Set.of(), true, false, b)) {
+        try (var expansion = new CountPayments<>(compiler, old, stock, Set.of(), Set.of(), true, false, b)) {
             while (!expansion.step()) {}
             var improved = expansion.result();
             check(improved.patternTimes().equals(Map.of("make", 1L, "finish", 1L)), "pruning fixture did not improve");
             check(improved.missing().equals(terminal ? Map.of("raw", 1L) : Map.of("raw", 1L, "A", 1L)), "pruning bill");
-            check(expansion.productionVerifiedResult(improved), "completed pruning lost its production certificate");
+            check(improved.netProductionVerified(), "completed pruning lost its production certificate");
             paid = b.searchWork();
         }
         check(b.reservedBytes() == 0, "pruning leaked memory");
         boolean sawCut = false;
         for (long limit = 1; limit <= paid; limit++) {
             b = new PlanningBudget(0, limit, () -> false);
-            try (var expansion = new MissingMaterialExpansion<>(compiler, old, stock, Set.of(), Set.of(), true, false, b)) {
+            try (var expansion = new CountPayments<>(compiler, old, stock, Set.of(), Set.of(), true, false, b)) {
                 try { while (!expansion.step()) {} }
                 catch (PlanningBudget.Exhausted e) {
                     check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "unrelated interruption");
@@ -44,7 +44,7 @@ public final class RefillPruningRetentionTest {
                     check(!terminal || expansion.retainsTerminal(old), "lost completed terminal baseline");
                     p = old;
                 }
-                check(expansion.productionVerifiedResult(p), "production proof lost at cutoff");
+                check(p.netProductionVerified(), "production proof lost at cutoff");
                 check(p.patternTimes().equals(old.patternTimes()) || p.patternTimes().equals(Map.of("make", 1L, "finish", 1L)),
                         "partially pruned manufacturing word");
                 check(p.missing().get("raw").equals(p.patternTimes().get("make")) && p.missing().getOrDefault("A", 0L) == (terminal ? 0L : 1L),

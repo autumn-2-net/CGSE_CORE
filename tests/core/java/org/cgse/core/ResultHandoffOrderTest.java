@@ -99,7 +99,7 @@ public final class ResultHandoffOrderTest {
             while (!(done = w.step())) {
                 if (first == null) first = f.read("positiveRefillVerified");
                 if (first == null) continue;
-                MissingMaterialExpansion<String> expansion = f.read("missingExpansion");
+                CountPayments<String> expansion = f.read("missingExpansion");
                 GraphPlan<String> candidate = expansion != null ? expansion.result() : f.read("result");
                 if (candidate == null || !candidate.netProductionVerified() ||
                         !BigInteger.ONE.equals(candidate.missingExact().get("raw"))) continue;
@@ -194,11 +194,11 @@ public final class ResultHandoffOrderTest {
                 targetStock ? Map.of("G", 1L) : Map.of(), false, true);
         var w = f.work.catalysts(CatalystPolicy.MINIMAL);
         try {
-            MissingMaterialExpansion<String> expansion;
+            CountPayments<String> expansion;
             while ((expansion = f.read("positiveRefill")) == null)
                 if (w.step()) throw new AssertionError("No early expansion");
             boolean done = false;
-            while (expansion.result() == null || !expansion.productionVerifiedResult(expansion.result())) {
+            while (expansion.result() == null || !expansion.result().netProductionVerified()) {
                 if (done) throw new AssertionError("No checked refill");
                 done = expansion.step();
             }

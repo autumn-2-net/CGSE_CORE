@@ -71,7 +71,7 @@ final class RefillPeriods<K> implements AutoCloseable {
                 var key = offer.missingExact().keySet().iterator().next();
                 boolean prefer = !PlanRetention.unitBill(original) || PlanningInventory.exactAmount(stock, key).signum() > 0;
                 ranking = RefillFrontier.trade(original, offer, prefer, budget);
-            } else ranking = RefillFrontier.reduction(original, offer, budget);
+            } else ranking = RefillFrontier.trade(original, offer, budget);
         }
         if (!ranking.step()) return false;
         result = ranking.result();

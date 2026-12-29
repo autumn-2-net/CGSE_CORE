@@ -87,7 +87,7 @@ public final class FallbackCycleBoundaryTest {
             var original = new GraphPlan<>("G", 1, preserve, word, Map.of("grow", grow, "finish", finish),
                     Map.of("A", 1L, "ore", 2L), Map.of(), Map.of("ore", 2L), GraphPlan.Result.MISSING_INPUT, 0, 0);
             var budget = new PlanningBudget(0, 131_072, 16L << 20, () -> false, System::nanoTime);
-            try (var work = new MissingMaterialExpansion<>(compiler, original, stock, Set.of(), Set.of(), true, true, budget)) {
+            try (var work = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, true, budget)) {
                 while (!work.step()) {}
                 var p = work.result();
                 check(p.missingExact().equals(Map.of("ore", BigInteger.valueOf(preserve ? 3 : 2))), "Terminal fast path skipped seed repair");
@@ -99,7 +99,7 @@ public final class FallbackCycleBoundaryTest {
         }
         for (long limit : new long[]{16, 64, 256, 1024, 2048, 4096, 8192}) {
             var budget = new PlanningBudget(0, limit, 16L << 20, () -> false, System::nanoTime);
-            try (var work = MissingMaterialExpansion.fromRequest(compiler, "G", 1, stock, Set.of(), Map.of(), Set.of(), true, true, budget)) {
+            try (var work = CountPayments.fromRequest(compiler, "G", 1, stock, Set.of(), Map.of(), Set.of(), true, true, budget)) {
                 try { while (!work.step()) {} }
                 catch (PlanningBudget.Exhausted expected) { /* A partial unsafe word must not be published. */ }
                 var p = work.result();
@@ -113,7 +113,7 @@ public final class FallbackCycleBoundaryTest {
         }
         var budget = new PlanningBudget(0, 131_072, 16L << 20, () -> false, System::nanoTime);
         boolean cancelled = false, sawBoundary = false;
-        try (var work = MissingMaterialExpansion.fromRequest(compiler, "G", 1, stock, Set.of(), Map.of(), Set.of(), true, true, budget)) {
+        try (var work = CountPayments.fromRequest(compiler, "G", 1, stock, Set.of(), Map.of(), Set.of(), true, true, budget)) {
             try {
                 while (!work.step()) if (work.result() != null) { sawBoundary = true; budget.cancel(); }
             } catch (CancellationException expected) { cancelled = true; }
@@ -123,7 +123,7 @@ public final class FallbackCycleBoundaryTest {
     private static GraphPlan<String> fullRefill(GraphCompiler<String> compiler, String target, long amount,
             Map<String, Long> stock, Set<String> external, Map<String, Long> seeds, boolean preserve,
             boolean force, PlanningBudget budget) {
-        try (var work = MissingMaterialExpansion.fromRequest(compiler, target, amount, stock,
+        try (var work = CountPayments.fromRequest(compiler, target, amount, stock,
                 external, seeds, Set.of(), preserve, force, budget)) {
             while (!work.step()) {}
             return work.result();

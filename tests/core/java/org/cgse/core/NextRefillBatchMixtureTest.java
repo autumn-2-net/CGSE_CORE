@@ -110,7 +110,7 @@ public final class NextRefillBatchMixtureTest {
 
     private static void expand(List<GraphRecipe<String>> sources, int demand, Set<String> excluded, long expected) {
         var b = budget();
-        try (var expansion = MissingMaterialExpansion.fromRequest(new GraphCompiler<>(sources), "G", demand,
+        try (var expansion = CountPayments.fromRequest(new GraphCompiler<>(sources), "G", demand,
                 Map.of("raw", 1L), Set.of(), Map.of("raw", 1L), excluded, false, true, b)) {
             while (!expansion.step()) {}
             var plan = expansion.result();

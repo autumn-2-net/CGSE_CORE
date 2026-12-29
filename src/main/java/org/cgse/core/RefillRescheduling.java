@@ -81,7 +81,7 @@ final class RefillRescheduling<K> implements AutoCloseable {
                 proposal = assembling.plan;
                 if (proposal != null && proposal.seeds().equals(original.seeds())) {
                     if (proposal.feasible()) verify();
-                    else comparing = RefillFrontier.reduction(original, proposal, budget);
+                    else comparing = RefillFrontier.trade(original, proposal, budget);
                 } else {
                     proposal = null;
                     assembling.close(); assembling = null;

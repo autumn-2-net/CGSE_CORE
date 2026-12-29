@@ -108,27 +108,27 @@ public final class RefillBatchCountsTest {
         var recipes = sources(2, 1, 100, 64, "raw", "G");
         var cancel = new AtomicBoolean();
         var b = new PlanningBudget(0, 100_000, 1L << 20, cancel::get, System::nanoTime);
-        try (var work = MissingMaterialExpansion.fromRequest(new GraphCompiler<>(recipes), "G", 65, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b)) {
+        try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", 65, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b)) {
             check(!work.step(), "generation should yield"); cancel.set(true);
             try { work.step(); throw new AssertionError("cancellation ignored"); }
             catch (CancellationException expected) { }
         }
         check(b.reservedBytes() == 0, "cancelled workspace leaked");
         b = new PlanningBudget(0, 5, 1L << 20, () -> false, System::nanoTime);
-        try (var work = MissingMaterialExpansion.fromRequest(new GraphCompiler<>(recipes), "G", 65, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b)) {
+        try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", 65, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b)) {
             try { while (!work.step()) {} throw new AssertionError("search cap ignored"); }
             catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "wrong search cap"); check(work.result() == null, "limit published an unfinished bill"); }
         }
         check(b.reservedBytes() == 0, "limited workspace leaked");
         b = new PlanningBudget(0, 100_000, 300, () -> false, System::nanoTime);
-        try { MissingMaterialExpansion.fromRequest(new GraphCompiler<>(recipes), "G", 1, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b); throw new AssertionError("memory cap ignored"); }
+        try { CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", 1, Map.of(), Set.of(), Map.of(), Set.of(), false, true, b); throw new AssertionError("memory cap ignored"); }
         catch (PlanningBudget.Exhausted expected) { check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "wrong memory cap"); }
         check(b.reservedBytes() == 0, "failed constructor leaked");
     }
 
     private static void allocation(List<GraphRecipe<String>> recipes, int count, Map<String, Long> stock, int completion, long expected) {
         var b = budget();
-        try (var work = MissingMaterialExpansion.fromRequest(new GraphCompiler<>(recipes), "G", count, stock, Set.of(), Map.of(), Set.of(), false, true, b)) {
+        try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "G", count, stock, Set.of(), Map.of(), Set.of(), false, true, b)) {
             int step = 0;
             while (!work.step()) if (++step == completion) b.operation(PlanningBudget.Operation.SCAN, 256);
             var plan = Objects.requireNonNull(work.result(), "generator lost the candidate");
@@ -141,7 +141,7 @@ public final class RefillBatchCountsTest {
     private static PlanStep exact(List<GraphRecipe<String>> recipes, Map<String, BigInteger> stock, Map<String, BigInteger> goals) {
         var b = budget(); PlanStep result;
         var boundary = new GraphPlan<>("G", goals.get("G").min(ExactAmounts.LONG_MAX).longValueExact(), false, new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, GraphPlan.Result.MISSING_INPUT, 0, 0);
-        try (var work = MissingMaterialExpansion.fromGoals(new GraphCompiler<>(recipes), boundary, PlanningInventory.exactSnapshot(stock), Set.of(), false, b)) {
+        try (var work = CountPrefix.fromGoals(new GraphCompiler<>(recipes), boundary, PlanningInventory.exactSnapshot(stock), Set.of(), Set.of(), false, b)) {
             while (!work.step()) {}
             result = Objects.requireNonNull(work.result()).steps();
         }

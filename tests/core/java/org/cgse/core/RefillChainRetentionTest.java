@@ -58,7 +58,7 @@ public final class RefillChainRetentionTest {
         var compiler = new GraphCompiler<>(List.of(old, next));
         var start = missing(old, old.inputs());
         var b = budget();
-        try (var work = new RefillSourceSearch<>(compiler, start, next.inputs(), Set.of(), Set.of(), true, false, b)) {
+        try (var work = new CountSourceMoves<>(compiler, start, next.inputs(), Set.of(), Set.of(), true, false, b, null)) {
             funded(mode, b, work::step, work::result);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("source memory");
@@ -75,11 +75,8 @@ public final class RefillChainRetentionTest {
         var catalog = new GraphCompiler<>(List.of(a, c, old));
         var start = missing(old, old.inputs());
         var b = budget();
-        try (var order = new RefillProducerOrder<>(catalog, old.inputs().keySet(), Set.of(), Set.of(), b)) {
-            while (!order.step()) {}
-            try (var work = new RefillPlanningSearch<>(catalog, start, order, a.inputs(), Set.of(), Set.of(), true, false, b)) {
-                funded(mode, b, work::step, work::result);
-            }
+        try (var work = new CountPayments<>(catalog, start, a.inputs(), Set.of(), Set.of(), true, false, b)) {
+            funded(mode, b, work::step, work::result);
         }
         if (b.reservedBytes() != 0) throw new AssertionError("boundary memory");
     }

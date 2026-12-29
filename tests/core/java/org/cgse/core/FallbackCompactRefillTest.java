@@ -23,7 +23,7 @@ public final class FallbackCompactRefillTest {
     private static GraphPlan<String> fullRefill(GraphCompiler<String> compiler, String target, long amount,
             Map<String, Long> stock, Set<String> external, Map<String, Long> seeds, boolean preserve,
             boolean force, PlanningBudget budget) {
-        try (var work = MissingMaterialExpansion.fromRequest(compiler, target, amount, stock,
+        try (var work = CountPayments.fromRequest(compiler, target, amount, stock,
                 external, seeds, Set.of(), preserve, force, budget)) {
             while (!work.step()) {}
             return work.result();
@@ -176,7 +176,7 @@ public final class FallbackCompactRefillTest {
             var initial = Map.of("A", BigInteger.valueOf(10 + finalTarget), "tool", ONE);
             var base = new GraphPlan<>("A", 10, false, new PlanStep.Sequence(List.of()), Map.of(), initial, seeds, initial, GraphPlan.Result.MISSING_INPUT, 0, 0);
             var b = budget(100_000, 8L << 20);
-            try (var expansion = MissingMaterialExpansion.fromGoals(new GraphCompiler<>(List.of(grow)), base, Map.of(), Set.of(), force, b)) {
+            try (var expansion = CountPrefix.fromGoals(new GraphCompiler<>(List.of(grow)), base, Map.of(), Set.of(), Set.of(), force, b)) {
                 while (!expansion.step()) {}
                 var p = expansion.result(); verify(p, Map.of(), Set.of(), true);
                 if (force) check(p.patternTimesExact().get("grow").compareTo(BigInteger.TEN) >= 0, "Counted the supplied target seed as forced production");
@@ -190,7 +190,7 @@ public final class FallbackCompactRefillTest {
         var base = new GraphPlan<>("G", 2, false, new PlanStep.Sequence(List.of()), Map.of(), Map.of("G", BigInteger.TWO, "seed", ONE),
                 Map.of("seed", 1L), Map.of("G", BigInteger.TWO, "seed", ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var b = budget(100_000, 8L << 20);
-        try (var expansion = MissingMaterialExpansion.fromGoals(new GraphCompiler<>(recipes), base, Map.of("G", 100L, "raw", 3L), Set.of(), true, b)) {
+        try (var expansion = CountPrefix.fromGoals(new GraphCompiler<>(recipes), base, Map.of("G", 100L, "raw", 3L), Set.of(), Set.of(), true, b)) {
             while (!expansion.step()) {} var p = expansion.result();
             check(p.feasible() && p.patternTimesExact().get("make").equals(BigInteger.valueOf(3)), "Lost goal credit across seed preparation");
             verify(p, Map.of("raw", 3L), Set.of(), true);

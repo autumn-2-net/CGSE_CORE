@@ -97,7 +97,7 @@ public final class RefillQualityTest {
         for (int stop = 1; stop <= 220; stop++) {
             var cancelled = new AtomicBoolean();
             var b = new PlanningBudget(0, 100_000, 1L << 20, cancelled::get, System::nanoTime);
-            try (var expansion = new MissingMaterialExpansion<>(compiler, suffix(finish, 0, Map.of()), Map.of(), Set.of(), Set.of(), true, false, b)) {
+            try (var expansion = new CountPayments<>(compiler, suffix(finish, 0, Map.of()), Map.of(), Set.of(), Set.of(), true, false, b)) {
                 for (int i = 0; ; i++) {
                     if (i == stop) cancelled.set(true);
                     if (expansion.step()) { MissingMaterialExpansionTest.verify(expansion.result(), Map.of()); break; }
@@ -107,9 +107,18 @@ public final class RefillQualityTest {
         }
         for (long bytes : new long[] {1, 512, 2048, 4096, 8192, 32768}) {
             var b = new PlanningBudget(0, 100_000, bytes, () -> false, System::nanoTime);
-            try (var expansion = new MissingMaterialExpansion<>(compiler, suffix(finish, 0, Map.of()), Map.of(), Set.of(), Set.of(), true, false, b)) {
+            try (var expansion = new CountPayments<>(compiler, suffix(finish, 0, Map.of()), Map.of(), Set.of(), Set.of(), true, false, b)) {
                 try { while (!expansion.step()) {} MissingMaterialExpansionTest.verify(expansion.result(), Map.of()); }
-                catch (PlanningBudget.Exhausted expected) { check(expansion.result() == null, "Memory limit published an unfinished bill"); }
+                catch (PlanningBudget.Exhausted expected) {
+                    check(expected.limit() == PlanningBudget.Limit.MEMORY_LIMIT, "Unexpected stop");
+                    var published = expansion.result();
+                    if (published != null) {
+                        MissingMaterialExpansionTest.verify(published, Map.of());
+                        RefillWordPruningTest.literalVerify(published, Map.of(), Set.of());
+                        for (var option : published.alternatives())
+                            RefillWordPruningTest.literalVerify(option, Map.of(), Set.of());
+                    }
+                }
             }
             check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "Proposal memory escaped its budget");
         }

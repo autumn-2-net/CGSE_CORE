@@ -23,7 +23,7 @@ public final class OrderUnionTest {
             boolean join=false;
             for (var frame : Thread.currentThread().getStackTrace()) {
                 if (frame.getClassName().equals(RefillPublication.class.getName())) join=true;
-                if (join && frame.getClassName().equals(RefillPlanningSearch.class.getName())) {
+                if (join && frame.getClassName().equals(CountPayments.class.getName())) {
                     expired=true;
                     return 2_000_000_000L;
                 }

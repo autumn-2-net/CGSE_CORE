@@ -42,8 +42,8 @@ public final class CanonicalTradeTest {
     private static GraphPlan<String> canonical(GraphCompiler<String> compiler, boolean next) {
         var b=budget(next);
         GraphPlan<String> result;
-        try(var fresh=MissingMaterialExpansion.fromRequest(compiler,"G",1,STOCK,
-                Set.of(),Map.of(),Set.of(),false,true,b).refineSources(false).refineCycles(true).deferDiagnostics()) {
+        try(var fresh=CountPayments.fromRequest(compiler,"G",1,STOCK,
+                Set.of(),Map.of(),Set.of(),false,true,b).deferDiagnostics()) {
             while(!fresh.step()) {}
             try(var norm=new RefillDeficitNormalization<>(fresh.result(),STOCK,Set.of(),false,b)
                     .recheckOptions(new RefillWitnessCheck<>(compiler,STOCK,Set.of(),Map.of(),Set.of(),true,b))) {
@@ -65,23 +65,18 @@ public final class CanonicalTradeTest {
                 shortcut.inputs(),Map.<String,Long>of(),Map.of("B",shortcut.inputs().get("B")),GraphPlan.Result.MISSING_INPUT,0,0);
         var fresh=canonical(c,next);
         var union=rows(fresh); union.add(incumbent);
-        if(union.size()>1+RefillFrontier.MAX_OPTIONS)throw new AssertionError("capacity");
         for(var p:union) {
             PlanVerifier.verify(p.fundedForVerification());
             if(!check(p,c,Set.of())) throw new AssertionError("invalid reference "+p.missing());
             p.markNetProductionVerified();
         }
         var b=budget(next); GraphPlan<String> result;
-        try(var order=new RefillProducerOrder<>(c,incumbent.missingExact().keySet(),Set.of(),Set.of(),b)) {
-            while(!order.step()) {}
-            try(var search=new RefillPlanningSearch<>(c,incumbent,order,STOCK,Set.of(),Set.of(),true,false,b)
-                    .retainTrades(true)) {
-                while (!search.step()) {
-                    if (rows(search.result()).stream().noneMatch(p -> SeedPortfolio.dominates(p, incumbent)))
-                        throw new AssertionError("Paused merge discarded the incumbent " + mode);
-                }
-                result=search.result();
+        try(var search=new CountPayments<>(c,incumbent,STOCK,Set.of(),Set.of(),true,false,b)) {
+            while (!search.step()) {
+                if (rows(search.result()).stream().noneMatch(p -> SeedPortfolio.dominates(p, incumbent)))
+                    throw new AssertionError("Paused merge discarded the incumbent " + mode);
             }
+            result=search.result();
         }
         if(b.reservedBytes()!=0)throw new AssertionError("union leak");
         for(var p:rows(result)) {

@@ -68,7 +68,7 @@ public final class RefillWordAnchorsTest {
             for (int i = 0; i < 16; i++) recipes.add(MissingMaterialExpansionTest.recipe("feed" + i,
                     Map.of(i == 15 ? "raw" : "f" + (i + 1), 1L), Map.of(i == 0 ? "feed" : "f" + i, 1L)));
             var b = budget(100_000);
-            try (var work = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), f.plan, f.stock, Set.of(), Set.of(), true, false, b)) {
+            try (var work = new CountPayments<>(new GraphCompiler<>(recipes), f.plan, f.stock, Set.of(), Set.of(), true, false, b)) {
                 while (!work.step()) {}
                 var result = work.result(); RefillWordPruningTest.literalVerify(result, f.stock, Set.of());
                 var expected = new LinkedHashMap<String, BigInteger>(); expected.put("A", BigInteger.valueOf(3));

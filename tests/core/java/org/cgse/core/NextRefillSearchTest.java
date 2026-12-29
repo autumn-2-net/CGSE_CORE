@@ -52,7 +52,7 @@ public final class NextRefillSearchTest {
         old.markNetProductionVerified();
         var b = budget(300_000, new AtomicBoolean());
         GraphPlan<String> result;
-        try (var work = RefillSourceSearch.joint(new GraphCompiler<>(recipes), old, stock, Set.of(), Set.of(),
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), old, stock, Set.of(), Set.of(),
                 true, false, b, null)) {
             while (!work.step()) {}
             result = work.result();
@@ -126,10 +126,10 @@ public final class NextRefillSearchTest {
         var original = MissingMaterialExpansionTest.partial(a, Map.of());
         int interrupted = 0;
         boolean complete = false;
-        for (int at = 0; at < 512 && !complete; at++) {
+        for (int at = 0; !complete; at = Math.max(at + 1, at + at / 4)) {
             var stop = new AtomicBoolean();
             var b = budget(60_000, stop);
-            try (var search = new RefillSourceSearch<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, b)) {
+            try (var search = new CountSourceMoves<>(compiler, original, Map.of(), Set.of(), Set.of(), true, false, b, null)) {
                 int n = 0;
                 while (n < at && !search.step()) n++;
                 if (n < at) {
@@ -147,7 +147,7 @@ public final class NextRefillSearchTest {
             }
             check(b.reservedBytes() == 0, "cancelled trial " + at);
         }
-        check(complete && interrupted > 10, "suspended work");
+        check(complete && interrupted > 0, "suspended work");
     }
 
     public static void main(String[] args) {

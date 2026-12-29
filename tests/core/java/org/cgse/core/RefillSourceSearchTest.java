@@ -38,7 +38,7 @@ public final class RefillSourceSearchTest {
         else if (entry.equals("fallback")) result = GraphFallback.plan(compiler, "G", 1, stock, Set.of(), Map.of(), false, true, b);
         else {
             var finish = recipes.stream().filter(r -> r.id().equals("finish")).findFirst().orElseThrow();
-            try (var expansion = new MissingMaterialExpansion<>(compiler, MissingMaterialExpansionTest.partial(finish, stock),
+            try (var expansion = new CountPayments<>(compiler, MissingMaterialExpansionTest.partial(finish, stock),
                     stock, Set.of(), Set.of(), true, false, b)) {
                 while (!expansion.step()) {}
                 result = expansion.result();
@@ -59,7 +59,7 @@ public final class RefillSourceSearchTest {
     private static GraphPlan<String> refine(List<GraphRecipe<String>> recipes, GraphPlan<String> original,
                                             Map<String, Long> stock, Set<String> external, Set<String> excluded, boolean force) {
         var b = budget(); GraphPlan<String> result;
-        try (var work = new RefillSourceSearch<>(new GraphCompiler<>(recipes), original, stock, external, excluded, force, false, b)) {
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), original, stock, external, excluded, force, false, b, null)) {
             while (!work.step()) {}
             result = work.result();
         }
@@ -70,7 +70,10 @@ public final class RefillSourceSearchTest {
         return result;
     }
     public static void main(String[] args) throws Exception {
-        paths(); externalConfigurations(); combinedChoices(); restrictions(); nestedScope(); cyclicPreferences(); exactCounts(); randomPaths(); lifecycle(); publishedLimits(); scheduler(false); scheduler(true);
+        paths(); externalConfigurations(); combinedChoices(); restrictions(); cyclicPreferences(); exactCounts();
+        randomPaths(); lateProducer(); scheduler(false); scheduler(true);
+        var recipes = routes(1, 3, false, false, false);
+        OpeningLifecycle.sources(recipes, oldPlan(recipes, Map.of()));
         System.out.println("RefillSourceSearchTest: assertions=" + checks);
     }
     private static void paths() {
@@ -147,7 +150,13 @@ public final class RefillSourceSearchTest {
         changed.set(1, r("X0", Map.of("raw", 100L), Map.of("X0", 1L, "G", 9L)));
         original = oldPlan(changed, Map.of());
         answer = refine(changed, original, Map.of("G", 100L), Set.of(), Set.of(), true);
-        check(SequenceSummary.of(answer.steps(), answer.recipes()).delta("G").compareTo(BigInteger.TEN) >= 0, "Lost forced target credit");
+        // Only the one requested unit is forced. Nine incidental coproducts
+        // are not a final-stock constraint, even when stored target is ample.
+        check(SequenceSummary.of(original.steps(), original.recipes()).delta("G").equals(BigInteger.TEN),
+                "Expected incidental target production");
+        check(answer.amount() == 1 && SequenceSummary.of(answer.steps(), answer.recipes()).delta("G").equals(BigInteger.ONE)
+                && !answer.initialExact().containsKey("G") && answer.missing().equals(Map.of("raw", 1L)),
+                "Failed to manufacture requested amount from cheaper source");
         changed = new ArrayList<>(recipes);
         changed.set(0, new GraphRecipe<>("useX", "useX", List.of(new GraphRecipe.Slot<>("X0", 1),
                 new GraphRecipe.Slot<>("config", 1, 0, true, false)), Map.of("A", 1L)));
@@ -164,21 +173,25 @@ public final class RefillSourceSearchTest {
         var guarded = GraphPlan.ownedRefill(original, original.steps(), bindings, original.initialExact(), original.missingExact(), original.result(), 0);
         check(refine(recipes, guarded, Map.of(), Set.of(), Set.of(), true) == guarded, "Skipped late per-push binding");
     }
-    @SuppressWarnings("unchecked")
-    private static void nestedScope() throws Exception {
-        var compiler = new GraphCompiler<>(routes(1, 1, false, false, false)); var b = budget();
-        var constructor = GraphPlanningWork.class.getDeclaredConstructor(GraphCompiler.class, Object.class, long.class, Map.class,
-                Set.class, Map.class, boolean.class, boolean.class, PlanningBudget.class, Set.class, int.class);
-        constructor.setAccessible(true);
-        var work = (GraphPlanningWork<String>) constructor.newInstance(compiler, "G", 1L, Map.of(), Set.of(), Map.of(), false, true, b, Set.of(), 1);
-        try {
-            while (!work.step()) {}
-            MissingMaterialExpansionTest.verify(work.result(), Map.of());
-            check(!b.diagnostics().contains("refill_sources"), "A seed subrequest spent later search allowance on source normalization");
-            check(work.result().missing().equals(Map.of("raw", 100L)), "Unexpected nested source policy");
-        } finally { work.close(); }
-        check(b.reservedBytes() == 0, "Nested workspace");
+    private static void lateProducer() {
+        for (int width : new int[] { 9, 17, 41 }) {
+            var recipes = routes(1, 1, false, false, false);
+            var original = oldPlan(recipes, Map.of());
+            var cheap = recipes.remove(2);
+            for (int i = 0; i < width; i++) {
+                recipes.add(r("s" + i, Map.of("other" + i, 1L), Map.of("A", 1L)));
+                recipes.add(r("make" + i, Map.of("raw", 91L), Map.of("other" + i, 1L)));
+            }
+            recipes.add(cheap);
+            for (int round = 0; round < 3; round++) {
+                if (round == 1) Collections.reverse(recipes);
+                if (round == 2) Collections.shuffle(recipes, new Random(width));
+                var plan = refine(recipes, original, Map.of(), Set.of(), Set.of(), true);
+                check(plan.missing().equals(Map.of("raw", 1L)), "Late producer missed " + width + "/" + round);
+            }
+        }
     }
+
     private static void cyclicPreferences() {
         var recipes = List.of(r("finish", Map.of("A", 1L), Map.of("G", 1L)),
                 r("recycle", Map.of("G", 2L), Map.of("A", 1L)));
@@ -187,7 +200,7 @@ public final class RefillSourceSearchTest {
                 Map.of("G", 1L), Map.of(), Map.of("G", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
         try (var order = new RefillProducerOrder<>(compiler, Set.of("G"), Set.of(), Set.of(), b)) {
             while (!order.step()) {}
-            try (var work = MissingMaterialExpansion.sourceAlternative(compiler, goals, Map.of(), Set.of(), Set.of(), true, false, b,
+            try (var work = CountPrefix.sourceAlternative(compiler, goals, Map.of(), Set.of(), Set.of(), true, false, b,
                     order, BigInteger.ONE, Map.of("G", "finish", "A", "recycle"))) {
                 while (!work.step()) check(b.nodes() < 1000, "Cyclic preference renewed its rank exception");
                 check(work.prefixProduction().signum() < 0 && work.result() == goals, "Closed turnover was not rejected");
@@ -230,7 +243,7 @@ public final class RefillSourceSearchTest {
         used.remove("useY"); used.remove("Y0");
         plan = new GraphPlan<>("G", Long.MAX_VALUE, true, steps, used, plan.initialExact(), plan.seeds(), plan.missingExact(), plan.result(), 0, 0);
         var b = budget();
-        try (var work = new RefillSourceSearch<>(new GraphCompiler<>(recipes), plan, Map.of(), Set.of(), Set.of(), true, false, b)) {
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), plan, Map.of(), Set.of(), Set.of(), true, false, b, null)) {
             while (!work.step()) {}
             var answer = work.result();
             BigInteger obligation = BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO);
@@ -256,59 +269,11 @@ public final class RefillSourceSearchTest {
             check(answer.missing().equals(Map.of("raw", cheap * demand - stock.get("raw"))), "Random terminal bound " + trial);
         }
     }
-    private static String phase(Object work) throws Exception {
-        var field = work.getClass().getDeclaredField("phase"); field.setAccessible(true); return field.get(work).toString();
-    }
-    private static void lifecycle() throws Exception {
-        var recipes = routes(1, 3, false, false, false); var original = oldPlan(recipes, Map.of());
-        for (String stop : List.of("ORIGINAL", "RANK", "EXPAND", "COMPARE"))
-            for (String mode : List.of("work", "time", "memory", "cancel")) {
-                var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
-                var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, clock::get); long held = 0;
-                try (var work = new RefillSourceSearch<>(new GraphCompiler<>(recipes), original, Map.of(), Set.of(), Set.of(), true, false, b)) {
-                    for (int i = 0; !phase(work).equals(stop); i++) check(i < 1000 && !work.step(), "Never reached " + stop);
-                    switch (mode) {
-                        case "work" -> b.charge(b.remainingWork());
-                        case "time" -> clock.set(2_000_000);
-                        case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                        case "cancel" -> cancelled.set(true);
-                    }
-                    try {
-                        while (!work.step()) {}
-                        check(!mode.equals("cancel"), "Swallowed cancellation");
-                        MissingMaterialExpansionTest.verify(work.result(), Map.of());
-                        check(work.result() == original || mode.equals("memory"), "Cutoff discarded incumbent");
-                    } catch (CancellationException expected) { check(mode.equals("cancel"), "Unexpected cancellation"); }
-                } finally { b.release(held); }
-                check(b.reservedBytes() == 0, "Interrupted workspace " + stop + "/" + mode);
-            }
-    }
-    private static void publishedLimits() throws Exception {
-        var recipes = routes(1, 3, false, false, false); var original = oldPlan(recipes, Map.of());
-        for (String mode : List.of("work", "time", "memory", "cancel")) {
-            var cancelled = new AtomicBoolean(); var clock = new AtomicLong();
-            var b = new PlanningBudget(1, 100_000, 1L << 20, cancelled::get, clock::get); long held = 0;
-            try (var work = new RefillSourceSearch<>(new GraphCompiler<>(recipes), original, Map.of(), Set.of(), Set.of(), true, false, b)) {
-                while (work.result() == original) check(!work.step(), "No improved publication");
-                var retained = work.result();
-                switch (mode) {
-                    case "work" -> b.charge(b.remainingWork());
-                    case "time" -> clock.set(2_000_000);
-                    case "memory" -> { held = b.availableBytes(); b.reserve(held); }
-                    case "cancel" -> cancelled.set(true);
-                }
-                try { while (!work.step()) {} check(!mode.equals("cancel") && work.result() == retained, "Lost completed improvement"); }
-                catch (CancellationException expected) { check(mode.equals("cancel") && work.result() == retained, "Cancellation changed publication"); }
-                MissingMaterialExpansionTest.verify(retained, Map.of());
-            } finally { b.release(held); }
-            check(b.reservedBytes() == 0, "Published cutoff workspace");
-        }
-    }
     private static void scheduler(boolean cancel) throws Exception {
         var recipes = routes(1, 3, false, false, false); var original = oldPlan(recipes, Map.of());
         var cancelled = new AtomicBoolean(); var b = new PlanningBudget(0, 100_000, 1L << 20, cancelled::get, System::nanoTime);
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
-        try (var work = new RefillSourceSearch<>(new GraphCompiler<>(recipes), original, Map.of(), Set.of(), Set.of(), true, false, b);
+        try (var work = new CountSourceMoves<>(new GraphCompiler<>(recipes), original, Map.of(), Set.of(), Set.of(), true, false, b, null);
              var scheduler = new PlanningScheduler(1, 8, 64, 1_000_000_000)) {
             var future = scheduler.submit(new PlanningScheduler.Work<GraphPlan<String>>() {
                 boolean started;

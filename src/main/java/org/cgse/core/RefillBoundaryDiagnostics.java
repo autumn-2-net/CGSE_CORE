@@ -18,7 +18,7 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
     private final String retainedFailure;
     private Map<K, GraphPlan.MissingSource> sources = new LinkedHashMap<>();
     private GraphPlan<K> result, subject;
-    private List<GraphPlan<K>> options;
+    private ReceiptOptions<K> options;
     private int option = -1;
     private long memory;
     private boolean done;
@@ -117,26 +117,29 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
             if (!sources.isEmpty()) subject = subject.withMissingSources(GraphPlan.MissingSource.UNASSESSED, sources);
             if (cycleView != null && !cycleView.cycles().isEmpty()) subject = subject.withRefillCycles(cycleView.cycles());
             if (option < 0) result = subject;
-            else options.set(option, subject);
+            else {
+                options = options.range(0, option).append(subject).concat(options.range(option + 1, options.size()));
+                result = result.alternativesCompared() ? result.comparedAlternatives(options) : result.withAlternatives(options);
+            }
         }
         if (more && !result.alternatives().isEmpty() && nextOption()) return false;
-        if (options != null) result = result.withAlternatives(options);
         sources = null; done = true;
         return true;
     }
 
     private boolean nextOption() {
         if (options == null) {
-            long bytes = 128L + 320L * result.alternatives().size();
-            if (!budget.tryReserve(bytes)) return false;
-            memory += bytes;
-            options = new ArrayList<>(result.alternatives());
+            options = ReceiptOptions.copy(result.alternatives());
             completedViews = new ArrayList<>();
         }
-        while (++option < options.size()) {
-            var next = options.get(option);
+        for (int cursor = option + 1; cursor < options.size(); cursor++) {
+            budget.dispatch();
+            var next = options.get(cursor);
             if (next.missingExact().isEmpty() || !next.refillCycles().isEmpty()) continue;
-            // Retain accounting for earlier published paths until close.
+            // Pay for each annotated shell only as it is visited.
+            if (!budget.tryReserveSpare(320)) return false;
+            memory += 320;
+            option = cursor;
             if (cycleView != null) { completedViews.add(cycleView); cycleView = null; }
             subject = next;
             keys = subject.missingExact().keySet().iterator();
@@ -147,11 +150,7 @@ final class RefillBoundaryDiagnostics<K> implements AutoCloseable {
         return false;
     }
 
-    GraphPlan<K> result() {
-        // nextOption commits only complete subjects. A limit in a later
-        // alternate may still publish that immutable prefix.
-        return done || options == null ? result : result.withAlternatives(options);
-    }
+    GraphPlan<K> result() { return result; }
     @Override public void close() {
         if (cycleView != null) { cycleView.close(); cycleView = null; }
         if (completedViews != null) { completedViews.forEach(RefillCycleView::close); completedViews = null; }

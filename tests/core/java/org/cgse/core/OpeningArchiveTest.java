@@ -41,38 +41,35 @@ public final class OpeningArchiveTest {
         var direct = new GraphPlan<>("T", amount, true, word, recipes, initial, Map.of(),
                 Map.of("R", 10, "B", 1), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = new PlanningBudget(0, 1 << 18, () -> false);
-        try (var order = new RefillProducerOrder<>(compiler, direct.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) { }
-            try (var search = new RefillPlanningSearch<>(compiler, direct, order, stock, Set.of(), Set.of(),
-                    true, false, budget).retainTrades(true)) {
-                // Before T, only left can add R. Pay one R and one B,
-                // use the sole X, run goal, and return enough T to refill
-                // the startup stock. A loan of T is a different valid word.
-                GraphPlan<String> previous = null;
-                boolean appeared = false, compared = false;
-                for (boolean done = false; !done; ) {
-                    done = search.step();
-                    var next = search.publication();
-                    if (previous == next) continue;
-                    previous = next;
-                    verify(next, stock);
-                    boolean present = START.equals(next.missingExact());
-                    boolean trade = next.missingExact().size() == 1;
-                    for (var other : next.alternatives()) {
-                        verify(other, stock);
-                        present |= START.equals(other.missingExact());
-                        trade |= other.missingExact().size() == 1;
-                    }
-                    if (appeared && !present) throw new AssertionError("Paid startup vanished");
-                    appeared |= present;
-                    if (appeared && !search.checkedOptions(next)) throw new AssertionError("Unpaid option");
-                    if (appeared && trade) {
-                        compared = true;
-                        if (interrupt) return;
-                    }
+        try (var search = new CountPayments<>(compiler, direct, stock, Set.of(), Set.of(),
+                true, false, budget)) {
+            // Before T, only left can add R. Pay one R and one B,
+            // use the sole X, run goal, and return enough T to refill
+            // the startup stock. A loan of T is a different valid word.
+            GraphPlan<String> previous = null;
+            boolean appeared = false, compared = false;
+            for (boolean done = false; !done; ) {
+                done = search.step();
+                var next = search.result();
+                if (previous == next) continue;
+                previous = next;
+                verify(next, stock);
+                boolean present = START.equals(next.missingExact());
+                boolean trade = next.missingExact().size() == 1;
+                for (var other : next.alternatives()) {
+                    verify(other, stock);
+                    present |= START.equals(other.missingExact());
+                    trade |= other.missingExact().size() == 1;
                 }
-                if (!compared) throw new AssertionError("The two valid startup choices did not coexist");
+                if (appeared && !present) throw new AssertionError("Paid startup vanished");
+                appeared |= present;
+                if (appeared && !search.checkedOptions(next)) throw new AssertionError("Unpaid option");
+                if (appeared && trade) {
+                    compared = true;
+                    if (interrupt) return;
+                }
             }
+            if (!compared) throw new AssertionError("The two valid startup choices did not coexist");
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError();
         }

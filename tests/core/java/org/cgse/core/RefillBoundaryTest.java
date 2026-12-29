@@ -24,7 +24,7 @@ public final class RefillBoundaryTest {
     }
     private static GraphPlan<String> expand(List<GraphRecipe<String>> recipes, GraphPlan<String> p, Set<String> excluded) {
         var b = budget();
-        try (var work = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), p, Map.of(), Set.of(), excluded, true, false, b)) {
+        try (var work = new CountPayments<>(new GraphCompiler<>(recipes), p, Map.of(), Set.of(), excluded, true, false, b)) {
             while (!work.step()) {}
             var result = work.result(); MissingMaterialExpansionTest.verify(result, Map.of()); return result;
         } finally { check(b.reservedBytes() == 0, "Expansion workspace"); }
@@ -187,9 +187,9 @@ public final class RefillBoundaryTest {
             var b = new PlanningBudget(1, 4_000_000, 64L << 20, cancelled::get, clock::get); long held = 0;
             var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "G", 1, Map.of(), false, false, b);
             try {
-                MissingMaterialExpansion<?> child;
+                CountPayments<?> child;
                 for (int i = 0; ; i++) {
-                    child = (MissingMaterialExpansion<?>) field.get(work);
+                    child = (CountPayments<?>) field.get(work);
                     if (child != null && child.diagnosing()) break;
                     check(i < 100_000 && !work.step(), "Never reached optional diagnostics");
                 }

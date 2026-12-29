@@ -10,13 +10,16 @@ import java.util.function.*;
 
 /** A sibling of the same order can spend work while this continuation is parked. */
 public final class RefillServiceTest {
-    private static final long GRANT = 120_000;
     private record Trace(long ownWork, Object result) {}
 
     private static Trace run(PlanningBudget budget, ExecutorService worker, BooleanSupplier advance,
                              Supplier<?> result, boolean preempt) throws Exception {
         long start = budget.nodes(), foreign = 0;
-        for (int turn = 0; turn < 10_000; turn++) {
+        long progress = start;
+        for (int turn = 0, idle = 0; ; turn++) {
+            if (budget.nodes() == progress) {
+                if (++idle > 10_000) throw new AssertionError("no progress");
+            } else { progress = budget.nodes(); idle = 0; }
             if (preempt && (turn == 1 || turn == 3 || turn == 5)) {
                 budget.charge(500_000);
                 foreign += 500_000;
@@ -25,7 +28,6 @@ public final class RefillServiceTest {
                     advance.getAsBoolean();
             if (done) return new Trace(budget.nodes() - start - foreign, result.get());
         }
-        throw new AssertionError("no progress");
     }
 
     private static Trace words(String kind, PlanningBudget b, ExecutorService worker, boolean stop) throws Exception {
@@ -36,33 +38,26 @@ public final class RefillServiceTest {
         }
         switch (kind) {
             case "blocks" -> {
-                try (var x = new RefillWordBlocks(word, b, GRANT, true)) {
-                    return run(b, worker, x::step, x::result, stop);
-                }
-            }
-            case "anchors" -> {
-                try (var x = new RefillWordAnchors(word, b, GRANT)) {
+                try (var x = new RefillWordBlocks(word, b, 2)) {
                     return run(b, worker, x::step, x::result, stop);
                 }
             }
             case "spans" -> {
-                try (var x = new RefillWordSpans(word, b, GRANT)) {
-                    return run(b, worker, x::step, x::result, stop);
+                try (var blocks = new RefillWordBlocks(word, b, 2)) {
+                    run(b, worker, blocks::step, blocks::result, stop);
+                    try (var x = new RefillWordSpans(blocks, b)) {
+                        return run(b, worker, x::step, x::result, stop);
+                    }
                 }
             }
             case "periods" -> {
                 var unit = new PlanStep.Sequence(word);
-                try (var x = new RefillUnitPeriods(List.of(unit), unit, b, GRANT)) {
+                try (var x = new RefillUnitPeriods(List.of(unit), unit, b)) {
                     return run(b, worker, x::step, x::result, stop);
                 }
             }
             case "forms" -> {
-                try (var x = new RefillWordNormalForms(RefillWordNormalFormsTest.sample(), b, GRANT)) {
-                    return run(b, worker, x::step, x::result, stop);
-                }
-            }
-            case "shapes" -> {
-                try (var x = new RefillWordShapes(RefillWordNormalFormsTest.sample(), b, GRANT)) {
+                try (var x = new RefillWordNormalForms(RefillWordNormalFormsTest.sample(), b)) {
                     return run(b, worker, x::step, x::result, stop);
                 }
             }
@@ -99,7 +94,7 @@ public final class RefillServiceTest {
                     return run(b, worker, x::step, () -> checked(x.result(), stock), stop);
                 }
             }
-            try (var x = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), Set.of(), true, false, b)) {
+            try (var x = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, b)) {
                 return run(b, worker, x::step, () -> checked(x.result(), stock), stop);
             }
         }
@@ -113,7 +108,7 @@ public final class RefillServiceTest {
                 Map.of(), stock, Set.of());
         var compiler = new GraphCompiler<>(List.of(old, cheap));
         if (kind.equals("source")) {
-            try (var x = new RefillSourceSearch<>(compiler, original, stock, Set.of(), Set.of(), true, false, b)) {
+            try (var x = new CountSourceMoves<>(compiler, original, stock, Set.of(), Set.of(), true, false, b, null)) {
                 return run(b, worker, x::step, () -> checked(x.result(), stock), stop);
             }
         }
@@ -139,8 +134,8 @@ public final class RefillServiceTest {
         }
     }
 
-    private static Trace sample(String kind, boolean next, ExecutorService worker, boolean preempt) throws Exception {
-        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, next);
+    private static Trace sample(String kind, ExecutorService worker, boolean preempt) throws Exception {
+        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         Trace answer = switch (kind) {
             case "source", "cover", "batch" -> paths(kind, b, worker, preempt);
             case "supply", "planning" -> refill(kind, b, worker, preempt);
@@ -153,21 +148,19 @@ public final class RefillServiceTest {
     public static void main(String[] args) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         try {
-            for (String kind : "anchors spans periods shapes forms blocks supply planning source cover batch".split(" ")) {
-                for (boolean next : new boolean[]{true, false}) {
-                    var a = sample(kind, next, worker, false);
-                    var b = sample(kind, next, worker, true);
-                    if (a.result == null || !a.equals(b))
-                        throw new AssertionError(kind + " next=" + next + " local work " + a.ownWork + " vs " + b.ownWork);
+            for (String kind : "spans periods forms blocks supply planning source cover batch".split(" ")) {
+                var a = sample(kind, worker, false);
+                var b = sample(kind, worker, true);
+                if (a.result == null || !a.equals(b))
+                    throw new AssertionError(kind + " local work " + a.ownWork + " vs " + b.ownWork);
                     if (kind.equals("batch")) {
                         var exact = BigInteger.valueOf(31);
                         if (!List.of(exact, exact).equals(b.result)) throw new AssertionError("wrong batch cost");
                     } else if (kind.equals("source") || kind.equals("cover") ||
-                            kind.equals("supply") || kind.equals("planning") && next) {
+                        kind.equals("supply") || kind.equals("planning")) {
                         if (!Boolean.TRUE.equals(((List<?>) b.result).get(0)))
                             throw new AssertionError("lost funded result " + kind);
                     }
-                }
             }
         } finally { worker.shutdownNow(); }
     }

@@ -42,8 +42,8 @@ public final class ImportPauseTest {
     private static GraphPlan<String> canonical(GraphCompiler<String> compiler, boolean next) {
         var b=budget(next);
         GraphPlan<String> result;
-        try(var fresh=MissingMaterialExpansion.fromRequest(compiler,"G",1,STOCK,
-                Set.of(),Map.of(),Set.of(),false,true,b).refineSources(false).refineCycles(true).deferDiagnostics()) {
+        try(var fresh=CountPayments.fromRequest(compiler,"G",1,STOCK,
+                Set.of(),Map.of(),Set.of(),false,true,b).deferDiagnostics()) {
             while(!fresh.step()) {}
             try(var norm=new RefillDeficitNormalization<>(fresh.result(),STOCK,Set.of(),false,b)
                     .recheckOptions(new RefillWitnessCheck<>(compiler,STOCK,Set.of(),Map.of(),Set.of(),true,b))) {
@@ -70,8 +70,8 @@ public final class ImportPauseTest {
         var receipt=second.withAlternatives(List.of(incumbent));
         var fresh=canonical(c,next);
         var claims=rows(fresh);claims.add(incumbent);
-        if(claims.size()>RefillFrontier.MAX_OPTIONS || !fresh.missing().equals(B5))
-            throw new AssertionError("control capacity or primary "+fresh.missing()+" / "+claims.size());
+        if(!fresh.missing().equals(B5))
+            throw new AssertionError("control primary "+fresh.missing()+" / "+claims.size());
         for(var p:claims) {
             PlanVerifier.verify(p.fundedForVerification());
             if(!check(p,c,Set.of())) throw new AssertionError("invalid reference "+p.missing());
@@ -81,21 +81,17 @@ public final class ImportPauseTest {
         var b=new PlanningBudget(1000,1_000_000,1_000_000,8192,16L<<20,
                 ()->false,()->end[0]?2_000_000_000L:0L,next);
         GraphPlan<String> result;
-        try(var order=new RefillProducerOrder<>(c,original.missingExact().keySet(),Set.of(),Set.of(),b)) {
-            while(!order.step()) {}
-            try(var search=new RefillPlanningSearch<>(c,original,order,STOCK,Set.of(),Set.of(),true,false,b)
-                    .retainTrades(true)) {
-                while(!search.step()) {
-                    if(paid>=0 || !search.checkedOptions(receipt)) continue;
-                    paid=b.nodes();
-                    if(mode.contains("yield"))break;
-                    if(mode.contains("cut"))end[0]=true;
-                }
-                result=search.publication();
-                if (paid < 0) throw new AssertionError("Never admitted the incumbent");
-                if (!mode.contains("whole") && !search.checkedOptions(result))
-                    throw new AssertionError("Transferred a partly admitted import");
+        try(var search=new CountPayments<>(c,original,STOCK,Set.of(),Set.of(),true,false,b)) {
+            while(!search.step()) {
+                if(paid>=0 || !search.checkedOptions(receipt)) continue;
+                paid=b.nodes();
+                if(mode.contains("yield"))break;
+                if(mode.contains("cut"))end[0]=true;
             }
+            result=search.result();
+            if (paid < 0) throw new AssertionError("Never admitted the incumbent");
+            if (!mode.contains("whole") && !search.checkedOptions(result))
+                throw new AssertionError("Transferred a partly admitted import");
         }
         if(b.reservedBytes()!=0)throw new AssertionError("union leak");
         for(var p:rows(result)) {

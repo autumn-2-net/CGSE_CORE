@@ -59,7 +59,7 @@ public final class GraphArithmeticReceiptTest {
                 while (read(work, "missingExpansion") == null) check(!work.step(), "fixture missed refill");
                 check(work.originalProofComplete(), "fixture missed inventory proof");
                 if (mode.equals("handoff")) {
-                    var child = (MissingMaterialExpansion<String>)read(work, "missingExpansion");
+                    var child = (CountPayments<String>)read(work, "missingExpansion");
                     while (!child.step()) {}
                     witness = child.result();
                     check(witness != null && !witness.missingExact().isEmpty(), "fixture missing handoff");

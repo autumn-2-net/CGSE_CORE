@@ -63,19 +63,15 @@ public final class RepriceBindingTest {
         var expired=new boolean[1];
         var b=new PlanningBudget(1000,1_000_000,1_000_000,8192,16L<<20,()->false,
                 ()->expired[0]?2_000_000_000L:0L,mode.endsWith("Next"));
-        try(var order=new RefillProducerOrder<>(c,archive.missingExact().keySet(),Set.of(),excluded,b)) {
-            while(!order.step()) {}
-            try(var search=new RefillPlanningSearch<>(c,archive,order,STOCK,Set.of(),excluded,true,false,b)
-                    .retainTrades(true)) {
-                while (!search.step()) {
-                    var current = search.result();
-                    if (mode.contains("Cut") && (reverse ? !current.alternatives().contains(first) :
-                            current.recipes().get("shortcut") == shortRoute)) expired[0] = true;
-                }
-                var result=search.result();
-                for(var p:rows(result)) if(!check(p,c,excluded)) throw new AssertionError(
-                        (p==result?"primary":"option")+" reintroduced rejected "+p.recipes().keySet());
+        try(var search=new CountPayments<>(c,archive,STOCK,Set.of(),excluded,true,false,b)) {
+            while (!search.step()) {
+                var current = search.result();
+                if (mode.contains("Cut") && (reverse ? !current.alternatives().contains(first) :
+                        current.recipes().get("shortcut") == shortRoute)) expired[0] = true;
             }
+            var result=search.result();
+            for(var p:rows(result)) if(!check(p,c,excluded)) throw new AssertionError(
+                    (p==result?"primary":"option")+" reintroduced rejected "+p.recipes().keySet());
         }
         if(b.reservedBytes()!=0) throw new AssertionError("charge leak");
     }

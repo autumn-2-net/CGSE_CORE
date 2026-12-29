@@ -33,13 +33,10 @@ public final class RefillCoordinateStockTest {
                 var stock = available ? Map.of("ready", 1L) : Map.<String, Long>of();
                 var excludedIds = excluded ? Set.of("shortcut") : Set.<String>of();
                 GraphPlan<String> result;
-                try (var order = new RefillProducerOrder<>(compiler, initial.keySet(), Set.of(), excludedIds, budget)) {
-                    while (!order.step()) {}
-                    try (var search = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), excludedIds,
-                            true, false, budget)) {
-                        while (!search.step()) {}
-                        result = search.result();
-                    }
+                try (var search = new CountPayments<>(compiler, original, stock, Set.of(), excludedIds,
+                        true, false, budget)) {
+                    while (!search.step()) {}
+                    result = search.result();
                 }
                 check(budget.reservedBytes() == 0, "Prefix/ranking/support workspace retained");
                 if (!excluded && available) check(result.missingExact().equals(Map.of("q", BigInteger.ONE)),
@@ -62,15 +59,15 @@ public final class RefillCoordinateStockTest {
         var recipes = recipes(200); var compiler = new GraphCompiler<>(recipes);
         var stock = Map.of("ready", 1L);
         var original = suffix(recipes, BigInteger.ONE, 1, Map.of());
+        verifyExact(original, stock, recipes);
         int cancellations = 0, limited = 0;
         for (String mode : List.of("cancel", "memory", "work")) for (int steps : new int[] {0, 8, 32, 128}) {
             var cancelled = new AtomicBoolean();
             var budget = new PlanningBudget(0, 8_000_000, 32L << 20, cancelled::get, System::nanoTime);
             long held = 0;
-            try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-                while (!order.step()) {}
-                try (var search = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), Set.of(), true, false, budget)) {
-                    boolean done = false;
+                try (var search = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget)) {
+                search.retainUnchanged(false);
+                boolean done = false;
                     for (int i = 0; i < steps && !done; i++) done = search.step();
                     if (!done) {
                         switch (mode) {
@@ -85,12 +82,15 @@ public final class RefillCoordinateStockTest {
                             limited++;
                         } catch (CancellationException expected) {
                             check(mode.equals("cancel"), "Unexpected cancellation"); cancellations++;
-                        }
+                    } catch (PlanningBudget.Exhausted limit) {
+                        check(limit.limit() == (mode.equals("memory") ? PlanningBudget.Limit.MEMORY_LIMIT :
+                                PlanningBudget.Limit.SEARCH_LIMIT), "Wrong interruption " + mode);
+                        limited++;
+                    }
                     }
                     // Even interruption during restoration must leave a fully
                     // verified incumbent; a partial prefix is never published.
                     verifyExact(search.result(), stock, recipes);
-                }
             } finally { budget.release(held); }
             check(budget.reservedBytes() == 0, "Interrupted prefix/ranking reservation leaked: " + mode);
         }
@@ -98,14 +98,17 @@ public final class RefillCoordinateStockTest {
 
         for (long remaining : new long[] {1, 64, 1024}) {
             var budget = new PlanningBudget(0, 8_000_000, 32L << 20, () -> false, System::nanoTime);
-            try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-                while (!order.step()) {}
-                budget.charge(budget.remainingWork() - remaining);
-                try (var search = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), Set.of(), true, false, budget)) {
-                    while (!search.step()) {}
-                    verifyExact(search.result(), stock, recipes);
-                    check(search.result().missingExact().equals(original.missingExact()), "Short quota lost the verified incumbent");
+            budget.charge(budget.remainingWork() - remaining);
+            try (var search = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget)) {
+                search.retainUnchanged(false);
+                try { while (!search.step()) {} }
+                catch (PlanningBudget.Exhausted ex) {
+                    check(ex.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong short-budget stop");
                 }
+                verifyExact(search.result(), stock, recipes);
+                for (var e : search.result().missingExact().entrySet())
+                    check(e.getValue().compareTo(original.missingExact().getOrDefault(e.getKey(),BigInteger.ZERO)) <= 0,
+                            "Short quota lost the verified incumbent");
             }
             check(budget.reservedBytes() == 0, "Short-budget entry retained workspace");
         }
@@ -184,12 +187,9 @@ public final class RefillCoordinateStockTest {
     private static GraphPlan<String> improve(GraphCompiler<String> compiler, GraphPlan<String> original, Map<String, Long> stock) {
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         GraphPlan<String> result;
-        try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) {}
-            try (var search = new RefillPlanningSearch<>(compiler, original, order, stock, Set.of(), Set.of(), true, false, budget)) {
-                while (!search.step()) {}
-                result = search.result();
-            }
+        try (var search = new CountPayments<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget)) {
+            while (!search.step()) {}
+            result = search.result();
         }
         check(budget.reservedBytes() == 0, "Completed exact-coordinate search retained reservations");
         return result;

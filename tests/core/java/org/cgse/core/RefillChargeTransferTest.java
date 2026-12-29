@@ -21,8 +21,7 @@ public final class RefillChargeTransferTest {
         long sibling = 97;
         b.reserve(sibling);
         long charge;
-        try (var expansion = new MissingMaterialExpansion<>(c,p,stock,Set.of(),Set.of(),true,false,b)
-                .refineSources(false).refineCycles(false)) {
+        try (var expansion = new CountPrefix<>(c,p,stock,Set.of(),Set.of(),true,false,b)) {
             if (!mode.equals("control")) {
                 expansion.reuseSuffix(p, SequenceSummary.of(p.steps(),p.recipes()));
                 if (b.reservedBytes()<=sibling) throw new AssertionError("borrowed suffix not retained");

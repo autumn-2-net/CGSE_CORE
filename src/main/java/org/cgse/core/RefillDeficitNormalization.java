@@ -12,7 +12,7 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
     private final Set<K> external;
     private final boolean ignoreTargetStock;
     private final PlanningBudget budget;
-    private final List<GraphPlan<K>> alternatives = new ArrayList<>();
+    private ReceiptOptions<K> alternatives = ReceiptOptions.empty();
     private GraphPlan<K> current, main, result, checking, prefix;
     private RefillWitnessCheck<K> replay;
     private Iterator<Map.Entry<K, BigInteger>> entries;
@@ -40,7 +40,7 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
             if (replay.accepted()) {
                 if (replay.netProduction(checking)) checking.markNetProductionVerified();
                 if (checking.feasible() && !main.feasible()) result = checking;
-                else alternatives.add(checking);
+                else alternatives = alternatives.append(checking);
             }
             replay.reset();
             checking = null;
@@ -84,10 +84,10 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
             // obligations on any of its members, even when both bills are paid.
             if (!original.target().equals(normalized.target()) || original.amount() != normalized.amount()
                     || original.preserveSeeds() != normalized.preserveSeeds()) return advanceOption();
-            reserve(32);
+            reserve(160);
             checking = normalized;
             return false;
-        } else { reserve(32); alternatives.add(normalized); }
+        } else { reserve(160); alternatives = alternatives.append(normalized); }
         return advanceOption();
     }
 
@@ -100,11 +100,7 @@ final class RefillDeficitNormalization<K> implements AutoCloseable {
     }
 
     private boolean finishArchive() {
-        if (alternatives.isEmpty()) result = main;
-        else {
-            reserve(64L + 16L * alternatives.size());
-            result = main.withAlternatives(alternatives);
-        }
+        result = alternatives.isEmpty() ? main : main.withAlternatives(alternatives);
         return true;
     }
 

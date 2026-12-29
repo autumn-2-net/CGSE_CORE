@@ -1,0 +1,129 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.*;
+import java.util.function.Predicate;
+
+/**
+ * One archive for the original domain and all of its priced projections.
+ * It owns no search. Imported words enter individually, after inventory,
+ * binding, startup and delivery checks against the same request. Ranking is
+ * interruptible and cannot withdraw a completed physical receipt.
+ */
+final class PaymentBook<K> implements AutoCloseable {
+    private final GraphPlan<K> request;
+    private final PlanningBudget budget;
+    private final RefillWitnessCheck<K> check;
+    private final Map<K, Long> stock;
+    private final Predicate<K> produces;
+    private final boolean force;
+    private final ReceiptOptions.Storage storage;
+    private GraphPlan<K> current, accepted, candidate, bundle, receipt;
+    private RefillPreviewSelection<K> ranking;
+    private RefillFrontier<K> merge;
+    private boolean prefer, verify;
+    private int option;
+
+    PaymentBook(GraphCompiler<K> compiler, GraphPlan<K> request, Map<K, Long> stock,
+                Set<K> external, Map<K, Long> mandatory, Set<String> excluded,
+                boolean force, Predicate<K> produces, PlanningBudget budget) {
+        this.request = request;
+        this.stock = stock;
+        this.produces = produces;
+        this.force = force;
+        this.budget = budget;
+        storage = new ReceiptOptions.Storage(budget);
+        check = new RefillWitnessCheck<>(compiler, stock, external, mandatory, excluded, force, budget);
+    }
+
+    /** Trusted offers were assembled and replayed for this exact request.
+     * A replay stamp alone does not allow import across domains. */
+    void offer(GraphPlan<K> plan, boolean trusted, boolean prefer) {
+        if (busy()) throw new IllegalStateException("Pending receipt");
+        receipt = null;
+        if (plan == null || plan == current || complete()) return;
+        bundle = plan;
+        option = -1;
+        verify = !trusted;
+        this.prefer = prefer;
+        next();
+    }
+
+    // Reuse the entire immutable archive already verified by the owner
+    // in this request. A rebase must go through offer and recheck.
+    void restore() {
+        if (current != null || busy()) throw new IllegalStateException("Archive already open");
+        current = request;
+    }
+
+    private void next() {
+        candidate = null;
+        while (option < bundle.alternatives().size() && !complete()) {
+            var item = option < 0 ? bundle : bundle.alternatives().get(option);
+            if (item.amount() == request.amount() && request.target().equals(item.target())
+                    && item.preserveSeeds() == request.preserveSeeds() && PlanRetention.usable(item)
+                    && !PlanRetention.sameWitness(current, item)) {
+                candidate = RefillFrontier.flat(item);
+                if (verify) check.compareOpening(current);
+                else commit(false);
+                return;
+            }
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            option++;
+        }
+        bundle = null;
+    }
+
+    boolean busy() { return bundle != null; }
+    GraphPlan<K> receipt() { return receipt; }
+    boolean complete() { return current != null && current.feasible(); }
+    GraphPlan<K> result() { return accepted != null ? accepted : current; }
+
+    private void commit(boolean reduces) {
+        if (option < 0) receipt = candidate;
+        if (current == null || candidate.feasible()) {
+            current = candidate;
+            candidate = null;
+            return;
+        }
+        boolean promote = reduces || prefer && option < 0;
+        accepted = promote ? RefillPublication.interrupted(candidate, current, budget)
+                : RefillPublication.interrupted(current, candidate, budget);
+        if (!promote && option < 0)
+            ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock);
+        else merge = RefillFrontier.trade(current, candidate, promote, budget);
+    }
+
+    void step() {
+        if (merge != null) {
+            if (!merge.step()) return;
+            current = storage.retain(current, merge.result());
+            accepted = null; candidate = null; merge = null;
+        } else if (ranking != null) {
+            if (!ranking.step()) return;
+            boolean promote = ranking.result() == candidate;
+            merge = RefillFrontier.trade(current, candidate, promote, budget);
+            if (promote) accepted = RefillPublication.interrupted(candidate, current, budget);
+            ranking = null;
+            return;
+        } else if (candidate != null) {
+            if (!check.reprice(candidate)) return;
+            if (check.accepted() && (!force || current == null || !current.netProductionVerified()
+                    || check.netProduction(candidate))) {
+                if (check.netProduction(candidate)) candidate.markNetProductionVerified();
+                commit(check.reducesBill(current));
+            }
+            check.reset();
+            if (merge != null || ranking != null) return;
+        }
+        option++;
+        next();
+    }
+
+    @Override public void close() {
+        check.reset();
+        storage.close();
+    }
+}

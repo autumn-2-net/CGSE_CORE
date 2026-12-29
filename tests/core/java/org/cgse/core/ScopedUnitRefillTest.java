@@ -34,8 +34,8 @@ public final class ScopedUnitRefillTest {
                                  Map<String, Long> stock, boolean proved) {
         GraphPlan<String> answer;
         var budget = budget();
-        try (var expansion = new MissingMaterialExpansion<>(compiler, plan, stock, Set.of(), Set.of(),
-                true, false, budget).refineCycles(true).refineSources(true).requestedSeeds(END)) {
+        try (var expansion = new CountPayments<>(compiler, plan, stock, Set.of(), Set.of(),
+                true, false, budget).requestedSeeds(END)) {
             expansion.retainUnchanged(proved);
             while (!expansion.step()) { }
             answer = expansion.result();

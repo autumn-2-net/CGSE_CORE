@@ -51,7 +51,7 @@ public final class RefillBoundaryStartupTest {
                         inputs,Map.of(),missing,GraphPlan.Result.MISSING_INPUT,0,0);
                 var budget=new PlanningBudget(0,100_000,16L<<20,()->false,System::nanoTime);
                 GraphPlan<String> result;
-                try (var expansion=new MissingMaterialExpansion<>(new GraphCompiler<>(catalog),original,
+                try (var expansion=new CountPayments<>(new GraphCompiler<>(catalog),original,
                         stock,external,excluded,true,false,budget)) {
                     while (!expansion.step()) {}
                     result=expansion.result();
@@ -89,7 +89,7 @@ public final class RefillBoundaryStartupTest {
         GraphPlan<String> result=original;
         try(var ordering=new RefillProducerOrder<>(compiler,original.missingExact().keySet(),Set.of(),Set.of(),budget)) {
             while(!ordering.step()){}
-            try(var search=new RefillPlanningSearch<>(compiler,original,ordering,stock,Set.of(),Set.of(),true,false,budget)) {
+            try(var search=new CountPayments<>(compiler,original,stock,Set.of(),Set.of(),true,false,budget)) {
                 while(!search.step()){} result=search.result();
             }
         } catch(PlanningBudget.Exhausted expected) { check(limit<100_000,"unexpected full-budget limit"); }

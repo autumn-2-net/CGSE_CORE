@@ -14,6 +14,15 @@ final class OpeningLifecycle {
 
     static void sweep(List<GraphRecipe<String>> recipes, GraphPlan<String> original, Map<String, Long> stock,
                       boolean trade, boolean expectTrade, boolean expectReduction) {
+        sweep(recipes, original, stock, trade, expectTrade, expectReduction, false);
+    }
+
+    static void sources(List<GraphRecipe<String>> recipes, GraphPlan<String> original) {
+        sweep(recipes, original, Map.of(), false, false, true, true);
+    }
+
+    private static void sweep(List<GraphRecipe<String>> recipes, GraphPlan<String> original, Map<String, Long> stock,
+                              boolean trade, boolean expectTrade, boolean expectReduction, boolean sources) {
         int cuts = 0;
         boolean reduced = false, alternative = false;
         var compiler = new GraphCompiler<>(recipes);
@@ -22,15 +31,19 @@ final class OpeningLifecycle {
                 var time = new AtomicLong();
                 var cancel = new AtomicBoolean();
                 var budget = new PlanningBudget(1, 1_000_000, 64L << 20, cancel::get, time::get);
+                budget.checkpoint();
                 boolean done = false;
-                try (var order = new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-                    while (!order.step()) {}
+                try (var order = sources ? null : new RefillProducerOrder<>(compiler, original.missingExact().keySet(), Set.of(), Set.of(), budget)) {
+                    if (order != null) while (!order.step()) {}
                     budget.failureDetail("original proof");
-                    try (var work = new RefillSupplySearch<>(original, order, stock, Set.of(), true, false, budget)) {
-                        if (trade) work.tradeoffs(compiler, Set.of());
+                    try (var opening = sources ? null : new RefillSupplySearch<>(original, order, stock, Set.of(), true, false, budget);
+                         var moves = sources ? new CountSourceMoves<>(compiler, original, stock, Set.of(), Set.of(), true, false, budget, null) : null) {
+                        if (trade) opening.tradeoffs(compiler, Set.of());
+                        java.util.function.BooleanSupplier step = sources ? moves::step : opening::step;
+                        java.util.function.Supplier<GraphPlan<String>> latest = sources ? moves::result : opening::result;
                         for (int turn = 0; turn < turns; turn++)
-                            if (work.step()) { done = true; break; }
-                        var retained = work.result();
+                            if (step.getAsBoolean()) { done = true; break; }
+                        var retained = latest.get();
                         RefillWordPruningTest.literalVerify(retained, stock, Set.of());
                         if (!retained.alternatives().isEmpty()) alternative = true;
                         if (!retained.missingExact().equals(original.missingExact())) {
@@ -43,6 +56,7 @@ final class OpeningLifecycle {
                             return;
                         }
                         long held = 0;
+                        boolean interrupted = false;
                         switch (stop) {
                             case WORK -> budget.charge(budget.remainingWork());
                             case TIME -> time.set(2_000_000);
@@ -50,21 +64,24 @@ final class OpeningLifecycle {
                             case CANCEL -> cancel.set(true);
                         }
                         try {
-                            while (!work.step()) {}
+                            while (!step.getAsBoolean()) {}
                             if (cancel.get()) throw new AssertionError("Lost cancellation");
+                        } catch (PlanningBudget.Exhausted limit) {
+                            if (cancel.get()) throw limit;
+                            interrupted = true;
                         } catch (CancellationException cancelled) {
                             if (!cancel.get()) throw cancelled;
                         } finally {
                             budget.release(held);
                         }
-                        var result = work.result();
-                        if (stop != Stop.MEMORY && result != retained) throw new AssertionError("Cut changed approved portfolio");
+                        var result = latest.get();
+                        if (stop != Stop.MEMORY && result != retained) throw new AssertionError("Cut changed approved portfolio " + stop + "@" + turns + " " + retained.missing() + " -> " + result.missing() + " work=" + budget.nodes());
                         for (var entry : result.missingExact().entrySet())
                             if (entry.getValue().compareTo(retained.missingExact().getOrDefault(entry.getKey(), java.math.BigInteger.ZERO)) > 0)
                                 throw new AssertionError("Increased payment " + entry);
                         RefillWordPruningTest.literalVerify(result, stock, Set.of());
                         for (var candidate : result.alternatives()) RefillWordPruningTest.literalVerify(candidate, stock, Set.of());
-                        if (!"original proof".equals(budget.failureDetail())) throw new AssertionError("Replaced proof diagnostic");
+                        if (!interrupted && !"original proof".equals(budget.failureDetail())) throw new AssertionError("Replaced proof diagnostic");
                         cuts++;
                     }
                 } finally {

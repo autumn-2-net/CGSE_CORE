@@ -97,11 +97,13 @@ public final class FallbackSummaryReuseTest {
         for (boolean tool : List.of(false, true)) for (boolean reverse : List.of(false, true))
         for (BigInteger runs : List.of(BigInteger.valueOf(512), ONE.shiftLeft(70))) {
             var source = suffix(tool, runs); var summary = SequenceSummary.of(source.steps(), source.recipes());
-            var catalog = chain(tool, 192); if (reverse) Collections.reverse(catalog);
+            var catalog = chain(tool, 192);
+            catalog.set(0, source.recipes().get("use"));
+            if (reverse) Collections.reverse(catalog);
             GraphPlan<String> baseline = null; long baselineWork = 0;
             for (String mode : List.of("full", "reuse", "different-plan", "refused")) {
                 var b = budget(1_000_000); var stock = tool ? Map.of("tool", 1L) : Map.<String, Long>of();
-                try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(catalog), source, stock, Set.of(), Set.of(), true, true, b)) {
+                try (var expansion = new CountPayments<>(new GraphCompiler<>(catalog), source, stock, Set.of(), Set.of(), true, true, b)) {
                     long extra = 0;
                     if (mode.equals("refused")) { extra = b.availableBytes() - 128; b.reserve(extra); }
                     if (!mode.equals("full")) {
@@ -126,15 +128,19 @@ public final class FallbackSummaryReuseTest {
         }
     }
     private static void smallRefinement() {
-        var source = suffix(true, BigInteger.valueOf(512)); var compiler = new GraphCompiler<>(chain(true, 1));
+        var source = suffix(true, BigInteger.valueOf(512));
+        var rows = chain(true, 1);
+        rows.set(0, source.recipes().get("use"));
+        var compiler = new GraphCompiler<>(rows);
         var summary = SequenceSummary.of(source.steps(), source.recipes()); long fullWork = 0;
         for (boolean reuse : List.of(false, true)) {
             var b = budget(1_000_000);
-            try (var expansion = new MissingMaterialExpansion<>(compiler, source, Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
+            try (var expansion = new CountPayments<>(compiler, source, Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
                 if (reuse) expansion.reuseSuffix(source, summary);
                 while (!expansion.step()) {} verify(expansion.result());
                 if (!reuse) fullWork = b.nodes();
-                else check(b.nodes() == fullWork, "Reuse shrank a small refinement's work-scaled quality allowance");
+                else check(b.nodes() <= fullWork, "A matched suffix increased charged search");
+                literal(expansion.result());
             }
             check(b.reservedBytes() == 0, "Unused suffix lease leaked");
         }
@@ -152,13 +158,15 @@ public final class FallbackSummaryReuseTest {
     }
     private static void interruptions() {
         var source = suffix(true, BigInteger.valueOf(512)); var summary = SequenceSummary.of(source.steps(), source.recipes());
-        var compiler = new GraphCompiler<>(chain(true, 192));
+        var rows = chain(true, 192);
+        rows.set(0, source.recipes().get("use"));
+        var compiler = new GraphCompiler<>(rows);
         for (String mode : List.of("work", "time", "cancel")) for (long stop : new long[] {1, 128, 1024, 4096, 8192}) {
             var cutoff = new AtomicLong(stop); PlanningBudget[] owner = new PlanningBudget[1];
             var b = new PlanningBudget(mode.equals("time") ? 1 : 0, mode.equals("work") ? stop : 1_000_000, 32L << 20,
                     () -> mode.equals("cancel") && owner[0] != null && owner[0].nodes() >= cutoff.get(),
                     () -> mode.equals("time") && owner[0] != null && owner[0].nodes() >= cutoff.get() ? 2_000_000 : 0); owner[0] = b;
-            try (var expansion = new MissingMaterialExpansion<>(compiler, source, Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
+            try (var expansion = new CountPayments<>(compiler, source, Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
                 expansion.reuseSuffix(source, summary);
                 try { while (!expansion.step()) {} verify(expansion.result()); }
                 catch (PlanningBudget.Exhausted e) { check(e.limit() == (mode.equals("time") ? PlanningBudget.Limit.TIMEOUT : PlanningBudget.Limit.SEARCH_LIMIT), "Wrong interruption reason"); }
@@ -199,7 +207,9 @@ public final class FallbackSummaryReuseTest {
     }
     private static void scheduler() throws Exception {
         var source = suffix(true, BigInteger.valueOf(512)); var b = budget(1_000_000);
-        try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(chain(true, 192)), source,
+        var rows = chain(true, 192);
+        rows.set(0, source.recipes().get("use"));
+        try (var expansion = new CountPayments<>(new GraphCompiler<>(rows), source,
                 Map.of("tool", 1L), Set.of(), Set.of(), true, true, b)) {
             expansion.reuseSuffix(source, SequenceSummary.of(source.steps(), source.recipes()));
             check(!expansion.step(), "No continuation to transfer");

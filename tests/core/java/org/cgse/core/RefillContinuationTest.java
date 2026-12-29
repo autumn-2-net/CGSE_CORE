@@ -13,10 +13,10 @@ public final class RefillContinuationTest {
     private static int checks;
     private static final Field PHASE;
     static {
-        try { PHASE = MissingMaterialExpansion.class.getDeclaredField("phase"); PHASE.setAccessible(true); }
+        try { PHASE = CountPayments.class.getDeclaredField("phase"); PHASE.setAccessible(true); }
         catch (ReflectiveOperationException failure) { throw new ExceptionInInitializerError(failure); }
     }
-    private static String phase(MissingMaterialExpansion<?> expansion) {
+    private static String phase(CountPayments<?> expansion) {
         try { return PHASE.get(expansion).toString(); }
         catch (IllegalAccessException failure) { throw new AssertionError(failure); }
     }
@@ -47,10 +47,10 @@ public final class RefillContinuationTest {
     private static PlanningBudget budget(long work, long bytes, AtomicBoolean cancelled) {
         return new PlanningBudget(0, work, bytes, cancelled::get, System::nanoTime);
     }
-    private static MissingMaterialExpansion<String> expansion(GraphCompiler<String> compiler, GraphPlan<String> suffix, PlanningBudget budget) {
-        return new MissingMaterialExpansion<>(compiler, suffix, Map.of(), Set.of(), Set.of(), true, false, budget);
+    private static CountPayments<String> expansion(GraphCompiler<String> compiler, GraphPlan<String> suffix, PlanningBudget budget) {
+        return new CountPayments<>(compiler, suffix, Map.of(), Set.of(), Set.of(), true, false, budget);
     }
-    private static boolean step(MissingMaterialExpansion<String> expansion, PlanningBudget budget) {
+    private static boolean step(CountPayments<String> expansion, PlanningBudget budget) {
         long before = budget.nodes(); String phase = phase(expansion); var retained = expansion.result(); boolean done = expansion.step();
         // The general final verifier has its own continuations. This assertion
         // covers the refill builder and rank pass, not unrelated verifier loops.

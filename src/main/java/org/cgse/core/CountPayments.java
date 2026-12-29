@@ -1,0 +1,487 @@
+// Copyright (c) 2026 autumn
+// SPDX-License-Identifier: MPL-2.0
+
+package org.cgse.core;
+
+import java.util.*;
+import java.util.function.Consumer;
+
+/**
+ * Purchase decisions for the physical count portfolio. Each visit advances one
+ * resumable strategy. The first word and later offers share an order, request
+ * domain and paid archive. The archive never starts a solver.
+ */
+final class CountPayments<K> implements AutoCloseable {
+    private enum Task { MIX, LOAN, SOURCES, BALANCE, PRUNE, PERIOD, TRANSFER, OPENINGS, ENTRY, MASKS, FRESH, ORDER }
+
+    private final GraphCompiler<K> compiler;
+    private final CountPrefix<K> prefix;
+    private final GraphPlan<K> request;
+    private final Map<K, Long> stock;
+    private final Set<K> external;
+    private final Set<String> excluded;
+    private final boolean force, ignoreTarget;
+    private final PlanningBudget budget;
+    private final AnytimeQueue queue;
+    private final List<Trial> trials = new ArrayList<>();
+    private Trial awaiting;
+    private boolean cyclic, terminal;
+    private GraphPlan<K> priced;
+    private Iterator<K> outstanding;
+    private Map<K, Long> mandatory, held;
+    private PaymentBook<K> book;
+    private RefillProducerOrder<K> order;
+    private boolean ownOrder, ranked, initial, imported, active, closed;
+    private boolean minimum, replace = true, feedback, defer, unchanged, unitMinimum;
+    private RefillBoundaryDiagnostics<K> diagnostics;
+    private GraphPlan<K> last, finished, initialResult;
+    private Consumer<GraphPlan<K>> publish;
+    private long memory;
+
+    private CountPrefix<K> mixture, loan, fresh;
+    private CountSourceMoves<K> sources;
+    private CountOpenings<K> openings;
+    private CountFunding<K> entry, funding;
+    private BalanceTrial<K> balance;
+
+    CountPayments(GraphCompiler<K> compiler, GraphPlan<K> previous, Map<K, Long> stock,
+                  Set<K> external, Set<String> excluded, boolean force, boolean ignoreTarget, PlanningBudget budget) {
+        this(compiler, new CountPrefix<>(compiler, previous, stock, external, excluded, force, ignoreTarget, budget),
+                stock, external, excluded, force, ignoreTarget, budget);
+    }
+
+    private CountPayments(GraphCompiler<K> compiler, CountPrefix<K> prefix, Map<K, Long> stock,
+                          Set<K> external, Set<String> excluded, boolean force, boolean ignoreTarget, PlanningBudget budget) {
+        this.compiler = compiler;
+        this.prefix = prefix;
+        this.request = prefix.suffix();
+        this.stock = stock;
+        this.external = external;
+        this.excluded = excluded;
+        this.force = force;
+        this.ignoreTarget = ignoreTarget;
+        this.budget = budget;
+        mandatory = request.seeds();
+        queue = new AnytimeQueue(budget);
+        feedback = compiler.mode() == GraphMode.FULL;
+    }
+
+    static <K> CountPayments<K> fromRequest(GraphCompiler<K> compiler, K target, long amount,
+            Map<K, Long> stock, Set<K> external, Map<K, Long> seeds, Set<String> excluded,
+            boolean preserve, boolean force, PlanningBudget budget) {
+        var prefix = CountPrefix.fromRequest(compiler, target, amount, stock, external, seeds, excluded, preserve, force, budget);
+        return new CountPayments<>(compiler, prefix, stock, external, excluded, force, force, budget);
+    }
+
+    static <K> boolean needed(GraphCompiler<K> compiler, GraphPlan<K> plan, boolean sources) {
+        if (plan.feasible() || plan.missingExact().isEmpty()) return false;
+        return !(plan.steps() instanceof PlanStep.Batch) || sources && compiler.producers(plan.target()).size() > 1 ||
+                CountPrefix.hasProducibleMissing(compiler, plan);
+    }
+
+    CountPayments<K> requestedSeeds(Map<K, Long> seeds) {
+        mandatory = seeds;
+        prefix.requestedSeeds(seeds);
+        return this;
+    }
+
+    // Nested bootstrap requests expose the first loan without recursively
+    // exploring fresh production domains. Restricted graphs never run cycles.
+    CountPayments<K> bootstrap() { replace = feedback = false; return this; }
+    CountPayments<K> atMinimum() { minimum = true; return this; }
+    CountPayments<K> publishTo(Consumer<GraphPlan<K>> subscriber) { publish = subscriber; return this; }
+    CountPayments<K> deferDiagnostics() { defer = true; return this; }
+
+    void retainUnchanged(boolean originalInfeasible) {
+        unchanged = !prefix.goalConstruction() && !ignoreTarget;
+        if (!unchanged) return;
+        prefix.retainUnchanged();
+        unitMinimum = originalInfeasible && prefix.terminalOriginal() &&
+                request.netProductionVerified() && PlanRetention.unitBill(request);
+    }
+
+    CountPayments<K> reuseSuffix(GraphPlan<K> paid, SequenceSummary<K> summary) {
+        prefix.reuseSuffix(paid, summary);
+        return this;
+    }
+
+    boolean step() {
+        if (done) return true;
+        budget.checkpoint();
+        try {
+            if (book == null) {
+                held = ignoreTarget && stock.containsKey(request.target()) ?
+                        PlanningInventory.withAmount(stock, request.target(), java.math.BigInteger.ZERO) : stock;
+                book = new PaymentBook<>(compiler, request, held, external, mandatory, excluded, force, this::produced, budget);
+            }
+            if (book.complete()) return finish(book.result());
+            if (book.busy()) { book.step(); return false; }
+            if (initial && order != null && !ranked && !(ranked = order.step())) return false;
+            if (initial && !priceBoundary()) return false;
+            if (awaiting != null) {
+                var origin = awaiting;
+                awaiting = null;
+                var checked = book.receipt();
+                if (checked != null && !PlanRetention.sameWitness(checked, origin.base))
+                    adjust(checked, origin.kind);
+                return false;
+            }
+            if (!initial) return start();
+            if (!active) {
+                var paid = book.result();
+                if (paid == null) return finish(null);
+                schedule(paid);
+                active = true;
+            }
+            var task = queue.select();
+            if (task != null) {
+                try (var turn = task.begin()) {
+                    @SuppressWarnings("unchecked") var trial = (Trial) task.key();
+                    var before = book.result();
+                    if (trial.satisfied() || trial.advance()) task.finish();
+                    if (book.result() != before) turn.progress();
+                }
+                return false;
+            }
+            return describe();
+        } finally {
+            var paid = result();
+            if (publish != null && paid != null && paid != last && (finished != null || book != null && book.result() != null)) {
+                last = paid;
+                publish.accept(paid);
+            }
+        }
+    }
+
+    private boolean produced(K key) {
+        if (order != null && ranked && order.get(key) != null) return order.produces(key);
+        return !compiler.producers(key).isEmpty();
+    }
+
+    // Each paid primary has one support boundary, shared by all price
+    // generators. Never rescan it just because its option list changed.
+    private boolean priceBoundary() {
+        var primary = book.result();
+        if (primary == null || PlanRetention.sameWitness(priced, primary)) return true;
+        if (outstanding == null) outstanding = primary.missingExact().keySet().iterator();
+        while (outstanding.hasNext()) {
+            budget.check();
+            if (produced(outstanding.next())) {
+                terminal = false;
+                priced = primary;
+                outstanding = null;
+                return true;
+            }
+            if (!budget.continueTurn()) return false;
+        }
+        terminal = true;
+        priced = primary;
+        outstanding = null;
+        return true;
+    }
+
+    private boolean start() {
+        if (!imported) {
+            imported = true;
+            // A previous solution is only a hint until its scope is established.
+            if (!prefix.goalConstruction()) {
+                if (unchanged) book.restore();
+                else book.offer(request, false, false);
+                return false;
+            }
+        }
+        if (minimum) {
+            initialResult = request;
+        } else {
+            if (!prefix.step()) return false;
+            initialResult = prefix.result();
+            order = prefix.order();
+            ranked = order != null;
+            if (initialResult != null && (initialResult != request || !prefix.terminalOriginal())) {
+                boolean trusted = prefix.summary() != null && (prefix.goalConstruction() || unchanged);
+                book.offer(initialResult, trusted, !unchanged && !prefix.goalConstruction());
+            }
+        }
+        initial = true;
+        if (initialResult == null) return finish(book.result());
+        if (order == null && (minimum || !prefix.terminalOriginal())) {
+            order = new RefillProducerOrder<>(compiler, initialResult.missingExact().keySet(), external, excluded, budget);
+            ownOrder = true;
+            order.manufacture(request.target());
+        }
+        return false;
+    }
+
+    private void schedule(GraphPlan<K> paid) {
+        cyclic = order != null && order.hasCycles() && compiler.mode() == GraphMode.FULL;
+        if (minimum) {
+            if (cyclic && paid.recipes().size() > 1) add(Task.PERIOD, paid);
+            if (replace && PlanRetention.unitBill(paid)) add(Task.SOURCES, paid);
+            return;
+        }
+        if (prefix.pendingLoan()) add(Task.LOAN, initialResult);
+        if (prefix.mixtureOpportunity()) add(Task.MIX, initialResult);
+        if (replace) add(Task.SOURCES, paid);
+        adjust(paid, null);
+        if (replace && order != null) add(Task.OPENINGS, paid);
+    }
+
+    // Payment changes, count changes and timetable changes are different
+    // events. Start consumers from the verified word that generated the
+    // event, even if it trades one input for another and isn't the leader.
+    // An ordering never starts another source search or orders itself.
+    private void adjust(GraphPlan<K> paid, Task origin) {
+        if (minimum || paid.feasible()) return;
+        if (origin == null || origin == Task.FRESH || origin == Task.MIX) {
+            add(Task.PRUNE, paid);
+        } else if (origin != Task.PRUNE && origin != Task.TRANSFER) return;
+        if (!cyclic || !feedback || terminal) return;
+        if (origin != Task.TRANSFER) add(Task.TRANSFER, paid);
+        if (paid.recipes().size() > 1) {
+            add(Task.PERIOD, paid);
+            add(Task.ORDER, paid);
+        }
+    }
+
+    private void add(Task key, GraphPlan<K> plan) {
+        budget.reserve(256);
+        memory += 256;
+        var trial = new Trial(key, plan);
+        trials.add(trial);
+        queue.add(trial);
+    }
+
+    private final class Trial implements AutoCloseable {
+        private final Task kind;
+        private final GraphPlan<K> base;
+        private GraphPlan<K> offered;
+        private RefillWordPruning<K> prune;
+        private RefillSupplySearch<K> transfers;
+        private RefillPeriods<K> period;
+        private RefillRescheduling<K> schedule;
+
+        Trial(Task kind, GraphPlan<K> base) {
+            this.kind = kind;
+            this.base = base;
+        }
+
+        // These searches repair an existing intermediate shortage. A
+        // competing source or startup payment can discharge it entirely.
+        // Retain independent count reductions of the surviving word.
+        boolean satisfied() {
+            return terminal && switch (kind) {
+                case OPENINGS, ENTRY, MASKS, TRANSFER, PERIOD, ORDER -> true;
+                case PRUNE -> !PlanRetention.sameWitness(priced, base);
+                default -> false;
+            };
+        }
+
+        private boolean offer(GraphPlan<K> plan, boolean done) {
+            if (plan == null || plan == base || plan == offered) return done;
+            offered = plan;
+            boolean promote = PlanRetention.sameWitness(base, book.result()) &&
+                    (kind == Task.PERIOD || kind == Task.LOAN || kind == Task.TRANSFER);
+            book.offer(plan, false, promote);
+            awaiting = this;
+            return done;
+        }
+
+        boolean advance() {
+            boolean done;
+            switch (kind) {
+                case SOURCES -> {
+                    boolean exchange = minimum || unitMinimum && retainsTerminal(base);
+                            if (sources == null) {
+                        sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
+                                budget, order != null && order.get(request.target()) != null ? order : null);
+                        if (exchange) sources.exchangeUnits();
+                    }
+                    done = sources.step();
+                    if (done) {
+                        if (order == null) order = sources.completedOrder();
+                        if (!exchange && sources.coupled() && feedback && force && excluded.isEmpty())
+                            add(Task.BALANCE, sources.result());
+                    }
+                    return offer(sources.result(), done);
+                }
+                case BALANCE -> {
+                    if (balance == null) {
+                        balance = new BalanceTrial<>(compiler, base.target(), base.amount(), held, external,
+                                base.preserveSeeds(), true, budget, System.nanoTime());
+                        balance.improve(base, mandatory);
+                    }
+                    if (!balance.step()) return false;
+                    return offer(balance.result(), true);
+                }
+                case MIX -> {
+                    if (mixture == null) mixture = prefix.mixture();
+                    return mixture.step() && offer(mixture.result(), true);
+                }
+                case LOAN -> {
+                    if (loan == null) loan = prefix.restart();
+                    return loan.step() && offer(loan.result(), true);
+                }
+                case PRUNE -> {
+                    if (prune == null) {
+                        var catalogue = compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() : compiler.catalog();
+                        prune = new RefillWordPruning<>(base, stock, external, force, ignoreTarget, budget,
+                                base == prefix.result() ? prefix.summary() : null)
+                                .startupCatalog(catalogue, excluded).graphMode(compiler.mode());
+                    }
+                    done = prune.step();
+                    return offer(prune.result(), done);
+                }
+                case PERIOD -> {
+                    if (period == null) period = new RefillPeriods<>(compiler, order, base, held, mandatory, external, excluded, force, budget);
+                    done = period.step();
+                    return offer(period.result(), done);
+                }
+                case TRANSFER -> {
+                    if (transfers == null) transfers = new RefillSupplySearch<>(base, order, stock, external, force, ignoreTarget, budget)
+                            .tradeoffs(compiler, excluded);
+                    done = transfers.step();
+                    return offer(transfers.result(), done);
+                }
+                case ORDER -> {
+                    if (schedule == null) schedule = new RefillRescheduling<>(base, stock, external, force, ignoreTarget,
+                            compiler, excluded, budget);
+                    done = schedule.step();
+                    return offer(schedule.result(), done);
+                }
+                case OPENINGS -> {
+                    if (openings == null) openings = new CountOpenings<>(order, base, external, budget);
+                    if (!openings.index()) return false;
+                    if (openings.produced()) add(Task.MASKS, base);
+                    if (feedback && openings.hasCycles()) {
+                        if (!prefix.goalConstruction()) add(Task.FRESH, base);
+                        if (openings.allInCycles(base) && !held.containsKey(request.target()) && !external.contains(request.target()))
+                            add(Task.ENTRY, base);
+                    }
+                    return true;
+                }
+                case ENTRY -> {
+                    if (entry == null) {
+                        var routes = compiler.producers(request.target());
+                        if (routes.size() != 1 || excluded.contains(routes.get(0).id())) return true;
+                        entry = CountFunding.entry(compiler, base, routes.get(0), held, external, mandatory, excluded, force, budget);
+                    }
+                    return entry.step() && offer(entry.result(), true);
+                }
+                case MASKS -> {
+                    if (funding == null) {
+                        if (!openings.next(book.result())) return false;
+                        if (!openings.ready()) return true;
+                        var cell = openings.coordinate();
+                        funding = cell == null ?
+                                CountFunding.terminals(compiler, book.result(), held, mandatory, external, openings.domain(),
+                                        excluded, force, budget) :
+                                CountFunding.prefix(compiler, book.result(), cell, held, mandatory, external, openings.domain(),
+                                        excluded, force, budget);
+                    }
+                    if (!funding.step()) return false;
+                    var plan = funding.result();
+                    if (plan != null) memory += funding.takeCharge();
+                    funding.close(); funding = null;
+                    openings.release();
+                    return offer(plan, false);
+                }
+                case FRESH -> {
+                    if (fresh == null) {
+                        fresh = CountPrefix.fromRequest(compiler, base.target(), base.amount(), held, external,
+                                mandatory, excluded, base.preserveSeeds(), force, budget);
+                        if (order.get(base.target()) != null) fresh.borrow(order);
+                    }
+                    if (!fresh.step()) return false;
+                    var replacement = fresh.result();
+                    if (replacement == null) return true;
+                    if (force && !ignoreTarget && stock.containsKey(request.target())) {
+                        if (rebase == null) rebase = new RefillDeficitNormalization<>(replacement, stock, external, false, budget);
+                        if (!rebase.step()) return false;
+                        replacement = rebase.result();
+                    }
+                    return offer(replacement, true);
+                }
+            }
+            throw new IllegalStateException("Unknown payment proposal");
+        }
+
+        @Override public void close() {
+            if (transfers != null) transfers.close();
+            if (period != null) period.close();
+            if (schedule != null) schedule.close();
+            if (prune != null) prune.close();
+        }
+    }
+
+    private RefillDeficitNormalization<K> rebase;
+
+    private boolean describe() {
+        var paid = book.result();
+        if (paid == null || paid.feasible()) return finish(paid);
+        if (order == null) return finish(PlanRetention.terminalResult(paid));
+        if (diagnostics == null) {
+            diagnostics = new RefillBoundaryDiagnostics<>(paid, compiler, order, budget);
+            if (defer) diagnostics.classifyOnly();
+        }
+        return diagnostics.step() && finish(diagnostics.result());
+    }
+
+    private boolean done;
+    private boolean finish(GraphPlan<K> plan) {
+        done = true;
+        finished = plan;
+        return true;
+    }
+
+    GraphPlan<K> result() {
+        if (finished != null) return finished;
+        if (diagnostics != null) return diagnostics.result();
+        var active = book == null ? null : book.result();
+        return active == null && unchanged ? request : active;
+    }
+
+    boolean retainsTerminal(GraphPlan<K> plan) {
+        return prefix.terminalOriginal() && PlanRetention.sameWitness(request, plan) && PlanRetention.preview(plan);
+    }
+
+    boolean checkedOptions(GraphPlan<K> plan) {
+        if (book == null || plan == null || book.result() == null) return false;
+        // Only an issued bundle carries approval. Annotation may replace
+        // the report objects, never the physical words or the inventory.
+        return plan == finished || book.result().alternatives() == plan.alternatives()
+                || diagnostics != null && plan.alternatives() == diagnostics.result().alternatives();
+    }
+
+    boolean rotatedOpening(GraphPlan<K> previous) {
+        return minimum && cyclic && PlanRetention.sameWitness(request, previous)
+                && result() != null && !PlanRetention.sameWitness(request, result());
+    }
+
+    boolean diagnosing() { return diagnostics != null; }
+
+    RefillBoundaryDiagnostics.Pending<K> takeDiagnostics() {
+        if (diagnostics == null || !defer || order == null) return null;
+        defer = false;
+        return new RefillBoundaryDiagnostics.Pending<>(compiler, order, budget);
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        if (diagnostics != null) diagnostics.close();
+        if (book != null) book.close();
+        if (balance != null) balance.close();
+        if (entry != null) entry.close();
+        if (funding != null) funding.close();
+        if (openings != null) openings.close();
+        if (rebase != null) rebase.close();
+        if (fresh != null) fresh.close();
+        trials.forEach(Trial::close);
+        if (mixture != null) mixture.close();
+        if (loan != null) loan.close();
+        if (sources != null) sources.close();
+        if (ownOrder) order.close();
+        prefix.close();
+        budget.release(memory);
+    }
+}

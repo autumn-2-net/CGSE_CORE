@@ -34,26 +34,23 @@ public final class BoundaryCheckpointTest {
         boolean early = mode.equals("early");
         boolean deadline = mode.equals("limit");
         GraphPlan<String> answer, observed = null;
-        var field = RefillPlanningSearch.class.getDeclaredField("comparing");
-        field.setAccessible(true);
-        try (var order = new RefillProducerOrder<>(compiler,start.missing().keySet(),Set.of(),Set.of(),b)) {
-            while (!order.step()) {}
-            try (var work = new RefillPlanningSearch<>(compiler,start,order,stock,Set.of(),Set.of(),true,false,b)) {
-                for (int i=0; !work.step(); i++) {
-                    if (i>100_000) throw new AssertionError("loop");
-                    var p = (RefillPublication<?>)field.get(work);
-                    if (p==null) continue;
+        try (var work = new CountPayments<>(compiler,start,stock,Set.of(),Set.of(),true,false,b)) {
+            work.retainUnchanged(false);
+            try {
+                while (!work.step()) {
+                    var x = Objects.requireNonNull(work.result());
                     if (early) break;
-                    if (observed==null && p.result().steps()!=start.steps()) {
-                        @SuppressWarnings("unchecked") var x=(GraphPlan<String>)p.result();
-                        observed=x;
+                    if (observed == null && !x.missing().containsKey("C") && x.missing().containsKey("ore")) {
+                        observed = x;
                         PlanVerifier.verify(x.fundedForVerification());
                         if (mode.equals("pause")) break;
                         if (deadline) now.set(2_000_000);
                     }
                 }
-                answer=work.result();
+            } catch (PlanningBudget.Exhausted limit) {
+                if (!deadline || limit.limit()!=PlanningBudget.Limit.TIMEOUT || observed==null) throw limit;
             }
+            answer=work.result();
         }
         System.out.println(mode+" work="+b.nodes()+" child="+(observed==null ? "-" : observed.missing())+
                 " result="+answer.missing()+" options="+answer.alternatives().size()+" live="+b.reservedBytes());

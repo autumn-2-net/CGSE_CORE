@@ -81,41 +81,54 @@ public final class RefillOpeningTest {
     private static long replay(boolean shared, int stop, long limit, boolean migrate) throws Exception {
         var world = new PlanningMemory(1 << 22);
         var budget = new PlanningBudget(0, 1 << 18, limit, () -> false, System::nanoTime).memory(world);
-        var reference = original();
+        // Four batches manufacture T and leave a complete restart set.
+        // The owner has proved it, but the reserve is not externally mandated.
+        var base = original();
+        var reserve = Map.of("A", 6L, "B", 15L);
+        var initial = PlanVerifier.initialExact(base.steps(), base.recipes(), "T", 60, reserve);
+        var reference = new GraphPlan<>("T", 60, true, base.steps(), base.recipes(), initial,
+                reserve, Map.of("A",30,"B",75), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        verify(reference);
+        reference.markNetProductionVerified();
         var compiler = graph(shared);
         var other = migrate ? Executors.newSingleThreadExecutor() : null;
-        try (var order = new RefillProducerOrder<>(compiler, reference.missingExact().keySet(), Set.of(), Set.of(), budget)) {
-            while (!order.step()) { }
-            try (var search = new RefillPlanningSearch<>(compiler, reference, order, STOCK, Set.of(),
-                    Set.of(), true, false, budget).retainTrades(true)) {
-                int step = 0;
-                while (true) {
-                    if (step == stop) {
-                        budget.cancel();
-                        try { search.step(); throw new AssertionError(); }
-                        catch (CancellationException expected) { }
-                        verify(search.publication());
-                        return -1;
-                    }
-                    var done = other != null && (step & 1) != 0 ? other.submit(search::step).get() : search.step();
-                    step++;
-                    if (done) break;
+        try (var search = new CountPayments<>(compiler, reference, STOCK, Set.of(),
+                Set.of(), true, false, budget).requestedSeeds(Map.of())) {
+            search.retainUnchanged(false);
+            int step = 0;
+            while (true) {
+                if (step == stop) {
+                    budget.cancel();
+                    try { search.step(); throw new AssertionError(); }
+                    catch (CancellationException expected) { }
+                    verify(search.result());
+                    return -1;
                 }
-                var result = search.publication();
-                require(result.result() == GraphPlan.Result.MISSING_INPUT);
-                // A constrained run may publish an improved, independently checked bill.
-                if (limit == 1 << 12) reference.missingExact().forEach((k, n) ->
-                        require(result.missingExact().getOrDefault(k, BigInteger.ZERO).compareTo(n) <= 0));
-                verify(result);
-                for (var option : result.alternatives()) verify(option);
-                if (!shared && limit > 1 << 18) {
-                    require(result.missingExact().equals(Map.of("A", BigInteger.valueOf(4), "B", BigInteger.valueOf(15))));
-                    require(result.refillOptimality() == null && result.netProductionVerified());
+                boolean done;
+                try { done = other != null && (step & 1) != 0 ? other.submit(search::step).get() : search.step(); }
+                catch (PlanningBudget.Exhausted exhausted) {
+                    if (exhausted.limit() != PlanningBudget.Limit.MEMORY_LIMIT || limit != 1 << 12) throw exhausted;
+                    break;
                 }
-                System.out.printf("shared=%s limit=%d migrate=%s n=%d work=%d bill=%s peak=%d%n",
-                        shared, limit, migrate, step, budget.nodes(), result.missingExact(), budget.peakBytes());
-                return budget.nodes();
+                step++;
+                if (done) break;
             }
+            var result = search.result();
+            require(result.result() == GraphPlan.Result.MISSING_INPUT ||
+                    result.result() == GraphPlan.Result.MISSING_SEED &&
+                    result.missingExact().keySet().stream().anyMatch(result.seeds()::containsKey));
+            // A constrained run may publish an improved, independently checked bill.
+            if (limit == 1 << 12) reference.missingExact().forEach((k, n) ->
+                    require(result.missingExact().getOrDefault(k, BigInteger.ZERO).compareTo(n) <= 0));
+            verify(result);
+            for (var option : result.alternatives()) verify(option);
+            if (!shared && limit > 1 << 18) {
+                require(result.missingExact().equals(Map.of("A", BigInteger.valueOf(4), "B", BigInteger.valueOf(15))));
+                require(result.refillOptimality() == null && result.netProductionVerified());
+            }
+            System.out.printf("shared=%s limit=%d migrate=%s n=%d work=%d bill=%s peak=%d%n",
+                    shared, limit, migrate, step, budget.nodes(), result.missingExact(), budget.peakBytes());
+            return budget.nodes();
         } finally {
             if (other != null) other.shutdownNow();
             try {

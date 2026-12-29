@@ -128,7 +128,7 @@ public final class MissingExpansionLimitTest {
             var work = new GraphPlanningWork<>(new GraphCompiler<>(recipes()), "G", 1, Map.of(), false, false, b);
             try {
                 reach(work);
-                @SuppressWarnings("unchecked") var child = (MissingMaterialExpansion<String>) read(work, "missingExpansion");
+                @SuppressWarnings("unchecked") var child = (CountPayments<String>) read(work, "missingExpansion");
                 while (!child.step()) {}
                 var expected = child.result();
                 check(expected != null && !expected.missingExact().isEmpty(), "No completed child refill");
@@ -185,7 +185,7 @@ public final class MissingExpansionLimitTest {
             try {
                 reach(work);
                 check(Boolean.TRUE.equals(read(work, "refillBoundaryPending")), "ordinary chain did not mark pending expansion");
-                @SuppressWarnings("unchecked") var expansion = (MissingMaterialExpansion<String>) read(work, "missingExpansion");
+                @SuppressWarnings("unchecked") var expansion = (CountPayments<String>) read(work, "missingExpansion");
                 if (expansion.result() != null) {
                     check(expansion.result().missing().equals(Map.of("raw", 1L)), "ordinary boundary contained an unexpanded intermediate");
                     MissingMaterialExpansionTest.verify(expansion.result(), Map.of());

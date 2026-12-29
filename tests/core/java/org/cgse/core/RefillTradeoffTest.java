@@ -194,7 +194,7 @@ public final class RefillTradeoffTest {
     private static void archive() {
         var original = vector(Map.of("seed", 10L), Map.of("seed", 10L), Map.of()); var b = budget(); var frontier = new RefillFrontier<>(original, b);
         for (long n = 9; n >= 1; n--) offer(frontier, vector(Map.of("seed", n, "raw", 10 - n), Map.of("seed", n, "raw", 10 - n), Map.of()));
-        check(frontier.primary() == original && frontier.result().alternatives().size() == 4, "Archive cap or primary priority");
+        check(frontier.primary() == original && frontier.result().alternatives().size() == 9, "Lost a nondominated choice or changed the primary");
         var better = vector(Map.of("seed", 1L, "raw", 1L), Map.of("seed", 1L, "raw", 1L), Map.of()); offer(frontier, better);
         check(frontier.primary() == original && frontier.result().alternatives().equals(List.of(better)), "Did not evict dominated alternatives");
         var before = frontier.result(); offer(frontier, better); check(frontier.result() == before, "Duplicate rebuilt archive");

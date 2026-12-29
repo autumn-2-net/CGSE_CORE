@@ -48,7 +48,7 @@ public final class RefillCycleStructureTest {
                     check(result.initialExact().get("feed").equals(BigInteger.valueOf(needed)), "Multi-step feed quantity");
                     for (int i = 0; i < length; i++) check(result.patternTimesExact().get("r" + i).equals(BigInteger.valueOf(needed)), "Reordered or split a cycle body");
                     var b = MissingMaterialExpansionTest.budget(100_000);
-                    try (var expansion = new MissingMaterialExpansion<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
+                    try (var expansion = new CountPayments<>(new GraphCompiler<>(recipes), original, stock, Set.of(), Set.of(), true, false, b)) {
                         while (!expansion.step()) {}
                         check(expansion.result().missingExact().equals(result.missingExact()), "Completed expansion did not refine the loop");
                     }

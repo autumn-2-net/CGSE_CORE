@@ -35,7 +35,7 @@ public final class MissingPreviewCompletionTest {
             recipes.add(recipe("inner", Map.of("C" + depth, 1L, "R", 1L), Map.of("C" + depth, 1L, "Q" + depth, 1L)));
             var stock = Map.of("C0", 1L, "R", BigInteger.ONE.shiftLeft(depth + 1).subtract(BigInteger.TWO).longValueExact());
             var b = new PlanningBudget(0, 10_000_000, 128L << 20, () -> false, System::nanoTime);
-            try (var work = MissingMaterialExpansion.fromRequest(new GraphCompiler<>(recipes), "Q0", 1, stock,
+            try (var work = CountPayments.fromRequest(new GraphCompiler<>(recipes), "Q0", 1, stock,
                     Set.of(), Map.of(), Set.of(), false, true, b)) {
                 while (!work.step()) {}
                 var plan = Objects.requireNonNull(work.result());
@@ -54,13 +54,13 @@ public final class MissingPreviewCompletionTest {
 
     /** The migrated tests exercise the one common backward generator. */
     private static final class Completion implements AutoCloseable {
-        final MissingMaterialExpansion<String> work;
+        final CountPrefix<String> work;
         Completion(Map<String, GraphRecipe<String>> recipes, Map<String, BigInteger> stock,
                    Map<String, BigInteger> goals, PlanningBudget budget) {
             var boundary = new GraphPlan<>("G", goals.get("G").min(ExactAmounts.LONG_MAX).longValueExact(), false,
                     new PlanStep.Sequence(List.of()), Map.of(), goals, Map.of(), goals, GraphPlan.Result.MISSING_INPUT, 0, 0);
-            work = MissingMaterialExpansion.fromGoals(new GraphCompiler<>(new ArrayList<>(recipes.values())), boundary,
-                    PlanningInventory.exactSnapshot(stock), Set.of(), true, budget);
+            work = CountPrefix.fromGoals(new GraphCompiler<>(new ArrayList<>(recipes.values())), boundary,
+                    PlanningInventory.exactSnapshot(stock), Set.of(), Set.of(), true, budget);
         }
         boolean step() { return work.step(); }
         PlanStep result() { return work.result() == null ? null : work.result().steps(); }

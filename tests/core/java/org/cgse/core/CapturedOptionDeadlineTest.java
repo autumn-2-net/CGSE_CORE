@@ -9,14 +9,14 @@ import java.util.function.LongSupplier;
 import java.util.concurrent.*;
 import static org.cgse.core.CapturedRecipe.*;
 
-/** A secondary option's source diagnostics must not erase the checked primary. */
+/** Source classification is optional. A support bill is usable only after its debt has been checked. */
 public final class CapturedOptionDeadlineTest {
-    static class Probe extends IllegalStateException {}
-    static class Fatal extends Error {}
+    private static final class Probe extends IllegalStateException {}
+    private static final class Fatal extends Error {}
     // The primary and each option pass through the same nonrecursive
     // check. Many checkpoints can belong to a single bill. The option
     // loop checkpoints between calls, before entering the next bill.
-    static final class BillVisits {
+    private static final class BillVisits {
         private final StackWalker walker = StackWalker.getInstance();
         private boolean inside;
         int count;
@@ -30,20 +30,29 @@ public final class CapturedOptionDeadlineTest {
         }
     }
 
-    static class Clock implements LongSupplier {
+    private static final class Clock implements LongSupplier {
         final int cut;
         final BillVisits bills = new BillVisits();
         PlanningBudget budget;
         boolean fired;
+        long held;
         final String mode;
         Clock(String mode) {
             this.mode = mode;
-            cut = mode.equals("control") ? Integer.MAX_VALUE : mode.startsWith("unpaid") ? 1 : 2;
+            cut = switch (mode) {
+                case "control" -> Integer.MAX_VALUE;
+                case "unpaid", "unpaidFault", "memoryPrimary", "guardMemory" -> 1;
+                default -> 2;
+            };
         }
         public long getAsLong() {
-            if (!fired && budget != null && budget.searchWork() > 0 && budget.diagnostics().contains("missing_preview@")) {
+            if (!fired && cut != Integer.MAX_VALUE && budget != null && budget.searchWork() > 0) {
                 fired = bills.entered(cut);
                 if (fired) switch (mode) {
+                    case "memoryPrimary", "memoryOption", "guardMemory" -> {
+                        held = budget.availableBytes();
+                        budget.reserve(held);
+                    }
                     case "cut", "guard", "unpaid" -> { return 1_000_001L; }
                     case "wrapped" -> throw new CompletionException(new Probe());
                     case "wrappedLimit" -> throw new CompletionException(new PlanningBudget.Exhausted());
@@ -52,7 +61,7 @@ public final class CapturedOptionDeadlineTest {
                     default -> throw new Probe();
                 }
             }
-            return fired ? 1_000_001L : 1L;
+            return fired && held == 0 ? 1_000_001L : 1L;
         }
     }
 
@@ -68,15 +77,37 @@ public final class CapturedOptionDeadlineTest {
                 List.of(new Amount<>(output, 1)), false, false));
     }
 
-    static void run(String id) {
+    private static void verifyBill(GraphPlan<String> word, Map<String, Long> stock, boolean unassessed) {
+        var debt = new LinkedHashMap<String, BigInteger>();
+        word.initialExact().forEach((key, need) -> {
+            var gap = need.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
+            if (gap.signum() > 0) debt.put(key, gap);
+        });
+        if (word.feasible() || debt.isEmpty() || debt.containsKey("P") || !debt.equals(word.missingExact()))
+            throw new AssertionError("wrong original-stock debt " + debt + " != " + word.missingExact());
+        if (unassessed) for (var key : debt.keySet())
+            if (word.missingBoundary(key).source() != GraphPlan.MissingSource.UNASSESSED)
+                throw new AssertionError("transferred unchecked source classification for " + key);
+        // P consumes nine B+C in total, with eight in stock. B3/C1 or B2/C2
+        // converted to A each need one purchase. In particular B2 is not Pareto optimal.
+        var proof = word.refillOptimality();
+        if (proof != null && proof.quantitiesParetoProven() && (debt.containsKey("B") || debt.containsKey("C"))
+                && !debt.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE))
+            throw new AssertionError("proof escaped to a dominated bill " + debt);
+        var funded = word.fundedForVerification();
+        PlanVerifier.verify(funded);
+        PlanVerifier.verifyRuntimeInventory(funded);
+    }
+
+    private static void run(String id, int tokens, long search) {
         boolean preserve = id.startsWith("guard");
         var clock = new Clock(id);
-        var b = new PlanningBudget(1, 24_000, 4_000_000, 8192, 64L << 20, () -> false, clock, true);
+        var b = new PlanningBudget(1, search, 4_000_000, 8192, 64L << 20, () -> false, clock);
         clock.budget = b;
         var candidates = new ArrayList<Candidate<String>>();
         var stock = new LinkedHashMap<String,Long>();
-        stock.put("B",5L); stock.put("C",3L);
-        for(int i=0;i<2048;i++) {
+        stock.put("B", 5L); stock.put("C", 3L);
+        for (int i = 0; i < tokens; i++) {
             String key = "token:" + i;
             candidates.add(item(key,1)); stock.put(key,1L);
         }
@@ -90,7 +121,8 @@ public final class CapturedOptionDeadlineTest {
                 while (!work.step()) {}
                 plan = work.result().plan();
             } catch (PlanningBudget.Exhausted stop) {
-                if (!clock.fired || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
+                if (!clock.fired || stop.limit() != (clock.held == 0 ? PlanningBudget.Limit.TIMEOUT :
+                        PlanningBudget.Limit.MEMORY_LIMIT)) throw stop;
                 plan = work.limited(stop).plan();
             } catch (RuntimeException | Fatal error) {
                 Throwable cause = error;
@@ -100,27 +132,58 @@ public final class CapturedOptionDeadlineTest {
                 if (clock.fired && id.equals("fatal") && cause instanceof Fatal) return;
                 throw error;
             }
-            if (clock.bills.count < Math.min(clock.cut, 2)) throw new AssertionError("did not visit requested support step");
+            if (!id.equals("control") && !clock.fired) throw new AssertionError("fault not delivered: " + id);
             if (id.equals("cancel") || id.equals("fatal")) throw new AssertionError("Hard signal suppressed");
             if (plan.feasible()) throw new AssertionError("insufficient B+C");
             if (preserve || id.startsWith("unpaid")) {
                 if (!plan.missingExact().isEmpty()) throw new AssertionError("escaped before validation");
                 return;
             }
-            if (!plan.conditionalPreview() || !plan.missingExact().values().stream().reduce(BigInteger.ZERO,BigInteger::add).equals(BigInteger.ONE))
+            boolean pressure = clock.held > 0;
+            boolean primary = id.equals("memoryPrimary");
+            verifyBill(plan, stock, primary);
+            if (!plan.missingExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.ONE))
                 throw new AssertionError("lost one-unit supplied witness");
-            if (plan.alternatives().size() != (id.equals("control") ? 1 : 0))
-                throw new AssertionError("unexpected option frontier");
-            PlanVerifier.verify(plan.fundedForVerification());
-            if (work.originalProofComplete()) throw new AssertionError("Support proof escaped");
+            if (id.equals("control") || pressure) {
+                var bills = new HashSet<Map<String, BigInteger>>();
+                bills.add(plan.missingExact());
+                for (var option : plan.alternatives()) {
+                    verifyBill(option, stock, pressure);
+                    if (!work.originalProofComplete() && (!option.conditionalPreview() || option.refillOptimality() != null))
+                        throw new AssertionError("support option acquired global authority");
+                    if (!bills.add(option.missingExact())) throw new AssertionError("duplicate bill");
+                }
+                if (!bills.contains(Map.of("B", BigInteger.ONE)) || !bills.contains(Map.of("C", BigInteger.ONE)))
+                    throw new AssertionError("missing an optimal supply choice: " + bills);
+            } else if (!plan.alternatives().isEmpty()) throw new AssertionError("unverified alternative escaped");
+            if (work.originalProofComplete()) {
+                if (!id.equals("control")) throw new AssertionError("support proof escaped");
+                var replay = CapturedProof.verify(work.certificate(4_000_000, 64L << 20), 4_000_000, 64L << 20);
+                if (replay.conditional() != CountProof.Verdict.VERIFIED ||
+                        replay.coverage() != CountProof.Verdict.VERIFIED ||
+                        !replay.checked().contains(CapturedProof.Claim.ORIGINAL_INFEASIBLE))
+                    throw new AssertionError("unverified original-stock claim " + replay);
+                var optimum = plan.refillOptimality();
+                if (optimum != null && (optimum.cardinalityProven() &&
+                        !replay.checked().contains(CapturedProof.Claim.REFILL_TYPES) ||
+                        optimum.quantitiesParetoProven() && !replay.checked().contains(CapturedProof.Claim.REFILL_PARETO)))
+                    throw new AssertionError("unverified refill objective " + replay);
+            } else if (!plan.conditionalPreview() || plan.refillOptimality() != null)
+                throw new AssertionError("unchecked support acquired global authority");
             if (work.limited(new PlanningBudget.Exhausted()).plan() != plan || !work.step() || work.result().plan() != plan)
                 throw new AssertionError("Changed receipt after result");
         } finally {
+            b.release(clock.held);
             if (b.reservedBytes() != 0) throw new AssertionError("unreleased support bytes");
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) args = "control fault wrapped wrappedLimit guard unpaid cancel fatal cut guardFault unpaidFault".split(" ");
-        for (String id : args) run(id);
+        if (args.length == 0) args = new String[]{"control", "fault", "wrapped", "wrappedLimit", "guard",
+                "unpaid", "cancel", "fatal", "cut", "guardFault", "unpaidFault", "memoryPrimary",
+                "memoryOption", "guardMemory"};
+        for (String id : args) run(id, 2048, 24_000);
+        // Allow the symbolic proof to complete, then replay every reported global claim.
+        run("control", 257, 100_000);
+        run("control", 2048, 500_000);
     }
 }

@@ -86,7 +86,7 @@ public final class RefillFlowHandoffTest {
             GraphPlan<String> paid = null;
             for (int turn = 0; paid == null; turn++) {
                 check(turn < 100000 && !work.step(), "no completed sizing");
-                var x = (MissingMaterialExpansion<String>) field.get(work);
+                var x = (CountPayments<String>) field.get(work);
                 if (x != null && x.result() != null && x.result().missing().equals(Map.of("B", 5L))) paid = x.result();
             }
             check(paid.alternatives().size() == 2 && paid.refillCycles().isEmpty(), "archive fixture");
