@@ -3225,8 +3225,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     graphMode == GraphMode.ACYCLIC ? GraphPlan.Result.INCOMPLETE_MODEL : GraphPlan.Result.UNKNOWN;
             return emptyResult(status);
         }
-        if (plan.conditionalPreview() && originalProofComplete() && PlanRetention.sameWitness(positiveRefillVerified, plan)) {
-            var kind = positiveRefillKind == GraphPlan.Result.MISSING_SEED ?
+        if (plan.conditionalPreview() && originalProofComplete()) {
+            // Infeasibility under the original inventory is request-wide.
+            // The seed explanation belongs only to its physical witness.
+            var kind = positiveRefillKind == GraphPlan.Result.MISSING_SEED &&
+                    PlanRetention.sameWitness(positiveRefillVerified, plan) ?
                     GraphPlan.Result.MISSING_SEED : GraphPlan.Result.MISSING_INPUT;
             budget.failureDetail("PROVEN_INFEASIBLE: captured inventory cannot fulfill order; verified refill retained");
             return plan.reportedInDomain(kind, budget.nodes(), plan.planningNanos());

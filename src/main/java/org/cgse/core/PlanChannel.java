@@ -83,10 +83,17 @@ final class PlanChannel<K> implements PlanningSnapshot.Source<K> {
     private void offer(GraphPlan<K> plan, boolean completeDomain, boolean chosen) {
         if (!PlanRetention.usable(plan)) return;
         if (!plan.alternatives().isEmpty()) plan = plan.withAlternatives(List.of());
-        var status = plan.feasible() ? PlanRetention.interruptedStatus(plan) : GraphPlan.Result.INCOMPLETE_MODEL;
-        if (completeDomain && status != plan.result())
-            plan = plan.reportedInDomain(status, plan.searchNodes(), plan.planningNanos());
-        var old = head.plan();
+        var snapshot = head;
+        if (completeDomain) {
+            // A new word has no proof of its own. An existing proof against
+            // original stock applies to every bill for this exact request.
+            var status = plan.feasible() ? PlanRetention.interruptedStatus(plan)
+                    : snapshot.originalInfeasible() && plan.amount() == snapshot.requestedAmount()
+                            ? plan.result() : GraphPlan.Result.INCOMPLETE_MODEL;
+            if (status != plan.result())
+                plan = plan.reportedInDomain(status, plan.searchNodes(), plan.planningNanos());
+        }
+        var old = snapshot.plan();
         if (chosen && old != null && !old.alternatives().isEmpty() &&
                 PlanRetention.sameWitness(old, plan))
             plan = plan.withAlternatives(old.alternatives());

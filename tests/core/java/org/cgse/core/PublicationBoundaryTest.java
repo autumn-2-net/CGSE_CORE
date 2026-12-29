@@ -19,7 +19,7 @@ public final class PublicationBoundaryTest {
 
     static final long WORK = 3_000_000, MEMORY = 32L << 20;
     static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 0, MEMORY, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 0, MEMORY, () -> false, System::nanoTime);
     }
     static GraphPlan<String> funded(String source, String target) {
         var id = "via" + source;
@@ -51,6 +51,20 @@ public final class PublicationBoundaryTest {
         check(owner.latest().plan().searchNodes() == 1, "metadata update dropped");
         owner.improve(copy, true);
         check(owner.latest().plan().alternatives().isEmpty(), "transplanted onto separately constructed program");
+        var loan = GraphPlan.ownedRefill(primary, primary.steps(), primary.recipes(), primary.initialExact(),
+                primary.initialExact(), GraphPlan.Result.MISSING_INPUT, 0);
+        var alternative = GraphPlan.ownedRefill(sibling, sibling.steps(), sibling.recipes(), sibling.initialExact(),
+                sibling.initialExact(), GraphPlan.Result.MISSING_INPUT, 0);
+        for (boolean exact : List.of(false, true)) {
+            var channel = new PlanChannel<String>(1);
+            channel.improve(loan, exact);
+            check(channel.latest().plan().conditionalPreview(), "physical witness claimed infeasibility");
+            channel.proveOriginal();
+            channel.improve(alternative, exact);
+            var live = channel.latest();
+            check(live.originalInfeasible() && PlanRetention.sameWitness(live.plan(), alternative)
+                    && live.plan().conditionalPreview() != exact, "bill changed the proof scope");
+        }
         check(b.reservedBytes() == 0, "prefix reservation");
     }
 
@@ -127,13 +141,17 @@ public final class PublicationBoundaryTest {
                 .conditionalPreviews(true)) {
             var target = w.proofTarget(WORK, MEMORY);
             boolean done = false;
-            // The mixed preview can improve from R=2 to R=1 while the
-            // physical search is still live. Cut at the proof handoff.
-            while (!done && (w.latest().plan() == null ||
-                    w.latest().plan().result() != GraphPlan.Result.MISSING_INPUT)) done = w.step();
-            var issued = w.latest();
+            // An inventory proof can precede the first paid word. Observe
+            // the tighter loan itself, independent of which event came first.
             var bill = mixed ? Map.of("T", BigInteger.ONE, "R", BigInteger.ONE) : Map.of("T", BigInteger.ONE);
-            check(issued.plan().missingExact().equals(bill), "missing conditional word");
+            while (!done && (w.latest().plan() == null || !w.latest().plan().missingExact().equals(bill))) {
+                var old = w.latest();
+                done = w.step();
+                if (old.originalInfeasible()) check(w.latest().originalInfeasible(), "stock proof retracted");
+            }
+            var issued = w.latest();
+            check(issued.plan().missingExact().equals(bill) && !issued.plan().conditionalPreview(),
+                    "unconfirmed or missing loan");
             check(issued.receipt() != null, "missing loan receipt");
             if (cut) {
                 check(!done && issued.receipt().claims().isEmpty(), "no interruptible stock query");
