@@ -23,13 +23,53 @@ public final class CapturedSupplyOptionsTest {
                 List.of(new Amount<>(key, 1)), true, false));
     }
 
-    private static Set<Map<String, BigInteger>> bills(GraphPlan<String> plan) {
+    static Set<Map<String, BigInteger>> bills(GraphPlan<String> plan) {
         var seen = new HashSet<Map<String, BigInteger>>();
         if (plan != null && !plan.missingExact().isEmpty()) {
             seen.add(plan.missingExact());
             for (var other : plan.alternatives()) seen.add(other.missingExact());
         }
         return seen;
+    }
+
+    /** Coverage is the union of the released invoices, not the support
+     * of the primary alone. Every word must still fit the sparse bound. */
+    static void verifyArchive(CapturedCatalog.Result<String> result, Map<String, Long> stock, int maxBindings) {
+        var words = new ArrayList<GraphPlan<String>>();
+        words.add(result.plan());
+        words.addAll(result.plan().alternatives());
+        var scope = new HashMap<String, CapturedCatalog.DomainCoverage>();
+        for (var domain : result.coverage().domains()) {
+            check(domain.expanded().compareTo(BigInteger.ONE) <= 0 &&
+                    domain.additional().size() <= (long) maxBindings * words.size(), "non-sparse " + domain);
+            scope.put(domain.id(), domain);
+        }
+        for (var word : words) {
+            var counts = new HashMap<String, Integer>();
+            for (String id : word.patternTimesExact().keySet()) {
+                int split = id.lastIndexOf('#');
+                String source = id.substring(0, split);
+                var ordinal = new BigInteger(id.substring(split + 1));
+                var domain = scope.get(source);
+                check(domain != null && ordinal.signum() >= 0 && ordinal.compareTo(domain.total()) < 0 &&
+                        (ordinal.compareTo(domain.expanded()) < 0 || domain.additional().contains(ordinal)),
+                        "unrecorded binding " + id);
+                check(counts.merge(source, 1, Integer::sum) <= maxBindings, "non-sparse assignment " + source);
+            }
+            verifyWord(word, stock);
+        }
+    }
+
+    private static void verifyWord(GraphPlan<String> word, Map<String, Long> stock) {
+        var funded = word.feasible() ? word : word.fundedForVerification();
+        PlanVerifier.verify(funded);
+        PlanVerifier.verifyRuntimeInventory(funded);
+        var deficit = new HashMap<String, BigInteger>();
+        word.initialExact().forEach((key, need) -> {
+            var due = need.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
+            if (due.signum() > 0) deficit.put(key, due);
+        });
+        check(word.missingExact().equals(deficit), "wrong original-stock price");
     }
 
     private static void run(List<CapturedCatalog.Entry<String>> patterns, int amount,
@@ -63,6 +103,7 @@ public final class CapturedSupplyOptionsTest {
             var plan = result.plan();
             var all = bills(plan);
             if (cut > 0) {
+                check(plan.alternativesLimited(), "partial endpoints marked complete");
                 check(stopped && original && all.containsAll(paid), "lost a paid receipt at the handoff");
             } else check(all.containsAll(expected), "missing endpoint of " + expected + " in " + all);
 
@@ -70,15 +111,7 @@ public final class CapturedSupplyOptionsTest {
             words.add(plan);
             words.addAll(plan.alternatives());
             for (var word : words) {
-                var funded = word.fundedForVerification();
-                PlanVerifier.verify(funded);
-                PlanVerifier.verifyRuntimeInventory(funded);
-                var deficit = new LinkedHashMap<String, BigInteger>();
-                word.initialExact().forEach((key, need) -> {
-                    var due = need.subtract(BigInteger.valueOf(stock.getOrDefault(key, 0L)));
-                    if (due.signum() > 0) deficit.put(key, due);
-                });
-                check(word.missingExact().equals(deficit), "wrong original-stock price");
+                verifyWord(word, stock);
                 if (word != plan) check(word.refillOptimality() == null, "local bound escaped");
             }
             // The proof covers the original stock, independently of sparse binding coverage.
@@ -92,7 +125,64 @@ public final class CapturedSupplyOptionsTest {
         check(budget.reservedBytes() == 0, "retained support memory");
     }
 
+    /** Independent enumeration of a one-stack deficit with fractional
+     * leftovers. Supplying a key must allow a simultaneous assignment of
+     * every row. A directly occupied intermediate may have to move first. */
+    private static boolean payable(List<Input<String>> rows, int slot, Map<String, Long> available) {
+        if (slot == rows.size()) return true;
+        for (var candidate : rows.get(slot).candidates()) {
+            var key = candidate.stack().what();
+            long have = available.getOrDefault(key, 0L);
+            if (have < candidate.stack().amount()) continue;
+            available.put(key, have - candidate.stack().amount());
+            boolean success = payable(rows, slot + 1, available);
+            available.put(key, have);
+            if (success) return true;
+        }
+        return false;
+    }
+
+    private static void assignmentOracle() {
+        var random = new Random(518237);
+        for (int sample = 0; sample < 128; sample++) {
+            var rows = new ArrayList<Input<String>>();
+            var stock = new LinkedHashMap<String, Long>();
+            long width = 1 + random.nextInt(4);
+            int n = 2 + random.nextInt(5);
+            for (int i = 0; i < 5; i++) stock.put("k" + i, random.nextLong(width));
+            var keys = new ArrayList<>(stock.keySet());
+            for (int i = 0; i < n; i++) {
+                Collections.shuffle(keys, random);
+                int count = 2 + random.nextInt(4);
+                if (i != 0) stock.merge(keys.get(random.nextInt(count)), width, Long::sum);
+                rows.add(new Input<>(1, keys.subList(0, count).stream().map(key ->
+                        new Candidate<>(new Amount<>(key, width), null, false)).toList(), InputMode.INDIVISIBLE));
+            }
+            Collections.shuffle(rows, random);
+            var expected = new HashSet<Map<String, BigInteger>>();
+            for (var key : keys) {
+                var funded = new HashMap<>(stock);
+                long extra = width - stock.get(key) % width;
+                funded.merge(key, extra, Long::sum);
+                if (payable(rows, 0, funded)) expected.add(Map.of(key, BigInteger.valueOf(extra)));
+            }
+            check(!expected.isEmpty() && !payable(rows, 0, new HashMap<>(stock)), "invalid witness");
+            var budget = new PlanningBudget(0, WORK, MEMORY, () -> false, System::nanoTime);
+            var patterns = List.of(entry("row", "T", rows));
+            try (var work = new CapturedCatalog<>(patterns).begin("T", 1, stock, false, true, budget)
+                    .conditionalPreviews(true)) {
+                while (!work.step()) {}
+                var actual = bills(work.result().plan());
+                check(actual.equals(expected), sample + " " + expected + " != " + actual);
+                verifyArchive(work.result(), stock, 1);
+                NextBindingSessionTest.evidence(work, GraphMode.FULL, true, true);
+            }
+            check(budget.reservedBytes() == 0, "oracle workspace leaked");
+        }
+    }
+
     public static void main(String[] args) {
+        assignmentOracle();
         for (var keys : List.of(new String[]{"A", "B", "C"}, new String[]{"C", "B", "A"})) {
             var choice = slot(keys);
             var raw = List.of(entry("raw", "T", List.of(choice)));
@@ -111,10 +201,16 @@ public final class CapturedSupplyOptionsTest {
             run(List.of(entry("mixed", "T", Collections.nCopies(30, mixed))), 1, Map.of(),
                     false, 0, keys, 60);
         }
-        // Two B slots overflow one per-key physical input, while every
-        // declared option alone and both A-only and C-only words are legal.
-        // Both intermediate recipes can change source. A global inventory
-        // proof must still leave the independent supply choices available.
+        // Only a transfer through the occupied B slots can expose C.
+        var linked = List.of(entry("links", "T", List.of(slot("B", "C"), slot("A", "B"))));
+        run(linked, 2, Map.of("B", 2L), false, 0, new String[]{"A", "B", "C"}, 2);
+        var overlap = List.of(entry("links", "T", List.of(slot("A", "B"), slot("B", "C"), slot("C"))));
+        run(overlap, 1, Map.of("B", 1L), false, 0, List.of(Map.of("C", BigInteger.TWO),
+                Map.of("A", BigInteger.ONE, "C", BigInteger.ONE), Map.of("B", BigInteger.ONE, "C", BigInteger.ONE)));
+        var transfer = List.of(entry("links", "T", List.of(slot("A", "C"), slot("C"))));
+        run(transfer, 2, Map.of(), false, 0, List.of(Map.of("A", BigInteger.TWO, "C", BigInteger.TWO),
+                Map.of("C", BigInteger.valueOf(4))));
+        // Independent shortages still require joint allocation.
         var joint = List.of(entry("joint", "T", List.of(slot("A"), slot("B"))),
                 entry("left", "A", List.of(slot("C", "D"))),
                 entry("right", "B", List.of(slot("E", "F"))));
@@ -122,6 +218,8 @@ public final class CapturedSupplyOptionsTest {
         run(joint, 1, Map.of(), false, 0, List.of(Map.of("C", one, "E", one), Map.of("C", one, "F", one),
                 Map.of("D", one, "E", one), Map.of("D", one, "F", one)));
 
+        // Two B slots overflow one per-key physical input, while every
+        // declared option alone and both A-only and C-only words are legal.
         var row = new Input<>(1, List.of(new Candidate<>(new Amount<>("A", 1), null, false),
                 new Candidate<>(new Amount<>("B", Long.MAX_VALUE), null, false),
                 new Candidate<>(new Amount<>("C", 1), null, false)), InputMode.INDIVISIBLE);

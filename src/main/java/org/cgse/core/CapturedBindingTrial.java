@@ -27,7 +27,7 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
     private GraphDomainCompilation<K> domain;
     private boolean checked;
     private long bytes;
-    private long fingerprint;
+    private long fingerprint, bindings;
 
     CapturedBindingTrial(PlanningBudget budget) {
         this.budget = budget;
@@ -102,7 +102,9 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
             } finally {
                 // Return the domain to its pre-trial state, transferring
                 // the binding reservation to this workspace until close.
-                bytes += choices.transferResolved(before);
+                long charged = choices.transferResolved(before);
+                bytes += charged;
+                bindings += charged;
             }
             ordinals.computeIfAbsent(index, unused -> new ArrayList<>()).add(ordinal);
         } else if (!recipe.id().equals(id)) throw new IllegalArgumentException("Mismatched singleton");
@@ -176,6 +178,16 @@ final class CapturedBindingTrial<K> implements AutoCloseable {
         }
         return gaps.isEmpty() ? plan : GraphPlan.ownedRefill(plan, plan.steps(), plan.recipes(), plan.initialExact(), gaps,
                 GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
+    }
+
+    /** Transfer only the immutable receipt. Funded inventory was charged
+     * at 320 bytes per key and ordered bindings at least 512 per firing.
+     * The retained exact maps and batch list share keys and values. */
+    long retainReceipt(GraphPlan<K> plan) {
+        long retained = Math.min(bytes, bindings + 1024L + 320L * recipes.size() +
+                192L * (plan.initialExact().size() + plan.missingExact().size() + plan.seeds().size()));
+        bytes -= retained;
+        return retained;
     }
 
     @Override public void close() {

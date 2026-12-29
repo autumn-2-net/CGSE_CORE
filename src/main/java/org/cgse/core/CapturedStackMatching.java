@@ -57,7 +57,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
     private Map<K, Row<K>> byKey;
     private final ArrayDeque<List<Row<K>>> components = new ArrayDeque<>();
     private CapturedEdgeCounts<K> counts, previous;
-    private boolean stockUnresolved;
+    private boolean stockUnresolved, mixedComponents;
     record Offer(BigInteger price, BigInteger units, BigInteger width) {
         boolean cheaperThan(Offer other) {
             return other == null || price.multiply(other.units).compareTo(other.price.multiply(units)) < 0;
@@ -115,6 +115,7 @@ final class CapturedStackMatching<K> implements AutoCloseable {
             groups.computeIfAbsent(row.root(), k -> new ArrayList<>()).add(row);
             return true;
         });
+        mixedComponents |= !groups.isEmpty();
         components.addAll(groups.values());
         clearIndex();
     }
@@ -307,6 +308,189 @@ final class CapturedStackMatching<K> implements AutoCloseable {
     String declined() { return declined; }
 
     boolean stockUnresolved() { return stockUnresolved; }
+
+    /**
+     * The multiset of paid stacks is a feasible flow. For any alternative
+     * terminal source, reverse residual paths from that source to a debt
+     * shift the payment and preserve every intervening key. Repeated integral
+     * pushes collect an endpoint even when no single row holds enough of it.
+     * Different-sized stacks on the same key require the general integer
+     * solver. This cursor proposes witnesses only, never a negative result.
+     */
+    final class Exchanges {
+        private final K origin;
+        private final Map<K, BigInteger> bill;
+        private BigInteger remaining;
+        private Iterator<Row<K>> incident;
+        private Iterator<K> edges;
+        private Row<K> row;
+        private K current;
+        private final Map<K, List<Row<K>>> inputs = new LinkedHashMap<>();
+        private final Map<Map<K, BigInteger>, Map<K, BigInteger>> saved = new IdentityHashMap<>();
+        private final ArrayDeque<K> queue = new ArrayDeque<>();
+        private final Map<K, Row<K>> via = new HashMap<>();
+        private final Map<Row<K>, K> nextKey = new IdentityHashMap<>();
+        private Iterator<K> goals;
+        private K goal, endpoint;
+        private long splitBytes;
+        private Iterator<Map.Entry<Map<K, BigInteger>, Map<K, BigInteger>>> undo;
+
+        Exchanges(K origin, Map<K, BigInteger> missing) {
+            bill = missing;
+            this.origin = origin;
+            reserve(1024L + memory + 192L * missing.size());
+            inputs.put(origin, new ArrayList<>());
+            queue.addLast(origin);
+        }
+
+        private void reserve(long bytes) {
+            budget.reserve(bytes);
+            memory += bytes;
+        }
+
+        /** Pay up to a whole stack at the destination. The verifier
+         * reprices the exact physical deficit against the original stock. */
+        Map<K, BigInteger> bill() {
+            budget.compilationCharge(bill.size());
+            var paid = new LinkedHashMap<>(bill);
+            if (remaining.signum() <= 0) paid.remove(origin);
+            else paid.put(origin, remaining);
+            paid.merge(endpoint, bill.get(origin).subtract(remaining), BigInteger::add);
+            return paid;
+        }
+        boolean changed(Map<K, BigInteger> row) { return saved.containsKey(row); }
+        boolean done() { return goals != null && goal == null && !goals.hasNext(); }
+
+        /** First follow the paid assignments outwards to index reachable
+         * offers. Then trace a reverse path for each destination. The row
+         * and option cursors survive a scheduler yield at either fanout. */
+        private void visit(boolean reverse) {
+            do {
+                if (edges != null && edges.hasNext()) {
+                    budget.check();
+                    var key = edges.next();
+                    if (!reverse) {
+                        var list = inputs.get(key);
+                        if (list == null) {
+                            reserve(512);
+                            inputs.put(key, list = new ArrayList<>());
+                            queue.addLast(key);
+                        }
+                        list.add(row);
+                    } else if (!key.equals(goal) && via.putIfAbsent(key, row) == null) {
+                        if (key.equals(origin)) {
+                            shift(key, row.size);
+                            queue.clear();
+                            incident = null;
+                            edges = null;
+                            if (remaining.signum() > 0) queue.addLast(goal);
+                            via.clear();
+                            nextKey.clear();
+                            return;
+                        }
+                        queue.addLast(key);
+                    }
+                } else if (incident.hasNext()) {
+                    budget.check();
+                    row = incident.next();
+                    if (nextKey.putIfAbsent(row, current) == null) {
+                        if (!reverse) reserve(224L + 24L * row.choices.size());
+                        edges = (reverse ? row.assigned.keySet() : row.choices).iterator();
+                    }
+                } else {
+                    incident = null;
+                    edges = null;
+                    return;
+                }
+            } while (!budget.yieldRequested());
+        }
+
+        private void shift(K key, BigInteger size) {
+            var stacks = CheckedAmounts.ceilDiv(remaining, size);
+            var at = key;
+            while (!at.equals(goal)) {
+                budget.check();
+                var row = via.get(at);
+                stacks = stacks.min(row.assigned.get(at));
+                at = nextKey.get(row);
+            }
+            remaining = remaining.subtract(stacks.multiply(size));
+            while (!key.equals(goal)) {
+                budget.check();
+                var row = via.get(key);
+                var map = row.assigned;
+                if (!saved.containsKey(map)) {
+                    budget.charge(map.size());
+                    saved.put(map, new LinkedHashMap<>(map));
+                }
+                var left = map.get(key).subtract(stacks);
+                if (left.signum() == 0) map.remove(key);
+                else map.put(key, left);
+                key = nextKey.get(row);
+                if (left.signum() > 0 && !map.containsKey(key)) {
+                    reserve(192);
+                    splitBytes += 192;
+                }
+                map.merge(key, stacks, BigInteger::add);
+            }
+        }
+
+        /** Stop with an assignment exposed until the caller resumes. */
+        boolean step() {
+            if (incident == null && !queue.isEmpty()) {
+                current = queue.removeFirst();
+                incident = goals == null ? owners.getOrDefault(current, Set.of()).iterator() : inputs.get(current).iterator();
+            }
+            if (incident != null) {
+                visit(goals != null);
+            } else if (goals == null) {
+                goals = inputs.keySet().iterator();
+                goals.next(); // Skip the original debt itself.
+                owners.clear();
+                nextKey.clear();
+            } else if (goal == null) {
+                if (undo == null) undo = saved.entrySet().iterator();
+                while (undo.hasNext()) {
+                    var entry = undo.next();
+                    budget.charge(1L + entry.getValue().size());
+                    entry.getKey().clear();
+                    entry.getKey().putAll(entry.getValue());
+                    if (budget.yieldRequested()) return false;
+                }
+                undo = null;
+                saved.clear();
+                budget.release(splitBytes);
+                memory -= splitBytes;
+                splitBytes = 0;
+                remaining = bill.get(origin);
+                goal = goals.next();
+                queue.addLast(goal);
+            } else {
+                via.clear();
+                nextKey.clear();
+                endpoint = goal;
+                goal = null;
+                return !saved.isEmpty();
+            }
+            return false;
+        }
+    }
+
+    boolean exchangeable() { return !mixedComponents && !rows.isEmpty(); }
+
+    /** One variable payment can be transferred directly. Joint invoices
+     * need the general allocation search, including independent choices. */
+    Exchanges exchanges(Map<K, BigInteger> missing) {
+        K debt = null;
+        for (K key : missing.keySet()) {
+            budget.compilationCheck();
+            if (owners.containsKey(key)) {
+                if (debt != null) return null;
+                debt = key;
+            }
+        }
+        return debt == null ? null : new Exchanges(debt, missing);
+    }
 
     void finishMatching() {
         rows.clear();

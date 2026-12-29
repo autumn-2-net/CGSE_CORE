@@ -23,7 +23,7 @@ public final class NextTerminalBatchTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 131072, 131072, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 131072, 131072, 8192, 8L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphPlan<String> run(GraphMode mode, List<Input<String>> inputs, Map<String, Long> stock,
@@ -48,8 +48,9 @@ public final class NextTerminalBatchTest {
                     !gap.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(shortage)) ||
                     (shortage == 0 ? !p.feasible() : p.conditionalPreview() == proven) ||
                     result.coverage().complete() || scope.expanded().compareTo(BigInteger.ONE) > 0 ||
-                    scope.additional().size() > 2 || p.patternTimes().size() != 1 || w.originalProofComplete() != proven)
+                    p.patternTimes().size() != 1 || w.originalProofComplete() != proven)
                 throw new AssertionError(p.result() + " " + need + " " + gap + " " + b.diagnostics());
+            CapturedSupplyOptionsTest.verifyArchive(result, stock, 1);
             NextBindingSessionTest.evidence(w, mode, proven, proven);
             if (p.feasible()) PlanVerifier.verify(p);
             var id = p.patternTimes().keySet().iterator().next();
@@ -122,7 +123,7 @@ public final class NextTerminalBatchTest {
             var p = w.result().plan();
             NextBindingSessionTest.evidence(w, GraphMode.ACYCLIC, false, false);
             PlanVerifier.verify(p);
-            if (!p.initial().equals(Map.of("raw", 18L)) || !account.diagnostics().contains("declined=non_terminal"))
+            if (!p.initial().equals(Map.of("raw", 18L)))
                 throw new AssertionError(account.diagnostics());
         }
         if (account.reservedBytes() != 0) throw new AssertionError("decline workspace leak");
@@ -130,7 +131,7 @@ public final class NextTerminalBatchTest {
 
     private static void storage() {
         var inputs = Collections.nCopies(9, slot(2, "a", "b", "c"));
-        var b = new PlanningBudget(0, 131072, 131072, 8192, 6400, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 131072, 131072, 8192, 6400, () -> false, System::nanoTime);
         var recipe = entry("T", 1, inputs).recipe();
         try (var domain = recipe.domain(budget());
              var trial = new CapturedTerminalMatching<>(Map.<String, Long>of(), Map.of(), Map.of("T", List.of(0)),

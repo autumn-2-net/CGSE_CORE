@@ -522,6 +522,14 @@ public final class CapturedCatalog<K> {
         }
 
         private boolean step(PlanningScheduler.Slice slice) {
+            var terminal = symbolic == null ? null : symbolic.terminal;
+            if (terminal == null || !terminal.parked()) return advanceStage(slice);
+            try (var parked = budget.retained(terminal)) {
+                return advanceStage(slice);
+            }
+        }
+
+        private boolean advanceStage(PlanningScheduler.Slice slice) {
             if (result != null) return true;
             budget.checkpoint();
             if (certification != null) {
@@ -948,7 +956,7 @@ public final class CapturedCatalog<K> {
          * the immutable domains into a disposable physical verification trial.
          */
         private final class Symbolic implements AutoCloseable {
-            private enum Stage { TERMINAL, STOCK, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN, VERIFY, STARTUP, RESUME_STOCK, RESUME_SUPPORT, DELIVER }
+            private enum Stage { TERMINAL, EXCHANGE, STOCK, FLOW, STOCK_CHECK, RESTORE, CHECK_DOMAIN, VERIFY, STARTUP, RESUME_STOCK, RESUME_SUPPORT, DELIVER }
             private Stage stage;
             private GraphPlan<K> verified;
             private GraphPlan.Result verdict;
@@ -957,6 +965,8 @@ public final class CapturedCatalog<K> {
             private int retained;
             private CapturedBindingTrial<K> trial;
             private CapturedTerminalMatching<K> terminal;
+            private RefillFrontier<K> exchanges;
+            private Map<String, GraphRecipe<K>> originals;
             private CapturedFlowAllocation<K> counts;
             private CapturedFlowWitness<K> witness;
             private CapturedStartupPath<K> startup;
@@ -1239,6 +1249,12 @@ public final class CapturedCatalog<K> {
                     return null;
                 }
                 if (stage == Stage.RESUME_SUPPORT) {
+                    if (terminal != null && terminal.beginExchanges()) {
+                        originals = savedPreview.recipes();
+                        exchanges = new RefillFrontier<>(savedPreview, budget);
+                        stage = Stage.EXCHANGE;
+                        return null;
+                    }
                     if (terminal != null) {
                         terminal.close();
                         terminal = null;
@@ -1250,6 +1266,20 @@ public final class CapturedCatalog<K> {
                 }
                 if (stage == Stage.RESUME_STOCK) resumeStock();
                 switch (stage) {
+                    case EXCHANGE -> {
+                        if (!exchanges.step()) return null;
+                        if (savedPreview != exchanges.result()) {
+                            savedPreview = exchanges.result();
+                            outcomes.selectArchive(savedPreview, false);
+                        }
+                        if (!terminal.exchange()) return null;
+                        if (terminal.hasExchange()) restore(terminal.results(), terminal.missing());
+                        else {
+                            if ("storage".equals(terminal.declined())) requestStop = PlanningBudget.Limit.MEMORY_LIMIT;
+                            if (terminal.declined() != null) savedPreview = savedPreview.withLimitedAlternatives();
+                            approved(savedPreview, GraphPlan.Result.INCOMPLETE_MODEL);
+                        }
+                    }
                     case TERMINAL -> {
                         if (admitting.hasNext() && terminal.declined() == null) {
                             terminal.admissionCheck();
@@ -1333,7 +1363,7 @@ public final class CapturedCatalog<K> {
                         // Reserve the outstanding stock turn before handing the
                         // proposed bill to the capture owner. A terminal bound
                         // can include zero, or a flow can omit fixed ports.
-                        else if (!plan.feasible() && savedPreview != null && !supplying)
+                        else if (!plan.feasible() && savedPreview != null && !supplying && exchanges == null)
                             stage = Stage.RESUME_STOCK;
                         else if (!plan.feasible() && savedPreview == null && !inventoryProof &&
                                 (terminal != null ? terminal.stockUnresolved() : !supplying || stockUnresolved) &&
@@ -1387,7 +1417,10 @@ public final class CapturedCatalog<K> {
                 var owner = from(Source.SUPPORT) ? supportTrial : trial;
                 GraphRecipe<K> recipe;
                 try {
-                    recipe = owner.add(state.index, entries.get(state.index), state.domain, ordinal, n, state.fixed);
+                    var entry = entries.get(state.index);
+                    var fixed = state.fixed;
+                    if (exchanges != null && fixed == null) fixed = originals.get(entry.id() + "#" + ordinal);
+                    recipe = owner.add(state.index, entry, state.domain, ordinal, n, fixed);
                 } catch (CapturedBindingTrial.BindingOverflow overflow) {
                     // Mixing individually legal alternatives can overflow one
                     // exact-key aggregate. Only this physical binding failed.
@@ -1429,7 +1462,8 @@ public final class CapturedCatalog<K> {
                 loans = Map.of();
                 budget.note("candidate_rejected", "mode=" + graphMode + "; cause=" + cause +
                         "; bindings=" + rejected + "; negative_transfer=false");
-                if (terminal != null) startFlow();
+                if (exchanges != null) stage = Stage.EXCHANGE;
+                else if (terminal != null) startFlow();
                 else if (source != null && !from(Source.COUNTS)) {
                     if (from(Source.BALANCE) && stage == Stage.VERIFY) {
                         if (graphMode == GraphMode.FULL && balance.rescale()) {
@@ -1674,6 +1708,28 @@ public final class CapturedCatalog<K> {
             }
 
             void ready(GraphPlan<K> plan, GraphPlan.Result reason) {
+                if (exchanges != null && trial != null && !plan.feasible() && plan != savedPreview) {
+                    // Reused recipe objects stay owned by the first trial. Retain the
+                    // changed bindings and the receipt, not its transient funded stock.
+                    for (var item : selected) {
+                        var state = active.get(item.entry());
+                        if (!state.singleton()) state.additional.add(item.ordinal());
+                    }
+                    memory += trial.retainReceipt(plan);
+                    trial.close();
+                    trial = null;
+                    selected = List.of();
+                    loans = Map.of();
+                    var offered = plan.restrictedChoice();
+                    savedPreview = RefillPublication.interrupted(savedPreview, offered, budget);
+                    if (!limitedHandoff) {
+                        exchanges.offer(offered);
+                        stage = Stage.EXCHANGE;
+                        phase = 13;
+                        return;
+                    }
+                    plan = savedPreview;
+                }
                 if (savedPreview != null && !plan.feasible() && plan != savedPreview) {
                     merged = RefillPublication.merge(savedPreview, plan.restrictedArchive(), savedPreview, budget);
                     phase = 13;
@@ -1746,8 +1802,10 @@ public final class CapturedCatalog<K> {
             }
 
             private void recordOne(DomainState state) {
-                List<BigInteger> resolved = verified == savedPreview ? List.of() :
-                        trial == null ? List.copyOf(state.additional) : trial.selected(state.index);
+                List<BigInteger> resolved;
+                if (exchanges != null) resolved = List.copyOf(state.additional);
+                else if (verified == savedPreview) resolved = List.of();
+                else resolved = trial == null ? List.copyOf(state.additional) : trial.selected(state.index);
                 if (!verified.feasible() && !savedBindings.isEmpty()) {
                     var all = new LinkedHashSet<BigInteger>();
                     for (var prior : savedBindings) all.addAll(prior.selected(state.index));
@@ -2138,6 +2196,8 @@ public final class CapturedCatalog<K> {
             if (closed) throw new IllegalStateException("Closed captured planning work");
             budget.checkCancellation();
             limitedHandoff = true;
+            if (symbolic != null && symbolic.exchanges != null && symbolic.verified == null)
+                symbolic.savedPreview = symbolic.savedPreview.withLimitedAlternatives();
             if (certification != null) {
                 publishPaid(certification);
                 if (!PlanRetention.usable(publication.result().plan()) && !inventoryProof) {

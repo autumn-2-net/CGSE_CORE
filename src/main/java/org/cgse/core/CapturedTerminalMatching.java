@@ -11,7 +11,7 @@ import java.util.*;
  * the leaves. Count every consumer before rounding a shared producer.
  * Cycles, optional producers and stateful choices stay in ordinary search.
  */
-final class CapturedTerminalMatching<K> implements AutoCloseable {
+final class CapturedTerminalMatching<K> implements AutoCloseable, PlanningBudget.Reclaimable {
     private final class Source {
         final int index;
         final CapturedRecipe<K> recipe;
@@ -23,6 +23,7 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
         boolean active;
         BigInteger firings;
         long workspace;
+        int start, limit;
 
         boolean reserveRows(long bytes) {
             if (!reserve(bytes)) return false;
@@ -68,6 +69,10 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     private final List<CapturedFlowAllocation.Variant> variants = new ArrayList<>();
     private final CapturedStackMatching<K> matching;
     private int scanning, counted, restoring;
+    private boolean parked;
+    private List<CapturedFlowAllocation.Variant> baseline;
+    private CapturedStackMatching<K>.Exchanges exchanges;
+    private long proposalBytes;
     private boolean initialized, matched;
     private CapturedAllocationRecovery<K> recovery;
     private long reserved, bindingBytes, peakScratch;
@@ -156,18 +161,20 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
         } else if (!matched) {
             if (!matching.step()) return false;
             if (matching.declined() != null) { declined = matching.declined(); return true; }
-            matching.finishMatching();
             byOutput.clear();
             for (var e : left.entrySet()) {
                 budget.compilationCheck();
                 if (e.getValue().signum() < 0) missing.put(e.getKey(), e.getValue().negate());
             }
-            // Only deficits and assignments survive into ordinal recovery.
+            // Numeric balances are no longer needed. Keep homogeneous
+            // assignments as a reclaimable cursor for alternative payments.
             // Keep the map tables and assigned edges charged until close.
             long released = 320L * (left.size() - missing.size());
             left.clear();
             budget.release(released);
             reserved -= released;
+            parked = !missing.isEmpty() && matching.exchangeable();
+            if (!parked) matching.finishMatching();
             matched = true;
         } else if (restoring < sources.size()) {
             // Every producer of an intermediate was counted after ALL of
@@ -175,17 +182,75 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
             // with the assigned stock and the explicitly requested refills.
             int index = sources.size() - 1 - restoring;
             var source = sources.get(index);
+            if (recovery == null) source.start = variants.size();
             if (restore(source)) {
-                // Only the normalized variants and deficits cross into
-                // verification. Retire the row storage before binding.
-                sources.set(index, null);
-                budget.release(source.workspace);
-                reserved -= source.workspace;
-                if (++restoring == sources.size()) matching.close();
+                source.limit = variants.size();
+                if (!parked) releaseRows(index);
+                if (++restoring == sources.size() && !parked) matching.close();
             }
         } else return true;
         return false;
     }
+
+    private void releaseRows(int index) {
+        var source = sources.set(index, null);
+        budget.release(source.workspace);
+        reserved -= source.workspace;
+    }
+
+    /** The first physical witness takes precedence over the residual index. */
+    @Override public void trim(long request, PlanningBudget.Pressure level) {
+        if (!parked) return;
+        parked = false;
+        for (int i = 0; i < restoring; i++) releaseRows(sources.size() - 1 - i);
+        if (restoring == sources.size()) matching.close();
+        else matching.finishMatching();
+    }
+
+    boolean parked() { return parked; }
+
+    boolean beginExchanges() {
+        if (!parked) return false;
+        parked = false;
+        exchanges = matching.exchanges(missing);
+        if (exchanges == null) return false;
+        baseline = List.copyOf(variants);
+        return true;
+    }
+
+    /** Expose the next paid assignment. Restore ordinals only for sources
+     * traversed by an alternating path. Other stack counts are unchanged. */
+    boolean exchange() {
+        if (restoring == sources.size()) {
+            if (exchanges.done()) { variants.clear(); return true; }
+            if (!exchanges.step()) return false;
+            variants.clear();
+            if (proposalBytes != 0) {
+                budget.release(proposalBytes);
+                reserved -= proposalBytes;
+                proposalBytes = 0;
+            }
+            restoring = 0;
+            bindingBytes = peakScratch = 0;
+            return false;
+        }
+        var source = sources.get(sources.size() - 1 - restoring);
+        if (recovery == null && !changed(source)) {
+            budget.compilationCharge(source.limit - source.start);
+            variants.addAll(baseline.subList(source.start, source.limit));
+        } else if (!restore(source)) return declined != null;
+        return ++restoring == sources.size();
+    }
+
+    private boolean changed(Source source) {
+        for (var row : source.rows) {
+            budget.compilationCheck();
+            if (row != null && exchanges.changed(row.assigned)) return true;
+        }
+        return false;
+    }
+
+    boolean hasExchange() { return declined == null && !variants.isEmpty(); }
 
     private void scan(Source source, CapturedRecipe.Input<K> input) {
         long copies = input.multiplier();
@@ -309,6 +374,10 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
                     continue;
                 }
                 var selected = demand.assigned;
+                if (parked || exchanges != null) {
+                    budget.compilationCharge(selected.size());
+                    selected = new LinkedHashMap<>(selected);
+                }
                 var row = new LinkedHashMap<Integer, BigInteger>();
                 for (int i = 0; i < choices.size() && !selected.isEmpty(); i++) {
                     budget.compilationCheck();
@@ -325,7 +394,9 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
             recovery = new CapturedAllocationRecovery<>(source.recipe, source.domain, source.firings, counts, budget);
             recovery.alignBatches();
         } else if (recovery.step()) {
-            if (!recovery.complete()) { declined = "recovery"; return false; }
+            // This is a fixed integral decomposition. Its only early stop
+            // before all firings are emitted is a denied workspace request.
+            if (!recovery.complete()) { declined = "storage"; return false; }
             var ordinals = recovery.results();
             peakScratch = Math.max(peakScratch, source.domain.resolveScratch());
             if (!admit(recovery.resolvedBytes(), ordinals.size())) return false;
@@ -345,15 +416,20 @@ final class CapturedTerminalMatching<K> implements AutoCloseable {
     // Check all retained bindings before resolving the first one.
     private boolean admit(long bytes, int count) {
         long space = budget.availableBytes() - bindingBytes - peakScratch;
+        if (parked && (space < bytes || count > (space - bytes) / 256)) {
+            trim(bytes, PlanningBudget.Pressure.CACHE);
+            space = budget.availableBytes() - bindingBytes - peakScratch;
+        }
         if (space < bytes || count > (space - bytes) / 256) { declined = "storage"; return false; }
         bindingBytes += bytes + 256L * count;
+        if (exchanges != null) proposalBytes += 160L * count;
         return reserve(160L * count);
     }
 
     String declined() { return declined; }
     List<CapturedFlowAllocation.Variant> results() { return List.copyOf(variants); }
 
-    Map<K, BigInteger> missing() { return missing; }
+    Map<K, BigInteger> missing() { return exchanges == null ? missing : exchanges.bill(); }
     boolean stockUnresolved() { return matching.stockUnresolved(); }
 
     private boolean reserve(long bytes) {

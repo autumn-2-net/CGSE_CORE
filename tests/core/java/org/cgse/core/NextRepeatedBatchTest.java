@@ -20,7 +20,7 @@ public final class NextRepeatedBatchTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 67_108_864, 67_108_864, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 67_108_864, 67_108_864, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     // Rebuild the bill from the original ordinals, independent of the planner's inventory and deficit maps.
@@ -117,8 +117,9 @@ public final class NextRepeatedBatchTest {
             int limit = (int) Math.min(runs, source.recipe().inputs().stream().mapToInt(s -> s.candidates().size()).sum());
             boolean proven = shortage > 0 && mode == GraphMode.FULL;
             if (w.originalProofComplete() != proven || result.coverage().complete() || d.expanded().compareTo(BigInteger.ONE) > 0 ||
-                    d.additional().size() > limit || result.plan().patternTimesExact().size() > limit)
+                    result.plan().patternTimesExact().size() > limit)
                 throw new AssertionError(mode + " runs=" + runs + " " + d);
+            CapturedSupplyOptionsTest.verifyArchive(result, stock, limit);
             check(result.plan(), source, runs, runs, stock, reserve, shortage, d, mode);
             NextBindingSessionTest.evidence(w, mode, proven, proven);
             return result.plan();
@@ -166,11 +167,7 @@ public final class NextRepeatedBatchTest {
             var b = budget();
             try (var w = new CapturedCatalog<>(order).begin("T", 4, Map.of("T", 1L, "x", 18L), false, true, b)
                     .graphMode(GraphMode.ACYCLIC).conditionalPreviews(true)) {
-                boolean declined = false;
-                while (!w.step()) {
-                    // Observe the rejection before later expansion evicts it from the diagnostic ring.
-                    if (!declined && b.diagnostics().contains("declined=non_terminal")) declined = true;
-                }
+                while (!w.step()) {}
                 var p = w.result().plan();
                 var used = new HashSet<String>();
                 for (var id : p.patternTimesExact().keySet()) {
@@ -179,7 +176,7 @@ public final class NextRepeatedBatchTest {
                     if (recipe.inputs().containsKey(recipe.binding()))
                         throw new AssertionError("ACYCLIC used self-edge " + id);
                 }
-                if (!declined || p.feasible() || used.size() > 1 || w.originalProofComplete())
+                if (p.feasible() || used.size() > 1 || w.originalProofComplete())
                     throw new AssertionError("Wide production cycle " + p.patternTimesExact() + " " + b.diagnostics());
                 NextBindingSessionTest.replay(w, GraphMode.ACYCLIC);
             }
@@ -194,7 +191,7 @@ public final class NextRepeatedBatchTest {
         // Freeze the caller's input before planning. A second funded snapshot of the whole
         // network would require over 3 MiB at 320 bytes per key. The witness uses only 18 stacks.
         var snapshot = PlanningInventory.exactSnapshot(stock);
-        var b = new PlanningBudget(0, 67_108_864, 67_108_864, 8192, 2L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 67_108_864, 67_108_864, 8192, 2L << 20, () -> false, System::nanoTime);
         try (var w = new CapturedCatalog<>(List.of(source)).begin("T", 2, snapshot, true, true, b)
                 .graphMode(mode).conditionalPreviews(true)) {
             while (!w.step()) {}

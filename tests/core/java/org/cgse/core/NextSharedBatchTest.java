@@ -40,7 +40,7 @@ public final class NextSharedBatchTest {
                 pattern("V", 1, exact("X", 3)),
                 new CapturedCatalog.Entry<>("X", "X", leaf)));
         if (reverse) Collections.reverse(entries);
-        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         try (var w = new CapturedCatalog<>(entries).begin("T", 2, stock, false, true, b)
                 .graphMode(mode).conditionalPreviews(true)) {
             while (!w.step()) {}
@@ -61,10 +61,9 @@ public final class NextSharedBatchTest {
             if (plan.feasible() == shortOne || plan.conditionalPreview() != (shortOne && !proven) ||
                     !gap.equals(plan.missingExact()) || !need.equals(plan.initialExact()) ||
                     gap.size() != (shortOne ? 1 : 0) || shortOne && !gap.containsValue(BigInteger.ONE) ||
-                    !produced.equals(Map.of("X", twice, "T", twice, "U", twice, "V", twice)) ||
-                    w.coverage().domains().stream().anyMatch(d ->
-                            d.expanded().compareTo(BigInteger.ONE) > 0 || d.additional().size() > 2))
+                    !produced.equals(Map.of("X", twice, "T", twice, "U", twice, "V", twice)))
                 throw new AssertionError(plan.result() + " " + gap + " " + produced + " " + b.diagnostics());
+            CapturedSupplyOptionsTest.verifyArchive(w.result(), stock, 2);
             NextBindingSessionTest.evidence(w, mode, proven, proven);
             PlanVerifier.verifyRuntimeInventory(new GraphPlan<>("T", 2, false, plan.steps(), plan.recipes(),
                     need, plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));

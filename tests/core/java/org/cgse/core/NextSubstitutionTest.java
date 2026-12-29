@@ -108,7 +108,7 @@ public final class NextSubstitutionTest {
     private static void check(CapturedCatalog<String> catalog, Map<String, Long> stock, int deficit,
                               boolean tagged, boolean proven, boolean pareto, String label) {
         var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         if (tagged) b.unitCompatibility((left, right) -> false);
         try (var work = catalog.begin("T", 1, stock, true, true, b).conditionalPreviews(true)) {
             while (!work.step()) {}
@@ -128,13 +128,20 @@ public final class NextSubstitutionTest {
             if (!actual.equals(plan.missingExact()) ||
                     !actual.values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(deficit)))
                 throw new AssertionError("Expected " + deficit + ", got " + actual + " / " + plan.missingExact());
-            for (var scope : work.coverage().domains())
-                if (scope.expanded().compareTo(BigInteger.ONE) > 0 || scope.additional().size() > 1)
-                    throw new AssertionError("Unexpected concrete expansion " + scope);
+            CapturedSupplyOptionsTest.verifyArchive(work.result(), stock, 1);
             if (b.peakBytes() > 8L << 20) throw new AssertionError("Excessive reservation " + detail + " " + b.diagnostics());
             if (label.startsWith("shared")) {
                 if (deficit > 0 && (plan.refillOptimality() == null || !plan.refillOptimality().cardinalityProven()))
                     throw new AssertionError("unproved support of disjoint shortages " + detail);
+                if (deficit > 0) {
+                    var options = CapturedSupplyOptionsTest.bills(plan);
+                    for (int i = 0; i < 128; i++) {
+                        var key = "ore" + i;
+                        var expected = deficit == 1 ? Map.of(key, BigInteger.ONE) :
+                                Map.of(key, BigInteger.ONE, "bolt", BigInteger.ONE);
+                        if (!options.contains(expected)) throw new AssertionError("Missing endpoint " + expected);
+                    }
+                }
                 System.out.println(detail);
             }
             orders++;
