@@ -57,7 +57,43 @@ public final class SeedPoolMinimumHandoffTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Checker leaked");
     }
 
-    private static void run(boolean force, boolean reverse, PlanningBudget.Limit stop, boolean quantities) throws Exception {
+    private static GraphPlan<String> receipt(GraphPlan<String> archive) {
+        if (archive == null) return null;
+        // Shell and tool invoices are incomparable. Within the tool invoice
+        // an unannotated order cannot replace a paid startup certificate.
+        var words = new ArrayList<GraphPlan<String>>();
+        words.add(archive);
+        words.addAll(archive.alternatives());
+        GraphPlan<String> selected = null;
+        for (var word : words) {
+            if (!word.missingExact().equals(BILL) || !word.seeds().equals(Map.of("tool", 1L))) continue;
+            var proof = word.seedOptimality();
+            if (proof != null && proof.cardinalityProven() && proof.quantitiesParetoProven()) return word;
+            if (selected == null || proof != null && proof.cardinalityProven()) selected = word;
+        }
+        return selected;
+    }
+
+    private static void checkChild(GraphCompiler<String> compiler, GraphPlan<String> paid, boolean force) {
+        var b = fresh();
+        var published = new ArrayList<GraphPlan<String>>();
+        try (var child = new SeedPortfolio<>(compiler, paid, Map.of(), Map.of(), Set.of(), Set.of(), force, b)) {
+            child.publishTo(published::add);
+            boolean done;
+            do {
+                done = child.step();
+                var current = child.result();
+                if (current.seedOptimality() == null) continue;
+                if (published.stream().noneMatch(p -> PlanRetention.sameWitness(p, current) &&
+                        current.seedOptimality().equals(p.seedOptimality())))
+                    throw new AssertionError("Child proof not relayed at its own paid boundary");
+            } while (!done);
+            check(receipt(child.result()), compiler, force);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Seed child leaked");
+    }
+
+    private static void run(boolean force, boolean reverse, PlanningBudget.Limit stop, boolean quantities) {
         var rules = new ArrayList<>(List.of(rule("restore", "shell", 3, Map.of("tool", 1L)),
                 rule("work", "tool", 1, Map.of("shell", 3L, "part", 1L)),
                 rule("deliver", "part", 1, Map.of("goal", 1L))));
@@ -68,35 +104,31 @@ public final class SeedPoolMinimumHandoffTest {
         try {
             boolean paid = false;
             GraphPlan.SeedOptimality proof = null;
+            long seen = -1;
             while (!w.step()) {
-                var p = w.latest().plan();
+                var snapshot = w.latest();
+                if (snapshot.revision() == seen) continue;
+                seen = snapshot.revision();
+                var p = receipt(snapshot.plan());
+                if (paid && p == null) throw new AssertionError("Lost the paid startup invoice");
                 if (p == null) continue;
-                if (paid && !p.missingExact().equals(BILL)) throw new AssertionError("Published a worse bill");
-                if (!p.missingExact().equals(BILL)) continue;
+                if (!paid && stop == null) checkChild(compiler, p, force);
                 paid = true;
                 var next = p.seedOptimality();
-                if (PoolStartupReceiptTest.get(w, "seedOptimization") instanceof SeedPortfolio<?> active) {
-                    var child = active.result();
-                    if (PlanRetention.sameWitness(child, p) && child.seedOptimality() != null &&
-                            !child.seedOptimality().equals(next))
-                        throw new AssertionError("Child proof missing at publication");
-                }
                 if (proof != null && (next == null || !next.cardinalityProven() ||
                         proof.quantitiesParetoProven() && !next.quantitiesParetoProven()))
                     throw new AssertionError("Publication lost a seed proof");
                 if (next == null || !next.cardinalityProven()) continue;
                 proof = next;
                 if (stop == null || quantities && !proof.quantitiesParetoProven()) continue;
-                if (stop == PlanningBudget.Limit.SEARCH_LIMIT) b.charge(b.remainingWork());
-                long before = b.nodes();
-                var interrupted = w.limited(new PlanningBudget.Exhausted(stop));
-                if (b.nodes() != before || !proof.equals(interrupted.seedOptimality()))
+                var interrupted = receipt(TerminalBillHandoffTest.cut(w, b, stop == PlanningBudget.Limit.MEMORY_LIMIT));
+                if (!PlanRetention.sameWitness(interrupted, p) || !proof.equals(interrupted.seedOptimality()))
                     throw new AssertionError("Interrupted handoff changed the paid proof");
                 check(interrupted, compiler, force);
                 if (!w.originalProofComplete()) throw new AssertionError("Lost original-stock proof");
                 return;
             }
-            var result = w.result();
+            var result = receipt(w.result());
             check(result, compiler, force);
             if (!w.originalProofComplete() || !result.seedOptimality().quantitiesParetoProven())
                 throw new AssertionError("Incomplete finished proof");
@@ -107,7 +139,7 @@ public final class SeedPoolMinimumHandoffTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (boolean force : List.of(false, true)) for (boolean reverse : List.of(false, true)) {
             run(force, reverse, null, true);
             for (var stop : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT)) {

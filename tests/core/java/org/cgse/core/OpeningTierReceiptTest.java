@@ -3,104 +3,109 @@
 
 package org.cgse.core;
 
-import java.util.*;
 import java.math.BigInteger;
+import java.util.*;
 
-/** Distinguish the exhausted zero-credit frontier from its paid path and from a replayed bill. */
+/** Stock exhaustion is a valid conclusion before a paid physical word exists. */
 public final class OpeningTierReceiptTest {
-    static Object read(Object owner,String field) throws Exception {
-        var f=owner.getClass().getDeclaredField(field);
-        f.setAccessible(true);
-        return f.get(owner);
+    private static final Map<String, Long> STOCK = Map.of("tool", 1L, "R", 6L, "S", 9L);
+    private static final Map<String, BigInteger> PRICE = Map.of("R", BigInteger.ONE, "S", BigInteger.TWO);
+
+    private static GraphRecipe<String> rule(String id, Map<String, Long> input, Map<String, Long> output) {
+        var slots = new ArrayList<GraphRecipe.Slot<String>>();
+        input.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e ->
+                slots.add(new GraphRecipe.Slot<>(e.getKey(), e.getValue(), slots.size())));
+        return new GraphRecipe<>(id, id, slots, output);
     }
-    static GraphRecipe<String> rule(String id,Map<String,Long> input,Map<String,Long> output) {
-        var slots=new ArrayList<GraphRecipe.Slot<String>>();
-        input.entrySet().stream().sorted(Map.Entry.comparingByKey())
-                .forEach(e->slots.add(new GraphRecipe.Slot<>(e.getKey(),e.getValue(),slots.size())));
-        return new GraphRecipe<>(id,id,slots,output);
+
+    private static GraphCompiler<String> compiler() {
+        // The tool supplies one T directly. One paid lot supplies the other three, then the tool drains.
+        return new GraphCompiler<>(List.of(rule("drain", Map.of("tool", 1L), Map.of("T", 1L)),
+                rule("use", Map.of("mid", 1L), Map.of("T", 1L)),
+                rule("supply", Map.of("R", 7L, "S", 11L, "tool", 1L), Map.of("mid", 3L, "tool", 1L))));
     }
-    static PlanningBudget fresh() {
-        return new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime,true);
-    }
-    static void check(GraphPlan<String> p, GraphCompiler<String> compiler, Map<String,Long> stock) {
-        var expected=Map.of("R",BigInteger.ONE,"S",BigInteger.TWO);
-        if(p==null || p.feasible() || !p.missingExact().equals(expected))
-            throw new AssertionError("Not exactly one paid lot: "+(p==null?null:p.result()+" "+p.missingExact()));
-        PlanVerifier.verify(p.fundedForVerification());
-        PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
-        var b=fresh();
-        var replay=new RefillWitnessCheck<>(compiler,stock,Set.of(),Map.of(),Set.of(),true,b);
+
+    private static void verify(GraphPlan<String> plan, GraphCompiler<String> compiler) {
+        if (plan == null || plan.feasible() || !plan.missingExact().equals(PRICE) ||
+                !plan.patternTimesExact().equals(Map.of("drain", BigInteger.ONE, "use", BigInteger.valueOf(3),
+                        "supply", BigInteger.ONE)))
+            throw new AssertionError("Wrong physical lot " + (plan == null ? null : plan.missingExact()));
+        PlanVerifier.verify(plan.fundedForVerification());
+        PlanVerifier.verifyRuntimeInventory(plan.fundedForVerification());
+        var b = TerminalBillHandoffTest.budget();
+        var replay = new RefillWitnessCheck<>(compiler, STOCK, Set.of(), Map.of(), Set.of(), true, b);
         try {
-            while(!replay.step(p,true)) {}
-            if(!replay.accepted()) throw new AssertionError("Invalid receipt");
+            while (!replay.step(plan, true)) {}
+            if (!replay.accepted()) throw new AssertionError("Invalid terminal receipt");
         } finally { replay.reset(); }
-        if(b.reservedBytes()!=0)throw new AssertionError("Checker leak");
+        if (b.reservedBytes() != 0) throw new AssertionError("Checker leak");
     }
-    @SuppressWarnings("unchecked")
-    static void run(String mode) throws Exception {
-        // One tool supplies 1T directly. At least one R7,S11 lot is necessary for the other 3T,
-        // and the order supply, use×3, drain physically attains the exact lower bound.
-        var recipes=List.of(rule("drain",Map.of("tool",1L),Map.of("T",1L)),
-                rule("use",Map.of("mid",1L),Map.of("T",1L)),
-                rule("supply",Map.of("R",7L,"S",11L,"tool",1L),Map.of("mid",3L,"tool",1L)));
-        var stock=Map.of("tool",1L,"R",6L,"S",9L);
-        var compiler=new GraphCompiler<>(recipes);
-        var b=fresh();
-        var work=new GraphPlanningWork<>(compiler,"T",4,stock,false,true,b);
+
+    private static void frontier() {
+        var compiler = compiler();
+        var b = TerminalBillHandoffTest.budget();
+        try (var search = CapturedStockFrontier.priced(compiler, "T", 4, STOCK, b)) {
+            if (search == null || search.stockExhausted()) throw new AssertionError("Premature stock proof");
+            while (!search.step()) {}
+            if (!search.stockExhausted() || !search.refill().equals(PRICE))
+                throw new AssertionError("Stock proof or exact physical price lost");
+            var chosen = new LinkedHashMap<String, GraphRecipe<String>>();
+            for (var edge : search.path()) {
+                var recipe = compiler.catalog().get(edge.entry());
+                chosen.put(recipe.id(), recipe);
+            }
+            try (var receipt = new AllocationSearch.Candidate<>(search.steps(), chosen, "T", 4, STOCK, Map.of(),
+                    Set.of(), false, true, true, b, System.nanoTime()).startupCatalog(compiler.verificationCatalog(), Set.of())) {
+                while (!receipt.step()) {}
+                verify(receipt.plan, compiler);
+            }
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Frontier leak");
+    }
+
+    private enum Cut { BEFORE, PROOF, PAID, ADVANCED, COMPLETE }
+
+    private static void run(Cut cut, boolean memory) {
+        var compiler = compiler();
+        var b = TerminalBillHandoffTest.budget();
+        var work = new GraphPlanningWork<>(compiler, "T", 4, STOCK, false, true, b);
         try {
-            while(read(work,"opening")==null)
-                if(work.step())throw new AssertionError("No priced opening "+b.diagnostics());
-            var opening=(CapturedStockFrontier<String>)read(work,"opening");
-            boolean before=mode.equals("before"), tier=mode.startsWith("tier"), child=mode.startsWith("child");
-            if (!before) {
-                while (!opening.stockExhausted()) {
-                    if (work.step() || read(work,"opening")==null) throw new AssertionError("No zero-tier proof "+b.diagnostics());
-                }
-            }
-            if (!before && !tier) {
-                while (read(work,"openingPlan")==null) {
-                    if(work.step() || read(work,"opening")==null)throw new AssertionError("No bill assembly");
-                }
-                if (child) {
-                    var assembly=(AllocationSearch.Candidate<String>)read(work,"openingPlan");
-                    while(!assembly.step()) {}
-                    check(assembly.plan,compiler,stock);
-                    if(!opening.refill().equals(assembly.plan.missingExact()))throw new AssertionError("Wrong frontier price");
+            while (!work.step()) {
+                if (cut == Cut.COMPLETE) continue;
+                var paid = work.latest().plan();
+                if (cut == Cut.PROOF && !work.originalProofComplete()) continue;
+                if (cut == Cut.PAID || cut == Cut.ADVANCED) {
+                    if (paid == null) continue;
+                    verify(paid, compiler);
+                    if (cut == Cut.ADVANCED) work.step();
+                } else if (paid != null) throw new AssertionError("Expected an unpaid cut");
+                var plan = TerminalBillHandoffTest.cut(work, b, memory);
+                if (cut == Cut.BEFORE) {
+                    if (work.originalProofComplete() || !plan.missingExact().isEmpty() || plan.result() !=
+                            (memory ? GraphPlan.Result.MEMORY_LIMIT : GraphPlan.Result.SEARCH_LIMIT))
+                        throw new AssertionError("Early interruption became a proof");
                 } else {
-                    while (read(work,"opening")!=null)
-                        if(work.step())throw new AssertionError("No owner checkpoint");
+                    if (!work.originalProofComplete()) throw new AssertionError("Lost zero-credit proof");
+                    if (cut == Cut.PROOF) {
+                        if (plan.result() != GraphPlan.Result.INFEASIBLE || !plan.missingExact().isEmpty())
+                            throw new AssertionError("A stock proof alone is not a physical bill");
+                    } else verify(plan, compiler);
                 }
+                return;
             }
-            boolean empty=opening.stockExhausted();
-            if (before==empty) throw new AssertionError("Wrong observation point");
-            GraphPlan<String> p;
-            if (mode.equals("full")) {
-                while(!work.step()) {}
-                p=work.result();
-            } else {
-                boolean memory=mode.endsWith("Memory");
-                if(!memory)b.charge(b.remainingWork());
-                long beforeCut=b.nodes();
-                p=work.limited(new PlanningBudget.Exhausted(memory?PlanningBudget.Limit.MEMORY_LIMIT:
-                        PlanningBudget.Limit.SEARCH_LIMIT));
-                if (b.nodes()!=beforeCut)throw new AssertionError("Uncharged resume");
-            }
-            if (before) {
-                if(work.originalProofComplete() || p.result()!=GraphPlan.Result.SEARCH_LIMIT) throw new AssertionError("Premature proof");
-            } else if(tier) {
-                if(!work.originalProofComplete() || p.result()!=GraphPlan.Result.INFEASIBLE || !p.missingExact().isEmpty())
-                    throw new AssertionError("Need only completed stock proof before physical replay");
-            } else {
-                check(p,compiler,stock);
-                if (!work.originalProofComplete()) throw new AssertionError("Dropped zero-credit certificate");
-            }
+            if (cut != Cut.COMPLETE || !work.originalProofComplete()) throw new AssertionError("Missing receipt " + cut);
+            verify(work.result(), compiler);
         } finally {
             work.close();
-            if (b.reservedBytes()!=0) throw new AssertionError("Leaked "+b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("Leaked opening workspace");
         }
     }
-    public static void main(String[] args)throws Exception {
-        if(args.length==0) args="before tier tierMemory child childMemory owner full".split(" ");
-        for (String mode:args)run(mode);
+
+    public static void main(String[] args) {
+        frontier();
+        for (var cut : Cut.values()) {
+            run(cut, false);
+            if (cut != Cut.COMPLETE) run(cut, true);
+        }
     }
 }

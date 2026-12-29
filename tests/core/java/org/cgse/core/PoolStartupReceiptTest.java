@@ -3,85 +3,102 @@
 
 package org.cgse.core;
 
-import java.util.*;
 import java.math.BigInteger;
+import java.util.*;
 
-/** For a closed return pool, repaying a verified startup debt is real even
- * though the token has a producer. The cycle annotation can be late. */
+/** A single token starts the closed R -> W -> R pool. Neither token is a terminal purchase. */
 public final class PoolStartupReceiptTest {
-    static Object get(Object owner,String f) throws Exception {
-        var field=owner.getClass().getDeclaredField(f);
-        field.setAccessible(true);
-        return field.get(owner);
+    private static GraphRecipe<String> rule(String id, String key, Map<String, Long> yields) {
+        return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(key, 1)), yields);
     }
-    static GraphRecipe<String> rule(String id,String key,Map<String,Long> yields) {
-        return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>(key,1)),yields);
+
+    private static GraphCompiler<String> compiler() {
+        return new GraphCompiler<>(List.of(rule("collect", "W", Map.of("R", 1L)),
+                rule("work", "R", Map.of("X", 1L, "W", 1L)), rule("finish", "X", Map.of("G", 1L))));
     }
-    static PlanningBudget fresh() {
-        return new PlanningBudget(0,1_000_000,1_000_000,8192,64L<<20,()->false,System::nanoTime,true);
-    }
-    static void check(GraphPlan<String> p, List<GraphRecipe<String>> recipes,boolean keep) {
-        if (p==null || p.feasible() || p.amount()!=3 || !p.target().equals("G") ||
-                !p.missingExact().equals(Map.of("R",BigInteger.ONE)) ||
-                p.missingBoundary("R").source()==GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
-            throw new AssertionError("Wrong startup receipt: "+(p==null?null:p.result()+" "+p.missingExact()+" "+p.missingBoundary("R")));
-        var funded=p.fundedForVerification();
+
+    private static void verify(GraphPlan<String> p, GraphCompiler<String> compiler, boolean keep) {
+        if (p == null || p.feasible() || p.amount() != 3 || !p.target().equals("G") || p.preserveSeeds() != keep)
+            throw new AssertionError("Wrong order");
+        var bill = p.missingExact();
+        if (!(bill.equals(Map.of("R", BigInteger.ONE)) || bill.equals(Map.of("W", BigInteger.ONE))) ||
+                p.missingBoundary(bill.keySet().iterator().next()).source() ==
+                        GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE)
+            throw new AssertionError("Wrong startup receipt " + bill);
+        var funded = p.fundedForVerification();
         PlanVerifier.verify(funded);
         PlanVerifier.verifyRuntimeInventory(funded);
-        var b=fresh();
-        var c=new GraphCompiler<>(recipes);
-        var replay=new RefillWitnessCheck<>(c,Map.of(),Set.of(),Map.of(),Set.of(),false,b);
+        var b = TerminalBillHandoffTest.budget();
+        var replay = new RefillWitnessCheck<>(compiler, Map.of(), Set.of(), Map.of(), Set.of(), false, b);
         try {
-            while(!replay.step(p)) {}
+            while (!replay.step(p)) {}
             if (!replay.accepted()) throw new AssertionError("Incorrect billing against empty stock");
         } finally { replay.reset(); }
         if (keep) {
-            try(var guard=new SeedStartupGuard<>(c.verificationCatalog(),SequenceSummary.of(p.steps(),p.recipes()),
-                    Map.of(),p.seeds(),Set.of(),"G",3,b)) {
-                while(!guard.step()) {}
-                if (!guard.lost().isEmpty()) throw new AssertionError("Startup obligation lost "+guard.lost());
+            try (var guard = new SeedStartupGuard<>(compiler.verificationCatalog(), SequenceSummary.of(p.steps(), p.recipes()),
+                    Map.of(), p.seeds(), Set.of(), "G", 3, b)) {
+                while (!guard.step()) {}
+                if (!guard.lost().isEmpty()) throw new AssertionError("Startup obligation lost " + guard.lost());
             }
         }
-        if(b.reservedBytes()!=0)throw new AssertionError("checker leaked");
+        if (b.reservedBytes() != 0) throw new AssertionError("Checker leaked");
     }
-    @SuppressWarnings("unchecked")
-    static void run(String mode) throws Exception {
-        boolean keep=mode.startsWith("preserve");
-        var rules=List.of(rule("collect","W",Map.of("R",1L)),rule("work","R",Map.of("X",1L,"W",1L)),
-                rule("finish","X",Map.of("G",1L)));
-        var b=fresh();
-        var w=new GraphPlanningWork<>(new GraphCompiler<>(rules),"G",3,Map.of(),keep,false,b);
+
+    private static void checkArchive(GraphPlan<String> plan, GraphCompiler<String> compiler, boolean keep) {
+        verify(plan, compiler, keep);
+        // Choosing the opposite end of the cycle as primary must not discard the paid R word.
+        if (!plan.missingExact().containsKey("R")) {
+            var original = plan.alternatives().stream().filter(p -> p.missingExact().equals(Map.of("R", BigInteger.ONE)))
+                    .findFirst().orElseThrow(() -> new AssertionError("Lost the one-R startup option"));
+            verify(original, compiler, keep);
+        }
+    }
+
+    private static void checkChild(boolean keep) {
+        var compiler = compiler();
+        var b = TerminalBillHandoffTest.budget();
+        try (var child = new SeriesBatchAllocation<>(compiler, "G", 3, Map.of(), Map.of(), Set.of(),
+                false, keep, b, System.nanoTime())) {
+            child.allowBill();
+            while (!child.step()) {}
+            if (!child.minimumShortfall() || !child.hasReturns()) throw new AssertionError("Missing exact pool proof");
+            checkArchive(child.result(), compiler, keep);
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Child leaked");
+    }
+
+    private static void checkOwner(boolean keep, boolean advance, PlanningBudget.Limit limit) {
+        var compiler = compiler();
+        var b = TerminalBillHandoffTest.budget();
+        var w = new GraphPlanningWork<>(compiler, "G", 3, Map.of(), keep, false, b);
         try {
-            while(get(w,"series")==null) if(w.step())throw new AssertionError("No natural pool entry "+b.diagnostics());
-            var child=(SeriesBatchAllocation<String>)get(w,"series");
-            if (mode.endsWith("Before")) {
-                while(!child.step()) {}
-            } else {
-                while(get(w,"series")!=null) if(w.step())throw new AssertionError("No natural receipt point");
-            }
-            if(!child.minimumShortfall() || !child.hasReturns())throw new AssertionError("Missing exact pool proof "+b.diagnostics());
-            var p=child.result();
-            check(p,rules,keep);
+            while (w.latest().plan() == null)
+                if (w.step()) throw new AssertionError("No live inventory receipt");
+            checkArchive(w.latest().plan(), compiler, keep);
+            if (!w.latest().originalInfeasible()) throw new AssertionError("Empty inventory cannot start the pool");
             GraphPlan<String> result;
-            if(mode.endsWith("Full")) {
-                while(!w.step()) {}
-                result=w.result();
+            if (limit == null) {
+                while (!w.step()) {}
+                result = w.result();
             } else {
-                boolean memory=mode.endsWith("Memory");
-                if(!memory)b.charge(b.remainingWork());
-                long paid=b.nodes();
-                result=w.limited(new PlanningBudget.Exhausted(memory?PlanningBudget.Limit.MEMORY_LIMIT:PlanningBudget.Limit.SEARCH_LIMIT));
-                if(paid!=b.nodes())throw new AssertionError("Unbudgeted work");
+                if (advance) w.step();
+                result = TerminalBillHandoffTest.cut(w, b, limit == PlanningBudget.Limit.MEMORY_LIMIT);
             }
-            check(result,rules,keep);
-            if(!w.originalProofComplete())throw new AssertionError("No initial stock and neither collect nor work can start");
+            checkArchive(result, compiler, keep);
+            if (!w.originalProofComplete()) throw new AssertionError("Lost empty-inventory proof");
         } finally {
             w.close();
-            if (b.reservedBytes()!=0) throw new AssertionError("Leak "+b.reservedBytes());
+            if (b.reservedBytes() != 0) throw new AssertionError("Owner leaked");
         }
     }
-    public static void main(String[] args) throws Exception {
-        if(args.length==0)args="ordinaryFull ordinaryBefore ordinaryAfter ordinaryMemory preserveFull preserveBefore preserveAfter preserveMemory".split(" ");
-        for(String mode:args)run(mode);
+
+    public static void main(String[] args) {
+        for (boolean keep : List.of(false, true)) {
+            checkChild(keep);
+            checkOwner(keep, false, null);
+            for (boolean advance : List.of(false, true))
+                for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT))
+                    checkOwner(keep, advance, limit);
+        }
     }
 }
