@@ -15,6 +15,39 @@ public final class CountProbeScopeTest {
     public static void main(String[] args) {
         for (var mode : args.length == 0 ? new String[]{"signed", "crossed", "cost", "history", "base", "workspace"} : args)
             check(mode);
+        if (args.length == 0) isolatedColumns();
+    }
+
+    private static void isolatedColumns() {
+        // 2*x = 1 after substitution. The adjacent demand has the
+        // all-zero assignment. Only the two linked columns matter.
+        int n = 173, x = n - 2, y = n - 1;
+        var lower = new BigInteger[n];
+        var upper = new BigInteger[n];
+        Arrays.fill(lower, Z);
+        Arrays.fill(upper, O);
+        for (boolean feasible : new boolean[]{false, true}) {
+            var rows = new java.util.ArrayList<ExactLinearProgram.Constraint>();
+            for (int i = 0; i < x; i++) rows.add(new ExactLinearProgram.Constraint(Map.of(i, O), O));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, N, y, O), Z));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, O, y, N), Z));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, N, y, N), feasible ? Z : N));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(x, O, y, O), O));
+            var b = new PlanningBudget(0, 24_000, 8L << 20, () -> false, System::nanoTime);
+            var journal = new CountProof.Journal(2L << 20);
+            b.proofJournal(journal);
+            try (var probe = new CountProbing(rows, lower, upper, b)) {
+                CountFrontierChecks.finish(b, 1, probe::step);
+                if (probe.infeasible() == feasible) throw new AssertionError("probe scope " + b.diagnostics());
+                if (!feasible && journal.entries().isEmpty()) throw new AssertionError("no rejected halves");
+                for (var proof : journal.entries())
+                    if (CountProof.verify(proof, 100_000) != CountProof.Verdict.VERIFIED)
+                        throw new AssertionError("unproved half");
+                if (feasible) for (var cut : probe.cuts())
+                    if (cut.upper().signum() < 0) throw new AssertionError("lost zero point");
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("probe leak");
+        }
     }
 
     private static void check(String mode) {
