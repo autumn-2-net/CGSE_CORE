@@ -75,9 +75,10 @@ final class CapturedEdgeCounts<K> implements AutoCloseable {
             }
         } else if (solver != null) {
             if (!solver.step()) {
-                // A stalled improvement is not a stock exclusion. Hand
-                // the incumbent back for binding and physical verification.
-                if (trialBytes != 0 || !solver.stalledFlow()) return false;
+                // Repeated implications can still be tightening stock bounds.
+                // Only hand a speculative search back after actual branch
+                // conflicts. This never excludes stock or proves optimality.
+                if (trialBytes != 0 || !solver.conflictingSearch()) return false;
                 solver.close();
                 solver = null;
                 return restore(false);

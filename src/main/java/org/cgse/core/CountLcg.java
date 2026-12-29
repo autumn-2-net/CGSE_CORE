@@ -2094,8 +2094,12 @@ final class CountLcg implements AutoCloseable {
 
     /** A hint to try a different physical witness, never a conflict or a cutoff. */
     boolean stalledFlow() {
-        return conflicts > 0 && decisions >= low.length ||
-                repeatDecision == decisions && repeatConflict == conflicts;
+        return conflictingSearch() || repeatDecision == decisions && repeatConflict == conflicts;
+    }
+
+    /** A conflict and at least one decision per coordinate on average. */
+    boolean conflictingSearch() {
+        return conflicts > 0 && decisions >= low.length;
     }
 
     /** Only distinct, exactly certified LP consequences count toward continued sampling. */
