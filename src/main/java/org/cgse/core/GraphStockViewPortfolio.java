@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Bounded, retained demand views; each source heuristic gets a turn. */
-final class GraphStockViewPortfolio<K> implements AutoCloseable {
+final class GraphStockViewPortfolio<K> implements AutoCloseable, PlanningBudget.Reclaimable {
 
     private final List<GraphStockViewWork<K>> views = new ArrayList<>();
     private final java.util.BitSet done = new java.util.BitSet();
@@ -23,7 +23,7 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
     private final Family original = new Family(false), quantitative = new Family(true);
     private Family selected = original;
     private long searchTicks, until;
-    private boolean continuing, paused, complete;
+    private boolean continuing, paused, complete, transferring;
     private final GraphSupportNeighborhood<K> neighborhood;
     private boolean jointActive, jointTried, viewsComplete;
     private final java.util.function.IntFunction<GraphStockViewWork<K>> viewFactory;
@@ -257,8 +257,11 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
                                          boolean preserve, boolean force, PlanningBudget budget, long started,
                                          OrderProofs<K> proofs) {
         if (!paused || complete || jointActive || result != null) return null;
-        return neighborhood.takeFullSearch(compiler, target, amount, stock, seeds, external, excluded,
-                preserve, force, budget, started, proofs);
+        transferring = true;
+        try {
+            return neighborhood.takeFullSearch(compiler, target, amount, stock, seeds, external, excluded,
+                    preserve, force, budget, started, proofs);
+        } finally { transferring = false; }
     }
 
     int missingKeys() {
@@ -270,6 +273,73 @@ final class GraphStockViewPortfolio<K> implements AutoCloseable {
         pausedMissingKeys = Integer.MAX_VALUE;
         for (int i = 0; i < views.size(); i++)
             if (!done.get(i)) pausedMissingKeys = Math.min(pausedMissingKeys, views.get(i).missingKeys());
+    }
+
+    /** Called only on the thread driving the sibling, before retrying the
+     * reservation itself. Never retry a failed step or touch a live handoff. */
+    @Override public void trim(long request, PlanningBudget.Pressure level) {
+        if (complete || jointActive || transferring || !paused && result == null) return;
+        long need = budget.shortage(request);
+        if (need <= 0) return;
+        if (level == PlanningBudget.Pressure.RETIRE) {
+            releaseOptionalViews(request);
+            return;
+        }
+        boolean required = level == PlanningBudget.Pressure.CHECKPOINT;
+        if (!required) {
+            long pages = neighborhood.trimRankings(need);
+            if (pages > 0) budget.note("stock_view", "reclaim_pages; bytes=" + pages);
+        }
+        if (reclaim(quantitativeRanking, request, required)) quantitativeRanking = null;
+        if (reclaim(localRanking, request, required)) localRanking = null;
+        if (reclaim(ranking, request, required)) ranking = null;
+        if (!required || budget.shortage(request) == 0) return;
+        // Keep the current turn until last. Preserve every route, startup obligation,
+        // tried-source set and clock. A second demand cannot repeatedly rewind
+        // a partially resumed round.
+        for (int i = views.size() - 1; i >= 0 && budget.shortage(request) > 0; i--) {
+            if (i == selected.active || done.get(i)) continue;
+            if (views.get(i).compact()) budget.note("stock_view", "reclaim_checkpoint; view=" + i);
+        }
+        if (!viewsComplete && budget.shortage(request) > 0 && views.get(selected.active).compact())
+            budget.note("stock_view", "reclaim_checkpoint; view=" + selected.active);
+    }
+
+    // Only if the request can actually fit after releasing individual
+    // scouts. Never discard paid evidence or the shared count frontier.
+    private void releaseOptionalViews(long request) {
+        long bytes = 0;
+        for (var v : views) bytes += v.discardableBytes();
+        if (bytes < budget.shortage(request)) return;
+        while (budget.shortage(request) > 0) {
+            int victim = -1;
+            for (int i = 0; i < views.size(); i++) {
+                var view = views.get(i);
+                if (view.discardableBytes() == 0) continue;
+                if (victim < 0 || view.estimatedRepairCost() > views.get(victim).estimatedRepairCost()) victim = i;
+            }
+            if (victim < 0) break;
+            var view = views.get(victim);
+            var family = view.quantitative() ? quantitative : original;
+            view.close();
+            done.set(victim);
+            family.live--;
+            if (family.active == victim) family.next();
+            budget.note("stock_view", "reclaim_scout; view=" + victim);
+        }
+        if (selected.live == 0) selected = original.live > 0 ? original : quantitative;
+        viewsComplete = selected.live == 0;
+        if (paused) pause();
+    }
+
+    private boolean reclaim(GraphSourceRanking<K> index, long request, boolean required) {
+        if (index == null || budget.shortage(request) == 0) return false;
+        if (!required) for (var view : views) if (view.uses(index)) return false;
+        for (var view : views) view.detach(index);
+        long bytes = index.retainedBytes();
+        index.close();
+        budget.note("stock_view", "reclaim_ranking; bytes=" + bytes);
+        return true;
     }
 
     void resume(long quota) {

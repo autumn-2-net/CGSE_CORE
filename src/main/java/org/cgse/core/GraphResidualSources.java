@@ -198,9 +198,13 @@ final class GraphResidualSources<K> implements AutoCloseable {
 
     /** Reclaim optional pages before letting them deny the downstream count model. */
     long releaseRankings() {
+        return releaseRankings(Long.MAX_VALUE);
+    }
+
+    long releaseRankings(long need) {
         long before = windowBytes;
-        dropWindows();
-        if (window != null) {
+        while (!windows.isEmpty() && before - windowBytes < need) evictWindow();
+        if (before - windowBytes < need && window != null) {
             while (best.size() > PAGE_SIZE) best.remove();
             int remaining = PAGE_SIZE - emitted;
             if (window.choices.size() > remaining) {
@@ -209,7 +213,7 @@ final class GraphResidualSources<K> implements AutoCloseable {
             }
             releaseBytes(window);
         }
-        return before;
+        return before - windowBytes;
     }
 
     private void releaseBytes(Window value) {

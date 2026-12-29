@@ -79,7 +79,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean stockViewTried, stockViewDelayed;
     private Boolean cheapCountView;
     private long firstGraphStarted, firstGraphWork, stockDelayStarted, stockDelayAllowance;
-    private long stockPausedAt, stockSpareMemory;
+    private long stockPausedAt;
     private int stockResumePhase = -1;
     private Bootstrap bootstrap;
     private PlanVerification<K> verifying;
@@ -443,7 +443,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             scheduleFrontiers();
             if (costs != null) costs.select(nesting == 0 ? costOrigin() : null,
                     phase == 0 || phase == 1 ? PlanningCostTrace.Stage.PREPARE : PlanningCostTrace.Stage.SEARCH);
-            return stepPhase(slice);
+            // Install a synchronous lease only while a different frontier
+            // owns this step. A parallel child cannot retire its parent's work.
+            if (stockView == null || !stockView.paused() && !validatingStockProposal || optionalQuantityTurn())
+                return stepPhase(slice);
+            try (var owner = budget.retained(stockView)) { return stepPhase(slice); }
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() == PlanningBudget.Limit.MEMORY_LIMIT && validatingStockProposal && stockView != null) {
                 // Retaining optional search state must not crowd out the final
@@ -490,14 +494,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
         }
         if (stockView != null && !optionalQuantityTurn() && stockView.paused()) {
-            // Optional retained proposals cannot crowd out the full model.
-            // Evict before the next primary step, never retry a partially
-            // mutated search after a memory-limit exception.
-            if (budget.availableBytes() < stockSpareMemory) {
-                stockView.close();
-                stockView = null;
-                budget.note("stock_view", "evicted_parked_frontier; memory_pressure");
-            } else if (!Boolean.TRUE.equals(quantityBlocked) && !Boolean.TRUE.equals(stockBlocked) &&
+            if (!Boolean.TRUE.equals(quantityBlocked) && !Boolean.TRUE.equals(stockBlocked) &&
                     // Recursive seed repair retains its continuation too.
                     // It must not own the rest of an order while a stock
                     // view waits. Finish an ordinary region candidate before
@@ -3357,7 +3354,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         stockViewDelayed = false;
         stockViewTried = true;
-        stockSpareMemory = Math.min(33_554_432, budget.availableBytes() / 4);
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.STOCK_VIEW : null, PlanningCostTrace.Stage.PREPARE)) {
             stockView = new GraphStockViewPortfolio<>(compiler, target, amount, stock, external, requiredSeeds,
                     excluded, preserve, forceCraft, catalystPolicy, budget, started);

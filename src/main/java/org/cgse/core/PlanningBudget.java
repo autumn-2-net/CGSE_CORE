@@ -116,6 +116,7 @@ public final class PlanningBudget {
 
         WorkScope scope;
         Parked parked;
+        Retained retained;
         final PlanningCostTrace.Stack trace = new PlanningCostTrace.Stack();
 
         WorkerWork(Thread thread) { this.thread = thread; }
@@ -749,26 +750,89 @@ public final class PlanningBudget {
 
     private void reserve(long bytes, boolean expansion) {
         if (bytes < 0) throw new IllegalArgumentException("Negative memory reservation");
-        long previous;
-        do {
-            previous = reservedBytes.get();
-            // Failed admission must never publish a temporary overflow or an
-            // over-limit balance to another worker sharing this request.
-            if (bytes > maxBytes - previous)
-                throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + previous + "; requested_bytes=" + bytes +
-                        "; limit_bytes=" + maxBytes + (expansion ? "; site=cartesian_expansion" : ""),
-                        expansion ? LimitSite.LOCAL_EXPANSION : LimitSite.OTHER);
-        } while (!reservedBytes.compareAndSet(previous, previous + bytes));
-        if (memoryAccount != null && !memoryAccount.reserve(bytes)) {
-            reservedBytes.addAndGet(-bytes);
+        var denied = admit(bytes);
+        if (denied == null) return;
+        if (!expansion && reclaim(bytes, true)) {
+            denied = admit(bytes);
+            if (denied == null) return;
+        }
+        if (denied == LimitSite.GLOBAL_MEMORY)
             throw exhausted(Limit.MEMORY_LIMIT, "global_planning_memory; requested_bytes=" + bytes +
                     (expansion ? "; site=cartesian_expansion" : ""),
                     expansion ? LimitSite.GLOBAL_EXPANSION : LimitSite.GLOBAL_MEMORY);
-        }
-        peakBytes.accumulateAndGet(previous + bytes, Math::max);
+        throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + reservedBytes.get() + "; requested_bytes=" + bytes +
+                "; limit_bytes=" + maxBytes + (expansion ? "; site=cartesian_expansion" : ""),
+                expansion ? LimitSite.LOCAL_EXPANSION : LimitSite.OTHER);
     }
 
     interface Parked { boolean releaseFor(long shortage); }
+
+    enum Pressure { CACHE, CHECKPOINT, RETIRE }
+    interface Reclaimable { void trim(long request, Pressure level); }
+
+    /** A stack per worker, not per suspended operation. On every tier give the
+     * nearest owner first refusal. A parent may have cheap cache space even
+     * when its child's only remaining option is abandoning useful work. */
+    final class Retained implements AutoCloseable {
+        private Reclaimable[] owners = new Reclaimable[2];
+        private int depth;
+        private boolean trimming;
+
+        private void enter(Reclaimable state) {
+            if (depth == owners.length) owners = java.util.Arrays.copyOf(owners, depth * 2);
+            owners[depth++] = state;
+        }
+
+        private void trim(long request, Pressure level) {
+            for (int i = depth - 1; i >= 0 && shortage(request) > 0; i--)
+                owners[i].trim(request, level);
+        }
+
+        @Override public void close() {
+            if (depth == 0) throw new IllegalStateException("Unbalanced retained work");
+            owners[--depth] = null;
+        }
+    }
+
+    /** Scope is synchronous and must be closed before returning a slice. */
+    Retained retained(Reclaimable state) {
+        WorkerWork worker = workerWork();
+        if (worker.retained == null) worker.retained = new Retained();
+        worker.retained.enter(state);
+        return worker.retained;
+    }
+
+    long shortage(long bytes) {
+        long local = Math.max(0, bytes - (maxBytes - reservedBytes.get()));
+        return memoryAccount == null ? local : Math.max(local, memoryAccount.shortage(bytes));
+    }
+
+    private boolean reclaim(long bytes, boolean required) {
+        if (bytes > maxBytes || bytes == 0) return false;
+        WorkerWork worker = workers.get(Thread.currentThread());
+        if (worker == null) return false;
+        var current = worker.retained;
+        if (current != null && current.trimming) return false;
+        if (current != null && current.depth == 0) current = null;
+        if (current == null && (required || worker.parked == null)) return false;
+        long need = shortage(bytes);
+        if (need > reservedBytes.get()) return false;
+        if (need > 0 && current != null) {
+            checkpoint();
+            current.trimming = true;
+            try {
+                current.trim(bytes, Pressure.CACHE);
+                if (required) {
+                    current.trim(bytes, Pressure.CHECKPOINT);
+                    current.trim(bytes, Pressure.RETIRE);
+                }
+            } finally { current.trimming = false; }
+            need = shortage(bytes);
+        }
+        if (need > 0 && (required || worker.parked == null || !worker.parked.releaseFor(need))) return false;
+        checkpoint();
+        return true;
+    }
 
     // Synchronous and worker-local. A different search must never dismantle
     // a suspended view, even when both share a planning account.
@@ -785,33 +849,29 @@ public final class PlanningBudget {
     boolean tryReserveSpare(long bytes) {
         if (bytes < 0) throw new IllegalArgumentException("Negative memory reservation");
         checkpoint();
-        return admit(bytes);
+        return admit(bytes) == null;
     }
 
     /** Optional strategies may decline a workspace without exhausting the order. */
     boolean tryReserve(long bytes) {
         if (tryReserveSpare(bytes)) return true;
-        var worker = workers.get(Thread.currentThread());
-        var parked = worker == null ? null : worker.parked;
-        if (parked == null) return false;
-        long shortage = bytes - availableBytes();
-        if (shortage > 0 && !parked.releaseFor(shortage)) return false;
-        checkpoint();
-        return admit(bytes);
+        return reclaim(bytes, false) && admit(bytes) == null;
     }
 
-    private boolean admit(long bytes) {
+    // No callback inside a CAS loop or a shared account lock. Return the
+    // actual limiting ledger; a denied request never changes its peak.
+    private LimitSite admit(long bytes) {
         long previous;
         do {
             previous = reservedBytes.get();
-            if (bytes > maxBytes - previous) return false;
+            if (bytes > maxBytes - previous) return LimitSite.OTHER;
         } while (!reservedBytes.compareAndSet(previous, previous + bytes));
         if (memoryAccount != null && !memoryAccount.reserve(bytes)) {
             reservedBytes.addAndGet(-bytes);
-            return false;
+            return LimitSite.GLOBAL_MEMORY;
         }
         peakBytes.accumulateAndGet(previous + bytes, Math::max);
-        return true;
+        return null;
     }
 
     public void release(long bytes) {

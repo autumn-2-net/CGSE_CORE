@@ -41,7 +41,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         view.active = active;
         return view;
     }
-    private final Set<K> stockLeaves;
+    private final java.util.function.Predicate<K> stockLeaf;
     private final PlanningBudget budget;
     private final Map<K, GraphRecipe<K>> selected = new LinkedHashMap<>();
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
@@ -96,15 +96,21 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
 
     GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, PlanningBudget budget) {
-        this(compiler, target, additional, choices, excluded, Set.of(), budget);
+        this(compiler, target, additional, choices, excluded, key -> false, budget);
     }
 
     GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
                      Set<String> excluded, Set<K> stockLeaves, PlanningBudget budget) {
+        this(compiler, target, additional, choices, excluded, Set.copyOf(stockLeaves)::contains, budget);
+    }
+
+    /** The owner must freeze the leaf predicate until discovery finishes. */
+    GraphCompilation(GraphCompiler<K> compiler, K target, Set<K> additional, Map<K, Integer> choices,
+                     Set<String> excluded, java.util.function.Predicate<K> stockLeaf, PlanningBudget budget) {
         this.compiler = compiler;
         this.choices = Map.copyOf(choices);
         this.excluded = Set.copyOf(excluded);
-        this.stockLeaves = Set.copyOf(stockLeaves);
+        this.stockLeaf = stockLeaf;
         this.budget = budget;
         catalogIndex = compiler.catalogIndex();
         indexedSelection = catalogIndex != null;
@@ -278,7 +284,7 @@ public final class GraphCompilation<K> implements PlanningScheduler.Work<GraphCo
         }
         currentKey = pending.removeFirst();
         reserve(64);
-        if (stockLeaves.contains(currentKey)) return;
+            if (stockLeaf.test(currentKey)) return;
         var sources = compiler.producers(currentKey);
         candidateIndex = choices.getOrDefault(currentKey, 0);
         if (excluded.isEmpty()) {

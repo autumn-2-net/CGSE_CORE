@@ -511,6 +511,8 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         return score < 0 || score == 0 && Double.compare(a.depth(), b.depth()) < 0;
     }
 
+    long retainedBytes() { return memory; }
+
     @Override
     public void close() {
         budget.release(memory);

@@ -305,6 +305,10 @@ final class GraphSupportNeighborhood<K> implements AutoCloseable {
         return result;
     }
 
+    long trimRankings(long need) {
+        return residual.releaseRankings(need);
+    }
+
     boolean retained() {
         // A catalog cursor is not runnable work when the caller cannot grant
         // even the admission slice. Let the original planner use that budget;
