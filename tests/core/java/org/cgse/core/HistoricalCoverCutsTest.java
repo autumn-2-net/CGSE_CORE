@@ -181,6 +181,21 @@ public final class HistoricalCoverCutsTest {
         }
     }
 
+    // An LP point can be zero on a variable that a later branch uses.
+    // The same capacity still limits that assignment.
+    private static void zeroActivity() {
+        var threeQuarters = new ExactRational(valueOf(3), valueOf(4));
+        var point = new ExactRational[]{threeQuarters, threeQuarters, ExactRational.ZERO};
+        var row = new Constraint(Map.of(0, TWO, 1, TWO, 2, TWO), valueOf(3));
+        var separated = run(List.of(row), point, 1024, 1L << 20);
+        for (int i = 0; i < 2; i++) {
+            var later = new BigInteger[]{ZERO, ZERO, ONE};
+            later[i] = ONE;
+            if (separated.stream().allMatch(c -> valid(c, later)))
+                throw new AssertionError("inactive choice missed by lift");
+        }
+    }
+
     private static void longCover() {
         int n = 513;
         var point = new ExactRational[n];
@@ -196,6 +211,7 @@ public final class HistoricalCoverCutsTest {
         boundaries();
         longCover();
         interactingLifts();
+        zeroActivity();
         late();
         enumerate();
         if (cuts == 0 || points == 0 || certificates == 0) throw new AssertionError("empty replay");

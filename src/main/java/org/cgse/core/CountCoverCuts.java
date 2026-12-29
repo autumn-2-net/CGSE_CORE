@@ -101,14 +101,13 @@ final class CountCoverCuts implements AutoCloseable {
             BigInteger offset = sign > 0 ? lower[id].negate() : upper[id];
             ExactRational value = (sign > 0 ? point[id] : point[id].negate()).add(ExactRational.of(offset));
             if (value.signum() < 0 || value.compareTo(ExactRational.ONE) > 0) return false;
-            // A zero literal cannot contribute to separation. Dropping it
-            // relaxes this nonnegative row even for a complemented variable.
-            if (value.signum() == 0) continue;
             var weight = term.getValue().abs();
             if (!literals.isEmpty()) uniform &= weight.equals(literals.get(0).weight());
             var ratio = ExactRational.ONE.subtract(value).divide(ExactRational.of(weight));
             literals.add(new Literal(id, sign, weight, offset, value, ratio));
-            sum = sum.add(weight);
+            // Zero-valued literals cannot cause today's violation, but
+            // lifting them can exclude additional integer assignments.
+            if (value.signum() > 0) sum = sum.add(weight);
         }
         return capacity.signum() >= 0 && sum.compareTo(capacity) > 0;
     }
@@ -176,6 +175,12 @@ final class CountCoverCuts implements AutoCloseable {
     private void lift(Literal literal) {
         budget.check();
         if (terms.containsKey(literal.id())) return;
+        if (uniform) {
+            // Every additional item consumes one slot in the same cover.
+            include(literal, BigInteger.ONE);
+            changed = true;
+            return;
+        }
         int rhs = minimum.length - 1;
         int maximum = -1, high = rhs + 1;
         BigInteger remaining = capacity.subtract(literal.weight());
@@ -190,8 +195,8 @@ final class CountCoverCuts implements AutoCloseable {
         include(literal, BigInteger.valueOf(profit));
         changed = true;
         // An individually impossible item has profit rhs+1 and can
-        // never improve the table. Equal weights retain unit profiles.
-        if (maximum < 0 || uniform || extra == literals.size()) return;
+        // never improve the table.
+        if (maximum < 0 || extra == literals.size()) return;
         for (int p = rhs; p > 0; p--) {
             budget.check();
             var candidate = minimum[Math.max(0, p - profit)].add(literal.weight());
