@@ -26,8 +26,6 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private final BitSet recipeComponents = new BitSet();
     private RecipeCountModel<K> model;
     private MissingStockAnalysis<K> startup;
-    private Set<String> unreachable = Set.of();
-    private long reachabilityMemory;
     private int startupCursor, unreachableCounts;
     private CountRefinedProjection<K> projection, originalProjection;
     private List<GraphRecipe<K>> sourceOrder;
@@ -129,24 +127,15 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                     phase = 1;
                     return beginProjection();
                 }
-                startup = new MissingStockAnalysis<>(compiler, target, stock, external,
-                        seeds.keySet(), excluded, force, budget);
+                startup = new MissingStockAnalysis<>(model);
                 phase = 3;
                 return false;
             }
-            if (startup != null) {
-                if (!startup.stepReachability()) return false;
-                long bytes = 128L + 128L * compiler.catalog().size();
-                if (!budget.tryReserve(bytes)) return finish();
-                reachabilityMemory = bytes;
-                unreachable = startup.unreachableRecipes();
-                startup.close(); startup = null;
-                return false;
-            }
             if (phase == 3) {
+                if (!startup.stepReachability()) return false;
                 if (startupCursor < model.recipes.size()) {
                     budget.check(); int index = startupCursor++;
-                    if (unreachable.contains(model.recipes.get(index).id())) {
+                    if (startup.inaccessible(index)) {
                         if (!budget.tryReserve(256)) return finish();
                         memory += 256;
                         // The model owns this row list; cached coefficient
@@ -158,8 +147,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
                     }
                     return false;
                 }
-                unreachable = Set.of();
-                budget.release(reachabilityMemory); reachabilityMemory = 0;
+                startup.close(); startup = null;
                 if (unreachableCounts > 0)
                     budget.note("count_cyclic_startup", "unreachable_recipes=" + unreachableCounts);
                 phase = 1;
@@ -321,8 +309,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
         if (deferredReachability) {
             deferredReachability = false;
             floors = null;
-            startup = new MissingStockAnalysis<>(compiler, target, stock, external,
-                    seeds.keySet(), excluded, force, budget);
+            startup = new MissingStockAnalysis<>(model);
             phase = 3;
             return false;
         }
@@ -510,8 +497,6 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     @Override public void close() {
         if (adjustment != null) { adjustment.close(); adjustment = null; }
         if (startup != null) startup.close(); startup = null;
-        unreachable = Set.of();
-        budget.release(reachabilityMemory); reachabilityMemory = 0;
         if (candidate != null) candidate.close(); candidate = null;
         if (schedule != null) schedule.close(); schedule = null;
         if (reverse != null) reverse.close(); reverse = null;

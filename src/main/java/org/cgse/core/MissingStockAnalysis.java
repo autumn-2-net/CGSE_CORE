@@ -63,6 +63,22 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         this.budget = budget;
     }
 
+    /** Local first-firing exclusions in exactly the count model's row order.
+     * A projection may omit suppliers, so it cannot issue a target verdict. */
+    MissingStockAnalysis(CountScheduleInput<K> domain) {
+        compiler = null;
+        recipes = domain.recipes;
+        stock = domain.stock;
+        external = domain.external;
+        budget = domain.budget;
+        sharedIndex = null;
+        sharedSources = null;
+        target = null;
+        excluded = Set.of();
+        required = Set.of();
+        force = false;
+    }
+
     boolean step() { return step(true); }
 
     // A count repair asks only for unreachable rows, not a target verdict.
@@ -83,7 +99,8 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
         if (waiting == null) {
             reserve(16L + 4L * recipes.size());
             waiting = new int[recipes.size()];
-            if (sharedIndex == null && sharedSources == null && compiler.reuseCatalogIndex()) building = new GraphCatalogIndex.Builder<>(recipes, budget);
+            if (compiler != null && sharedIndex == null && sharedSources == null && compiler.reuseCatalogIndex())
+                building = new GraphCatalogIndex.Builder<>(recipes, budget);
         }
         if (indexing < recipes.size()) {
             int id = indexing++;
@@ -151,6 +168,7 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
             outputs = firing.outputs().keySet().iterator();
             return false;
         }
+        if (compiler == null) return complete = true;
         blocked = force ? !produced.contains(target) && !external.contains(target) : !available(target, 1);
         // The closure is a relaxation. A single unreachable requirement
         // settles the negative, irrespective of the remaining seeds.
@@ -187,8 +205,14 @@ final class MissingStockAnalysis<K> implements AutoCloseable {
     }
 
     boolean blocked() {
+        if (compiler == null) throw new IllegalStateException("Projected closure has no target verdict");
         if (!complete) throw new IllegalStateException("Missing stock analysis is incomplete");
         return blocked;
+    }
+
+    boolean inaccessible(int recipe) {
+        if (compiler != null || !complete || closed) throw new IllegalStateException("No active projected closure");
+        return waiting[recipe] > 0;
     }
 
     Set<String> unreachableRecipes() {
