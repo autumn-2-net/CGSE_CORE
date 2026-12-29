@@ -14,6 +14,7 @@ public final class AnytimeQueueTest {
             if (!reference.startsWith(schedule(n))) throw new AssertionError("budget changed prefix " + n);
         exclusivity();
         nested();
+        donated();
         cancellation();
     }
 
@@ -96,6 +97,30 @@ public final class AnytimeQueueTest {
         }
         fast.finish();
         if (queue.select() != null || budget.searchWork() != 400) throw new AssertionError("retirement");
+    }
+
+    private static void donated() throws Exception {
+        var budget = new PlanningBudget(0, 32, () -> false);
+        var queue = new AnytimeQueue(budget);
+        var split = queue.add("donor");
+        var main = queue.add("receiver");
+        var child = new FutureTask<Long>(() -> {
+            long mark = budget.serviceTicks();
+            budget.charge(10);
+            return budget.serviceTicks() - mark;
+        });
+        try (var turn = queue.select().begin()) {
+            new Thread(child).start();
+            budget.charge(1);
+            split.account(child.get());
+        }
+        if (queue.select() != main) throw new AssertionError("lost remote debit");
+        try (var turn = main.begin()) {
+            budget.charge(10);
+            if (turn.yielded()) throw new AssertionError("remote work lost on close");
+            budget.charge(1);
+            if (!turn.yielded() || budget.searchWork() != 22) throw new AssertionError("double accounting");
+        }
     }
 
     private static void nested() {

@@ -69,6 +69,15 @@ final class AnytimeQueue {
 
         Object key() { return key; }
 
+        /** Attribute completed child work from another worker, exactly once.
+         * The worker has already paid the request ledger. */
+        void account(long paidTicks) {
+            if (paidTicks < 0) throw new IllegalArgumentException("Negative service");
+            synchronized (AnytimeQueue.this) {
+                service += Math.min(paidTicks, Long.MAX_VALUE - service);
+            }
+        }
+
         private boolean precedes(Ticket other) {
             if (service != other.service) return service < other.service;
             if (progress != other.progress) return progress;
