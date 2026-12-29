@@ -18,8 +18,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     private final BalancedFlow<K> flow;
     private final Map<String, GraphRecipe<K>> recipes = new LinkedHashMap<>();
     private final Map<K, BigInteger> funded = new LinkedHashMap<>();
-    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private long memory, scheduleStart, allowance;
+    private long memory;
     private int index;
     private BigInteger[] values;
     private CountScheduleInput<K> model;
@@ -42,20 +41,16 @@ final class BalanceTrial<K> implements AutoCloseable {
         this.preserve = preserve;
         this.budget = budget;
         this.started = started;
-        try (var visit = service.enter(budget)) {
-            flow = new BalancedFlow<>(compiler, null, null, target, amount, this.stock, external, preview, budget);
-            flow.preserve(preserve);
-        }
+        flow = new BalancedFlow<>(compiler, null, null, target, amount, this.stock, external, preview, budget);
+        flow.preserve(preserve);
     }
 
-    /** Preserve assembly and short schedules across an optional handoff.
-     * Long-running order recovery can yield once it has spent half as much
-     * work as finding these counts. Its exact continuation stays live. */
+    /** The first productive scan and replay deliver a pending proposal.
+     * Order retries yield to other live frontiers without dropping the cursor. */
     boolean checking() {
         if (flow.offeredPacket() != null) return true;
         if (paired != null) return assembly != null;
-        return values != null && (schedule == null || assembly != null || schedule.checkingOrder() ||
-                service.search() - scheduleStart < scheduleStart / 2);
+        return values != null && (schedule == null || assembly != null || schedule.deliveringOrder());
     }
 
     int discoveredRecipes() { return flow.discoveredRecipes(); }
@@ -98,12 +93,6 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     // A paused order may be interleaved with a different count proposal.
     // Keep the global ledger shared and charge this scan only its own steps.
-    boolean step() {
-        try (var visit = service.enter(budget)) {
-            return advance();
-        }
-    }
-
     private CountReverseSchedule<K> reverse;
     private CountPairedDemand<K> paired;
 
@@ -114,17 +103,10 @@ final class BalanceTrial<K> implements AutoCloseable {
                 .startupCatalog(compiler.verificationCatalog(), Set.of());
     }
 
-    private void beginSchedule() {
-        scheduleStart = service.search();
-        allowance = budget.remainingWork() / 8;
-    }
-
     // A fixed firing word can finish validation after the proposal turn.
     // Failure must not start rescaling, new counts, or another schedule.
     boolean settleAssembly() {
-        try (var visit = service.enter(budget)) {
-            return assembly == null || checkAssembly(true);
-        }
+        return assembly == null || checkAssembly(true);
     }
 
     private boolean checkAssembly(boolean settling) {
@@ -140,7 +122,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         return proposal != null || paired != null || settling || finishOrder();
     }
 
-    private boolean advance() {
+    boolean step() {
         var packet = flow.offeredPacket();
         if (packet != null) {
             String before = budget.failureDetail();
@@ -186,7 +168,6 @@ final class BalanceTrial<K> implements AutoCloseable {
         }
         if (assembly != null) return checkAssembly(false);
         if (paired != null) {
-            if (service.search() - scheduleStart >= allowance) return true;
             budget.check();
             if (!paired.step()) return false;
             if (paired.witness() == null) return true;
@@ -195,8 +176,7 @@ final class BalanceTrial<K> implements AutoCloseable {
             return false;
         }
         if (schedule != null) {
-            if (!schedule.step()) return service.search() - scheduleStart >= allowance &&
-                    !schedule.checkingOrder() && finishOrder();
+            if (!schedule.step()) return false;
             if (schedule.witness() == null) return finishOrder();
             assemble(schedule.witness());
             assembly.fromSchedule(schedule.takeFold());
@@ -205,10 +185,7 @@ final class BalanceTrial<K> implements AutoCloseable {
         if (values == null) {
             if (!flow.step()) return false;
             if (!flow.success()) {
-                // The count search had no point to schedule. Use its unused
-                // ordering phase for a constructive suffix instead.
-                beginSchedule();
-                paired = allowance > 0 ? flow.paired() : null;
+                paired = flow.paired();
                 return paired == null;
             }
             if (incumbent != null && !improves(flow.gaps())) return true;
@@ -237,9 +214,8 @@ final class BalanceTrial<K> implements AutoCloseable {
         model = CountScheduleInput.fixed(flow.active(), Map.of(target, BigInteger.valueOf(amount)), available, external, budget);
         if (model == null) return true;
         model.graphMode = GraphMode.FULL;
-        beginSchedule();
         if (flow.reversing()) {
-            reverse = new CountReverseSchedule<>(model, values, budget, allowance);
+            reverse = new CountReverseSchedule<>(model, values, budget);
             return false;
         }
         schedule = CountSchedule.forFlow(model, values, budget, false).lotQuotas(flow.quotas()).retainWitnessForAssembly();

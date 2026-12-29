@@ -366,7 +366,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
             // separating any failed projection or learning a startup guard.
             if (!reverseTried) {
                 reverseTried = true;
-                reverse = new CountReverseSchedule<>(model, counts, budget, (allowance - work) / 2);
+                reverse = new CountReverseSchedule<>(model, counts, budget);
             } else {
                 counts = untrimmed; untrimmed = null;
                 scheduleVerifiedCounts();
@@ -380,7 +380,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         }
         if (projectedCounts && !reverseTried) {
             reverseTried = true;
-            reverse = new CountReverseSchedule<>(model, counts, budget, Math.min(1_048_576, allowance - work));
+            reverse = new CountReverseSchedule<>(model, counts, budget);
             return false;
         }
         if (structuredSchedule) {

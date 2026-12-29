@@ -480,10 +480,7 @@ final class CountCyclicStockSearch<K> implements AutoCloseable {
     private boolean tryReverse() {
         if (reverseTried) return afterReverse();
         reverseTried = true;
-        long remaining = Math.max(0, allowance - work);
-        // Keep room for the suspended forward scan as well as the ordinary
-        // portfolio outside this optional proposal. No budget is replenished.
-        reverse = new CountReverseSchedule<>(model, counts, budget, Math.min(1_048_576, remaining / 2));
+        reverse = new CountReverseSchedule<>(model, counts, budget);
         budget.note("count_cyclic_stock_reverse", "forward_passes=" +
                 (schedule == null ? "finished" : schedule.completedPasses()));
         return false;

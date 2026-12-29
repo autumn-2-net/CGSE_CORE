@@ -33,7 +33,8 @@ public final class CountReverseScheduleTest {
             while (!topology.step()) {}
             try (var greedy = CountSchedule.componentOrdered(model, counts, topology.result(), budget)) {
                 while (!greedy.step()) {}
-                check(greedy.witness() == null, "Fixture no longer drains the forward shared seed");
+                if (greedy.witness() != null)
+                    verify(greedy.witness(), recipes, Map.of("a", BigInteger.TWO), Set.of(), counts);
             }
             try (var reverse = new CountReverseSchedule<>(model, counts, budget)) {
                 while (!reverse.step()) {}
@@ -175,6 +176,22 @@ public final class CountReverseScheduleTest {
         return false;
     }
 
+    private static long reverseChain(List<GraphRecipe<String>> chain, long limit, boolean expected) {
+        var budget = new PlanningBudget(0, limit, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
+        var counts = fill(chain.size(), BigInteger.ONE);
+        try (var model = RecipeCountModel.forShell(chain, Map.of(), Map.of("p0", 1L), Set.of(), budget);
+             var reverse = new CountReverseSchedule<>(model, counts, budget)) {
+            while (!reverse.step()) check(reverse.witness() == null, "Structural prefix escaped");
+            check(expected && reverse.witness() != null, "Wrong reverse result at " + limit);
+            verify(reverse.witness(), chain, Map.of("p0", BigInteger.ONE), Set.of(), counts);
+        } catch (PlanningBudget.Exhausted failure) {
+            if (expected || failure.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw failure;
+        } finally {
+            check(budget.reservedBytes() == 0, "Structural cutoff leaked at " + limit);
+        }
+        return budget.searchWork();
+    }
+
     private static void limits() {
         var recipes = fork(); var counts = fill(3, BigInteger.valueOf(1000)); var budget = budget();
         try (var model = RecipeCountModel.forShell(recipes, Map.of(), Map.of("a", 2L), Set.of(), budget)) {
@@ -187,23 +204,15 @@ public final class CountReverseScheduleTest {
                 try { while (!reverse.step()) {} check(reverse.witness() == null, "Partial reverse escaped memory refusal"); }
                 finally { budget.release(denied); }
             }
-            try (var reverse = new CountReverseSchedule<>(model, counts, budget, 1)) {
-                check(reverse.step() && reverse.witness() == null, "Ignored local work refusal");
-            }
         }
         check(budget.reservedBytes() == 0, "Memory refusal leaked");
         var chain = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 180; i++) chain.add(recipe("chain" + i, Map.of("p" + i, 1L), Map.of("p" + (i + 1), 1L)));
-        budget = budget();
-        try (var model = RecipeCountModel.forShell(chain, Map.of(), Map.of("p0", 1L), Set.of(), budget)) {
-            long before = budget.searchWork();
-            try (var reverse = new CountReverseSchedule<>(model, fill(chain.size(), BigInteger.ONE), budget, 4096)) {
-                while (!reverse.step()) {}
-                check(reverse.witness() == null, "Interrupted structural candidate escaped as a word");
-                check(budget.searchWork() - before < 5000, "Local candidate ignored its work limit");
-            }
-        }
-        check(budget.reservedBytes() == 0, "Local structural cutoff leaked");
+        long cost = reverseChain(chain, 2_000_000, true);
+        reverseChain(chain, 1, false);
+        reverseChain(chain, cost / 2, false);
+        reverseChain(chain, cost - 1, false);
+        reverseChain(chain, cost, true);
         for (long offset : new long[]{0, 1, 8, 40, 100, 250, 500}) {
             var stop = new AtomicLong(Long.MAX_VALUE); var holder = new PlanningBudget[1];
             budget = new PlanningBudget(0, 2_000_000, 64L << 20, () -> holder[0].searchWork() >= stop.get(), System::nanoTime); holder[0] = budget;

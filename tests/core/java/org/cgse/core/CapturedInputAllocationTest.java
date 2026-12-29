@@ -19,8 +19,29 @@ public final class CapturedInputAllocationTest {
     public static void main(String[] args) {
         differentialAllocation();
         hugeCartesianDomain();
+        sharedSlot(3, 4_096);
+        sharedSlot(1_100, 2_000_000);
         indivisibleAndConfiguration();
         System.out.println("CapturedInputAllocationTest passed: 600 differential assignments and sparse-domain recovery");
+    }
+
+    // A legal assignment must leave x0 for the fixed slot, even when the
+    // alternatives preceding that slot span a wide, fully stocked domain.
+    private static void sharedSlot(int width, long work) {
+        var stock = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < width; i++) stock.put("x" + i, 1L);
+        var recipe = new CapturedRecipe<>(List.of(input("x", width, 1), input("x", 1, 1)),
+                List.of(new CapturedRecipe.Amount<>("out", 1)), true, false);
+        var budget = new PlanningBudget(0, work, 32L << 20, () -> false, System::nanoTime);
+        try (var domain = recipe.domain(budget);
+             var allocation = new CapturedInputAllocation<>(recipe, domain, stock, Set.of(), budget)) {
+            while (!allocation.step()) {}
+            check(allocation.result() != null, "Funded shared slot declined at width " + width);
+            var selected = domain.resolve(allocation.result());
+            var actual = new GraphRecipe<>("r", "binding", selected.slots(), selected.outputs()).inputs();
+            check(actual.size() == 2 && actual.containsKey("x0") && funded(actual, stock, Set.of()), "Shared input spent twice");
+        }
+        check(budget.reservedBytes() == 0, "Shared slot allocation leaked");
     }
 
     private static void differentialAllocation() {

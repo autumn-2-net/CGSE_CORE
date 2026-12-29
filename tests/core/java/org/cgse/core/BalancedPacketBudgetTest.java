@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
-/** Repeated physical words, equivalent zero stock and bounded speculative service. */
+/** Repeated physical words, equivalent zero stock and request-wide search boundaries. */
 public final class BalancedPacketBudgetTest {
     private static GraphRecipe<String> rule(String id, Map<String, Long> credits, String... debits) {
         return new GraphRecipe<>(id, id, Arrays.stream(debits).map(k -> new GraphRecipe.Slot<>(k, 1)).toList(), credits);
@@ -68,25 +68,31 @@ public final class BalancedPacketBudgetTest {
                 "T", 4, Map.of()).equals(Map.of("C", BigInteger.ONE))) throw new AssertionError("Unpaid packet");
     }
 
-    private static void grants() {
-        int accepted = 0;
-        for (int limit = 1; limit <= 128; limit++) {
-            var b = budget();
-            var meter = new PlanningBudget.Meter();
-            try (var packet = new BalancedPacket<>(JOIN.iterator(), Map.of("C", 1L), "T", 1, 4, b, meter, limit)) {
-                while (true) {
-                    // Interleaved work belongs to the request, outside this grant.
-                    b.check();
-                    try (var visit = meter.enter(b)) {
-                        if (packet.step()) break;
-                    }
+    private static long runPacket(long limit, boolean interleave, boolean expected) {
+        var b = new PlanningBudget(0, limit, 100_000, 0, 4L << 20, () -> false, System::nanoTime);
+        try (var packet = new BalancedPacket<>(JOIN.iterator(), Map.of("C", 1L), "T", 1, 4, b)) {
+            try {
+                while (!packet.step()) {
+                    if (packet.proposal != null) throw new AssertionError("Published a prefix");
+                    if (interleave) b.check();
                 }
-                if (meter.search() > limit) throw new AssertionError("Overran grant " + limit);
-                if (packet.proposal != null) { paid(packet); accepted++; }
+                if (!expected) throw new AssertionError("Exceeded shared budget");
+                paid(packet);
+            } catch (PlanningBudget.Exhausted limitReached) {
+                if (expected || limitReached.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw limitReached;
+                if (packet.proposal != null) throw new AssertionError("Interrupted prefix escaped");
             }
-            if (b.reservedBytes() != 0) throw new AssertionError("Grant memory " + limit);
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Packet memory at " + limit);
         }
-        if (accepted == 0 || accepted == 128) throw new AssertionError("Missing admission boundary");
+        return b.searchWork();
+    }
+
+    private static void cuts() {
+        for (boolean interleave : List.of(false, true)) {
+            long cost = runPacket(100_000, interleave, true);
+            for (long limit = 1; limit <= cost; limit++) runPacket(limit, interleave, limit == cost);
+        }
     }
 
     private static long balance(Map<String, Long> stock) {
@@ -125,7 +131,7 @@ public final class BalancedPacketBudgetTest {
     public static void main(String[] args) {
         wideJoin();
         weighted();
-        grants();
+        cuts();
         if (balance(Map.of("C", 1L)) != balance(Map.of("C", 1L, "T", 0L)))
             throw new AssertionError("Explicit zero changed packet service");
         cancellation();
