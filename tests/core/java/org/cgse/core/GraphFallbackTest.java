@@ -63,20 +63,26 @@ public final class GraphFallbackTest {
         check(inventory.get(p.target()).signum()>=0,"missing delivery");
         p.seeds().forEach((key,n)->check(inventory.getOrDefault(key,BigInteger.ZERO).compareTo(BigInteger.valueOf(n))>=0,"lost restoration"));
     }
-    // These random fixtures have only physical slots. If every productive
-    // firing outputs the full order, no subword with fewer outputs can keep
-    // a positive target gain. This permits an indivisible target-consuming lot.
+    // Exhaust the possible gross production below the order, ignoring all
+    // non-target constraints. Several small batches can be as indivisible
+    // as one large one. No submultiset may keep the gain for less output.
     static boolean indivisibleGain(GraphPlan<String> p, BigInteger gain, int quantity) {
-        if (gain.signum()<=0) return false;
-        boolean productive=false;
-        for (String id:p.patternTimesExact().keySet()) {
-            var recipe=p.recipes().get(id);
-            long output=recipe.executionOutputs().getOrDefault("k0",0L);
-            if (output<=recipe.inputs().getOrDefault("k0",0L)) continue;
-            if (output<quantity) return false;
-            productive=true;
+        if (gain.signum() <= 0) return false;
+        var gross = BigInteger.ZERO;
+        int[] best = new int[quantity];
+        for (var entry : p.patternTimesExact().entrySet()) {
+            var recipe = p.recipes().get(entry.getKey());
+            long output = recipe.executionOutputs().getOrDefault(p.target(), 0L);
+            gross = gross.add(entry.getValue().multiply(BigInteger.valueOf(output)));
+            long net = output - recipe.inputs().getOrDefault(p.target(), 0L);
+            if (output >= quantity || net <= 0) continue;
+            int copies = entry.getValue().min(BigInteger.valueOf((quantity-1)/output)).intValueExact();
+            for (int n = 0; n < copies; n++)
+                for (int cap = quantity - 1; cap >= output; cap--)
+                    best[cap] = Math.max(best[cap], best[cap - (int) output] + (int) net);
         }
-        return productive;
+        return gross.compareTo(BigInteger.valueOf(quantity)) >= 0 &&
+                gain.compareTo(BigInteger.valueOf(best[quantity-1])) > 0;
     }
     public static void main(String[] args) {run();}
     public static void run() {
