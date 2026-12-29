@@ -10,8 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Fragmented whole-key slots can need manufacturing within a single family. */
 public final class CapturedStateReplacementTest {
@@ -95,13 +93,12 @@ public final class CapturedStateReplacementTest {
         var entries = entries(3, 2, false, false);
         var stock = stock(3, 2, 4, false, true);
         for (long cap : new long[]{100, 2048, 20_000, 80_000, 120_000, 240_000}) {
-            var budget = budget(cap, 64L << 20);
+            var budget = budget(cap, 64L << 20); long paid;
             try (var work = new CapturedStatePlanning<>(entries, "product", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-                while (!work.step()) {}
+                paid = CapturedStateTest.bounded(work, budget);
                 if (work.result() != null) replay(work.result(), entries, stock, 4);
-                check(work.outcome().status() != CapturedStatePlanning.Status.RUNNING, "Lost limited status");
-            } catch (PlanningBudget.Exhausted expected) { /* Parent work remains binding. */ }
-            check(budget.reservedBytes() == 0 && budget.searchWork() <= cap, "Renewed a retry allowance"); requests++;
+            }
+            check(budget.nodes() == paid && budget.reservedBytes() == 0, "State cleanup resumed work or leaked storage"); requests++;
         }
         for (long bytes : new long[]{2048, 16_384, 1L << 20}) {
             var budget = budget(40_000_000, bytes);
@@ -112,28 +109,13 @@ public final class CapturedStateReplacementTest {
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Exceeded or retained workspace"); requests++;
         }
         // The first fixed-slot proposal can already include the forge.
-        cancelAt(entries, stock, 4, Map.of(), "candidate_state_repair");
+        CapturedStateTest.cancelLive(entries, "product", 4, stock, Map.of()); requests++;
         // Require the six worn long-lived tools after the firing. The
         // unrefined capacity proposal has only five fresh tools of each
         // kind, so one more long-lived entity must be manufactured.
         var fragmented = stock(3, 3, 1, false, true);
         witness(3, 3, 1, fragmented);
-        cancelAt(entries(3, 3, false, false), fragmented, 1, Map.of("tool:99", 6L), "refine_entity_count");
-    }
-
-    private static void cancelAt(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
-                                 Map<String, Long> seeds, String event) {
-        var cancelled = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(entries, "product", amount, stock, Set.of(), seeds, false, false, budget)) {
-            boolean reached = false;
-            while (!work.step()) if (budget.diagnostics().contains(event)) { reached = true; break; }
-            check(reached, "Cancellation did not reach " + event + "; " + budget.diagnostics());
-            cancelled.set(true);
-            try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (CancellationException expected) {}
-        }
-        check(budget.reservedBytes() == 0, "Cancelled replacement retained workspace"); requests++;
+        CapturedStateTest.cancelLive(entries(3, 3, false, false), "product", 1, fragmented, Map.of("tool:99", 6L)); requests++;
     }
 
     private static void witness(int slots, int copies, long amount, Map<String, Long> initial) {

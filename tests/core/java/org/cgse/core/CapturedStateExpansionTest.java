@@ -145,7 +145,12 @@ public final class CapturedStateExpansionTest {
         var budget = budget(40_000_000, 64L << 20); budget.enableMetrics();
         try (var expansion = CapturedStateExpansion.create(infinite, Set.of("tool:A:0"), "product", 1, Map.of("tool:A:0", 1L), Set.of(), Map.of(), false, false, budget)) {
             while (!expansion.step()) {}
-            check(expansion.result() == null && budget.diagnostics().contains("reason=state_limit"), "Unbounded domain certified complete");
+            var plan = expansion.result();
+            check(plan != null && plan.feasible() && plan.initial().equals(Map.of("tool:A:0", 1L)), "Lost funded open-domain witness");
+            PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
+            var summary = SequenceSummary.of(plan.steps(), plan.recipes());
+            check(summary.delta("product").equals(BigInteger.ONE) && summary.delta("tool:A:0").equals(BigInteger.ONE.negate()) &&
+                    summary.delta("tool:A:1").equals(BigInteger.ONE), "Invented stock or dropped real return in an unbounded family");
         }
         check(budget.reservedBytes() == 0 && budget.peakBytes() < (256L << 10), "Unbounded domain escaped workspace bound");
         // Ordinary outputs also belong to the finite support admission limit.
@@ -156,7 +161,7 @@ public final class CapturedStateExpansionTest {
         budget = budget(40_000_000, 64L << 20); budget.enableMetrics();
         try (var expansion = CapturedStateExpansion.create(wide, Set.of("tool:A:0"), "product", 1, Map.of(), Set.of(), Map.of(), false, false, budget)) {
             while (!expansion.step()) {}
-            check(expansion.result() == null && budget.diagnostics().contains("reason=domain_limit"), "Unbounded ordinary output set bypassed admission");
+            check(expansion.result() == null && !budget.workRejected(), "A wide unfunded recipe became physical stock or exhausted the request");
         }
         check(budget.reservedBytes() == 0, "Oversized output domain leaked");
     }

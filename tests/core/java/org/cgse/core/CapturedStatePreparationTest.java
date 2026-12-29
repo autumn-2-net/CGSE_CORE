@@ -8,7 +8,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Discovery must yield before the optional state arm exhausts its parent request. */
+/** Discovery advances one paid compilation visit at a time, without charging search. */
 public final class CapturedStatePreparationTest {
     private static int checks;
     private record Input(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, Set<String> external) {}
@@ -21,26 +21,30 @@ public final class CapturedStatePreparationTest {
     public static void main(String[] args) {
         for (String shape : List.of("stock", "external", "sources", "outputs", "slots", "candidates", "families")) {
             var input = input(shape);
-            localAllowance(shape, input); memory(shape, input); cancellation(shape, input); timeout(shape, input);
+            discoveryLimit(shape, input); memory(shape, input); cancellation(shape, input); timeout(shape, input);
         }
         System.out.println("CapturedStatePreparationTest: shapes=7; assertions=" + checks);
     }
 
-    private static void localAllowance(String shape, Input input) {
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
+    private static void discoveryLimit(String shape, Input input) {
+        var budget = new PlanningBudget(0, 40_000_000, 1024, 0, 64L << 20, () -> false, System::nanoTime);
         budget.enableMetrics();
         try (var work = work(input, budget)) {
             check(budget.compilationWork() == 0 && budget.searchWork() == 0 && budget.reservedBytes() == 2048, "Constructor eagerly scanned " + shape);
             int steps = 0;
-            boolean finished;
-            do {
-                long before = budget.nodes(); finished = work.step();
-                check(budget.nodes() - before <= 1, "Unbounded discovery slice for " + shape);
-                check(++steps < 5000, "Discovery failed to consume its lifetime allowance for " + shape);
-            } while (!finished);
-            check(work.result() == null && work.outcome().status() == CapturedStatePlanning.Status.LIMITED &&
-                    work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT, "Partial discovery became a theorem for " + shape);
-            check(budget.compilationWork() == 1024 && budget.searchWork() == 0, "Local state preparation consumed the parent search account for " + shape);
+            try {
+                do {
+                    long before = budget.nodes();
+                    boolean finished = work.step();
+                    check(!finished && budget.nodes() - before <= 1, "Unbounded discovery slice for " + shape);
+                    check(++steps < 5000, "Discovery did not observe request cap for " + shape);
+                } while (true);
+            } catch (PlanningBudget.Exhausted limit) {
+                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null,
+                        "Partial discovery became a theorem for " + shape);
+                check(budget.remainingCompilationWork() == 0 && budget.searchWork() == 0,
+                        "Preparation charged the wrong account for " + shape);
+            }
         }
         check(budget.reservedBytes() == 0, "Limited discovery leaked " + shape); PlanningCostTraceTest.conserved(budget);
     }
@@ -83,7 +87,7 @@ public final class CapturedStatePreparationTest {
     }
 
     private static CapturedStatePlanning<String> work(Input input, PlanningBudget budget) {
-        return new CapturedStatePlanning<>(input.entries(), "product", 1, input.stock(), input.external(), Map.of(), false, false, budget, 1024);
+        return new CapturedStatePlanning<>(input.entries(), "product", 1, input.stock(), input.external(), Map.of(), false, false, budget);
     }
 
     private static Input input(String shape) {

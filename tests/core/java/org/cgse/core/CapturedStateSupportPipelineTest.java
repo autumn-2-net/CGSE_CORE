@@ -32,52 +32,50 @@ public final class CapturedStateSupportPipelineTest {
         for (int filler : new int[]{128, 512, 4096, 16_384}) for (boolean reverse : List.of(false, true))
             for (long n : new long[]{7, 1_000_000_000L}) {
                 var entries = entries(filler, reverse, false, 1, false); var stock = stock(filler, n, 1, false);
-                var plan = solve(entries, stock, n, Map.of(), false, false, 40_000_000, "selected=2;");
+                var plan = solve(entries, stock, n, Map.of(), false, false, 40_000_000, 2);
                 if (filler == 128 && n == 7) runtime(plan, 7);
             }
         for (boolean reverse : List.of(false, true)) for (boolean mixed : List.of(false, true)) {
-            var plan = solve(entries(256, reverse, false, 2, mixed), stock(256, 7, 2, mixed), 7, Map.of(), false, false, 40_000_000, "selected=2;");
+            var plan = solve(entries(256, reverse, false, 2, mixed), stock(256, 7, 2, mixed), 7, Map.of(), false, false, 40_000_000, 2);
             runtime(plan, 7);
         }
         for (boolean reverse : List.of(false, true)) {
             // The warm source is needed only for its tool return. Its ordinary
             // waste output is not a dependency of the requested product.
             var entries = entries(256, reverse, true, 1, false);
-            solve(entries, stock(256, 7, 1, false), 7, Map.of(), false, false, 40_000_000, "selected=2;");
+            solve(entries, stock(256, 7, 1, false), 7, Map.of(), false, false, 40_000_000, 2);
             entries.add(entry("forge", List.of(ordinary("metal")), "tool:2"));
             var available = stock(256, 7, 1, false); available.remove("tool:0"); available.put("metal", 1L);
-            var plan = solve(entries, available, 7, Map.of(), false, false, 40_000_000, "selected=3;");
+            var plan = solve(entries, available, 7, Map.of(), false, false, 40_000_000, 3);
             check(plan.recipes().values().stream().anyMatch(r -> r.binding().equals("forge")), "Non-prototype manufacturing source was dropped"); runtime(plan, 7);
         }
         var entries = entries(256, false, false, 1, false);
-        solve(entries, stock(256, 7, 1, false), 7, Map.of("tool:2", 1L), false, false, 40_000_000, "selected=2;");
-        solve(entries, stock(256, 8, 1, false), 8, Map.of("tool:0", 1L), true, false, 40_000_000, "selected=2;");
+        solve(entries, stock(256, 7, 1, false), 7, Map.of("tool:2", 1L), false, false, 40_000_000, 2);
+        solve(entries, stock(256, 8, 1, false), 8, Map.of("tool:0", 1L), true, false, 40_000_000, 2);
         var available = stock(256, 7, 1, false); available.put("product", 3L);
-        solve(entries, available, 7, Map.of(), false, true, 40_000_000, "selected=2;");
-        solve(entries, stock(256, Long.MAX_VALUE, 1, false), Long.MAX_VALUE, Map.of(), false, false, 40_000_000, "selected=2;");
+        solve(entries, available, 7, Map.of(), false, true, 40_000_000, 2);
+        solve(entries, stock(256, Long.MAX_VALUE, 1, false), Long.MAX_VALUE, Map.of(), false, false, 40_000_000, 2);
         var seededEntries = entries(256, false, false, 1, false);
         seededEntries.add(entry("make-seed", List.of(ordinary("gold")), "token"));
         var seededStock = stock(256, 7, 1, false); seededStock.put("gold", 1L);
-        var seeded = solve(seededEntries, seededStock, 7, Map.of("token", 1L), false, false, 40_000_000, "selected=3;");
+        var seeded = solve(seededEntries, seededStock, 7, Map.of("token", 1L), false, false, 40_000_000, 3);
         check(seeded.recipes().values().stream().anyMatch(r -> r.binding().equals("make-seed")), "Dropped an independent required seed producer");
         runtime(seeded, 7);
-        scopeAndLimits(); wideSourceFallback();
+        scopeAndLimits(); wideSourceCoverage();
         System.out.println("CapturedStateSupportPipelineTest: cases=" + cases + "; assertions=" + checks +
                 "; max_compile=" + largestCompile + "; max_bytes=" + largestBytes);
     }
 
     private static GraphPlan<String> solve(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n,
-            Map<String, Long> seeds, boolean preserve, boolean force, long cap, String exercise) {
+            Map<String, Long> seeds, boolean preserve, boolean force, long cap, int expectedBindings) {
         var budget = budget(cap); budget.enableMetrics(); GraphPlan<String> plan;
         try (var work = new CapturedCatalog<>(entries).begin("product", n, stock, Set.of(), seeds, preserve, force, budget)) {
-            boolean exercised = false;
-            while (!work.step()) if (!exercised) exercised = budget.diagnostics().contains(exercise);
+            while (!work.step()) {}
             plan = work.result().plan();
             check(plan.feasible(), "Lost padded-catalog witness: " + budget.diagnostics());
             check(!work.result().coverage().complete(), "Selected support made original capture complete");
-            // Keep the observation when emitted; a later count search can
-            // legitimately rotate the bounded diagnostic ring many times.
-            check(exercised, "Did not exercise support path: " + budget.diagnostics());
+            check(plan.recipes().values().stream().map(GraphRecipe::binding).distinct().count() == expectedBindings,
+                    "Physical source list omitted a producer or retained unrelated recipes");
             try { work.certificate(100_000, 1L << 20); throw new AssertionError("Exported opaque family as finite proof"); }
             catch (UnsupportedOperationException expected) { checks++; }
         }
@@ -110,37 +108,35 @@ public final class CapturedStateSupportPipelineTest {
             }
             check(budget.reservedBytes() == 0 && budget.searchWork() <= cap + 1, "Selected/full state attempts renewed request budget");
         }
-        // The explicit parent allowance also covers selection and later state
-        // attempts; a fresh constructor cannot grant another half-request.
+        // The selected support and the full catalog face the same request limit.
         var stock = Map.of("tool:0", 1L, "raw", 1_000_000_000L);
         for (boolean selected : List.of(true, false)) {
-            var directBudget = budget(40_000_000);
+            var directBudget = budget(4096);
             var support = selected ? entries.subList(0, 2) : entries;
             try (var work = new CapturedStatePlanning<>(support, "product", 1_000_000_000L, stock,
-                    Set.of(), Map.of(), false, false, directBudget, 4096)) {
-                while (!work.step()) {}
-                if (selected) {
-                    check(directBudget.nodes() <= 4096 && work.result() != null && work.result().feasible(),
-                            "Selected state support did not finish inside the parent allowance");
+                    Set.of(), Map.of(), false, false, directBudget)) {
+                try {
+                    while (!work.step()) {}
+                    check(work.result() != null && work.result().feasible() && !directBudget.workRejected(),
+                            "State support failed despite remaining budget");
                     verify(work.result(), entries, stock, 1_000_000_000L);
-                } else {
-                    check(work.result() == null && directBudget.nodes() < 4096 + 32 &&
-                                    work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT,
-                            "Explicit state-arm remainder was renewed");
+                } catch (PlanningBudget.Exhausted limit) {
+                    check(!selected && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && directBudget.workRejected() &&
+                            work.result() == null, "Selected support failed or partial state escaped");
                 }
             }
-            check(directBudget.reservedBytes() == 0, "Explicit remaining allowance leaked");
+            check(directBudget.reservedBytes() == 0, "State workspace leaked");
         }
     }
 
-    private static void wideSourceFallback() {
+    private static void wideSourceCoverage() {
         var entries = new ArrayList<CapturedCatalog.Entry<String>>();
         for (int i = 0; i < 140; i++) entries.add(entry("chain:" + i, List.of(ordinary(i == 0 ? "raw" : "gate:" + (i - 1))), "gate:" + i));
         var family = new Noise(99);
         var tool = new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("noise-tool:99", 1), "noise-tool:99", false, false, family)));
         entries.add(entry("finish", List.of(ordinary("gate:139"), tool), "product"));
         var stock = Map.of("raw", 7L, "noise-tool:99", 1L);
-        var plan = solve(entries, stock, 7, Map.of(), false, false, 40_000_000, "reason=source_limit");
+        var plan = solve(entries, stock, 7, Map.of(), false, false, 40_000_000, 141);
         runtime(plan, 7);
     }
 

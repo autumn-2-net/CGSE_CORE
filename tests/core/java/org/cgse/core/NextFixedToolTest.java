@@ -112,7 +112,7 @@ public final class NextFixedToolTest {
         var slot = new Input<>(1, List.of(charged, tool("iron", 10, false)));
         var b = budget();
         try (var trial = new CapturedFixedTools<>(List.of(recipe("T", 1, slot)), Map.of("electric/full", 1L),
-                Set.of(), b, 4096)) {
+                Set.of(), b)) {
             while (!trial.step()) {}
             check(trial.result() == null, "Electric tool changed key despite unlimited nominal capacity");
         }

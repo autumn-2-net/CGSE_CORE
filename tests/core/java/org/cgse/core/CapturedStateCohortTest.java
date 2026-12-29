@@ -72,12 +72,12 @@ public final class CapturedStateCohortTest {
     private static void limits() {
         var entries = entries(2, 0, false); var stock = stock(2, 4, 10_000, 0, true);
         for (long cap : new long[]{100, 2048, 20_000, 60_000, 100_000, 400_000}) {
-            var budget = budget(cap, 64L << 20);
+            var budget = budget(cap, 64L << 20); long paid;
             try (var task = new CapturedStatePlanning<>(entries, "out", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-                while (!task.step()) {}
+                paid = CapturedStateTest.bounded(task, budget);
                 if (task.result() != null) replay(task.result(), entries, stock, 4);
-            } catch (PlanningBudget.Exhausted expected) { /* Parent allowance still binds. */ }
-            check(budget.reservedBytes() == 0 && budget.searchWork() <= cap, "Recovery renewed the original budget"); requests++;
+            }
+            check(budget.reservedBytes() == 0 && budget.nodes() == paid, "Recovery renewed the original budget"); requests++;
         }
         for (long bytes : new long[]{2048, 16_384, 1L << 20}) {
             var budget = budget(40_000_000, bytes);

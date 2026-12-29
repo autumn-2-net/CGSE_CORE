@@ -117,11 +117,14 @@ public final class CapturedProposalRepairTest {
                 "Domain size excluded a funded sparse support");
         var oversized = new LinkedHashMap<String, BigInteger>();
         for (int i = 0; i < 129; i++) oversized.put("use#" + i, BigInteger.ONE);
-        var limited = budget(1_000_000, 16L << 20);
-        try (var repair = CapturedProposalRepair.create(wide, oversized, "out", 129, Map.of(), Set.of(), Map.of(),
-                false, true, limited)) {
-            check(repair == null && limited.reservedBytes() == 0, "Accepted an oversized support");
-        }
+        var inventory = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < 129; i++) inventory.put("k" + i, 1L);
+        var all = run(wide, oversized, 129, inventory, Set.of(), Map.of(), false, true);
+        check(all != null && all.patternTimesExact().equals(oversized), "A fully funded wide support was lost");
+        inventory.remove("k128");
+        check(run(wide, oversized, 129, inventory, Set.of(), Map.of(), false, true) == null,
+                "Accepted a wide support with one unfunded hint");
+
         var overflow = new CapturedRecipe.Input<String>(Long.MAX_VALUE, List.of(candidate("unused", 2)), CapturedRecipe.InputMode.INDIVISIBLE);
         var irrelevant = List.of(entry("use", List.of(input("b", 1)), Map.of("out", 1L)), entry("irrelevant", List.of(overflow), Map.of("unneeded", 1L)));
         check(run(irrelevant, Map.of("use#0", BigInteger.ONE), 1, stock, Set.of(), Map.of(), false, false) == null,
@@ -145,9 +148,16 @@ public final class CapturedProposalRepairTest {
         for (long cap : new long[]{100, 2048, 16_383, 16_384}) {
             var budget = budget(cap, 16L << 20);
             try (var repair = CapturedProposalRepair.create(entries, old, "out", 7, stock, Set.of(), Map.of(), false, false, budget)) {
-                if (repair != null) while (!repair.step()) {}
+                check(repair != null, "Funded proposal was disabled by a work threshold");
+                while (!repair.step()) {}
+                check(repair.result() != null && budget.searchWork() <= cap, "Lost feasible proposal within the request");
+                verify(repair.result(), stock, Set.of());
+            } catch (PlanningBudget.Exhausted exhausted) {
+                check(exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                        (budget.remainingWork() == 0 || budget.remainingCompilationWork() == 0),
+                        "Stopped without reaching a request limit");
             }
-            check(budget.reservedBytes() == 0 && budget.searchWork() < cap, "Repair renewed the original work budget"); requests++;
+            check(budget.reservedBytes() == 0, "Proposal did not release workspace"); requests++;
         }
         for (int steps : new int[]{0, 3, 8, 15}) {
             var cancel = new AtomicBoolean();
@@ -170,7 +180,7 @@ public final class CapturedProposalRepairTest {
             while (!repair.step()) {} plan = repair.result();
             if (plan != null) { verify(plan, stock, external); check(plan.amount() == amount, "Changed order amount"); }
         }
-        check(budget.reservedBytes() == 0 && budget.searchWork() < 70_000, "Repair leaked or exceeded its lifetime work allowance");
+        check(budget.reservedBytes() == 0, "Repair leaked");
         PlanningCostTraceTest.conserved(budget); requests++; return plan;
     }
 

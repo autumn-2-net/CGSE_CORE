@@ -26,6 +26,7 @@ public final class CapturedIndexReuseTest {
     }
 
     private static void lowBudgets() {
+        var warmWrites = new HashMap<Boolean, Long>();
         for (boolean state : List.of(false, true)) for (int noise : new int[]{1024, 16384}) for (boolean reverse : List.of(false, true)) {
             var entries = entries(noise, state); if (reverse) Collections.reverse(entries);
             var catalog = new CapturedCatalog<>(entries);
@@ -46,9 +47,14 @@ public final class CapturedIndexReuseTest {
                     check(catalog.stateSourceMetrics().sources() == (state ? 1 : 0), "Unexpected source hint retention");
                 }
                 if (run >= 2) {
-                    // First product hit adds only the still unread finish
-                    // binding. Repeating either target needs no more writes.
-                    long expected = !state && run == 2 ? 1 : 0;
+                    // The first hot product request can retain a second target scope.
+                    // Its cost must be independent of unrelated recipe count and
+                    // source ordering. A repeat must not re-publish either scope.
+                    if (run == 2) {
+                        warmWrites.putIfAbsent(state, budget.cachePreparationWork());
+                        if (state) check(catalog.stateSupportMetrics().entries() == 2, "Lost second target scope");
+                    }
+                    long expected = run == 2 ? warmWrites.get(state) : 0;
                     check(budget.cachePreparationWork() == expected && budget.compilationWork() < (state ? 3000 : 256),
                             "Hot request rebuilt unrelated sources: state=" + state + "; run=" + run +
                                     "; retention=" + budget.cachePreparationWork() + "; compilation=" + budget.compilationWork());

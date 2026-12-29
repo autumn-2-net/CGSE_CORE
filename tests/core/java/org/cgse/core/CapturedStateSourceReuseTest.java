@@ -123,10 +123,10 @@ public final class CapturedStateSourceReuseTest {
         }
         check(b.reservedBytes() == 0, "Cancelled source-hint trial leaked");
         solve(input, catalog, "product:4", input.stock(), Map.of(), 20_000, true, false);
-        // Another user of the shared compilation clock can exhaust the local
-        // hint allowance while it is suspended. Its partial work must close,
-        // then resume original recovery using the unspent parent allowance.
-        b = budget(40_000_000); b.enableMetrics(); boolean injected = false, limited = false, original = false;
+        // Another user of the shared compilation clock must not expire an
+        // in-progress source selection or force a full recovery scan.
+        b = budget(40_000_000); b.enableMetrics(); boolean injected = false;
+        long before = catalog.stateSourceMetrics().hits();
         try (var work = catalog.begin("product:3", 1, input.stock(), false, false, b)) {
             while (!work.step()) {
                 var trace = b.diagnostics();
@@ -134,12 +134,13 @@ public final class CapturedStateSourceReuseTest {
                     try (var costs = b.trace(PlanningCostTrace.Origin.ALLOCATION, PlanningCostTrace.Stage.PREPARE)) { b.compilationCharge(70_000); }
                     injected = true;
                 }
-                limited |= trace.contains("limited; remaining="); original |= trace.contains("candidate_state_support_recovery");
             }
-            check(injected && limited && original && work.result().plan().feasible(), "Expired source hint discarded original recovery");
+            check(injected && work.result().plan().feasible(), "Sibling work discarded the source selection");
+            check(catalog.stateSourceMetrics().hits() == before + 1 && b.compilationWork() - 70_000 < 2_000,
+                    "Sibling work restarted the full source scan");
             CapturedStateRecoveryPipelineTest.verify(work.result().plan(), input.entries(), input.stock(), "product:3", Map.of());
         }
-        check(b.reservedBytes() == 0 && b.nodes() < 200_000, "Expired hint leaked / renewed its allowance");
+        check(b.reservedBytes() == 0 && b.nodes() < 200_000, "Concurrent compilation leaked or renewed work");
         PlanningCostTraceTest.conserved(b); cases++;
     }
 

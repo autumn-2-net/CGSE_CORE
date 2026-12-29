@@ -94,13 +94,13 @@ public final class CapturedStateDeficitTest {
 
     private static void limits() {
         for (long work : List.of(100L, 2048L, 20_000L)) {
-            var budget = budget(work);
+            var budget = budget(work); long paid;
             try (var task = new CapturedStatePlanning<>(entries(false, true, 1, false), "out", 1,
                     stock(false, 1, 1), Set.of(), Map.of(), false, false, budget)) {
-                while (!task.step()) {}
+                paid = CapturedStateTest.bounded(task, budget);
                 check(task.result() == null || task.result().feasible(), "Restricted failure became negative proof");
-            } catch (PlanningBudget.Exhausted expected) { /* Whole-request cap is still binding. */ }
-            check(budget.searchWork() <= work && budget.reservedBytes() == 0, "Renewed or leaked a work allowance");
+            }
+            check(budget.nodes() == paid && budget.reservedBytes() == 0, "State cleanup resumed work or leaked storage");
         }
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime);

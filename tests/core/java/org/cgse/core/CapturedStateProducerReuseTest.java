@@ -106,9 +106,13 @@ public final class CapturedStateProducerReuseTest {
             try { work.step(); throw new AssertionError("Cancelled family scan continued"); } catch (java.util.concurrent.CancellationException expected) {}
         }
         check(b.reservedBytes() == 0 && cache.metrics().entries() == 0, "Cancelled scan published a partial producer set");
-        b = budget(16_384, 64L << 20);
+        b = budget(1024, 64L << 20);
         try (var work = CapturedStateSupport.create(sources, index, "product:0", Set.of(), b, cache)) {
-            while (!work.step()) {} check(work.result() == null && cache.metrics().entries() == 0, "Local work limit published truncated rule support");
+            try { while (!work.step()) {} throw new AssertionError("Accepted partial index"); }
+            catch (PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
+                        work.result() == null && cache.metrics().entries() == 0, "Interrupted scan published truncated rule support");
+            }
         }
         check(b.reservedBytes() == 0, "Limited support leaked");
     }

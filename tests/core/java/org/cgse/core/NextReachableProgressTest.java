@@ -12,28 +12,28 @@ public final class NextReachableProgressTest {
         for (String shape : List.of("grow", "convert", "growthBill", "periodBill", "longChain", "seeds",
                 "slots", "reserve", "finite", "finitePeriod", "stalled", "shared", "insufficient", "alternate"))
             exercise(shape, true, 60_000_000L);
-        proposalAllowance();
+        proposalBoundary();
     }
 
-    static void proposalAllowance() {
+    static void proposalBoundary() {
         var recipe = rule("turnover", List.of(input(1, "A")), "A", "T");
         long limit = 80_000;
-        for (boolean exhaust : new boolean[] {false, true}) {
+        long required = 0;
+        for (int pass = 0; pass < 3; pass++) {
             var b = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime, true);
             try (var trial = new CapturedReachableWitness<>(List.of(recipe), Map.of("T", List.of(0), "A", List.of(0)),
                     "T", 17, Map.of("A", 1L), Set.of(), Map.of("A", 1L), true, true, b)) {
-                // A one-unit scheduling estimate cannot fund a new search.
-                // Only a retained candidate can report ready at this point.
-                while (!trial.promising(1)) if (trial.step()) throw new AssertionError("No assembly");
-                b.charge(exhaust ? limit - b.searchWork() : limit / 8);
+                if (trial.step() || trial.result() != null) throw new AssertionError("Partial forward publication");
+                if (pass != 0) b.charge(limit - required + pass - 1);
                 try {
                     while (!trial.step()) {}
                     var result = trial.result();
-                    if (exhaust || result == null || !result.feasible()) throw new AssertionError("Retained candidate");
+                    if (pass == 2 || result == null || !result.feasible()) throw new AssertionError("Retained candidate");
                     PlanVerifier.verify(result);
                     PlanVerifier.verifyRuntimeInventory(result);
+                    if (pass == 0) required = b.searchWork();
                 } catch (PlanningBudget.Exhausted expected) {
-                    if (!exhaust || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw expected;
+                    if (pass != 2 || expected.limit() != PlanningBudget.Limit.SEARCH_LIMIT || trial.result() != null) throw expected;
                 }
             }
             if (b.reservedBytes() != 0) throw new AssertionError("Retained workspace");

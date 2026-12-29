@@ -151,10 +151,16 @@ public final class CapturedStateRestoreTest {
         var budget = new PlanningBudget(0, 512, 1 << 20, () -> false, System::nanoTime);
         try (var work = new CapturedStatePlanning<>(List.of(entry), "product", 1, Map.of("tool", 2L, "raw", 1L),
                 Set.of(), Map.of(), false, false, budget)) {
-            check(work.step() && work.outcome().status() == CapturedStatePlanning.Status.LIMITED &&
-                    work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT, "Budget refusal lost typed cause");
+            try {
+                while (!work.step()) {}
+                check(work.result() != null && work.result().feasible() && !budget.workRejected(), "Tiny in-budget plan lost");
+                PlanVerifier.verifyRuntimeInventory(work.result());
+            } catch (PlanningBudget.Exhausted limit) {
+                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
+                        "Interrupted recovery lost typed cause");
+            }
         }
-        check(budget.searchWork() == 0 && budget.reservedBytes() == 0, "Refusal charged the parent");
+        check(budget.reservedBytes() == 0, "Tiny-budget attempt leaked");
     }
 
     private static void runtime(GraphPlan<String> plan) {

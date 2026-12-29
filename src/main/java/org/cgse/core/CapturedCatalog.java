@@ -165,7 +165,7 @@ public final class CapturedCatalog<K> {
         captureComplete = complete;
         stateFamilies = families;
         fixedToolChoices = fixedTools;
-        stateSupports = families && this.entries.size() > 128 ? new CapturedSupportCache<>() : null;
+        stateSupports = families ? new CapturedSupportCache<>() : null;
         stateProducers = stateSupports == null ? null : new CapturedStateProducers<>();
         stateSourceHints = stateSupports == null ? null : new CapturedStateSources<>();
     }
@@ -254,8 +254,6 @@ public final class CapturedCatalog<K> {
         private List<Entry<K>> stateSources;
         private List<Integer> stateSourceIndices;
         private boolean fullStateTried, stateRecoveryTried, stateHintsTried, stateHintTrial;
-        private long stateStarted, stateAllowance, stockTrialStarted, stockTrialAllowance;
-        private long hintTrialStarted, hintTrialAllowance;
         private DomainState expanding;
         private List<Integer> providers = List.of();
         private int provider;
@@ -432,6 +430,18 @@ public final class CapturedCatalog<K> {
 
         public boolean step() { return advance(null); }
 
+        /** A nested model can translate an exhausted domain into a terminal
+         * result. Its parent must not start another search on that account.
+         * The witness path below still harvests already-paid physical words. */
+        boolean stepAuxiliary() {
+            boolean settled = step();
+            if (budget.workRejected() && !PlanRetention.inFlight(waitingFor())) {
+                budget.checkCancellation();
+                throw new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT);
+            }
+            return settled;
+        }
+
         /** The finite state view only exports one physically verified
          * word. No bindings report, negative conclusion or optimality
          * proof from this subcatalog is needed by its owner. */
@@ -442,7 +452,7 @@ public final class CapturedCatalog<K> {
             // over these exact transitions. Try the other frontiers first.
             forwardSampled = true;
             try {
-                if (step()) return true;
+                if (stepAuxiliary()) return true;
             } catch (PlanningBudget.Exhausted limit) {
                 // A physical replay may precede a binding-report charge.
                 // Harvest through the same startup gate as a public cut.
@@ -504,15 +514,6 @@ public final class CapturedCatalog<K> {
                 if (proposed != null) consider(proposed);
                 return result != null;
             }
-            if (stateHintTrial && (phase == 8 || phase == 9) && budget.nodes() - hintTrialStarted >= hintTrialAllowance) {
-                if (stateSupport != null) stateSupport.close();
-                stateSupport = null;
-                if (statePlanning != null) statePlanning.close();
-                statePlanning = null; closeStateStock();
-                budget.note("candidate_state_source_hints", "limited; remaining=" + stateRemaining() + "; negative_transfer=false");
-                nextStateTrial();
-                return false;
-            }
             if (phase == 0) {
                 indexPotentialProducer();
             } else if (phase == 1) {
@@ -527,13 +528,10 @@ public final class CapturedCatalog<K> {
                         else {
                             budget.note("candidate_fixed_tools", "stocked; negative_proofs=false");
                             statePlanning = new CapturedStatePlanning<>(view, target, amount, stock, external, requiredSeeds,
-                                    preserve, forceCraft, budget, fixedTools.remaining(), catalystPolicy);
+                                    preserve, forceCraft, budget, catalystPolicy);
                         }
                     }
                     return false;
-                }
-                if (stateStock != null && budget.nodes() - stockTrialStarted >= stockTrialAllowance) {
-                    retryFullStock(); return false;
                 }
                 if (statePlanning.step()) {
                     var plan = statePlanning.result(); statePlanning.close(); statePlanning = null;
@@ -547,19 +545,19 @@ public final class CapturedCatalog<K> {
             } else if (phase == 9) {
                 if (stateSupport.step()) {
                     stateSourceIndices = sharedProducers ? stateSupport.retainedIndices() : null;
+                    boolean probe = stateHintTrial || stateSupport.unindexed();
                     var selected = stateSupport.result(); stateSupport.close(); stateSupport = null;
                     if (selected != null && sharedProducers) stateSupports.retain(target, requiredSeeds.keySet(), selected, budget);
-                    if (selected == null && beginStateRecovery()) return false;
+                    if (selected == null && probe && beginStateRecovery()) return false;
                     beginStatePlanning(selected == null ? entries : selected);
                 }
             } else if (phase == 10) {
-                if (budget.nodes() - stockTrialStarted >= stockTrialAllowance) retryFullStock();
-                else if (stateStock.step()) {
+                if (stateStock.step()) {
                     var projected = stateStock.result();
                     if (projected == null) retryFullStock();
                     else {
                         budget.note("candidate_state_stock", "projected=" + projected.size() + "; inventory=" + stock.size() +
-                                "; trial_allowance=" + stockTrialAllowance + "; negative_proofs=false");
+                                "; negative_proofs=false");
                         startStatePlanning(projected);
                     }
                 }
@@ -639,13 +637,12 @@ public final class CapturedCatalog<K> {
                     reuseCandidate = null;
                 }
                 if (stateFamilies && graphMode == GraphMode.FULL) {
-                    stateStarted = budget.nodes(); stateAllowance = budget.remainingWork() / 2;
                     var hint = stateSupports == null ? null : stateSupports.select(target, requiredSeeds.keySet(), budget);
                     if (hint != null) {
                         budget.note("candidate_state_support", "reused; selected=" + hint.sources().size() + "; catalog=" + entries.size() + "; negative_proofs=false");
                         beginStatePlanning(hint.sources(), hint.stockKeys()); return;
                     }
-                    if (entries.size() > 128) stateSupport = CapturedStateSupport.create(entries, producers, target, requiredSeeds.keySet(), budget,
+                    stateSupport = CapturedStateSupport.create(entries, producers, target, requiredSeeds.keySet(), budget,
                             sharedProducers ? stateProducers : null);
                     if (stateSupport != null) phase = 9;
                     else beginStatePlanning(entries);
@@ -690,26 +687,24 @@ public final class CapturedCatalog<K> {
 
         private boolean beginStateRecovery() {
             stateHintTrial = false;
-            if (entries.size() <= 128) return false;
+            if (fullStateTried) return false;
             if (!stateHintsTried) {
                 stateHintsTried = true;
                 var hints = sharedProducers && stateSourceHints != null ? stateSourceHints.get(entries, budget) : null;
                 stateSupport = CapturedStateSupport.recoverHints(entries, producers, target, requiredSeeds.keySet(), budget,
-                        sharedProducers ? stateProducers : null, stateRemaining(), hints);
+                        sharedProducers ? stateProducers : null, hints);
                 if (stateSupport != null) {
-                    stateHintTrial = true; hintTrialStarted = budget.nodes();
-                    hintTrialAllowance = Math.min(65_536, stateRemaining() / 4);
-                    budget.note("candidate_state_source_hints", "start; sources=" + hints.size() + "; remaining=" + stateRemaining() +
-                            "; allowance=" + hintTrialAllowance + "; negative_proofs=false");
+                    stateHintTrial = true;
+                    budget.note("candidate_state_source_hints", "start; sources=" + hints.size() + "; negative_proofs=false");
                     phase = 9; return true;
                 }
             }
             if (stateRecoveryTried) return false;
             stateRecoveryTried = true;
             stateSupport = CapturedStateSupport.recover(entries, producers, target, requiredSeeds.keySet(), budget,
-                    sharedProducers ? stateProducers : null, stateRemaining());
+                    sharedProducers ? stateProducers : null);
             if (stateSupport == null) return false;
-            budget.note("candidate_state_support_recovery", "start; remaining=" + stateRemaining() + "; negative_proofs=false");
+            budget.note("candidate_state_support_recovery", "start; negative_proofs=false");
             phase = 9; return true;
         }
 
@@ -717,14 +712,13 @@ public final class CapturedCatalog<K> {
             stateSources = sources;
             fullStateTried = sources == entries;
             if (fullStateTried) stateSourceIndices = null;
-            long remaining = stateRemaining();
-            if (fullStateTried && phase == 8) budget.note("candidate_state_support", "retry_full_state; remaining=" + remaining +
-                    "; shared_allowance=" + stateAllowance + "; negative_transfer=false");
+            if (fullStateTried && phase == 8)
+                budget.note("candidate_state_support", "retry_full_state; negative_transfer=false");
             // Check live captured stock before replaying a previous order's key subset.
             // A new fixed point may have arrived since that order consumed a finite tool.
-            if (fixedToolChoices && !fixedToolsTried && !stateHintTrial && remaining >= 4096) {
+            if (fixedToolChoices && !fixedToolsTried && !stateHintTrial) {
                 fixedToolsTried = true;
-                fixedTools = new CapturedFixedTools<>(sources, stock, external, budget, remaining / 4);
+                fixedTools = new CapturedFixedTools<>(sources, stock, external, budget);
                 savedStockKeys = stockKeys;
                 phase = 8;
                 return;
@@ -733,7 +727,7 @@ public final class CapturedCatalog<K> {
         }
 
         // Every private state miss, including a rejected physical startup,
-        // returns to the same source frontier and its original allowance.
+        // returns to the same source frontier under the request budget.
         private void nextStateTrial() {
             if (fixedTools != null) {
                 fixedTools.close();
@@ -749,33 +743,21 @@ public final class CapturedCatalog<K> {
         }
 
         private void beginStateStock(List<K> stockKeys) {
-            long remaining = stateRemaining();
-            if (remaining >= 2048) stateStock = CapturedStockProjection.create(stockKeys, stock, budget);
-            if (stateStock != null) {
-                stockTrialStarted = budget.nodes(); stockTrialAllowance = remaining / 2;
-                phase = 10;
-            } else startStatePlanning(stock);
+            stateStock = CapturedStockProjection.create(stockKeys, stock, budget);
+            if (stateStock != null) phase = 10;
+            else startStatePlanning(stock);
         }
 
-        private long stateRemaining() { return Math.max(0, stateAllowance - (budget.nodes() - stateStarted)); }
-
         private void startStatePlanning(Map<K, Long> view) {
-            // Selection, the small positive attempt and original state attempt
-            // share one lifetime allowance. A private miss cannot exclude sources.
-            // The outer stock trial owns its deadline; do not halve the nested
-            // recovery admission again before it has performed any actual work.
-            long remaining = stateRemaining();
-            if (stateHintTrial) remaining = Math.min(remaining, Math.max(0, hintTrialAllowance - (budget.nodes() - hintTrialStarted)));
             statePlanning = new CapturedStatePlanning<>(stateSources, target, amount, view, external, requiredSeeds,
-                    preserve, forceCraft, budget, remaining, catalystPolicy);
+                    preserve, forceCraft, budget, catalystPolicy);
             phase = 8;
         }
 
         private void retryFullStock() {
             if (statePlanning != null) statePlanning.close();
             statePlanning = null; closeStateStock();
-            budget.note("candidate_state_stock", "retry_full_stock; remaining=" + stateRemaining() +
-                    "; shared_allowance=" + stateAllowance + "; negative_transfer=false");
+            budget.note("candidate_state_stock", "retry_full_stock; negative_transfer=false");
             startStatePlanning(stock);
         }
 

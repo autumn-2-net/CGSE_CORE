@@ -3,18 +3,16 @@
 
 package org.cgse.core;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Extra physical stock cannot make a known whole-tool witness disappear. */
 public final class CapturedStateActivationStockTest {
-    private static int checks, cases, replays, compounded;
+    private static int checks, cases;
     private static long maxWork, maxBytes;
 
     public static void main(String[] args) throws Exception {
@@ -39,9 +37,8 @@ public final class CapturedStateActivationStockTest {
         }
         solve(fixture(2, 0, Long.MAX_VALUE / 8, false, 0, false, Long.MAX_VALUE / 8 - 1), false, Map.of(), false);
         boundaries(); cancelled(); handoff(); forkIsolation();
-        check(replays > 0 && compounded > 0, "Stock replay / additional choice feedback was not exercised");
-        System.out.println("CapturedStateActivationStockTest: cases=" + cases + "; assertions=" + checks + "; replays=" + replays +
-                "; compounded=" + compounded + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
+        System.out.println("CapturedStateActivationStockTest: cases=" + cases + "; assertions=" + checks +
+                "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
     private static CapturedStateMatchingCostsTest.Fixture fixture(int n, int mode, long q, boolean mixed, int order, boolean made, long tail) {
@@ -65,66 +62,57 @@ public final class CapturedStateActivationStockTest {
         }
         CapturedStateMatchingCostsTest.verify(plan, f, seeds); PlanningCostTraceTest.conserved(budget);
         check(budget.reservedBytes() == 0 && budget.searchWork() < 600_000 && budget.peakBytes() < (48L << 20), "Stock recovery leaked / inflated work");
-        var diagnostic = budget.diagnostics(); int start = diagnostic.indexOf("candidate_state_stock@");
-        if (start >= 0) { replays++; if (diagnostic.indexOf("retry_entity_choices", start) >= 0) compounded++; }
         cases++; maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); return plan;
     }
 
-    private static void boundaries() throws Exception {
+    private static void boundaries() {
         var f = fixture(2, 0, 3, false, 0, false, 2);
         // c is unchanged, but only five exist and none can be manufactured.
         var budget = budget(40_000_000); budget.enableMetrics();
-        boolean retained = false; var trials = new java.util.HashSet<String>();
-        var trialPattern = java.util.regex.Pattern.compile("candidate_state_stock@[0-9]+: replay; keys=[0-9]+");
         try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of("c", 6L), false, false, budget)) {
-            while (!work.step()) {
-                // Diagnostics are bounded; retain observations before later
-                // restricted searches can evict this optional trial's notes.
-                String notes = budget.diagnostics(); retained |= notes.contains("original_prefix_retained=true");
-                var matches = trialPattern.matcher(notes); while (matches.find()) trials.add(matches.group());
-            }
+            while (!work.step()) {}
             check(work.result() == null, "Supplement invented an exact final seed");
         }
-        check(retained, "Failed replay discarded the original continuation");
-        check(trials.size() == 1, "Failed stock trial renewed itself");
         check(budget.reservedBytes() == 0, "Rejected replay leaked");
 
         // Every c is an ordinary warm input. None is spare tool inventory.
         var entries = new ArrayList<>(f.entries()); var warm = entries.get(0); var inputs = new ArrayList<>(warm.recipe().inputs());
         inputs.add(new CapturedRecipe.Input<>(5, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>("c", 1), null, false))));
         entries.set(0, new CapturedCatalog.Entry<>(warm.id(), warm.binding(), new CapturedRecipe<>(inputs, warm.recipe().outputs(), false, false)));
-        budget = budget(40_000_000); boolean inspected = false;
+        budget = budget(40_000_000);
         try (var work = new CapturedStatePlanning<>(entries, "product", 2, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) {
-                Object replay = field(work, "activationReplay");
-                if (replay != null && !inspected) {
-                    @SuppressWarnings("unchecked") var pools = (Map<String, Map<String, BigInteger>>) field(replay, "pools");
-                    check(pools.values().stream().allMatch(pool -> !pool.containsKey("c")), "Claimed an ordinary input as spare tool stock"); inspected = true;
-                }
-            }
+            while (!work.step()) {}
             check(work.result() == null, "Spent the same ordinary c as a reusable tool");
         }
-        check(inspected && budget.reservedBytes() == 0, "Ordinary-stock exclusion not exercised / leaked");
+        check(budget.reservedBytes() == 0, "Ordinary-stock exclusion leaked");
+
+        // Add the exact consumed stock separately. Both roles are now
+        // executable and the resulting physical plan must fund both.
+        var funded = new LinkedHashMap<>(f.stock());
+        funded.merge("c", 5L, Math::addExact);
+        budget = budget(40_000_000);
+        try (var work = new CapturedStatePlanning<>(entries, "product", 2, funded, Set.of(), Map.of(), false, false, budget)) {
+            while (!work.step()) {}
+            var plan = work.result();
+            check(plan != null && plan.initial().getOrDefault("c", 0L) >= 8L, "Could not separate ordinary and reusable c");
+            PlanVerifier.verify(plan);
+            PlanVerifier.verifyRuntimeInventory(plan);
+        }
+        check(budget.reservedBytes() == 0, "Funded ordinary inputs leaked");
 
         for (long cap : new long[]{1024, 16_000, 38_000, 44_000, 80_000}) {
-            budget = budget(cap);
+            budget = budget(cap); long paid;
             try (var work = new CapturedStatePlanning<>(f.entries(), "product", 2, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-                try { while (!work.step()) {} } catch (PlanningBudget.Exhausted expected) { /* Inconclusive. */ }
+                paid = CapturedStateTest.bounded(work, budget);
                 if (work.result() != null) CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
             }
-            check(budget.reservedBytes() == 0 && budget.searchWork() <= cap + 1, "Replay renewed the request budget");
+            check(budget.reservedBytes() == 0 && budget.nodes() == paid, "Replay renewed the request budget");
         }
     }
 
-    private static void cancelled() throws Exception {
-        var f = fixture(2, 0, 3, false, 0, false, 2); var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", 2, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (field(work, "activationReplay") != null) { cancel.set(true); break; }
-            check(cancel.get(), "No retained stock replay to cancel");
-            try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled nested replay leaked");
+    private static void cancelled() {
+        var f = fixture(2, 0, 3, false, 0, false, 2);
+        CapturedStateTest.cancelLive(f.entries(), "product", 2, f.stock(), Map.of());
     }
 
     private static void handoff() throws Exception {
@@ -143,11 +131,14 @@ public final class CapturedStateActivationStockTest {
         StateFamily<String> consume = rule("consume", false), retained = rule("retained", true);
         var budget = budget(1_000_000);
         try (var parent = StateChoiceRepair.<String>create(budget)) {
-            parent.protect(retained); long before = parent.remainingWork();
+            parent.protect(retained);
             try (var child = parent.fork()) {
                 check(child != null && child.protect(consume), "Choice fork lost feedback");
                 check(child.score(consume, "tool") != parent.score(consume, "tool"), "Child feedback mutated parent scores");
-                budget.charge(17); check(child.remainingWork() == parent.remainingWork() && parent.remainingWork() < before, "Fork renewed the feedback lifetime");
+                int oldChild = child.score(consume, "tool"), oldParent = parent.score(consume, "tool");
+                budget.charge(50_000);
+                check(child.score(consume, "tool") == oldChild && parent.score(consume, "tool") == oldParent,
+                        "Other work changed a retained choice on the parent or child");
             }
             check(parent.active() && parent.protect(consume), "Closing a fork closed / modified its parent");
         }
@@ -164,7 +155,6 @@ public final class CapturedStateActivationStockTest {
         public long capacity(String key) { return accepts(key) ? 1 : 0; }
         public String nominalAfterOne(String key) { return returned ? key : null; }
     }; }
-    private static Object field(Object owner, String name) throws Exception { var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner); }
     private static PlanningBudget budget(long work) { return new PlanningBudget(0, work, 64L << 20, () -> false, System::nanoTime); }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
 }

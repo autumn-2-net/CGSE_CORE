@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Forced material order with unequal cross-rule wear on otherwise usable tools. */
 public final class CapturedStateChoiceCostsTest {
-    private static int checks, cases, costTrials;
+    private static int checks, cases;
     private static long maxWork, maxBytes;
     private record Fixture(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                            int n, int scale, long cohort, long amount) {}
@@ -43,9 +42,8 @@ public final class CapturedStateChoiceCostsTest {
             solve(new Fixture(f.entries(), stock, f.n(), f.scale(), f.cohort(), f.amount()), true, true);
         }
         boundaries(); handoff(); cancelled();
-        check(costTrials > 0, "No quantified choice was exercised");
         System.out.println("CapturedStateChoiceCostsTest: cases=" + cases + "; assertions=" + checks +
-                "; cost_trials=" + costTrials + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
+                "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
     private static GraphPlan<String> solve(Fixture f, boolean publicEntry, boolean force) {
@@ -64,7 +62,6 @@ public final class CapturedStateChoiceCostsTest {
         check(budget.reservedBytes() == 0, "Choice continuation leaked");
         check(budget.searchWork() < 250_000 && budget.peakBytes() < (32L << 20), "Small wear choice inflated its costs");
         PlanningCostTraceTest.conserved(budget);
-        if (budget.diagnostics().contains("feedback=quantified_uses")) costTrials++;
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
         verify(plan, f); return plan;
     }
@@ -165,7 +162,7 @@ public final class CapturedStateChoiceCostsTest {
         try (var work = new CapturedStatePlanning<>(impossible, "product", f.amount() + 1, f.stock(), Set.of(), Map.of(), false, false, budget)) {
             while (!work.step()) {}
             check(work.result() == null, "Cost trial invented extra special capacity");
-            check(budget.diagnostics().contains("feedback=quantified_uses"), "Rejected cost trial was not exercised");
+            check(work.outcome().status() == CapturedStatePlanning.Status.DECLINED, "Insufficient physical capacity became a valid witness");
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 200_000, "Repeated cost failure renewed allowance or leaked");
         for (long limit : new long[]{1024, 16_000, 30_000, 40_000}) {
@@ -212,14 +209,8 @@ public final class CapturedStateChoiceCostsTest {
         check(budget.reservedBytes() == 0, "Handoff leaked");
     }
     private static void cancelled() {
-        var f = fixture(3, 3, 1, true, 0, false, false); var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("feedback=quantified_uses")) { cancel.set(true); break; }
-            check(cancel.get(), "No cost trial to cancel");
-            try { work.step(); throw new AssertionError("Ignored cancellation"); } catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled cost continuation leaked");
+        var f = fixture(3, 3, 1, true, 0, false, false);
+        CapturedStateTest.cancelLive(f.entries(), "product", f.amount(), f.stock(), Map.of());
     }
     private static long durability(String key) { return Long.parseLong(key.substring(key.indexOf(':') + 1)); }
     private static CapturedRecipe.Input<String> ordinary(String key, long count) { return new CapturedRecipe.Input<>(count, List.of(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false))); }

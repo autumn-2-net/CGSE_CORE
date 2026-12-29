@@ -121,14 +121,18 @@ public final class StateChoiceRepairTest {
                 var rule = new Rule(bit, false);
                 check(policy.protect(rule), "Lost a distinct failed rule");
                 check(!policy.protect(rule), "Repeated failure renewed a hint");
+                int old = -1;
                 for (int key = 0; key < 256; key++) {
-                    int expected = (key & ((1 << (bit + 1)) - 1)) << 8;
-                    check(policy.score(use, key) == expected, "Incorrect eligibility-loss score");
-                    check(policy.score(use, key) == expected, "Cached score changed");
+                    int score = policy.score(use, key);
+                    int mask = key & ((1 << (bit + 1)) - 1);
+                    check(mask == 0 ? score == 0 : score > old, "Lost lexicographic eligibility order");
+                    check(score == policy.score(use, mask), "Unprotected states changed the ranking");
+                    old = score;
                 }
                 check(policy.score(rule, 1 << bit) == 0, "Unchanged state was penalized");
             }
-            check(!policy.protect(new Rule(8, false)), "Expanded unbounded protected domain");
+            check(policy.protect(new Rule(8, false)) && policy.score(use, 256) > policy.score(use, 255),
+                    "A new priority did not outrank earlier preferences");
             check(budget.reservedBytes() < 100_000, "Score cache unbounded");
         }
         check(budget.reservedBytes() == 0, "Score cache / revision clear leaked");
@@ -136,9 +140,10 @@ public final class StateChoiceRepairTest {
         try (var policy = StateChoiceRepair.<Integer>create(budget)) {
             check(policy.protect(new Rule(0, false)), "Initial protect failed");
             for (int i = 0; i < 32_769; i++) budget.check();
-            check(!policy.active() && !policy.protect(new Rule(1, false)), "Downstream work renewed feedback allowance");
+            check(policy.active() && policy.protect(new Rule(1, false)) && policy.score(use, 2) > policy.score(use, 1),
+                    "Unrelated work retired retained feedback");
         }
-        check(budget.reservedBytes() == 0, "Expired policy leaked");
+        check(budget.reservedBytes() == 0, "Retained policy leaked");
     }
 
     private static void capacityFeedback() {
@@ -172,7 +177,11 @@ public final class StateChoiceRepairTest {
         var tiny = new PlanningBudget(0, 100_000, 1, () -> false, System::nanoTime);
         check(StateChoiceRepair.create(tiny) == null && tiny.reservedBytes() == 0, "Policy ignored workspace limit");
         var small = new PlanningBudget(0, 1024, 1 << 20, () -> false, System::nanoTime);
-        check(StateChoiceRepair.create(small) == null && small.reservedBytes() == 0, "Policy ignored low work admission");
+        try (var policy = StateChoiceRepair.<Integer>create(small)) {
+            check(policy != null && policy.protect(new Rule(1, false)) && policy.score(new Rule(1, true), 2) > 0,
+                    "Small request refused funded feedback");
+        }
+        check(small.reservedBytes() == 0, "Small request leaked feedback");
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 1_000_000, 16 << 20, cancel::get, System::nanoTime);
         try (var policy = StateChoiceRepair.<Integer>create(budget)) {

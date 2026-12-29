@@ -6,7 +6,6 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
-import java.util.function.LongSupplier;
 import static org.cgse.core.AnytimeCaptureChecks.*;
 import static org.cgse.core.CapturedRecipe.*;
 
@@ -18,20 +17,6 @@ public final class AnytimeRecoveryTest {
         public boolean accepts(String key) { return key.startsWith("tool:"); }
         public long capacity(String key) { return accepts(key) ? Long.parseLong(key.substring(5)) : 0; }
         public String nominalAfterOne(String key) { return capacity(key) > 1 ? "tool:" + (capacity(key) - 1) : null; }
-    }
-
-    // Cut on an actual debit in the original-stock pass. All other calls see a fixed clock.
-    private static final class Clock implements LongSupplier {
-        final int stopAt;
-        int visits;
-        boolean fired;
-        Clock(Cut cut) { stopAt = cut == Cut.ACCEPT_FIRST ? 1 : cut == Cut.ACCEPT_SECOND ? 2 : 0; }
-        public long getAsLong() {
-            if (stopAt > 0 && !fired && StackWalker.getInstance().walk(s -> s.anyMatch(frame ->
-                    frame.getClassName().equals(CapturedRefillRecovery.class.getName()) &&
-                    frame.getMethodName().equals("accept")))) fired = ++visits == stopAt;
-            return fired ? 2_000_001L : 1L;
-        }
     }
 
     private static List<CapturedCatalog.Entry<String>> entries(boolean reverse) {
@@ -61,97 +46,106 @@ public final class AnytimeRecoveryTest {
 
     private static void recovered(GraphPlan<String> p, Map<String, Long> stock, boolean reverse) {
         replay(p, stock);
-        var id = "make#" + (reverse ? 0 : 1);
+        require(p.patternTimes().size() == 1, "unexpected redundant firings");
+        var id = p.patternTimes().keySet().iterator().next();
+        var recipe = p.recipes().get(id);
         require(p.conditionalPreview() && p.initial().equals(Map.of("raw", 1L, "spare", 1L)) &&
                 p.missing().equals(Map.of("raw", 1L)), "wrong original ledger " + p.missingExact());
-        require(p.patternTimes().equals(Map.of(id, 1L)) && p.recipes().get(id).binding().equals("binding-make"),
-                "old binding retained " + p.patternTimes());
+        require(p.patternTimes().equals(Map.of(id, 1L)) && recipe.binding().equals("binding-make") &&
+                recipe.outputs().equals(Map.of("G", 1L)) && recipe.slots().equals(List.of(
+                        new GraphRecipe.Slot<>("raw", 1L, 0), new GraphRecipe.Slot<>("spare", 1L, 1))),
+                "old or foreign binding retained " + recipe.slots() + " reverse=" + reverse);
         require(p.alternatives().isEmpty() && p.seedOptimality() == null, "borrowed trial evidence");
     }
 
-    @SuppressWarnings("unchecked")
-    private static void run(Cut cut, boolean reverse) throws Exception {
+    // The control observes the first completed original-stock ledger. Varying
+    // its two charges tests the physical transfer without inspecting child fields.
+    private record Handoff(long search, long compilation, int visit) {}
+
+    private static Handoff run(Cut cut, boolean reverse, Handoff control) {
         var rows = entries(reverse);
         var stock = Map.of("spare", 1L);
         var old = original(rows.get(0), reverse);
-        var clock = new Clock(cut);
-        // Half the global search budget is below the auxiliary state model's 1024 admission floor.
-        var b = new PlanningBudget(1, 2000, 4_000_000, 8192, 64 * MIB, () -> false, clock, true);
+        var channel = new PlanChannel<String>(1);
+        channel.selectPrimary(old);
+        var prior = channel.latest();
+        long compile = switch (cut) {
+            case ACCEPT_FIRST -> control.compilation() - 2;
+            case ACCEPT_SECOND -> control.compilation() - 1;
+            default -> 4_000_000;
+        };
+        var b = new PlanningBudget(0, 2000, compile, 8192, 64 * MIB, () -> false, System::nanoTime, true);
         var scope = new CapturedCatalog<>(rows);
         String label = cut + "/reverse=" + reverse;
-        boolean paid = false, injected = false;
+        Handoff first = null;
+        boolean injected = false;
         try (var retry = new CapturedRefillRecovery<>(scope, rows, old, stock, Set.of(), Map.of(),
                 true, CatalystPolicy.MINIMAL, b)) {
-            long start = (Long) field(retry, "started");
-            long allowance = (Long) field(retry, "allowance");
-            require(allowance == 500, "unexpected allowance " + allowance);
+            retry.publishTo(channel);
             boolean done = false;
-            for (int i = 0; !done && i < GUARD; i++) {
-                Object priorWork = field(retry, "work");
+            for (int visit = 0; !done && visit < GUARD; visit++) {
+                if (control != null && visit == control.visit()) {
+                    if (cut == Cut.CANCEL) {
+                        b.cancel();
+                        injected = true;
+                    } else if (cut == Cut.HALF || cut == Cut.TOTAL) {
+                        long slack = 2000 - control.search();
+                        require(slack > 0, label + " no spare work");
+                        b.charge(cut == Cut.HALF ? slack / 2 : slack);
+                        injected = true;
+                    }
+                }
                 try { done = retry.step(); }
                 catch (PlanningBudget.Exhausted stop) {
-                    if (!clock.fired || stop.limit() != PlanningBudget.Limit.TIMEOUT) throw stop;
-                    require(retry.result() == null && retry.finishTransfer() == null, label + " partial debt was published");
-                    replay(old, stock);
-                    System.out.println("REJECTED incomplete ledger " + label + " debit=" + clock.visits);
-                    return;
+                    if (cut != Cut.ACCEPT_FIRST && cut != Cut.ACCEPT_SECOND) throw stop;
+                    require(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.remainingCompilationWork() == 0 &&
+                            visit == control.visit() && b.searchWork() == control.search(), label + " missed ledger boundary");
+                    require(channel.latest() == prior && retry.result() == null && retry.finishTransfer() == null,
+                            label + " partial debt was published");
+                    replay(prior.plan(), stock);
+                    return null;
                 } catch (CancellationException cancelled) {
                     if (cut != Cut.CANCEL || !injected) throw cancelled;
-                    System.out.println("CANCELLED " + label);
-                    return;
+                    require(channel.latest() == prior && retry.result() == null, label + " cancelled ledger replaced earlier plan");
+                    replay(prior.plan(), stock);
+                    return null;
                 }
-                if (cut == Cut.SOURCES && retry.result() != null && !done) {
-                    require(field(retry, "sources") != null, "not a source transfer");
-                    searchCut(b);
-                    var prior = Cost.of(b);
-                    var accepted = retry.finishTransfer();
-                    require(prior.equals(Cost.of(b)), "continued source annotations after stop");
-                    recovered(accepted, stock, reverse);
-                    require(accepted.missingBoundary("raw").source() == GraphPlan.MissingSource.UNASSESSED,
-                            "borrowed source label before transfer");
-                    System.out.println("OK suspended diagnostics " + label);
-                    return;
+                if (retry.result() == null) {
+                    require(channel.latest() == prior, label + " published before original inventory check");
+                    continue;
                 }
-                if (paid) continue;
-                var child = field(retry, "work");
-                if (child == null) child = priorWork;
-                var symbolic = field(child, "symbolic");
-                var word = (GraphPlan<String>) field(symbolic, "verified");
-                if (word == null || !"DELIVER".equals(String.valueOf(field(symbolic, "stage")))) continue;
-                paid = true;
-                require(word.feasible() && "MATERIALS".equals(String.valueOf(field(retry, "trial"))),
-                        label + " wrong child trial");
-                replay(word, Map.of("raw", 1L, "spare", 1L));
-                if (retry.result() != null) recovered(retry.result(), stock, reverse);
-                if (cut == Cut.HALF || cut == Cut.TOTAL) {
-                    long edge = cut == Cut.HALF ? allowance / 2 : allowance;
-                    long remaining = edge - (b.nodes() - start);
-                    require(remaining >= 0 && remaining < b.remainingWork(), label + " missed local cut " + remaining);
-                    b.charge(remaining);
-                    injected = true;
-                    done = retry.step();
-                    require(retry.result() != null, label + " dropped paid child before original-stock handoff");
-                } else if (cut == Cut.CANCEL) {
-                    b.cancel();
-                    injected = true;
+                if (first == null) {
+                    first = new Handoff(b.searchWork(), b.compilationWork(), visit);
+                    require(!done && channel.latest().revision() > prior.revision() && !channel.latest().originalInfeasible(),
+                            label + " missing initial transfer or transferred a foreign proof");
+                    recovered(channel.latest().plan(), stock, reverse);
+                    if (cut == Cut.SOURCES) {
+                        searchCut(b);
+                        var cost = Cost.of(b);
+                        var accepted = retry.finishTransfer();
+                        require(cost.equals(Cost.of(b)), label + " continued source annotations after stop");
+                        recovered(accepted, stock, reverse);
+                        require(accepted.missingBoundary("raw").source() == GraphPlan.MissingSource.UNASSESSED,
+                                label + " borrowed source label before transfer");
+                        return null;
+                    }
                 }
             }
-            require(paid && done && clock.stopAt == 0 && cut != Cut.CANCEL && cut != Cut.SOURCES,
-                    label + " missed checkpoint");
+            require(done && first != null && (cut == Cut.CONTROL || injected), label + " missed checkpoint");
             var answer = retry.result();
-            require(answer != null && retry.finishTransfer() == answer, label + " no stable bill");
+            require(retry.finishTransfer() == answer, label + " no stable bill");
             recovered(answer, stock, reverse);
             require(answer.missingBoundary("raw").source() == GraphPlan.MissingSource.TERMINAL_UNDER_CURRENT_COVERAGE,
                     label + " lost checked source after completed transfer");
             require(old.missing().equals(Map.of("raw", 1L, "tool:3", 1L)), "original bill mutated");
-            System.out.println("OK " + label + " injected=" + injected + " " + answer.missingExact()
-                    + " search=" + b.searchWork() + " compile=" + b.compilationWork());
+            return first;
         } finally { clean(b); }
     }
 
-    public static void main(String[] args) throws Exception {
-        var cuts = args.length == 0 ? List.of(Cut.CONTROL, Cut.ACCEPT_FIRST, Cut.ACCEPT_SECOND, Cut.SOURCES, Cut.CANCEL,
-                Cut.HALF, Cut.TOTAL) : Arrays.stream(args).map(Cut::valueOf).toList();
-        for (var cut : cuts) for (boolean reverse : List.of(false, true)) run(cut, reverse);
+    public static void main(String[] args) {
+        for (boolean reverse : List.of(false, true)) {
+            var handoff = run(Cut.CONTROL, reverse, null);
+            for (var cut : Cut.values()) if (cut != Cut.CONTROL) run(cut, reverse, handoff);
+        }
     }
 }

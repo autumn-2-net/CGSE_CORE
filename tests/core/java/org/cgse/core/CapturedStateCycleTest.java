@@ -3,6 +3,8 @@
 
 package org.cgse.core;
 
+import static org.cgse.core.CapturedStateTest.solveProduct;
+
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,7 +30,6 @@ public final class CapturedStateCycleTest {
         public String nominalAfterOne(String key) { calls++; return "t:" + next(Integer.parseInt(key.substring(2))); }
     }
 
-    private record Solved(GraphPlan<String> plan, CapturedStatePlanning.Outcome outcome, PlanningBudget budget) {}
 
     public static void main(String[] args) {
         largeWords();
@@ -48,11 +49,10 @@ public final class CapturedStateCycleTest {
             var entries = List.of(entry("use", List.of(tool(family, 1), ordinary("raw")), "product"));
             String end = "t:" + n % period;
             var stock = Map.of("t:0", 1L, "raw", n);
-            var solved = solve(entries, stock, n, Map.of(end, 1L), false, 80_000);
-            var plan = require(solved);
+            var solved = solveProduct(entries, stock, n, Map.of(end, 1L), false, 80_000);
+            var plan = solved.verified();
             check(family.calls <= 3L * period + 2, "Restoration still scaled with requested executions");
-            check(solved.budget.peakBytes() < (1L << 20), "Repeated word retained per-firing state");
-            check(solved.budget.diagnostics().contains("cycle_jumps=1"), "Observed periodic word was not reused");
+            check(solved.budget().peakBytes() < (1L << 20), "Repeated word retained per-firing state");
             check(plan.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(n)), "Wrong exact firing count");
             check(nodes(plan.steps()) < 4 * period + 30, "Serialized witness expanded per firing");
             verifySource(plan, entries, stock, n);
@@ -61,7 +61,7 @@ public final class CapturedStateCycleTest {
         }
         var family = new Cycle(3, 1, 100);
         var entries = List.of(entry("tail", List.of(tool(family, 1), ordinary("raw")), "product"));
-        var plan = require(solve(entries, Map.of("t:0", 1L, "raw", 1_000_000_000L), 1_000_000_000L, Map.of(), false, 400_000));
+        var plan = solveProduct(entries, Map.of("t:0", 1L, "raw", 1_000_000_000L), 1_000_000_000L, Map.of(), false, 400_000).verified();
         check(family.calls <= 110, "Finite prefix prevented cycle reuse");
         verifySource(plan, entries, Map.of("t:0", 1L, "raw", 1_000_000_000L), 1_000_000_000L);
         cases++;
@@ -75,11 +75,11 @@ public final class CapturedStateCycleTest {
             var entries = List.of(entry("pair", inputs, "product"));
             var stock = new LinkedHashMap<String, Long>();
             stock.put(reverse ? "t:1" : "t:0", 1L); stock.put(reverse ? "t:0" : "t:1", 1L); stock.put("raw", 1_000_000_000L);
-            var plan = require(solve(entries, stock, 1_000_000_000L, Map.of(), false, 400_000));
+            var plan = solveProduct(entries, stock, 1_000_000_000L, Map.of(), false, 400_000).verified();
             check(a.calls + (b == a ? 0 : b.calls) < 100, "Multiple entities were expanded with order size");
             verifySource(plan, entries, stock, 1_000_000_000L);
             stock.put("raw", 96L);
-            plan = require(solve(entries, stock, 96, Map.of(), false, 80_000));
+            plan = solveProduct(entries, stock, 96, Map.of(), false, 80_000).verified();
             verifySource(plan, entries, stock, 96); replay(plan, 96); runtime(plan, 2);
             cases += 2;
         }
@@ -92,8 +92,8 @@ public final class CapturedStateCycleTest {
         var two = new CapturedRecipe.Input<>(2, ordinary("mid").candidates(), CapturedRecipe.InputMode.INDIVISIBLE);
         var entries = List.of(entry("use", List.of(tool(f, 1), raw), "mid"), entry("finish", List.of(two), "product"));
         var stock = Map.of("t:0", 2L, "raw", 1L);
-        var solved = solve(entries, stock, Long.MAX_VALUE, Map.of(), false, 80_000);
-        var plan = require(solved);
+        var solved = solveProduct(entries, stock, Long.MAX_VALUE, Map.of(), false, 80_000);
+        var plan = solved.verified();
         BigInteger uses = BigInteger.ZERO, finishes = BigInteger.ZERO;
         for (var count : plan.patternTimesExact().entrySet()) {
             if (plan.recipes().get(count.getKey()).binding().equals("use")) uses = uses.add(count.getValue());
@@ -101,7 +101,7 @@ public final class CapturedStateCycleTest {
         }
         check(uses.equals(BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO)), "Truncated an intermediate count above long");
         check(finishes.equals(BigInteger.valueOf(Long.MAX_VALUE)), "Lost final wide request count");
-        check(solved.budget.diagnostics().contains("cycle_jumps=2") && f.calls <= 20, "Second cursor window lost cycle acceleration");
+        check(f.calls <= 20, "Second cursor window lost cycle acceleration");
         verifySource(plan, entries, stock, Long.MAX_VALUE); cases++;
     }
 
@@ -113,9 +113,9 @@ public final class CapturedStateCycleTest {
                     new CapturedRecipe.Amount<>("config", 1), null, true, reusable)), CapturedRecipe.InputMode.INDIVISIBLE);
             var entries = List.of(entry("configured", List.of(tool(f, 1), ordinary("raw"), config), "product"));
             var stock = Map.of("t:0", 1L, "raw", n, "config", reusable ? 1L : n);
-            var plan = require(solve(entries, stock, n, Map.of(), false, 80_000));
+            var plan = solveProduct(entries, stock, n, Map.of(), false, 80_000).verified();
             verifySource(plan, entries, stock, n);
-            if (!reusable) check(solve(entries, Map.of("t:0", 1L, "raw", n, "config", 2L), n, Map.of(), false, 80_000).plan == null,
+            if (!reusable) check(solveProduct(entries, Map.of("t:0", 1L, "raw", n, "config", 2L), n, Map.of(), false, 80_000).plan() == null,
                     "A repeated serial word reused consumed configuration");
             cases++;
         }
@@ -124,13 +124,13 @@ public final class CapturedStateCycleTest {
                 new CapturedRecipe.Amount<>("raw", 1), "raw", false)), CapturedRecipe.InputMode.INDIVISIBLE);
         var entries = List.of(entry("returning", List.of(tool(f, 1), returned), "product"));
         var stock = Map.of("t:0", 1L, "raw", 1L, "product", 1_000_000_000L);
-        var plan = require(solve(entries, stock, 1_000_000_000L, Map.of("t:0", 1L), true, 80_000));
+        var plan = solveProduct(entries, stock, 1_000_000_000L, Map.of("t:0", 1L), true, 80_000).verified();
         verifySource(plan, entries, stock, 1_000_000_000L);
         check(plan.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add).equals(BigInteger.valueOf(1_000_000_000L)), "Force craft used stocked products");
         // The even-count proposal ends in t:0, but returned raw permits one
         // additional firing. Boundary recovery may change counts to meet t:1;
         // rejecting every plan here would encode the old algorithm's limitation.
-        var adjusted = require(solve(entries, stock, 1_000_000_000L, Map.of("t:1", 1L), true, 80_000));
+        var adjusted = solveProduct(entries, stock, 1_000_000_000L, Map.of("t:1", 1L), true, 80_000).verified();
         verifySource(adjusted, entries, stock, 1_000_000_000L);
         BigInteger firings = adjusted.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
         check(firings.testBit(0) && firings.compareTo(BigInteger.valueOf(1_000_000_000L)) >= 0,
@@ -138,10 +138,10 @@ public final class CapturedStateCycleTest {
         check(adjusted.seeds().equals(Map.of("t:1", 1L)) &&
                 SequenceSummary.of(adjusted.steps(), adjusted.recipes()).delta("t:1").equals(BigInteger.ONE), "Lost requested final seed");
         var consumed = List.of(entry("consuming", List.of(tool(f, 1), ordinary("raw")), "product"));
-        check(solve(consumed, Map.of("t:0", 1L, "raw", 1_000_000_000L, "product", 1_000_000_000L),
-                1_000_000_000L, Map.of("t:1", 1L), true, 80_000).plan == null, "Unfunded extra firing supplied final seed");
+        check(solveProduct(consumed, Map.of("t:0", 1L, "raw", 1_000_000_000L, "product", 1_000_000_000L),
+                1_000_000_000L, Map.of("t:1", 1L), true, 80_000).plan() == null, "Unfunded extra firing supplied final seed");
         var overlap = List.of(entry("overlap", List.of(tool(f, 1), ordinary("t:0")), "product"));
-        check(solve(overlap, Map.of("t:0", 1L), 8, Map.of(), false, 80_000).plan == null, "A pooled entity funded an ordinary slot");
+        check(solveProduct(overlap, Map.of("t:0", 1L), 8, Map.of(), false, 80_000).plan() == null, "A pooled entity funded an ordinary slot");
         cases += 4;
     }
 
@@ -152,7 +152,7 @@ public final class CapturedStateCycleTest {
                     entry("B", List.of(tool(f, 1), ordinary("mid")), "product")));
             if (reverse) Collections.reverse(entries);
             var stock = Map.of("t:0", 1L, "raw", 1_000_000_000L);
-            var plan = require(solve(entries, stock, 1_000_000_000L, Map.of(), false, 160_000));
+            var plan = solveProduct(entries, stock, 1_000_000_000L, Map.of(), false, 160_000).verified();
             check(f.calls < 30, "A new source lost periodic restoration");
             check(plan.recipes().values().stream().map(GraphRecipe::binding).collect(java.util.stream.Collectors.toSet()).equals(Set.of("A", "B")), "A repeated word crossed host bindings");
             verifySource(plan, entries, stock, 1_000_000_000L); cases++;
@@ -171,11 +171,11 @@ public final class CapturedStateCycleTest {
         var entries = List.of(entry("consume", List.of(input, ordinary("raw")), "product"),
                 entry("build", List.of(ordinary("metal")), "spent-tool"));
         var stock = Map.of("spent-tool", 3L, "metal", 93L, "raw", 96L);
-        var solved = solve(entries, stock, 96, Map.of(), false, 80_000);
-        var plan = require(solved);
-        check(solved.budget.diagnostics().contains("cycle_jumps=0"), "Finite replacement consumption was treated as a closed orbit");
+        var solved = solveProduct(entries, stock, 96, Map.of(), false, 80_000);
+        var plan = solved.verified();
+        check(plan.initial().getOrDefault("metal", 0L) == 93L && plan.initial().getOrDefault("spent-tool", 0L) == 3L, "Finite replacement consumption was treated as a closed orbit");
         verifySource(plan, entries, stock, 96); replay(plan, 96);
-        check(solve(entries, Map.of("spent-tool", 3L, "metal", 92L, "raw", 96L), 96, Map.of(), false, 80_000).plan == null,
+        check(solveProduct(entries, Map.of("spent-tool", 3L, "metal", 92L, "raw", 96L), 96, Map.of(), false, 80_000).plan() == null,
                 "Missing finite replacement was invented");
         cases += 2;
     }
@@ -193,10 +193,9 @@ public final class CapturedStateCycleTest {
         }
         check(budget.reservedBytes() == 0, "Cancelled cycle retained memory");
         f = new Cycle(3, 1, 100_000);
-        var limited = solve(List.of(entry("long-prefix", List.of(tool(f, 1), ordinary("raw")), "product")),
+        var limited = solveProduct(List.of(entry("long-prefix", List.of(tool(f, 1), ordinary("raw")), "product")),
                 Map.of("t:0", 1L, "raw", 1_000_000_000L), 1_000_000_000L, Map.of(), false, 8000);
-        check(limited.plan == null && limited.outcome.status() == CapturedStatePlanning.Status.LIMITED, "Local prefix limit became a negative proof");
-        check(limited.budget.searchWork() <= 8001, "Detector renewed the request allowance");
+        check(limited.plan() == null && limited.budget().workRejected(), "Long prefix bypassed the request limit");
     }
 
     private static void requestPath() {
@@ -211,25 +210,6 @@ public final class CapturedStateCycleTest {
             verifySource(work.result().plan(), entries, stock, 1_000_000_000L);
         }
         check(budget.reservedBytes() == 0, "Request path retained cycle memory"); cases++;
-    }
-
-    private static Solved solve(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n,
-                                Map<String, Long> seeds, boolean force, long cap) {
-        var budget = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime); budget.enableMetrics();
-        Solved solved;
-        try (var work = new CapturedStatePlanning<>(entries, "product", n, stock, Set.of(), seeds, false, force, budget)) {
-            while (!work.step()) {}
-            solved = new Solved(work.result(), work.outcome(), budget);
-        }
-        check(budget.reservedBytes() == 0, "Restoration leaked a cycle workspace");
-        PlanningCostTraceTest.conserved(budget);
-        return solved;
-    }
-
-    private static GraphPlan<String> require(Solved solved) {
-        check(solved.plan != null && solved.outcome.status() == CapturedStatePlanning.Status.VERIFIED,
-                "No exact cycle witness: " + solved.outcome + "; " + solved.budget.diagnostics());
-        return solved.plan;
     }
 
     private static void verifySource(GraphPlan<String> plan, List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n) {

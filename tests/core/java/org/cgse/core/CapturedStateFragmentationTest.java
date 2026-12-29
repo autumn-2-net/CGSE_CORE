@@ -10,8 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Manufacturing for another slot can repair fragmented shared tool stock. */
 public final class CapturedStateFragmentationTest {
@@ -106,13 +104,12 @@ public final class CapturedStateFragmentationTest {
         var entries = entries(2, 0, 0);
         var stock = stock(2, 4, 0, true);
         for (long cap : new long[]{100, 2048, 20_000, 60_000, 100_000, 240_000}) {
-            var budget = budget(cap, 64L << 20);
+            var budget = budget(cap, 64L << 20); long paid;
             try (var task = new CapturedStatePlanning<>(entries, "out", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-                while (!task.step()) {}
+                paid = CapturedStateTest.bounded(task, budget);
                 if (task.result() != null) replay(task.result(), entries, stock, 4);
-                check(task.outcome().status() != CapturedStatePlanning.Status.RUNNING, "Lost limited outcome");
-            } catch (PlanningBudget.Exhausted expected) { /* The original parent cap remains binding. */ }
-            check(budget.reservedBytes() == 0 && budget.searchWork() <= cap, "Union recovery renewed a budget"); requests++;
+            }
+            check(budget.nodes() == paid && budget.reservedBytes() == 0, "State cleanup resumed work or leaked storage"); requests++;
         }
         for (long bytes : new long[]{2048, 16_384, 1L << 20}) {
             var budget = budget(40_000_000, bytes);
@@ -122,16 +119,7 @@ public final class CapturedStateFragmentationTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Union recovery exceeded memory"); requests++;
         }
-        var cancelled = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime); budget.enableMetrics();
-        try (var task = new CapturedStatePlanning<>(entries, "out", 4, stock, Set.of(), Map.of(), false, false, budget)) {
-            boolean refined = false;
-            while (!task.step()) if (budget.diagnostics().contains("failure=whole_key_fragmentation")) { refined = true; break; }
-            check(refined, "Cancellation did not reach whole-key union feedback");
-            cancelled.set(true);
-            try { task.step(); throw new AssertionError("Ignored cancellation"); } catch (CancellationException expected) {}
-        }
-        check(budget.reservedBytes() == 0, "Cancelled union retained storage"); requests++;
+        CapturedStateTest.cancelLive(entries, "out", 4, stock, Map.of()); requests++;
     }
 
     /** Literal witness constructed from original physical keys before solving. */

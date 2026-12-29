@@ -176,6 +176,79 @@ public final class CapturedStateTest {
         verify(plan, stock);
     }
 
+    record Product(GraphPlan<String> plan, CapturedStatePlanning.Outcome outcome, PlanningBudget budget) {
+        GraphPlan<String> verified() {
+            check(plan != null && outcome.status() == CapturedStatePlanning.Status.VERIFIED,
+                    "No physical product witness: " + outcome + "; " + budget.diagnostics());
+            return plan;
+        }
+    }
+
+    static Product solveProduct(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n,
+                                Map<String, Long> seeds, boolean force, long cap) {
+        var budget = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime); budget.enableMetrics();
+        Product solved; long paid;
+        try (var work = new CapturedStatePlanning<>(entries, "product", n, stock, Set.of(), seeds, false, force, budget)) {
+            paid = bounded(work, budget);
+            solved = new Product(work.result(), work.outcome(), budget);
+        }
+        check(budget.reservedBytes() == 0 && budget.nodes() == paid, "Product cleanup resumed work or leaked storage");
+        PlanningCostTraceTest.conserved(budget);
+        return solved;
+    }
+
+    /** Cancellation is tested mid-search and at the last unpublished cursor.
+     * Side effects or a faster path must not invalidate the test just because
+     * the planner no longer needs a particular repair diagnostic. */
+    static void cancelLive(List<CapturedCatalog.Entry<String>> entries, String target, long amount,
+                           Map<String, Long> stock, Map<String, Long> seeds) {
+        int visits = 0;
+        var baseline = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
+        try (var task = new CapturedStatePlanning<>(entries, target, amount, stock, Set.of(), seeds, false, false, baseline)) {
+            while (!task.step()) visits++;
+            if (task.result() != null) {
+                PlanVerifier.verify(task.result());
+                PlanVerifier.verifyRuntimeInventory(task.result());
+            }
+        }
+        check(baseline.reservedBytes() == 0 && visits > 1, "No live state continuation");
+        for (int cut : new int[]{visits / 2, visits}) {
+            var b = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
+            try (var task = new CapturedStatePlanning<>(entries, target, amount, stock, Set.of(), seeds, false, false, b)) {
+                for (int i = 0; i < cut; i++) check(!task.step() && task.result() == null, "Early state publication");
+                long before = b.nodes();
+                b.cancel();
+                try { task.step(); throw new AssertionError("Ignored state cancellation"); }
+                catch (CancellationException cancelled) {
+                    check(b.nodes() == before && task.result() == null, "Cancelled state search advanced or published");
+                }
+            }
+            check(b.reservedBytes() == 0, "Cancelled state cursor retained workspace");
+        }
+    }
+
+    // A rejected batched charge includes all attempted units. Never infer
+    // unauthorized execution from its width. A successful step must stay
+    // in budget, and an interrupted one cannot expose an unpaid plan.
+    static long bounded(CapturedStatePlanning<String> task, PlanningBudget b) {
+        try {
+            boolean done;
+            do {
+                done = task.step();
+                check(!b.workRejected(), "State continuation advanced past a rejected charge");
+            } while (!done);
+            check(task.outcome().status() != CapturedStatePlanning.Status.RUNNING, "Missing terminal status");
+        } catch (PlanningBudget.Exhausted stop) {
+            requestStopped(b, stop);
+            check(task.result() == null, "Interrupted cursor returned a partial plan");
+        }
+        return b.nodes();
+    }
+
+    static void requestStopped(PlanningBudget b, PlanningBudget.Exhausted stop) {
+        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.workRejected(), "Misreported state limit");
+    }
+
     private static void scopesAndLimits() {
         var family = new Family(1, false);
         var source = entry("make", List.of(tool(family, 1, 1, CapturedRecipe.InputMode.INDIVISIBLE), ordinary("raw")), "product");
@@ -211,20 +284,36 @@ public final class CapturedStateTest {
 
         budget = new PlanningBudget(0, 512, 1 << 20, () -> false, System::nanoTime);
         try (var work = new CapturedStatePlanning<>(List.of(source), "product", 1, stock, Set.of(), Map.of(), false, false, budget)) {
-            check(work.step() && work.result() == null, "Optional state work stole a tiny solve budget");
+            try {
+                while (!work.step()) {}
+                check(work.result() != null && work.result().feasible() && !budget.workRejected(), "Lost in-budget solution");
+                verify(work.result(), stock);
+            } catch (PlanningBudget.Exhausted limit) {
+                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && work.result() == null && budget.workRejected(),
+                        "Tiny budget produced a partial witness");
+            }
         }
-        check(budget.searchWork() == 0 && budget.reservedBytes() == 0, "Tiny-budget refusal spent search work");
+        check(budget.reservedBytes() == 0, "Tiny-budget state attempt leaked");
 
         var huge = new Family(1, false);
         var longOrder = entry("long", List.of(tool(huge, 1L << 31, 1, CapturedRecipe.InputMode.INDIVISIBLE), ordinary("raw")), "product");
         budget = new PlanningBudget(0, 50000, 64L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedStatePlanning<>(List.of(longOrder), "product", 1_000_000_000,
                 Map.of("tool2147483648", 1L, "raw", 1_000_000_000L), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) {}
-            check(work.result() == null, "An unverified billion-use restoration escaped the local allowance");
-            check(huge.transitions < 10000, "Actually selected uses expanded without a cancellation/work boundary");
+            try {
+                while (true) {
+                    long start = huge.transitions;
+                    if (work.step()) break;
+                    check(huge.transitions - start < 10000, "Restoration did not yield between paid transitions");
+                }
+            }
+            catch (PlanningBudget.Exhausted limit) {
+                check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(), "Wrong restoration cutoff");
+            }
+            check(work.result() == null, "Unverified billion-use restoration escaped the request");
+            check(huge.transitions <= budget.nodes(), "Unmetered tool expansion");
         }
-        check(budget.searchWork() < 50000 && budget.reservedBytes() == 0, "Long restoration exhausted the parent or retained workspace");
+        check(budget.searchWork() <= 50001 && budget.reservedBytes() == 0, "Long restoration overran its request or retained workspace");
     }
 
     private static GraphPlan<String> solve(List<CapturedCatalog.Entry<String>> entries, long amount, Map<String, Long> stock) {

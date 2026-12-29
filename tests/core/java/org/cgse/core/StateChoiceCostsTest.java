@@ -91,9 +91,10 @@ public final class StateChoiceCostsTest {
         try (var policy = StateChoiceRepair.<Long>create(budget)) {
             policy.protect(needed);
             for (int i = 0; i < 32_769; i++) budget.check();
-            check(!policy.refineCosts(needed, List.of(used), List.of(9L, Long.MAX_VALUE)), "Analysis renewed scout lifetime");
+            check(policy.refineCosts(needed, List.of(used), List.of(9L, Long.MAX_VALUE)) &&
+                    policy.cost(used, Long.MAX_VALUE) != policy.cost(used, 9L), "Unrelated work discarded useful cost feedback");
         }
-        check(budget.reservedBytes() == 0, "Expired cost policy leaked");
+        check(budget.reservedBytes() == 0, "Resumed cost policy leaked");
         budget = new PlanningBudget(0, 1_000_000, 900, () -> false, System::nanoTime);
         try (var policy = StateChoiceRepair.<Long>create(budget)) {
             check(policy.protect(needed), "Ordinary policy should fit");

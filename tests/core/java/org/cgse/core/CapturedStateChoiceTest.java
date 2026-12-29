@@ -10,7 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A forced material order can still have more than one physical tool assignment. */
 public final class CapturedStateChoiceTest {
@@ -87,7 +86,7 @@ public final class CapturedStateChoiceTest {
         try (var work = new CapturedStatePlanning<>(impossible, "product", 1, stock(1, 1, false, 1, 0), Set.of(), Map.of(), false, false, budget)) {
             while (!work.step()) {}
             check(work.result() == null, "Preservation preferences invented a third tool");
-            check(budget.diagnostics().contains("retry_entity_choices"), "Did not exercise conflicting preferences");
+            check(work.outcome().status() == CapturedStatePlanning.Status.DECLINED, "Conflict became a successful result");
         }
         check(budget.reservedBytes() == 0 && budget.searchWork() < 500_000, "Unrepairable preferences renewed work");
         budget = budget(40_000_000);
@@ -115,17 +114,7 @@ public final class CapturedStateChoiceTest {
     }
 
     private static void cancelled() {
-        var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        boolean seen = false;
-        try (var work = new CapturedStatePlanning<>(entries(1, 1, false, false, 0), "product", 7,
-                stock(1, 1, false, 7, 0), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) {
-                if (budget.diagnostics().contains("retry_entity_choices")) { cancel.set(true); break; }
-            }
-            try { work.step(); } catch (java.util.concurrent.CancellationException expected) { seen = true; }
-        }
-        check(cancel.get() && seen && budget.reservedBytes() == 0, "Cancelled choice replay retained inventory / scores");
+        CapturedStateTest.cancelLive(entries(1, 1, false, false, 0), "product", 7, stock(1, 1, false, 7, 0), Map.of());
     }
 
     private static List<CapturedCatalog.Entry<String>> entries(int colors, int tools, boolean mixed, boolean paired, int permutation) {

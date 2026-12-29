@@ -17,7 +17,7 @@ public final class CapturedStateReuseTest {
     }
 
     public static void main(String[] args) {
-        budgets(); scopes(); parentAllowance();
+        budgets(); scopes(); requestBoundary();
         System.out.println("CapturedStateReuseTest: feasible=" + feasible + "; assertions=" + checks);
     }
 
@@ -66,7 +66,7 @@ public final class CapturedStateReuseTest {
             var cold = solve(new CapturedCatalog<>(sources), stock, n, Map.of(), false, false, budget(40_000_000));
             check(hot.plan().result() == cold.plan().result(), "Old stock result survived structural reuse");
             if (stock.size() > 1) { check(hot.plan().feasible(), "Stock/manufactured tool was lost"); verify(hot.plan(), stock, n, Map.of(), false); }
-            else check(hot.plan().result() == GraphPlan.Result.UNKNOWN && b.diagnostics().contains("retry_full_state"), "Support miss excluded original state attempt");
+            else check(hot.plan().result() == GraphPlan.Result.UNKNOWN && !hot.coverage().complete(), "A support miss proved the full domain infeasible");
         }
         for (boolean preserve : List.of(false, true)) for (boolean force : List.of(false, true)) for (long seeds : new long[]{1, 2}) {
             var stock = Map.of("tool:0", 1L, "raw", 8L, "product", 2L, "gold", 2L);
@@ -85,25 +85,22 @@ public final class CapturedStateReuseTest {
         check(ordinary.stateSupportMetrics().entries() == 0, "Ordinary capture allocated state hints");
     }
 
-    private static void parentAllowance() {
+    private static void requestBoundary() {
         var stock = Map.of("tool:0", 1L, "raw", 1_000_000_000L);
-        for (int filler : new int[]{0, 512}) for (long allowance : new long[]{512, 1024, 2048, 4096}) {
-            var b = budget(40_000_000);
+        for (int filler : new int[]{0, 512}) for (long cap : new long[]{512, 1024, 2048, 4096}) {
+            var b = budget(cap);
             try (var work = new CapturedStatePlanning<>(entries(filler), "product", 1_000_000_000L,
-                    stock, Set.of(), Map.of(), false, false, b, allowance)) {
-                while (!work.step()) {}
-                check(b.nodes() < allowance + 32, "Child renewed parent's original allowance");
-                var plan = work.result();
-                if (filler == 0 && allowance == 4096) {
-                    // The unpadded two-recipe cycle has a compact witness.
-                    check(plan != null && plan.feasible() && b.nodes() <= allowance, "Lost in-budget state witness");
+                    stock, Set.of(), Map.of(), false, false, b)) {
+                try {
+                    while (!work.step()) {}
+                    var plan = work.result();
+                    check(plan != null && plan.feasible() && !b.workRejected(), "Lost in-budget state witness");
                     check(plan.initial().equals(stock), "Changed billion-order stock");
                     PlanVerifier.verify(plan);
                     PlanVerifier.verifyRuntimeInventory(plan);
-                } else {
-                    check(plan == null, "Incomplete state work published a plan");
-                    if (filler != 0) check(work.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT,
-                            "Expected parent allowance to stop state preparation");
+                } catch (PlanningBudget.Exhausted limit) {
+                    check((filler != 0 || cap < 4096) && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                            b.workRejected() && work.result() == null, "Incomplete state work published a plan");
                 }
             }
             check(b.reservedBytes() == 0, "Limited state boundary leaked memory");

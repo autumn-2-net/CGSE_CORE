@@ -29,8 +29,7 @@ public final class CapturedStateForcedWearTest {
             check(budget.reservedBytes() == 0 && budget.searchWork() < 600_000 && budget.peakBytes() < (48L << 20), "Forced proof leaked / inflated work");
             maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); positives++;
         }
-        cancelled();
-        for (int ending = 0; ending < 3; ending++) completionHandoff(ending);
+        completionHandoff();
         System.out.println("CapturedStateForcedWearTest: positives=" + positives + "; assertions=" + checks + "; max_work=" + maxWork +
                 "; max_bytes=" + maxBytes + "; longer_known_feasible=72/72; completion_handoffs=3");
     }
@@ -41,60 +40,60 @@ public final class CapturedStateForcedWearTest {
         return new CapturedStateMatchingCostsTest.Fixture(base.entries(), stock, base.n(), base.mode(), base.cohort(), base.amount(), base.manufactured());
     }
 
-    /** Finishing one restored word inherits a deadline, not a fresh search.
-     * Advance the clock explicitly to test both sides of that boundary. */
-    private static void completionHandoff(int ending) throws Exception {
-        var f = fixture(63, 3, 0, true); var budget = budget();
-        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, true, budget)) {
-            CapturedStatePlanning<?> replay = null;
-            while (!work.step()) {
-                var candidate = (CapturedStatePlanning<?>) field(work, "activationReplay");
-                if (candidate != null && (boolean) field(work, "manufacturingReplay") &&
-                        (ending == 2 || field(candidate, "assembly") != null)) { replay = candidate; break; }
+    /** Measure a real verified handoff, then transfer a live cursor to another
+     * thread after unrelated request work. Exact completion, one less unit,
+     * and cancellation must remain distinguishable without stage-name probes. */
+    private static void completionHandoff() throws Exception {
+        var f = fixture(63, 3, 0, true);
+        var baseline = budget();
+        int visits = 0, finalPaidVisit = -1;
+        try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, true, baseline)) {
+            while (true) {
+                long before = baseline.searchWork();
+                boolean done = work.step();
+                if (before != baseline.searchWork()) finalPaidVisit = visits;
+                if (done) break;
+                visits++;
             }
-            check(replay != null, "Missing manufacture completion candidate");
-            long parentEnd = (long) field(work, "workStarted") + (long) field(work, "allowance");
-            long replayStart = (long) field(replay, "workStarted");
-            long completionAllowance = (long) field(replay, "replayCompletionAllowance");
-            check(replayStart + completionAllowance == parentEnd, "Completion renewed the parent deadline");
-            long oldEnd = replayStart + (long) field(replay, "allowance");
-            long stopAt = ending == 1 ? parentEnd : ending == 2 ? replayStart + 8192 : oldEnd;
-            budget.charge(Math.max(1, stopAt - budget.nodes() + 1));
-            if (ending != 0) {
-                check(replay.step() && replay.result() == null &&
-                        replay.outcome().status() == CapturedStatePlanning.Status.LIMITED &&
-                        replay.outcome().reason() == CapturedStatePlanning.Reason.LOCAL_WORK_LIMIT,
-                        "Completion escaped the parent / speculative restoration deadline");
-            } else {
-                while (!worker.submit(work::step).get()) {}
-                check(work.result() != null && work.result().feasible(), "Lost complete word after speculative deadline");
-                CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
-            }
-            check((long) field(replay, "replayCompletionAllowance") == completionAllowance,
-                    "Worker movement replenished completion allowance");
-        } finally { worker.shutdownNow(); }
-        check(budget.reservedBytes() == 0, "Completion handoff leaked");
-    }
-
-    private static void cancelled() throws Exception {
-        var f = fixture(63, 3, 0, true); var cancelled = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, true, budget)) {
-            boolean found = false;
-            while (!work.step()) {
-                Object replay = field(work, "activationReplay");
-                if (replay != null && (boolean) field(work, "manufacturingReplay") && field(replay, "verification") != null) { found = true; break; }
-            }
-            check(found, "No retained forced verifier to cancel"); cancelled.set(true);
-            try { work.step(); throw new AssertionError("Ignored forced-verifier cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-            check(work.result() == null, "Published before forced prefix verification");
+            check(work.result() != null && work.result().feasible(), "Missing manufacture witness");
+            CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
         }
-        check(budget.reservedBytes() == 0, "Cancelled forced verifier leaked");
+        check(baseline.reservedBytes() == 0 && finalPaidVisit > 0 && baseline.searchWork() > 0, "Invalid completion reference");
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        final long cap = 40_000_000;
+        try {
+            for (int ending = 0; ending < 3; ending++) {
+                var cancelled = new AtomicBoolean();
+                var b = new PlanningBudget(0, cap,
+                        40_000_000, 8192, 64L << 20, cancelled::get, System::nanoTime);
+                b.enableMetrics();
+                try (var work = new CapturedStatePlanning<>(f.entries(), "product", f.amount(), f.stock(), Set.of(), Map.of(), false, true, b)) {
+                    for (int i = 0; i < (ending == 2 ? visits : finalPaidVisit); i++)
+                        check(!work.step() && work.result() == null, "Published before final validation");
+                    long sibling = cap - baseline.searchWork() + (ending == 1 ? 1 : 0);
+                    b.charge(sibling);
+                    if (ending == 2) cancelled.set(true);
+                    try {
+                        worker.submit(() -> { while (!work.step()) {} }).get();
+                        check(ending == 0 && work.result() != null && work.result().feasible(), "Completion escaped or missed request boundary");
+                        check(b.searchWork() == sibling + baseline.searchWork() && b.compilationWork() == baseline.compilationWork(),
+                                "Handoff changed paid work");
+                        CapturedStateMatchingCostsTest.verify(work.result(), f, Map.of());
+                    } catch (java.util.concurrent.ExecutionException wrapped) {
+                        var cause = wrapped.getCause();
+                        if (ending == 1 && cause instanceof PlanningBudget.Exhausted failure) {
+                            check(failure.limit() == PlanningBudget.Limit.SEARCH_LIMIT && b.workRejected(),
+                                    "One-unit shortage escaped search limit");
+                        } else if (ending != 2 || !(cause instanceof java.util.concurrent.CancellationException)) throw wrapped;
+                        check(work.result() == null, "Interrupted verification released an incomplete plan");
+                    }
+                }
+                check(b.reservedBytes() == 0, "Completion handoff leaked");
+                PlanningCostTraceTest.conserved(b);
+            }
+        } finally { worker.shutdownNow(); }
     }
 
-    private static Object field(Object owner, String name) throws Exception { var field = owner.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(owner); }
     private static PlanningBudget budget() {
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
         budget.enableMetrics();

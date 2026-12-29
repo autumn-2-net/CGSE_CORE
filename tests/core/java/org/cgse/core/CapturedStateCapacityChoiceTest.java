@@ -11,11 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A still-eligible tool can already have lost the uses required by a later rule. */
 public final class CapturedStateCapacityChoiceTest {
-    private static int checks, cases, feedback;
+    private static int checks, cases;
     private static long maxWork, maxBytes;
     private record Fixture(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock,
                            int colors, int n, long tools, int surplus) {}
@@ -40,16 +39,15 @@ public final class CapturedStateCapacityChoiceTest {
             }
         // Quantities denote physical cohorts, not one allocation node per tool.
         solve(fixture(1, 3, Long.MAX_VALUE / 4, false, 0, 1), false, Map.of(), false);
-        for (int colors : new int[]{1, 2}) {
-            var fixture = fixture(colors, 7, 1, false, 0, 2);
+        for (int colors : new int[]{1, 2}) for (int n : new int[]{3, 7, 9}) for (int order = 0; order < 4; order++) {
+            var fixture = fixture(colors, n, 1, false, order, 2);
             solve(fixture, true, Map.of("red0:2", 1L), false);
-            var stock = new LinkedHashMap<>(fixture.stock()); stock.put("product", 7L);
-            solve(new Fixture(fixture.entries(), stock, colors, 7, 1, 2), true, Map.of("red0:2", 1L), true);
+            var stock = new LinkedHashMap<>(fixture.stock()); stock.put("product", (long) n);
+            solve(new Fixture(fixture.entries(), stock, colors, n, 1, 2), true, Map.of("red0:2", 1L), true);
         }
         boundaries(); handoff(); cancelled();
-        check(feedback > 0, "No delayed-use feedback exercised");
         System.out.println("CapturedStateCapacityChoiceTest: cases=" + cases + "; assertions=" + checks +
-                "; capacity_feedback=" + feedback + "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
+                "; max_work=" + maxWork + "; max_bytes=" + maxBytes);
     }
 
     private static GraphPlan<String> solve(Fixture fixture, boolean publicEntry, Map<String, Long> seeds, boolean force) {
@@ -70,9 +68,8 @@ public final class CapturedStateCapacityChoiceTest {
         }
         check(budget.reservedBytes() == 0, "Restoration retained a tool pool");
         check(budget.searchWork() < 1_000_000 && budget.peakBytes() < (32L << 20), "Small feedback inflated its budget");
-        if (budget.diagnostics().contains("feedback=guaranteed_uses")) feedback++;
         maxWork = Math.max(maxWork, budget.searchWork()); maxBytes = Math.max(maxBytes, budget.peakBytes()); cases++;
-        verify(plan, fixture); return plan;
+        verify(plan, fixture, seeds); return plan;
     }
 
     private static Fixture fixture(int colors, int n, long tools, boolean mixed, int order, int surplus) {
@@ -110,7 +107,7 @@ public final class CapturedStateCapacityChoiceTest {
         check(inventory.get("product").compareTo(BigInteger.valueOf(f.n())) >= 0, "Broken explicit witness");
     }
 
-    private static void verify(GraphPlan<String> plan, Fixture f) {
+    private static void verify(GraphPlan<String> plan, Fixture f, Map<String, Long> required) {
         PlanVerifier.verify(plan); PlanVerifier.verifyRuntimeInventory(plan);
         var inventory = new LinkedHashMap<String, BigInteger>();
         plan.initialExact().forEach((key, amount) -> {
@@ -149,6 +146,8 @@ public final class CapturedStateCapacityChoiceTest {
             }
             cursor.dispatched(batch.runs());
         }
+        required.forEach((key, quantity) -> check(inventory.getOrDefault(key, BigInteger.ZERO)
+                .compareTo(BigInteger.valueOf(quantity)) >= 0, "Lost the physically reserved tool state"));
         // Existing target stock may remain outside the plan's initial reservation.
         check(inventory.getOrDefault("product", BigInteger.ZERO).compareTo(BigInteger.valueOf(f.n())) >= 0, "No final delivery");
     }
@@ -200,7 +199,7 @@ public final class CapturedStateCapacityChoiceTest {
             var budget = budget(cap);
             try (var work = new CapturedStatePlanning<>(f.entries(), "product", 7, f.stock(), Set.of(), Map.of(), false, false, budget)) {
                 try { while (!work.step()) {} } catch (PlanningBudget.Exhausted expected) { /* Unknown. */ }
-                if (work.result() != null) verify(work.result(), f);
+                if (work.result() != null) verify(work.result(), f, Map.of());
             }
             check(budget.reservedBytes() == 0 && budget.searchWork() <= cap + 1, "Feedback renewed work or leaked on limit");
         }
@@ -214,21 +213,14 @@ public final class CapturedStateCapacityChoiceTest {
             while (!done) done = ((visits++ & 1) == 0 ? left : right).submit(() -> {
                 for (int i = 0; i < 64; i++) if (work.step()) return true; return false;
             }).get();
-            check(work.result() != null && visits > 1, "Lost capacity feedback across workers"); verify(work.result(), f);
+            check(work.result() != null && visits > 1, "Lost capacity feedback across workers"); verify(work.result(), f, Map.of());
         } finally { left.shutdownNow(); right.shutdownNow(); }
         check(budget.reservedBytes() == 0, "Worker handoff leaked");
     }
 
     private static void cancelled() {
-        var f = fixture(1, 7, 1, false, 0, 1); var cancel = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancel::get, System::nanoTime); budget.enableMetrics();
-        try (var work = new CapturedStatePlanning<>(f.entries(), "product", 7, f.stock(), Set.of(), Map.of(), false, false, budget)) {
-            while (!work.step()) if (budget.diagnostics().contains("feedback=guaranteed_uses")) { cancel.set(true); break; }
-            check(cancel.get(), "No pending capacity feedback to cancel");
-            try { work.step(); throw new AssertionError("Ignored cancellation"); }
-            catch (java.util.concurrent.CancellationException expected) { checks++; }
-        }
-        check(budget.reservedBytes() == 0, "Cancelled capacity feedback leaked");
+        var f = fixture(1, 7, 1, false, 0, 1);
+        CapturedStateTest.cancelLive(f.entries(), "product", 7, f.stock(), Map.of());
     }
 
     private static CapturedRecipe.Input<String> tool(String id, String key, long amount, boolean mixed) {

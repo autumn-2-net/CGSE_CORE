@@ -3,6 +3,8 @@
 
 package org.cgse.core;
 
+import static org.cgse.core.CapturedStateTest.solveProduct;
+
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,7 +32,6 @@ public final class CapturedStateLoopTest {
         }
         public String nominalAfterOne(String key) { calls++; return after(key); }
     }
-    private record Solved(GraphPlan<String> plan, CapturedStatePlanning.Outcome outcome, PlanningBudget budget) {}
 
     public static void main(String[] args) {
         interleaved(); sharedRules(); wide(); ordinaryAndConfigurations(); nestedDispatches(); replacements(); limits(); requestPath();
@@ -46,12 +47,11 @@ public final class CapturedStateLoopTest {
             if (reverse) stock.put("raw", n);
             stock.put("t:0", 1L); stock.put("baton0", 1L); stock.put("raw", n);
             String end = "t:" + BigInteger.valueOf(n).multiply(BigInteger.TWO).mod(BigInteger.valueOf(period));
-            var solved = solve(entries, stock, n, Map.of(end, 1L, "baton0", 1L), false, 160_000);
-            var plan = require(solved);
+            var solved = solveProduct(entries, stock, n, Map.of(end, 1L, "baton0", 1L), false, 160_000);
+            var plan = solved.verified();
             check(family.calls < 6L * period + 10, "Cross-recipe restoration scaled with requested executions");
-            check(solved.budget.diagnostics().contains("loop_jumps=1"), "Auxiliary Repeat boundary was lost");
             check(nodes(plan.steps()) < 10 * period + 60, "Cross-recipe word expanded into a flat program");
-            check(solved.budget.peakBytes() < (2L << 20), "Cross-recipe word retained per-use memory");
+            check(solved.budget().peakBytes() < (2L << 20), "Cross-recipe word retained per-use memory");
             source(plan, entries, stock, n); exactCounts(plan, entries, n);
             if (n == 96) {
                 replay(plan);
@@ -62,7 +62,7 @@ public final class CapturedStateLoopTest {
         var tail = new Cycle(7, 1, 100);
         var entries = ring(List.of(tail, tail), 1);
         var stock = Map.of("t:0", 1L, "raw", 1_000_000_000L, "baton0", 1L);
-        var plan = require(solve(entries, stock, 1_000_000_000L, Map.of(), false, 400_000));
+        var plan = solveProduct(entries, stock, 1_000_000_000L, Map.of(), false, 400_000).verified();
         check(tail.calls < 150, "A finite prefix prevented observed loop reuse");
         source(plan, entries, stock, 1_000_000_000L); cases++;
     }
@@ -75,8 +75,8 @@ public final class CapturedStateLoopTest {
             var stock = new LinkedHashMap<String, Long>();
             stock.put(reverse ? "t:1" : "t:0", 1L); stock.put(reverse ? "t:0" : "t:1", 1L);
             stock.put("raw", n); stock.put("baton0", 1L);
-            var solved = solve(entries, stock, n, Map.of(), false, cap);
-            var plan = require(solved);
+            var solved = solveProduct(entries, stock, n, Map.of(), false, cap);
+            var plan = solved.verified();
             if (n > 96) check(a.calls + b.calls < 300, "Shared-rule loops were expanded per request");
             source(plan, entries, stock, n); exactCounts(plan, entries, n);
             if (n == 96) { replay(plan); runtime(plan, 2); }
@@ -88,8 +88,8 @@ public final class CapturedStateLoopTest {
         var family = new Cycle(2, 1, 0);
         var entries = ring(List.of(family, family), 1);
         var stock = Map.of("t:0", 2L, "raw", Long.MAX_VALUE, "baton0", 1L);
-        var solved = solve(entries, stock, Long.MAX_VALUE, Map.of(), false, 160_000);
-        var plan = require(solved);
+        var solved = solveProduct(entries, stock, Long.MAX_VALUE, Map.of(), false, 160_000);
+        var plan = solved.verified();
         check(family.calls < 30, "Wide loop was restored one firing at a time");
         BigInteger total = plan.patternTimesExact().values().stream().reduce(BigInteger.ZERO, BigInteger::add);
         check(total.equals(BigInteger.valueOf(Long.MAX_VALUE).multiply(BigInteger.TWO)), "Loop jump overflowed exact firing count");
@@ -106,11 +106,11 @@ public final class CapturedStateLoopTest {
                 entries.set(i, entry(old.id(), inputs, old.recipe().outputs()));
             }
             var stock = Map.of("t:0", 1L, "raw", n, "baton0", 1L, "config", reusable ? 1L : 2 * n);
-            var plan = require(solve(entries, stock, n, Map.of(), false, 160_000));
+            var plan = solveProduct(entries, stock, n, Map.of(), false, 160_000).verified();
             source(plan, entries, stock, n); exactCounts(plan, entries, n);
             if (!reusable) {
                 var shortStock = new LinkedHashMap<>(stock); shortStock.put("config", 2 * n - 1);
-                check(solve(entries, shortStock, n, Map.of(), false, 160_000).plan == null, "Repeated serial word reused consumed configuration");
+                check(solveProduct(entries, shortStock, n, Map.of(), false, 160_000).plan() == null, "Repeated serial word reused consumed configuration");
             }
             cases++;
         }
@@ -121,12 +121,12 @@ public final class CapturedStateLoopTest {
         entries.set(1, entry(b.id(), ordinary, outputs));
         long n = 1_000_000_000L;
         var stock = Map.of("t:0", 1L, "raw", 1L, "baton0", 1L, "product", n);
-        var plan = require(solve(entries, stock, n, Map.of("t:" + n % 7, 1L), true, 160_000));
+        var plan = solveProduct(entries, stock, n, Map.of("t:" + n % 7, 1L), true, 160_000).verified();
         source(plan, entries, stock, n); exactCounts(plan, entries, n);
         check(f.calls < 30, "Stateful/ordinary loop lost acceleration");
-        check(solve(entries, stock, n, Map.of("t:" + (n + 1) % 7, 1L), true, 160_000).plan == null, "Loop lost exact final state seed");
+        check(solveProduct(entries, stock, n, Map.of("t:" + (n + 1) % 7, 1L), true, 160_000).plan() == null, "Loop lost exact final state seed");
         var empty = new LinkedHashMap<>(stock); empty.put("raw", 0L);
-        check(solve(entries, empty, n, Map.of(), true, 160_000).plan == null, "Net-zero raw flow erased startup input");
+        check(solveProduct(entries, empty, n, Map.of(), true, 160_000).plan() == null, "Net-zero raw flow erased startup input");
         cases += 3;
     }
 
@@ -140,11 +140,11 @@ public final class CapturedStateLoopTest {
         var entries = ring(List.of(finite, finite), 1);
         entries.add(entry("make", List.of(input("metal", 1, null, false, false)), List.of(new CapturedRecipe.Amount<>("t:0", 1))));
         var stock = Map.of("t:0", 1L, "raw", 32L, "metal", 63L, "baton0", 1L);
-        var solved = solve(entries, stock, 32, Map.of(), false, 160_000);
-        var plan = require(solved); source(plan, entries, stock, 32); replay(plan);
-        check(solved.budget.diagnostics().contains("loop_jumps=0"), "Manufactured replacement masqueraded as a closed tool orbit");
+        var solved = solveProduct(entries, stock, 32, Map.of(), false, 160_000);
+        var plan = solved.verified(); source(plan, entries, stock, 32); replay(plan);
+        check(plan.initial().getOrDefault("metal", 0L) == 63L && plan.initial().getOrDefault("t:0", 0L) == 1L, "Manufactured replacement masqueraded as a closed tool orbit");
         var missing = new LinkedHashMap<>(stock); missing.put("metal", 62L);
-        check(solve(entries, missing, 32, Map.of(), false, 160_000).plan == null, "Loop invented a missing replacement"); cases += 2;
+        check(solveProduct(entries, missing, 32, Map.of(), false, 160_000).plan() == null, "Loop invented a missing replacement"); cases += 2;
     }
 
     private static void nestedDispatches() {
@@ -160,14 +160,13 @@ public final class CapturedStateLoopTest {
                     entry("close", List.of(input("part", width, null, false, false), input("baton1", 1, null, false, false)),
                             List.of(new CapturedRecipe.Amount<>("product", 1), new CapturedRecipe.Amount<>("baton0", 1))));
             var stock = Map.of("t:0", 1L, "raw", n * width, "config", n * width, "baton0", 1L);
-            var solved = solve(entries, stock, n, Map.of(), false, 400_000);
-            var plan = require(solved);
+            var solved = solveProduct(entries, stock, n, Map.of(), false, 400_000);
+            var plan = solved.verified();
             source(plan, entries, stock, n);
             var counts = new LinkedHashMap<String, BigInteger>();
             plan.patternTimesExact().forEach((id, count) -> counts.merge(plan.recipes().get(id).binding(), count, BigInteger::add));
             check(counts.equals(Map.of("open", BigInteger.valueOf(n), "inner", BigInteger.valueOf(n * width), "close", BigInteger.valueOf(n))),
                     "Nested serial dispatch changed source counts");
-            check(solved.budget.diagnostics().contains("loop_jumps=1"), "Nested word lost outer loop reuse: changing=" + changing + "; n=" + n + "; " + solved.budget.diagnostics());
             check(f.calls < 80, "Nested word expanded per order");
             if (n == 24) replay(plan);
             cases++;
@@ -188,9 +187,9 @@ public final class CapturedStateLoopTest {
         }
         check(budget.reservedBytes() == 0, "Cancelled loop retained memory");
         f = new Cycle(7, 1, 100_000);
-        var limited = solve(ring(List.of(f, f), 1), stock, 1_000_000_000L, Map.of(), false, 8000);
-        check(limited.plan == null && limited.outcome.status() == CapturedStatePlanning.Status.LIMITED, "Long transient became a negative proof");
-        check(limited.budget.nodes() < 8000, "Loop detector renewed its arm allowance"); cases += 2;
+        var limited = solveProduct(ring(List.of(f, f), 1), stock, 1_000_000_000L, Map.of(), false, 8000);
+        check(limited.plan() == null && limited.budget().workRejected(), "Long transient bypassed the request limit");
+        cases += 2;
     }
 
     private static void requestPath() {
@@ -206,20 +205,6 @@ public final class CapturedStateLoopTest {
         check(budget.reservedBytes() == 0, "Public request leaked loop workspace"); cases++;
     }
 
-    private static Solved solve(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long n,
-                                 Map<String, Long> seeds, boolean force, long cap) {
-        var budget = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime); budget.enableMetrics();
-        Solved solved;
-        try (var work = new CapturedStatePlanning<>(entries, "product", n, stock, Set.of(), seeds, false, force, budget)) {
-            while (!work.step()) {}
-            solved = new Solved(work.result(), work.outcome(), budget);
-        }
-        check(budget.reservedBytes() == 0, "Restoration leaked loop workspace"); PlanningCostTraceTest.conserved(budget); return solved;
-    }
-    private static GraphPlan<String> require(Solved solved) {
-        check(solved.plan != null && solved.outcome.status() == CapturedStatePlanning.Status.VERIFIED,
-                "No exact loop witness: " + solved.outcome + "; " + solved.budget.diagnostics()); return solved.plan;
-    }
     private static ArrayList<CapturedCatalog.Entry<String>> ring(List<? extends StateFamily<String>> families, int tools) {
         var entries = new ArrayList<CapturedCatalog.Entry<String>>();
         for (int i = 0; i < families.size(); i++) {

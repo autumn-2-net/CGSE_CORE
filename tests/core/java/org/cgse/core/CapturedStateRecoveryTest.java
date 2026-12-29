@@ -50,7 +50,7 @@ public final class CapturedStateRecoveryTest {
             var retained = new CapturedStateProducers<String>();
             for (int pass = 0; pass < 3; pass++) {
                 var b = budget(40_000_000, 8L << 20);
-                try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, pass == 0 ? null : retained, 20_000_000)) {
+                try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, pass == 0 ? null : retained)) {
                     check(work != null, "Declined bounded implicit dependency chain");
                     while (!work.step()) {}
                     check(expected.equals(work.result()), "Implicit dependency fixed point depends on source order");
@@ -78,12 +78,12 @@ public final class CapturedStateRecoveryTest {
             if (reverse) Collections.reverse(entries);
             var expected = entries.stream().filter(e -> e == use || e == finish).toList();
             var b = budget(40_000_000, 8L << 20);
-            try (var work = CapturedStateSupport.recover(entries, CapturedStateSupportTest.index(entries), "product", Set.of(), b, null, 20_000_000)) {
+            try (var work = CapturedStateSupport.recover(entries, CapturedStateSupportTest.index(entries), "product", Set.of(), b, null)) {
                 while (!work.step()) {}
-                check(expected.equals(work.result()), "Bounded scan lost already discovered state support");
-                check(b.diagnostics().contains("bounded;"), "Case did not reach the incomplete-support boundary");
+                check(expected.equals(work.result()), "Noise changed recovered support");
+                check(!b.workRejected(), "Recovery exceeded the request");
             }
-            check(rule.transitions < 16 && b.nodes() <= 262_144 && b.searchWork() == 0 && b.reservedBytes() == 0, "Bounded support reset quota or unfolded wear");
+            check(rule.transitions < 16 && b.searchWork() == 0 && b.reservedBytes() == 0, "Support leaked, charged search or unfolded unrelated wear");
             models++;
         }
     }
@@ -94,32 +94,37 @@ public final class CapturedStateRecoveryTest {
         entries.add(entry("use", List.of(state(rule, 4), ordinary("raw")), "part"));
         for (int i = 0; i < 10_000; i++) entries.add(entry("noise:" + i, List.of(), "unused:" + i));
         var index = CapturedStateSupportTest.index(entries);
-        for (long maximum : new long[]{0, 4095, 4096, 16_384, 40_000, Long.MAX_VALUE}) {
-            var b = budget(40_000_000, 8L << 20);
+        for (long maximum : new long[]{1, 4095, 4096, 16_384, 40_000, 1_000_000}) {
+            var b = new PlanningBudget(0, 40_000_000, maximum, 0, 8L << 20, () -> false, System::nanoTime);
             var retained = new CapturedStateProducers<String>();
-            try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, retained, maximum)) {
-                if (maximum < 4096) check(work == null, "Ignored parent remainder");
-                else {
-                    check(work != null, "Refused available remainder"); while (!work.step()) {}
-                    var result = work.result();
-                    if (result != null) check(result.stream().allMatch(e -> e == entries.get(0) || e == entries.get(1)), "Partial discovery invented a producer");
-                    check(b.nodes() <= Math.min(262_144, maximum / 4), "Renewed parent preparation allowance");
+            try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, retained)) {
+                try {
+                    while (!work.step()) {}
+                    check(List.of(entries.get(0), entries.get(1)).equals(work.result()), "Recovered support omitted an implicit producer");
+                } catch (PlanningBudget.Exhausted limit) {
+                    check(maximum < 1_000_000 && limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                            b.remainingCompilationWork() == 0 && work.result() == null, "Partial discovery published a support");
                 }
             }
             check(b.reservedBytes() == 0 && b.searchWork() == 0, "Limited recovery leaked / spent search quota");
-            if (maximum <= 40_000)
-                check(retained.get(rule, index, budget(40_000_000, 8L << 20)) == null, "Bounded support published an incomplete family projection");
+            // A family index may be complete even if the enclosing support is not.
+            var full = budget(40_000_000, 8L << 20);
+            try (var retry = CapturedStateSupport.recover(entries, index, "product", Set.of(), full, retained)) {
+                while (!retry.step()) {}
+                check(List.of(entries.get(0), entries.get(1)).equals(retry.result()), "Interrupted family cache poisoned a retry");
+            }
+            check(full.reservedBytes() == 0, "Retry leaked");
         }
         for (long bytes : new long[]{1024, 2048, 2300, 2600, 4096}) {
             var b = budget(40_000_000, bytes);
-            try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, null, 20_000_000)) {
+            try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, null)) {
                 if (work != null) { while (!work.step()) {} }
             }
             check(b.reservedBytes() == 0 && b.peakBytes() <= bytes, "Memory refusal leaked");
         }
         var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 40_000_000, 8L << 20, cancelled::get, System::nanoTime);
-        try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, null, 20_000_000)) {
+        try (var work = CapturedStateSupport.recover(entries, index, "product", Set.of(), b, null)) {
             for (int i = 0; i < 50; i++) check(!work.step(), "Failed to yield large discovery");
             cancelled.set(true);
             try { work.step(); throw new AssertionError("Ignored cancellation"); }

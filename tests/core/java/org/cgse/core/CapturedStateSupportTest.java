@@ -125,12 +125,15 @@ public final class CapturedStateSupportTest {
             }
             check(budget.reservedBytes() == 0 && budget.peakBytes() <= bytes, "Support memory refusal leaked");
         }
-        budget = budget(16_384, 8L << 20);
+        budget = budget(1024, 8L << 20);
         try (var work = CapturedStateSupport.create(entries, index, "target", Set.of(), budget)) {
-            while (!work.step()) {}
-            check(work.result() == null && budget.diagnostics().contains("reason=work_limit"), "Incomplete family scan became full support");
+            try { while (!work.step()) {} throw new AssertionError("Early producer scan completion"); }
+            catch (PlanningBudget.Exhausted exhausted) {
+                check(work.result() == null && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT &&
+                        budget.remainingCompilationWork() == 0, "Incomplete family scan became full support");
+            }
         }
-        check(budget.reservedBytes() == 0 && budget.nodes() <= 1025, "Support renewed local work quota");
+        check(budget.reservedBytes() == 0 && budget.nodes() <= 1025, "Support renewed the compilation budget");
         var cancel = new AtomicBoolean();
         budget = new PlanningBudget(0, 40_000_000, 8L << 20, cancel::get, System::nanoTime);
         try (var work = CapturedStateSupport.create(entries, index, "target", Set.of(), budget)) {
@@ -143,10 +146,12 @@ public final class CapturedStateSupportTest {
         var wide = new ArrayList<CapturedCatalog.Entry<String>>();
         for (int i = 0; i < 129; i++) wide.add(new CapturedCatalog.Entry<>("producer:" + i, "producer:" + i,
                 new CapturedRecipe<>(List.of(), List.of(new CapturedRecipe.Amount<>("target", 1)), false, false)));
+        var expected = List.copyOf(wide);
+        wide.add(entries.get(1));
         budget = budget(40_000_000, 8L << 20);
         try (var work = CapturedStateSupport.create(wide, index(wide), "target", Set.of(), budget)) {
             while (!work.step()) {}
-            check(work.result() == null && budget.diagnostics().contains("reason=source_limit"), "Truncated a requested provider list");
+            check(expected.equals(work.result()), "Truncated a requested provider list");
         }
         check(budget.reservedBytes() == 0, "Wide support leaked");
     }
