@@ -51,19 +51,18 @@ public final class CountPricedHandoffTest {
              var search = new CountViewSearch(views, budget)) {
             if (!search.startPricedSearch(null, reflected ? signs : null)) throw new AssertionError("No table");
             long before = budget.searchWork();
-            while (!search.step()) {}
+            CountFrontierChecks.visit(budget, grant, search::step);
             // Both startup and preparation must be paid just once. Two
             // independently rounded counters can differ by one unit.
             if (Math.abs(budget.searchWork() - before - search.work()) > 1) throw new AssertionError("Accounting");
             if (cancel && search.counts() == null) stop.set(true);
-            // An entire ordinary grant is ample for initial service on
-            // this family. Count preparation and restoration in that cost.
-            long window = CountPortfolioPolicy.MAX_QUANTUM;
+            // Include setup and coordinate restoration in the original work cap.
+            long window = 32_768;
             while (search.counts() == null && budget.searchWork() < window) {
                 if (search.infeasible() || !search.retained()) throw new AssertionError("Lost frontier");
                 long old = budget.searchWork();
-                search.resume(grant);
-                while (!search.step()) {}
+                search.resume();
+                CountFrontierChecks.visit(budget, grant, search::step);
                 if (budget.searchWork() == old && search.counts() == null)
                     throw new AssertionError("Repeated empty visit");
             }

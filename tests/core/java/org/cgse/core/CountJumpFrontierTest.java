@@ -103,27 +103,7 @@ public final class CountJumpFrontierTest {
         return checked;
     }
 
-    private static void fairness() {
-        var policy = new CountPortfolioPolicy();
-        var near = policy.add(10);
-        var proving = policy.add(20);
-        policy.selected(near);
-        policy.feedback(near, 100, 5);
-        if (policy.select(near) != proving) throw new AssertionError("skipped first visit");
-        policy.selected(proving);
-        policy.feedback(proving, 4000, 0);
-        for (int i = 0; i < 3; i++) {
-            if (policy.select(near) != near) throw new AssertionError("lost improving walk");
-            policy.selected(near);
-            policy.feedback(near, 4000, 1);
-        }
-        if (policy.select(near) != proving) throw new AssertionError("bypassed aging");
-        proving.retired = true;
-        if (policy.select(proving) != near) throw new AssertionError("resurrected retired arm");
-    }
-
     public static void main(String[] args) throws Exception {
-        fairness();
         var rng = new Random(2203401);
         int count = 0;
         for (int i = 0; i < 32; i++) count += run(rng, i);

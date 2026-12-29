@@ -14,7 +14,7 @@ public final class HistoricalViewOracleTest {
    for(int r=0;r<3+sample%7;r++){var terms=new LinkedHashMap<Integer,BigInteger>();for(int i=0;i<vars;i++){int c=random.nextInt(9)-4;if(c!=0)terms.put(i,bi(c*3));}var row=new ExactLinearProgram.Constraint(terms,bi((random.nextInt(15)-6)*3));rows.add(row);if(r%2==0)rows.add(row);}
    boolean reachable=oracle(rows,vars);var budget=new PlanningBudget(0,500000,64L<<20,()->false,System::nanoTime);
    try(var models=CountModelViews.create(rows,lo,hi,budget)){models.compileLight();try(var search=new CountViewSearch(models,budget)){
-    for(int turn=0;turn<8;turn++){search.resume(32768);while(!search.step()){}if(search.counts()!=null||search.infeasible()||!search.retained())break;}
+    for(int turn=0;turn<8;turn++){search.resume();CountFrontierChecks.visit(budget,8192,search::step);if(search.counts()!=null||search.infeasible()||!search.retained())break;}
     var point=HistoricalCountAssertions.result(rows,lo,hi,search.counts(),search.infeasible());
     if(point!=null){if(!reachable)throw new AssertionError("false witness");solved++;}
     else if(search.infeasible()){if(reachable)throw new AssertionError("false proof");proofs++;}else unknown++;
@@ -24,7 +24,7 @@ public final class HistoricalViewOracleTest {
   var budget=new PlanningBudget(0,200000,128L<<20,()->false,System::nanoTime);
   var rows=List.of(new ExactLinearProgram.Constraint(Map.of(0,bi(-1),1,bi(2),2,bi(1)),bi(-1)),new ExactLinearProgram.Constraint(Map.of(0,bi(1),1,bi(-1)),bi(0)));
   try(var models=CountModelViews.create(rows,new BigInteger[]{bi(0),bi(0),bi(0)},new BigInteger[]{null,null,bi(0)},budget)){models.compileLight();try(var search=new CountViewSearch(models,budget)){
-   for(int turn=0;turn<3;turn++){long before=budget.nodes();search.resume(8192);while(!search.step()){}if(budget.nodes()-before>12288)throw new AssertionError("quota replenished during handoff");if(search.counts()!=null)throw new AssertionError("feedback contradiction witness");if(search.infeasible()||!search.retained())break;}
+   for(int turn=0;turn<3;turn++){long before=budget.nodes();search.resume();CountFrontierChecks.visit(budget,8192,search::step);if(budget.nodes()-before>12288)throw new AssertionError("quota replenished during handoff");if(search.counts()!=null)throw new AssertionError("feedback contradiction witness");if(search.infeasible()||!search.retained())break;}
    System.out.println("RESUME retained="+search.retained()+" work="+budget.nodes()+" "+budget.diagnostics());
   }}if(budget.reservedBytes()!=0)throw new AssertionError("retained workspace leak");
   if(unknown!=0)throw new AssertionError("finite oracle budget regressions: "+unknown);

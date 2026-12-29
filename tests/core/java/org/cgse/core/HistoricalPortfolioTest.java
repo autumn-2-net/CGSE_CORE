@@ -8,28 +8,52 @@ import java.util.*;
 public final class HistoricalPortfolioTest {
     public static void main(String[] args) {
         for (int seed = 0; seed < 100; seed++) {
-            var a = new CountPortfolioPolicy(); var b = new CountPortfolioPolicy();
-            var x = new ArrayList<CountPortfolioPolicy.Arm>(); var y = new ArrayList<CountPortfolioPolicy.Arm>();
-            var random = new Random(seed); int n = 2 + random.nextInt(30);
-            for (int i = 0; i < n; i++) { long cost = random.nextInt(100000); x.add(a.add(cost)); y.add(b.add(cost)); }
-            for (int t = 0; t < 3000; t++) {
-                var mode = CountPortfolioPolicy.Mode.values()[(t / 1000) % 3]; a.mode(mode); b.mode(mode);
-                int disabled = t / 17 % n;
-                for (int i = 0; i < n; i++) { x.get(i).eligible = i != disabled; y.get(i).eligible = i != disabled; }
-                var p = a.select(); var q = b.select();
-                if (p == null || !p.eligible || p.retired || x.indexOf(p) != y.indexOf(q)) throw new AssertionError("Invalid/scaled selection");
-                long remaining = t % 23 == 0 ? 1 : t % 13 == 0 ? Long.MAX_VALUE : 100000;
-                long amount = a.quantum(p, remaining);
-                if (amount <= 0 || amount > remaining || amount > CountPortfolioPolicy.MAX_QUANTUM || amount != b.quantum(q, remaining))
-                    throw new AssertionError("Quantum ignored budget or progress units");
-                a.selected(p); b.selected(q);
-                long spent = amount + random.nextInt(10000), gain = random.nextInt(5) == 0 ? 0 : random.nextInt(10000);
-                a.feedback(p, spent, gain); b.feedback(q, spent, gain * 7);
-                if (!Double.isFinite(p.reward) || p.work < 0 || p.waiting < 0) throw new AssertionError("Invalid feedback state");
+            var budget = new PlanningBudget(0, 1_000_000_000, () -> false);
+            var a = new AnytimeQueue(budget);
+            var b = new AnytimeQueue(budget);
+            var x = new ArrayList<AnytimeQueue.Ticket>();
+            var y = new ArrayList<AnytimeQueue.Ticket>();
+            var random = new Random(seed);
+            int n = 2 + random.nextInt(30);
+            int[] visits = new int[n];
+            for (int i = 0; i < n; i++) {
+                long cost = random.nextInt(100000);
+                x.add(a.add(i, cost, 0));
+                y.add(b.add(i, cost, 0));
             }
-            for (var arm : x) arm.retired = true;
+            for (int t = 0; t < 3000; t++) {
+                int disabled = t / 17 % n;
+                for (int i = 0; i < n; i++) {
+                    x.get(i).ready(i != disabled);
+                    y.get(i).ready(i != disabled);
+                }
+                var p = a.select();
+                var q = b.select();
+                if (p == null || q == null || p.key().equals(disabled) || !p.key().equals(q.key()))
+                    throw new AssertionError("Skipped eligibility or amplified progress");
+                visits[(int) p.key()]++;
+                int spent = t % 23 == 0 ? 1 : 1 + random.nextInt(10000);
+                boolean gain = t < 1000 ? random.nextBoolean() : t >= 2000 && p.key().equals(0);
+                boolean first = visit(budget, p, spent, gain ? 1 : 0);
+                boolean scaled = visit(budget, q, spent, gain ? 7 : 0);
+                if (first != scaled) throw new AssertionError("Scaled feedback changed deadline");
+            }
+            for (int i = 0; i < n; i++) {
+                if (visits[i] == 0) throw new AssertionError("Starved an eligible frontier");
+                x.get(i).finish();
+                x.get(i).ready(true);
+            }
             if (a.select() != null) throw new AssertionError("Retired portfolio reopened");
         }
-        System.out.println("Historical scheduling: 300000 scaled-feedback decisions, three goals, admission and budget boundaries passed");
+        System.out.println("PASS historical scheduling 300000 decisions, intermittent eligibility, progress scaling");
+    }
+
+    private static boolean visit(PlanningBudget budget, AnytimeQueue.Ticket ticket, long spent, int repetitions) {
+        try (var turn = ticket.begin()) {
+            if (turn.yielded()) throw new AssertionError("Empty visit");
+            budget.charge(spent);
+            for (int i = 0; i < repetitions; i++) turn.progress();
+            return turn.yielded();
+        }
     }
 }

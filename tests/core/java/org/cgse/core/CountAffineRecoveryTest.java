@@ -45,28 +45,28 @@ public final class CountAffineRecoveryTest {
             budget.reserve(hold);
             try {
                 views.addReduced(reduction);
-                search.resume(16384);
+                search.resume();
                 long before = budget.searchTicks();
-                search.resume(16384);
+                search.resume();
                 check(before == budget.searchTicks(), "Repeated a blocked transfer");
                 check((views.reduced() != null) == metadata, "Unexpected registration at the memory boundary");
             } finally {
                 budget.release(hold);
             }
-            search.resume(16384);
+            search.resume();
             if (journal) {
                 var proof = views.domains(v);
                 check(proof.version() == 0 && proof.lower()[0].equals(ZERO) && proof.upper()[0].equals(TEN),
                         "A transferred fact became a proof axiom");
                 budget.proofJournal(null);
-                search.resume(16384);
+                search.resume();
             }
             check(views.reduced() != null, "Missing reduced view after release");
             var now = views.domains(v);
             check(old.lower()[0].equals(ZERO) && old.upper()[0].equals(TEN), "The old root box changed");
             check(now.lower()[0].equals(ONE) && now.upper()[0].equals(valueOf(3)), "Lost a deferred affine endpoint");
             long before = budget.searchTicks();
-            search.resume(16384);
+            search.resume();
             check(before == budget.searchTicks() && now.version() == views.boundVersion(), "Repeated a finished transfer");
         }
         check(budget.reservedBytes() == 0, "Leaked a deferred view");

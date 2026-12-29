@@ -7,6 +7,13 @@ package org.cgse.core;
 final class CountFrontierChecks {
     private CountFrontierChecks() {}
 
+    static void finish(CountViewSearch search, PlanningBudget budget, long units) {
+        do {
+            search.resume();
+            visit(budget, units, search::step);
+        } while (search.counts() == null && !search.infeasible() && search.retained());
+    }
+
     static int finish(CountContinuation search, PlanningBudget budget, long units,
                       java.util.concurrent.ExecutorService worker) throws Exception {
         if (units == Long.MAX_VALUE) {

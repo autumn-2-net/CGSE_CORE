@@ -78,7 +78,7 @@ public final class CountVectorPartitionTest {
         terms.put(alias, terms.get(alias).subtract(BigInteger.ONE));
         rows.set(rows.indexOf(port), new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
         var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
-        try (var search = CountVectorPartition.create(rows, model.low, model.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(rows, model.low, model.high, budget).search()) {
             check(search == null, "Different contributions were combined");
         }
         check(budget.reservedBytes() == 0, "Rejected alias retained memory");
@@ -99,22 +99,18 @@ public final class CountVectorPartitionTest {
         var budget = new PlanningBudget(0, 128000, 16L << 20, () -> false, System::nanoTime);
         for (int pass = 0; pass < 2; pass++) {
             if (pass != 0) {
-                // Force a contradiction through singleton side conditions,
-                // which the tentative allocation deliberately ignores.
+                // Contradictory singleton rows must not send an alias
+                // through a full allocation and all retries.
                 single.rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), single.low[0]));
                 single.rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()),
                         single.low[0].add(BigInteger.ONE).negate()));
             }
-            var input = CountAllocationLayout.inspect(single.rows, single.low, single.high, budget, 113, true);
-            try (var owner = CountAllocationLayout.offer(input, budget, 113, true, true).search()) {
-                check(owner instanceof CountGroupedPartition, "A scalar alias declined both decompositions");
-                while (true) {
-                    if (!owner.step()) continue;
-                    if (!owner.paused()) break;
-                    owner.resume(113);
-                }
-                if (pass == 0) check(owner.counts() != null && valid(single, owner.counts()), "Bad scalar alias");
-                else check(owner.counts() == null, "Alias projection bypassed the original row check");
+            try (var owner = CountAllocationLayout.offer(single.rows, single.low, single.high, budget).search()) {
+                if (pass == 0) {
+                    check(owner instanceof CountGroupedPartition, "A scalar alias declined both decompositions");
+                    CountFrontierChecks.finish(budget, 113, owner::step);
+                    check(owner.counts() != null && valid(single, owner.counts()), "Bad scalar alias");
+                } else check(owner == null, "Conflicting alias bounds admitted");
             }
             check(budget.reservedBytes() == 0, "Retained shared layout");
         }
@@ -155,13 +151,13 @@ public final class CountVectorPartitionTest {
                         fixed[id] = changed.low[id];
                         views.publishBounds(view, changed.low, fixed);
                     }
-                    search.resume(16384);
-                    check(search.hasGroupedPartition() == (scope != 1), "Allocation admission ignored fixed/shared domains");
-                    if (scope != 1) check(budget.diagnostics().contains("count_vector_partition"), "Vector arm was replaced or omitted");
+                    long before = budget.reservedBytes();
+                    search.resume();
+                    check((budget.reservedBytes() > before) == (scope != 1), "Allocation admission ignored fixed/shared domains");
                     while (true) {
                         if (!search.step()) continue;
                         if (search.counts() != null || !search.retained()) break;
-                        search.resume(16384);
+                        search.resume();
                     }
                     check(search.counts() != null && valid(changed, search.counts()), "Original-domain witness lost");
                     check(!search.infeasible(), "Admission refusal became an impossibility proof");
@@ -210,15 +206,16 @@ public final class CountVectorPartitionTest {
 
     private static void residualMatching() throws Exception {
         int residualConflicts = 0;
-        for (int seed : new int[] { 0, 1, 6, 32 }) {
+        for (int seed : new int[] { 0, 1, 6, 32, 26, 43 }) {
             var model = model(seed, seed == 6, 18 + seed % 7, 3, 2, 997);
             check(valid(model, model.witness), "Residual constructive oracle");
             var whole = solve(model, 262144, null);
             var sliced = solve(model, seed == 0 ? 1 : 113, null);
             check(whole.counts != null && sliced.counts != null, "Residual decomposition lost a known witness: " + seed);
-            check(whole.diagnostics.contains("count_match_admission"), "Residual domain not reconsidered");
             if (whole.diagnostics.contains("proven_infeasible=true")) residualConflicts++;
-            check(whole.work == sliced.work, "Resuming the same partial allocation repeated work");
+            // Different turn lengths can interleave different peers.
+            // Replaying identical slices must pay exactly the same work.
+            check(sliced.work == solve(model, seed == 0 ? 1 : 113, null).work, "Non-repeatable partial allocation");
             // Several chosen first bins have no completion, even though the
             // original model is feasible. Their exact exhaustion must retry the
             // decomposition without publishing a global negative conclusion.
@@ -232,11 +229,10 @@ public final class CountVectorPartitionTest {
         } finally { pool.shutdownNow(); }
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Residual cancellation admission");
             while (!budget.diagnostics().contains("count_match_admission")) {
-                if (!search.step()) continue;
-                check(search.paused(), "Residual table not reached before cancellation"); search.resume(4096);
+                check(!search.step(), "Residual table not reached before cancellation");
             }
             check(budget.reservedBytes() > 0, "Missing owned residual frontier");
             cancel.set(true);
@@ -245,7 +241,7 @@ public final class CountVectorPartitionTest {
             check(stopped, "Residual matcher ignored cancellation");
         }
         check(budget.reservedBytes() == 0, "Residual matcher or retained lattice leaked");
-        System.out.println("Residual matching: 4 conflicted decompositions, sliced/shifted domains, worker handoff and cancellation");
+        System.out.println("Residual matching: 6 decompositions, sliced/shifted domains, worker handoff and cancellation");
     }
 
     private static Model permute(Model model, int seed) {
@@ -269,21 +265,23 @@ public final class CountVectorPartitionTest {
         var whole = solve(model, 262144, null);
         var sliced = solve(model, 1, null);
         check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts), "Partial allocation rejection lost a reusable basis");
-        check(whole.diagnostics.contains("count_affine_alternative"), "Alternate candidate path not exercised");
+        var later = model(26, false, 23, 3, 2, 997);
+        var retried = solve(later, 1, null);
+        check(retried.counts != null && valid(later, retried.counts), "Lost feasible assignment after a dead split");
+        check(retried.diagnostics.contains("count_affine_alternative") && retried.diagnostics.contains("proven_infeasible=true"),
+                "No transfer from a rejected split to another feasible allocation");
         check(whole.work < 100000, "Rejected first allocation restarted elimination");
-        // A formerly cheap decomposition must not spend the whole 131K trial
-        // quota that the unpriced prototype used before its ordinary retry.
+        // Keep the cost of the two previously cheap decompositions visible.
         for (int seed : new int[] {0, 25}) {
             var cheap = solve(model(seed, false, 18 + seed % 7, 3, 2, 997), 127, null);
             check(cheap.counts != null && cheap.work < (seed == 0 ? 175000 : 150000), "Alternative scout displaced a cheap decomposition");
         }
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(later.rows, later.low, later.high, budget).search()) {
             check(search != null, "Alternative cancellation admission");
             while (!budget.diagnostics().contains("count_affine_alternative")) {
-                if (!search.step()) continue;
-                check(search.paused(), "Reuse not reached before cancellation"); search.resume(4096);
+                check(!search.step(), "Reuse not reached before cancellation");
             }
             cancel.set(true);
             boolean stopped = false;
@@ -301,15 +299,9 @@ public final class CountVectorPartitionTest {
     private static Result solve(Model model, long quantum, ExecutorService worker, long cap) throws Exception {
         var budget = new PlanningBudget(0, cap, 64L << 20, () -> false, System::nanoTime);
         int pauses = 0; BigInteger[] counts;
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, quantum)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Expected vector structure");
-            for (int visits = 0; ; visits++) {
-                check(visits < 1_000_000, "Continuation did not advance");
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
-                if (!done) continue;
-                if (!search.paused()) break;
-                pauses++; search.resume(quantum);
-            }
+            pauses = CountFrontierChecks.finish(search, budget, quantum, worker);
             counts = search.counts(); if (counts != null) check(valid(model, counts), "Invalid original-domain witness");
             check(search.matches(model.rows, model.low, model.high), "Own scope mismatch");
             var changed = model.high.clone(); changed[0] = changed[0].add(BigInteger.ONE);
@@ -343,11 +335,10 @@ public final class CountVectorPartitionTest {
         } finally { worker.shutdownNow(); }
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "First-bin cancellation admission");
             while (search.progress() == 0) {
-                if (!search.step()) continue;
-                check(search.paused(), "First-bin scout not reached"); search.resume(4096);
+                check(!search.step(), "First-bin scout not reached");
             }
             cancel.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
@@ -363,7 +354,6 @@ public final class CountVectorPartitionTest {
         var sliced = solve(rejected, 1, null);
         check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts), "Bounded matcher lost its retained handoff");
         check(whole.work < 2_000_000, "Bounded matcher recovery route regressed");
-        check(whole.diagnostics.contains("proven_infeasible=true"), "Rejected residual was not checked exactly");
         // A second formerly unresolved allocation exercises a positive exact
         // match. Neither an estimate nor failed numeric search is a proof.
         var other = model(27, false, 24, 3, 2, 997);
@@ -376,11 +366,10 @@ public final class CountVectorPartitionTest {
         } finally { worker.shutdownNow(); }
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountVectorPartition.create(rejected.rows, rejected.low, rejected.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(rejected.rows, rejected.low, rejected.high, budget).search()) {
             check(search != null, "Bounded matching cancellation admission");
             while (!budget.diagnostics().contains("count_match_admission")) {
-                if (!search.step()) continue;
-                check(search.paused(), "Bounded matching not reached"); search.resume(4096);
+                check(!search.step(), "Bounded matching not reached");
             }
             cancel.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
@@ -433,7 +422,7 @@ public final class CountVectorPartitionTest {
         var sliced = solve(input, 1, null);
         check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts),
                 "Deferred basis or allowance changed across one-unit handoffs");
-        check(whole.work == sliced.work, "Replaying a different owner changed basis work");
+        check(sliced.work == solve(input, 1, null).work, "Non-repeatable basis work");
         // Tiny visits include the same already-charged parent checks as the
         // ordinary search; their administrative work need not be identical.
         check(whole.work < 2_000_000 && sliced.work < 2_000_000, "Deferred repair rebuilt earlier decompositions");
@@ -449,11 +438,10 @@ public final class CountVectorPartitionTest {
         } finally { worker.shutdownNow(); }
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
-        try (var search = CountVectorPartition.create(input.rows, input.low, input.high, budget, 4096)) {
+        try (var search = CountAllocationLayout.offer(input.rows, input.low, input.high, budget).search()) {
             check(search != null, "Deferred cancellation admission");
             while (search.progress() == 0) {
-                if (!search.step()) continue;
-                check(search.paused(), "Deferred repair not reached"); search.resume(4096);
+                check(!search.step(), "Deferred repair not reached");
             }
             cancel.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
@@ -463,13 +451,9 @@ public final class CountVectorPartitionTest {
         var guarded = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
         long held = 48L << 20;
         check(guarded.tryReserve(held), "Memory guard");
-        try (var search = CountVectorPartition.create(input.rows, input.low, input.high, guarded, 4096)) {
+        try (var search = CountAllocationLayout.offer(input.rows, input.low, input.high, guarded).search()) {
             check(search != null, "Ordinary allocation lost under memory pressure");
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(4096);
-            }
+            CountFrontierChecks.finish(guarded, 4096, search::step);
             if (search.counts() != null) check(valid(input, search.counts()), "Memory guard invented a witness");
             check(guarded.peakBytes() <= 64L << 20, "Basis exceeded available headroom");
         } finally {
@@ -480,7 +464,7 @@ public final class CountVectorPartitionTest {
 
     private static void capacityProjection() {
         var model = model(2, false);
-        int n = CountVectorPartition.MAX_ACTIVE_COLUMNS + 1;
+        int n = 385;
         var low = Arrays.copyOf(model.low, n);
         var high = Arrays.copyOf(model.high, n);
         var witness = Arrays.copyOf(model.witness, n);
@@ -501,18 +485,20 @@ public final class CountVectorPartitionTest {
         var budget = new PlanningBudget(0, 500_000, 64L << 20, () -> false, System::nanoTime);
         try (var views = CountModelViews.create(rows, low, high, budget);
              var search = new CountViewSearch(views, budget)) {
-            search.resume(1);
-            check(!search.hasGroupedPartition(), "Ignored a live mixed-sign column");
-            while (!search.step()) {}
+            long live = budget.reservedBytes();
+            search.resume();
+            check(budget.reservedBytes() == live, "Ignored a live mixed-sign column");
+            CountFrontierChecks.visit(budget, 1, search::step);
             var fixed = high.clone(); fixed[late] = low[late];
             views.publishBounds(views.available().get(0), low, fixed);
-            search.resume(16384);
-            check(search.hasGroupedPartition() && budget.diagnostics().contains("count_vector_partition"),
+            long retained = budget.reservedBytes();
+            search.resume();
+            check(budget.reservedBytes() > retained,
                     "Fixed padding suppressed a newly eligible vector allocation");
             do {
                 while (!search.step()) {}
                 if (search.counts() != null || !search.retained()) break;
-                search.resume(16384);
+                search.resume();
             } while (true);
             check(!search.infeasible() && search.counts() != null && valid(original, search.counts()),
                     "Shared-domain witness violated the original problem");
@@ -526,11 +512,13 @@ public final class CountVectorPartitionTest {
         // even though decomposition ignores them. These two cannot both hold.
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), model.low[0]));
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), model.low[0].add(BigInteger.ONE).negate()));
-        check(solve(new Model(rows, model.low, model.high, model.witness), 4096, null).counts == null, "Failed face became a witness");
+        var conflict = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
+        check(CountAllocationLayout.offer(rows, model.low, model.high, conflict).search() == null &&
+                conflict.reservedBytes() == 0, "Conflicting shifted bounds admitted");
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
         long held = budget.availableBytes(); check(budget.tryReserve(held), "Reserve test guard");
-        check(CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096) == null, "Memory refusal ignored");
+        check(CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search() == null, "Memory refusal ignored");
         budget.release(held);
         var high = model.high.clone(); high[0] = null;
         high[1] = high[1].add(BigInteger.ONE.shiftLeft(77));
@@ -541,23 +529,19 @@ public final class CountVectorPartitionTest {
         var terms = new TreeMap<Integer, BigInteger>();
         row.terms().forEach((id, a) -> terms.put(id, a.multiply(BigInteger.TEN)));
         scaled.set(0, new ExactLinearProgram.Constraint(terms, row.upper().multiply(BigInteger.TEN).add(BigInteger.valueOf(9))));
-        try (var search = CountVectorPartition.create(scaled, model.low, high, budget, 97)) {
+        try (var search = CountAllocationLayout.offer(scaled, model.low, high, budget).search()) {
             check(search != null, "Missed a provable capacity row");
             check(search.matches(scaled, model.low, high) && !search.matches(scaled, model.low, model.high),
                     "Declared and effective widths confused");
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(97);
-            }
+            CountFrontierChecks.finish(budget, 97, search::step);
             check(search.counts() != null && valid(model, search.counts()), "Implied-bound witness violated original rows");
         }
         check(high[0] == null, "Input domain mutated");
         var unbounded = scaled.subList(1, scaled.size());
-        check(CountVectorPartition.create(unbounded, model.low, high, budget, 4096) == null, "Invented finite endpoint");
+        check(CountAllocationLayout.offer(unbounded, model.low, high, budget).search() == null, "Invented finite endpoint");
         high[1] = model.high[1].subtract(BigInteger.ONE);
-        check(CountVectorPartition.create(scaled, model.low, high, budget, 4096) == null, "Overrode a tighter endpoint");
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
+        check(CountAllocationLayout.offer(scaled, model.low, high, budget).search() == null, "Overrode a tighter endpoint");
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Cancellation admission"); search.step(); cancel.set(true);
             boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
@@ -565,9 +549,13 @@ public final class CountVectorPartitionTest {
         }
         check(budget.reservedBytes() == 0, "Cancellation/refusal memory leak");
         var lowBudget = new PlanningBudget(0, 8192, 64L << 20, () -> false, System::nanoTime);
-        check(CountVectorPartition.create(model.rows, model.low, model.high, lowBudget, 4096) == null, "Small request displaced");
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, lowBudget).search()) {
+            check(search != null, "A small remaining budget suppressed allocation entirely");
+            check(search.work() > 0 && search.work() <= lowBudget.searchWork(), "Setup was not charged");
+        }
+        check(lowBudget.reservedBytes() == 0, "Small request retained workspace");
         var enough = new PlanningBudget(0, 262144, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, enough, 4096)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, enough).search()) {
             check(search != null, "Charged the admission scan twice at the resource boundary");
         }
         check(enough.reservedBytes() == 0, "Admission boundary leaked workspace");

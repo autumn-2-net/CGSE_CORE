@@ -18,7 +18,6 @@ import org.cgse.core.CountAllocationLayout.Group;
  */
 final class CountVectorPartition implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    static final int MAX_ACTIVE_COLUMNS = 384;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
@@ -31,56 +30,45 @@ final class CountVectorPartition implements CountContinuation {
     private CountAffineLattice alternatives;
     private enum Strategy { AFFINE, MATCH, RELAXED, CENTERED }
     private AnytimeQueue choices;
-    private final Set<BigInteger> rejectedResiduals = new HashSet<>();
-    private BigInteger residualKey;
+    record Residual(int destination, List<BigInteger> capacities) {
+        Residual { capacities = List.copyOf(capacities); }
+        Residual(int destination, BigInteger[] remaining) { this(destination, List.of(remaining)); }
+    }
+    private final Set<Residual> rejectedResiduals = new HashSet<>();
+    private Residual residualKey;
     private CountMeetInMiddle matching;
     private CountVectorNeighborhood relaxed, centered;
-    private int interiorCompletionDepth;
     private List<ExactLinearProgram.Constraint> projected;
     private BigInteger[] binLower, binUpper;
-    private long memory, work, until, maximumWork, completedProgress;
+    private long memory, work, completedProgress;
     private int bin, attempt, verified;
-    private boolean complete, paused, verifying;
-
-    static CountVectorPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                       BigInteger[] upper, PlanningBudget budget, long quantum) {
-        var input = CountAllocationLayout.inspect(rows, lower, upper, budget, quantum, true);
-        return (CountVectorPartition) CountAllocationLayout.offer(input, budget, quantum, false, true).search();
-    }
-
-    static long allowance(long available) {
-        return Math.min(8_388_608, available / 4);
-    }
-
-    static long workspace(int n, int rows, long entries) {
-        return 4096L + 512L * n + 192L * rows + 384L * entries;
-    }
+    private boolean complete, verifying;
 
     CountVectorPartition(CountAllocationLayout.Input input, CountAllocationLayout layout, PlanningBudget budget,
-                         long bytes, long quantum) {
+                         long bytes) {
         rows = List.copyOf(input.rows());
         lower = input.low().clone();
         upper = input.high().clone();
         this.budget = budget;
         memory = bytes;
-        maximumWork = allowance(layout.available);
         groups = layout.groups;
         bins = layout.bins;
         dimensions = layout.dimensions;
         prepare(layout);
         work = charges.add(budget, layout.started);
-        until = CountContinuation.deadline(work, quantum, budget);
         budget.note("count_vector_partition", "admitted; groups=" + groups.size() +
                 "; bins=" + bins.size() + "; dimensions=" + dimensions.size());
     }
 
     private void prepare(CountAllocationLayout layout) {
         for (var target : bins) target.target = new BigInteger[dimensions.size()];
+        var totals = new BigInteger[dimensions.size()];
         for (int d = 0; d < dimensions.size(); d++) {
             var vector = dimensions.get(d); var total = BigInteger.ZERO;
             for (int g = 0; g < groups.size(); g++) {
                 layout.prepareCheck(); integer(total, vector.get(g)); total = total.add(vector.get(g).multiply(groups.get(g).capacity));
             }
+            totals[d] = total;
             for (var target : bins) {
                 var own = target.dimensions.get(vector); var lo = own.low;
                 var hi = own.high == null ? total : own.high.min(total);
@@ -96,26 +84,49 @@ final class CountVectorPartition implements CountContinuation {
                 target.target[d] = lo;
             }
         }
+        // Spend the smallest resource shares first. More quantities
+        // remain available for the exact residual searches. Comparing
+        // relative loads is invariant under a change of each row's units.
+        var pressure = new java.util.IdentityHashMap<Bin, Integer>();
+        for (var target : bins) {
+            int peak = 0;
+            for (int i = 1; i < dimensions.size(); i++) {
+                layout.prepareCheck();
+                integer(target.target[i], totals[peak], target.target[peak], totals[i]);
+                if (target.target[i].multiply(totals[peak]).compareTo(target.target[peak].multiply(totals[i])) > 0) peak = i;
+            }
+            pressure.put(target, peak);
+        }
+        bins.sort((x, y) -> {
+            layout.prepareCheck();
+            int i = pressure.get(x), j = pressure.get(y);
+            integer(x.target[i], totals[j], y.target[j], totals[i]);
+            return x.target[i].multiply(totals[j]).compareTo(y.target[j].multiply(totals[i]));
+        });
+        var spread = new java.util.IdentityHashMap<List<BigInteger>, BigInteger>();
+        for (var vector : dimensions) {
+            BigInteger greatest = BigInteger.ZERO;
+            for (var x : vector) {
+                layout.prepareCheck(); greatest = greatest.max(x);
+            }
+            spread.put(vector, greatest);
+        }
+        // Stable ties persist, otherwise larger normalized coefficients first.
+        var dimensionOrder = new ArrayList<>(dimensions);
+        dimensionOrder.sort((x,y) -> spread.get(y).compareTo(spread.get(x)));
         var sorted = new Integer[groups.size()]; for (int g = 0; g < sorted.length; g++) sorted[g] = g;
         Arrays.sort(sorted, (a, b) -> {
             layout.prepareCheck();
-            for (var vector : dimensions) { int cmp = vector.get(a).compareTo(vector.get(b)); if (cmp != 0) return cmp; }
+            for (var vector : dimensionOrder) { int cmp = vector.get(a).compareTo(vector.get(b)); if (cmp != 0) return cmp; }
             return groups.get(a).capacity.compareTo(groups.get(b).capacity);
         });
         order = Arrays.stream(sorted).mapToInt(Integer::intValue).toArray();
         restart();
     }
 
-    // Except for verification the last bin is obtained by conservation.
-    boolean shortRemainder() {
-        return attempt == 0 && bin > 0 && bins.size() - 1 - bin <= bin;
-    }
-
     @Override public boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         budget.checkpoint();
-        if (work >= maximumWork) return finish("local_limit");
-        if (work >= until) { paused = true; return true; }
         long before = budget.threadTicks();
         try {
             budget.check();
@@ -161,7 +172,11 @@ final class CountVectorPartition implements CountContinuation {
                         // Local to the exact remaining capacities, target and
                         // immutable column weights. Never a proof for other bins.
                         if (residualKey != null && !rejectedResiduals.contains(residualKey)) {
-                            long bytes = 192L + 4L * groups.size();
+                        long bytes = 192L + 8L * groups.size();
+                        for (var capacity : remaining) {
+                            budget.operation(PlanningBudget.Operation.SCAN, 1);
+                            bytes += 64L + ((capacity.bitLength() + 7L) >>> 3);
+                        }
                             if (budget.tryReserveSpare(bytes)) { memory += bytes; rejectedResiduals.add(residualKey); }
                         }
                         closeBin(); retry(); return complete;
@@ -174,7 +189,6 @@ final class CountVectorPartition implements CountContinuation {
                         relaxed = CountVectorNeighborhood.create(projected, binLower, binUpper, budget);
                     if (strategy == Strategy.CENTERED && centered == null) {
                         centered = CountVectorNeighborhood.centered(projected, binLower, binUpper, budget);
-                        if (centered != null) interiorCompletionDepth = Math.max(interiorCompletionDepth, bin);
                     }
                     var search = strategy == Strategy.RELAXED ? relaxed : centered;
                     if (search != null && !search.step()) return false;
@@ -209,8 +223,6 @@ final class CountVectorPartition implements CountContinuation {
     }
 
     private Bin currentBin() { return bins.get((bin + attempt) % bins.size()); }
-    int interiorCompletionDepth() { return interiorCompletionDepth; }
-    long remainingAllowance() { return complete ? 0 : Math.max(0, maximumWork - work); }
     private int groupAt(int i) { return order[(i + attempt / bins.size()) % order.length]; }
     private void beginBin() {
         projected = new ArrayList<>(); var target = currentBin();
@@ -260,19 +272,14 @@ final class CountVectorPartition implements CountContinuation {
             completedProgress += alternatives.progress();
             alternatives.close(); alternatives = null;
         }
-        if (++attempt >= 2 * bins.size()) { finish("decompositions_unresolved"); return; }
+        if (++attempt >= groups.size() * bins.size()) { finish("decompositions_unresolved"); return; }
         restart();
     }
-    private BigInteger residualKey() {
-        // Destination and residual capacities are part of the local proof
-        // scope. Encode full-width coordinates in original group order.
-        var buffer = java.nio.ByteBuffer.allocate(Math.multiplyExact(remaining.length + 1, Integer.BYTES));
-        buffer.putInt((bin + attempt) % bins.size());
-        for (var amount : remaining) {
-            budget.check();
-            buffer.putInt(amount.intValueExact());
-        }
-        return new BigInteger(1, buffer.array());
+    private Residual residualKey() {
+        // Keep exact, immutable source multiplicities in original group
+        // order. A rejection is specific to this bin and this stock.
+        budget.charge(remaining.length);
+        return new Residual((bin + attempt) % bins.size(), remaining);
     }
 
     private void restart() {
@@ -289,14 +296,10 @@ final class CountVectorPartition implements CountContinuation {
         budget.operation(PlanningBudget.Operation.INTEGER, bits);
     }
     private boolean finish(String reason) {
-        complete = true; paused = false;
+        complete = true;
         budget.note("count_vector_partition", reason + "; groups=" + groups.size() + "; bins=" + bins.size() +
                 "; completed_bins=" + bin + "; attempts=" + (attempt + 1) + "; work=" + work);
         return true;
-    }
-    @Override public boolean paused() { return paused; }
-    @Override public void resume(long quantum) {
-        until = CountContinuation.deadline(work, quantum, budget); paused = false;
     }
     @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }
     @Override public long work() { return work; }

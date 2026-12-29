@@ -39,8 +39,7 @@ public final class BoundCatalogRootTest {
             check(views.source(views.original()) == null, "unbound matrix");
             views.retainTemplates(Objects.requireNonNull(model));
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            search.resume(50000);
-            while (!search.step()) {}
+            CountFrontierChecks.finish(search, b, 50000);
             check(search.infeasible(), b.diagnostics());
         }
         check(b.reservedBytes() == 0, b.diagnostics());

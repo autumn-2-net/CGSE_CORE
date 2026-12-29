@@ -18,8 +18,6 @@ import org.cgse.core.CountAllocationLayout.Input;
  */
 final class CountGroupedPartition implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private static final int MAX_RANGE = 8_388_608;
-    static final int MAX_CAPACITY = 64;
     private static final class Bin {
         final BigInteger low, high;
         final int[] variables;
@@ -33,7 +31,7 @@ final class CountGroupedPartition implements CountContinuation {
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private final boolean wide;
+    private boolean scalarUsed;
     private final List<Group> groups;
     private final List<Bin> bins = new ArrayList<>();
     private final List<Chunk> chunks = new ArrayList<>();
@@ -45,50 +43,21 @@ final class CountGroupedPartition implements CountContinuation {
     private long scalarMemory;
     private long[] reachable;
     private long[][] predecessorMasks;
-    private long memory, tableMemory, work, until, maximumWork, prepareUntil, signatures;
+    private long memory, tableMemory, work, signatures;
     private int bin, attempt, chunk, word, cap, floor, selected = -1, verifyRow;
-    private boolean complete, paused, complement, verifying;
+    private boolean complete, complement, verifying;
 
-    static CountGroupedPartition create(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                        BigInteger[] high, PlanningBudget budget, long quantum) {
-        var input = CountAllocationLayout.inspect(rows, low, high, budget, quantum, false);
-        return (CountGroupedPartition) CountAllocationLayout.offer(input, budget, quantum, true, false).search();
-    }
-
-    static CountGroupedPartition createMultiway(List<ExactLinearProgram.Constraint> rows, BigInteger[] low,
-                                                BigInteger[] high, PlanningBudget budget, long quantum) {
-        // A single scalar partition already has cheap retained exact paths.
-        // Reserve the extra portfolio arm for coupled allocation partitions.
-        var input = CountAllocationLayout.inspect(rows, low, high, budget, quantum, true);
-        return (CountGroupedPartition) CountAllocationLayout.offer(input, budget, quantum, true, false).search();
-    }
-
-    boolean wide() { return wide; }
-
-    static long allowance(long available) {
-        return Math.min(4_194_304, available / 8);
-    }
-
-    static long workspace(int n, int rows, long entries) {
-        return 4096L + 256L * n + 192L * rows + 256L * entries;
-    }
-
-    CountGroupedPartition(Input input, CountAllocationLayout layout, PlanningBudget budget, long bytes, long quantum) {
+    CountGroupedPartition(Input input, CountAllocationLayout layout, PlanningBudget budget, long bytes) {
         this.rows = List.copyOf(input.rows());
         lower = input.low().clone(); upper = input.high().clone();
         this.budget = budget;
         memory = bytes;
-        maximumWork = allowance(layout.available);
-        prepareUntil = Math.min(CountPortfolioPolicy.MAX_QUANTUM, maximumWork / 8);
         work = budget.workSince(layout.started);
         groups = layout.groups;
-        wide = layout.wideCapacity;
         var dimension = layout.dimensions.get(0);
         weights = dimension.toArray(BigInteger[]::new);
         for (var bin : layout.bins) bins.add(new Bin(bin.variables, bin.dimensions.get(dimension)));
         prepare();
-        prepareUntil = Long.MAX_VALUE;
-        until = CountContinuation.deadline(work, quantum, budget);
     }
 
     private void prepare() {
@@ -115,10 +84,8 @@ final class CountGroupedPartition implements CountContinuation {
     }
 
     @Override public boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         budget.checkpoint();
-        if (work >= maximumWork) return finish("local_limit");
-        if (work >= until) { paused = true; return true; }
         try {
             charge();
             if (verifying) {
@@ -199,16 +166,28 @@ final class CountGroupedPartition implements CountContinuation {
         }
         lo = lo.max(total.subtract(otherHigh)); hi = hi.min(total.subtract(otherLow));
         if (lo.compareTo(hi) > 0) { retry(); return; }
-        if (wide) { beginScalar(lo, hi); return; }
+        // The dense sum table and predecessor indexes are int based.
+        // Wide amounts or a larger table than the available memory use
+        // the same one-bin interval in the integer kernel.
+        var originalLo = lo;
+        var originalHi = hi;
         complement = total.subtract(lo).compareTo(hi) < 0;
-        if (complement) { var saved = lo; lo = total.subtract(hi); hi = total.subtract(saved); }
-        if (hi.compareTo(BigInteger.valueOf(MAX_RANGE)) > 0) throw new Declined();
+        if (complement) { lo = total.subtract(originalHi); hi = total.subtract(originalLo); }
+        if (hi.compareTo(BigInteger.valueOf(Integer.MAX_VALUE - 1)) > 0) {
+            beginScalar(originalLo, originalHi);
+            return;
+        }
         floor = lo.intValueExact(); cap = hi.intValueExact();
         chunks.clear();
         for (int i = 0; i < groups.size(); i++) {
             // Explore bin order before changing predecessor order as well.
             // Rotating both together repeatedly misses distinct allocations.
-            int g = itemOrder[(i + attempt / bins.size()) % groups.size()], remaining = left[g].intValueExact();
+            int g = itemOrder[(i + attempt / bins.size()) % groups.size()];
+            if (left[g].bitLength() > 31) {
+                beginScalar(originalLo, originalHi);
+                return;
+            }
+            int remaining = left[g].intValueExact();
             for (int size = 1; remaining > 0; size *= 2) {
                 charge();
                 int take = Math.min(size, remaining); remaining -= take;
@@ -218,9 +197,17 @@ final class CountGroupedPartition implements CountContinuation {
         }
         int words = (cap >>> 6) + 1;
         long maskBytes = 128L + 8L * words + chunks.size() * (32L + 8L * words);
-        boolean masks = groups.size() >= 32 && cap >= 65536 && maskBytes <= budget.availableBytes() / 4;
-        long bytes = masks ? maskBytes : 64L + 4L * (cap + 1L) + 8L * words;
-        if (bytes > budget.availableBytes() / 4 || !budget.tryReserve(bytes)) throw new Declined();
+        long parentBytes = 64L + 4L * (cap + 1L) + 8L * words;
+        // Mask recovery may scan each predecessor list once per used
+        // chunk. Prefer it when that is cheaper than writing every value.
+        long room = budget.availableBytes();
+        boolean masks = maskBytes <= room &&
+                (parentBytes > room || (long) chunks.size() * chunks.size() < cap);
+        long bytes = masks ? maskBytes : parentBytes;
+        if (!budget.tryReserveSpare(bytes)) {
+            beginScalar(originalLo, originalHi);
+            return;
+        }
         tableMemory = bytes;
         if (masks) predecessorMasks = new long[chunks.size()][words];
         else parent = new int[cap + 1];
@@ -256,6 +243,8 @@ final class CountGroupedPartition implements CountContinuation {
     }
 
     private void beginScalar(BigInteger lo, BigInteger hi) {
+        scalarUsed = true;
+        chunks.clear();
         long bytes = 2048L + 1024L * groups.size();
         if (!budget.tryReserve(bytes)) throw new Declined();
         scalarMemory = bytes;
@@ -299,7 +288,8 @@ final class CountGroupedPartition implements CountContinuation {
 
     private void retry() {
         clearTable();
-        if (++attempt >= 4) { finish("decompositions_unresolved"); return; }
+        // Distinct rotations of destination and predecessor order.
+        if (++attempt >= bins.size() * groups.size()) { finish("decompositions_unresolved"); return; }
         restart();
     }
     private void restart() {
@@ -308,19 +298,17 @@ final class CountGroupedPartition implements CountContinuation {
         bin = 0; verifying = false;
     }
     private boolean finish(String reason) {
-        complete = true; paused = false;
+        complete = true;
         candidate = null;
         budget.note("count_grouped_partition", reason + "; groups=" + groups.size() + "; bins=" + bins.size() +
-                "; attempts=" + Math.min(4, attempt + 1) + "; scalar=" + wide + "; work=" + work);
+                "; attempts=" + Math.min(bins.size() * groups.size(), attempt + 1) + "; scalar=" + scalarUsed + "; work=" + work);
         clearTable();
         return true;
     }
     private void charge() {
-        if (work >= prepareUntil) throw new Declined();
         budget.check(); work++;
     }
     private void integer(BigInteger... values) {
-        if (work >= prepareUntil) throw new Declined();
         int bits = 0;
         for (var value : values) bits = Math.max(bits, value.bitLength());
         long units = Math.max(1, (bits + 63L) / 64);
@@ -332,11 +320,6 @@ final class CountGroupedPartition implements CountContinuation {
         budget.release(scalarMemory); scalarMemory = 0;
         reachable = null; parent = null; predecessorMasks = null; chunks.clear();
         budget.release(tableMemory); tableMemory = 0;
-    }
-    @Override public boolean paused() { return paused; }
-    @Override public void resume(long quantum) {
-        if (complete) throw new IllegalStateException("Completed partition search");
-        until = CountContinuation.deadline(work, quantum, budget); paused = false;
     }
     @Override public BigInteger[] counts() { return complete && counts != null ? counts.clone() : null; }
     @Override public boolean matches(List<ExactLinearProgram.Constraint> other, BigInteger[] low, BigInteger[] high) {

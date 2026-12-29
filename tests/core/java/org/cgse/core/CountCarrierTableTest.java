@@ -81,9 +81,9 @@ public final class CountCarrierTableTest {
             } else require(search.counts() == null);
             // A rejected physical candidate or a failed pricing trial must leave
             // the count domain available for the ordinary proving algorithms.
-            require(search.resumable(b.remainingWork()));
+            require(search.resumable());
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            search.resume(32768);
+            search.resume();
             while (!search.step()) {}
             if (capacity == 5) require(!search.infeasible());
         } finally {

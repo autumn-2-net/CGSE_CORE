@@ -96,9 +96,10 @@ public final class CountTransitTest {
             while (!search.step()) {}
             require(!search.infeasible() && m.valid(search.counts()));
             search.feedback(search.candidateOrigin(), CountViewSearch.CandidateOutcome.REJECTED, 1);
-            require(search.resumable(b.remainingWork()));
+            require(search.resumable());
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            search.resume(b.remainingWork());
+            search.resume();
+            require(search.candidateOrigin() == null && search.counts() == null);
             while (!search.step()) {}
             require(!search.infeasible());
         }
@@ -160,7 +161,7 @@ public final class CountTransitTest {
             require(search.startPricedSearch(null));
             while (!search.step()) {}
             require(search.counts() == null && !search.infeasible() && !search.startPricedSearch(null));
-            require(search.resumable(b.remainingWork()));
+            require(search.resumable());
         }
         require(b.reservedBytes() == 0);
     }

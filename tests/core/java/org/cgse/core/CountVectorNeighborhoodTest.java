@@ -153,13 +153,9 @@ public final class CountVectorNeighborhoodTest {
         var input = new Model(rows, low, high, witness);
         check(valid(input, witness), "Translated allocation oracle");
         var budget = budget(() -> false);
-        try (var search = CountVectorPartition.create(rows, low, high, budget, 113)) {
+        try (var search = CountAllocationLayout.offer(rows, low, high, budget).search()) {
             check(search != null, "Wide translated groups rejected");
-            for (;;) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                search.resume(113);
-            }
+            CountFrontierChecks.finish(budget, 113, search::step);
             check(search.counts() != null && valid(input, search.counts()), "Wide allocation lost offsets or capacities");
             check(budget.diagnostics().contains("count_vector_neighborhood"), "Restricted repair was bypassed");
         }

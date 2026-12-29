@@ -71,8 +71,7 @@ public final class CountRootVisitTest {
         try (var views = CountModelViews.create(demand(offset, i), box(width, offset), box(width, offset.add(ONE)), budget)) {
             if (views == null) throw new AssertionError("Sparse view declined");
             try (var work = new CountViewSearch(views, budget)) {
-                work.resume(32_768);
-                while (!work.step()) {}
+                CountFrontierChecks.finish(work, budget, 32_768);
                 point(work.counts(), offset, i, width);
             }
         }
@@ -86,8 +85,7 @@ public final class CountRootVisitTest {
         // The demand x >= 2 is impossible in the original [0,1] domain.
         try (var views = CountModelViews.create(demand(ONE, 1), box(4, ZERO), box(4, ONE), budget);
              var work = new CountViewSearch(views, budget)) {
-            work.resume(1_024);
-            while (!work.step()) {}
+            CountFrontierChecks.finish(work, budget, 1_024);
             if (!work.infeasible() || work.counts() != null) throw new AssertionError("Missed root conflict");
         }
         if (journal.entries().isEmpty() || budget.reservedBytes() != 0) throw new AssertionError("Missing proof or leak");

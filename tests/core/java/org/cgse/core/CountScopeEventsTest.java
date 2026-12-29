@@ -94,49 +94,44 @@ public final class CountScopeEventsTest {
         try (var models = CountModelViews.create(rows, low, high, budget);
              var search = new CountViewSearch(models, budget)) {
             if (affine) affineView(models, budget);
-            search.resume(16384);
-            check(!search.hasGroupedPartition(), "Mixed-sign view admitted too early");
+            noReservation(search, budget);
             for (int h = 32; h >= 2; h--) {
                 high[8] = valueOf(h);
                 models.publishBounds(models.original(), low, high);
                 long before = budget.nodes();
-                search.resume(16384);
-                check(!search.hasGroupedPartition(), "Ordinary tightening is not a fixing");
+                noReservation(search, budget);
                 if (!affine) check(budget.nodes() == before, "Unchanged direct support rebuilt");
                 long consumed = budget.nodes();
-                search.resume(16384);
+                search.resume();
                 check(consumed == budget.nodes(), "Same notification was consumed twice");
             }
             high[8] = affine ? ONE : ZERO;
             models.publishBounds(models.original(), low, high);
-            search.resume(16384);
-            check(!search.hasGroupedPartition(), "One mixed-sign column is still free");
+            noReservation(search, budget);
             high[9] = affine ? ONE : ZERO;
             models.publishBounds(models.original(), low, high);
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            search.resume(16384);
-            check(!search.hasGroupedPartition(), "Candidate admitted during a proof turn");
+            noReservation(search, budget);
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
             budget.proofJournal(new CountProof.Journal(1L << 20));
-            search.resume(16384);
-            check(!search.hasGroupedPartition(), "Unexplained assumptions used in a proof journal");
+            noReservation(search, budget);
             budget.proofJournal(null);
-            search.resume(16384);
-            check(search.hasGroupedPartition(), "A late singleton did not re-open the partition");
-            check(budget.diagnostics().contains("count_vector_partition"), "Expected a vector allocation");
+            long before = budget.reservedBytes();
+            search.resume();
+            check(budget.reservedBytes() > before, "A late singleton did not re-open the partition");
             high[1] = ZERO;
             models.publishBounds(models.original(), low, high);
             // A newly tightened side now pays for its own storage at the
             // publication event. Re-observing it must remain entirely free.
             long bytes = budget.reservedBytes();
             long paid = budget.nodes();
-            for (int i = 0; i < 10; i++) search.resume(16384);
-            check(search.hasGroupedPartition() && bytes == budget.reservedBytes() && paid == budget.nodes(),
+            for (int i = 0; i < 10; i++) search.resume();
+            check(bytes == budget.reservedBytes() && paid == budget.nodes(),
                     "A live allocation was rebuilt or discarded");
             for (int i = 0; i < 100_000 && search.counts() == null; i++) {
                 if (!search.step()) continue;
                 check(!search.infeasible(), "A missed structural proposal proved an executable input impossible");
-                if (search.counts() == null && search.retained()) search.resume(16384);
+                if (search.counts() == null && search.retained()) search.resume();
                 else break;
             }
             BigInteger[] point = search.counts();
@@ -236,5 +231,11 @@ public final class CountScopeEventsTest {
             check(budget.reservedBytes() == 0 && memory.used() == 0, "Shared transfer leaked memory");
             budget.closeMemory();
         }
+    }
+
+    private static void noReservation(CountViewSearch search, PlanningBudget budget) {
+        long bytes = budget.reservedBytes();
+        search.resume();
+        check(budget.reservedBytes() == bytes, "Allocated workspace without a valid new fixing");
     }
 }

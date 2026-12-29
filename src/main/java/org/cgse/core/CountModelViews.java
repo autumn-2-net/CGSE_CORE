@@ -785,7 +785,7 @@ final class CountModelViews implements AutoCloseable {
                 if (signs == 1) supply += freeTerms;
                 if (signs == 2) demand += freeTerms;
             }
-            if (signs == 1 && equal && freeTerms >= 2 && freeTerms <= 8) possibleGroups++;
+            if (signs == 1 && equal && freeTerms >= 2) possibleGroups++;
             if (unit && freeTerms >= 2) {
                 unitRows++;
                 unitTerms += freeTerms;
@@ -807,7 +807,7 @@ final class CountModelViews implements AutoCloseable {
             }
             if (low[i].signum() != 0) violations = 0;
         }
-        // Four disjoint capacity groups of at least two coordinates are needed.
+        // Two disjoint capacity groups of at least two coordinates are needed.
         // Counting possible rows only rejects impossible shapes; overlap and
         // exact capacities remain the specialist's admission responsibility.
         // Price only a broad capacity backed by enough unit incidences
@@ -818,7 +818,7 @@ final class CountModelViews implements AutoCloseable {
         // unit networks. A table needs signed groups and a plausible
         // cover of the unfixed coordinates.
         boolean priced = demand != 0 && supply != 0 && demand + supply >= unfixed && weightedRows > 0;
-        return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 4 && unfixed >= 8,
+        return new Shape(low.length, terms, bits, unfixed, uniformRows && possibleGroups >= 2 && unfixed >= 4,
                 price ? resourceRow : -1, price && weightedRows == 1, weightedPair, messageRows, violations,
                 priced, unfixed > 0 && unitSupply >= unfixed && unitDemand >= unfixed, binary);
     }

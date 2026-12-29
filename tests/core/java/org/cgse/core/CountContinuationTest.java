@@ -336,7 +336,7 @@ public final class CountContinuationTest {
                 check(!views.retain(reduction, solver), "Same table transferred twice");
                 int turns = 0;
                 do {
-                    views.resume(65536);
+                    views.resume();
                     while (!views.step()) {}
                 } while (views.counts() == null && !views.infeasible() && views.retained() && ++turns < 64);
                 check(views.counts() != null && valid(model, views.counts()), "Adopted frontier did not produce a valid original witness");

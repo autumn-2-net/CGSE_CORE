@@ -31,7 +31,7 @@ public final class CountViewPublishTest {
         long check=n+rows.stream().mapToLong(v->v.terms().size()).sum();
         var b=new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
         try (var models=CountModelViews.create(rows,low,high,b);var s=new CountViewSearch(models,b)) {
-            s.resume(262144);
+            s.resume();
             int turns=0;
             boolean done=false,exhausted=false;
             while(!done){

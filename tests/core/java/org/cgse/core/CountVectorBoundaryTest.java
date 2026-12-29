@@ -28,8 +28,7 @@ public final class CountVectorBoundaryTest {
                 case "mdd" -> new CountDecisionDiagram(rows,lo,hi,b);
                 case "split" -> new CountMeetInMiddle(rows,lo,hi,b);
                 case "separator" -> new CountSeparator(rows,lo,hi,b);
-                case "grouped" -> CountGroupedPartition.create(rows,lo,hi,b,262144);
-                case "vector" -> CountVectorPartition.create(rows,lo,hi,b,262144);
+                case "grouped", "vector" -> CountAllocationLayout.offer(rows, lo, hi, b).search();
                 default -> throw new IllegalArgumentException(method);
             };
             if(s==null)throw new AssertionError(method+" not admitted");

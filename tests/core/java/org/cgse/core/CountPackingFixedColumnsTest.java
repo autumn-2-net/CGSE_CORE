@@ -97,15 +97,12 @@ public final class CountPackingFixedColumnsTest {
             owner.compileLight();
             if (!impossible) {
                 search.mode(CountPortfolioPolicy.Mode.PROOF);
-                search.resume(4096);
+                search.resume();
                 while (!search.step()) {}
-                if (search.infeasible() || search.packingService() != 0) throw new AssertionError("Proof scope");
+                if (search.infeasible() || search.counts() != null) throw new AssertionError("Proof scope");
                 search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
             }
-            for (int pass = 0; pass < 16 && search.counts() == null && !search.infeasible(); pass++) {
-                search.resume(4096);
-                while (!search.step()) {}
-            }
+                if (search.counts() == null && !search.infeasible()) CountFrontierChecks.finish(search, budget, 4096);
             if (search.infeasible() != impossible) throw new AssertionError("Lost original conclusion");
             if (!impossible) verify(search.counts());
         }

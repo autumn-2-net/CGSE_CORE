@@ -67,13 +67,13 @@ public final class CountEqualityPressureTest {
             check(b.tryReserve(held), "Unable to reserve temporary pressure");
             try {
                 drain(search);
-                check(search.counts() == null && !search.resumable(4096), "Unexpected result under pressure");
+                check(search.counts() == null && !search.resumable(), "Unexpected result under pressure");
             } finally {
                 b.release(held);
             }
             search.mode(CountPortfolioPolicy.Mode.PROOF);
             long ticks = b.threadTicks();
-            check(!search.resumable(4096), "Private search offered in proof mode");
+            check(!search.resumable(), "Private search offered in proof mode");
             check(b.threadTicks() == ticks, "Proof-only observation spent work");
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
             // Leaving proof mode itself can index a newly eligible binary arm.
@@ -83,9 +83,9 @@ public final class CountEqualityPressureTest {
             // the private owner itself and the price of polling the group.
             check(CountSupportedSearch.create(rows, lower, upper, b, true, null) == null,
                     "Private support entered the proof journal");
-            search.resumable(4096);
+            search.resumable();
             b.proofJournal(null);
-            check(search.resumable(4096) && search.resumable(4096), "No opportunity after relief");
+            check(search.resumable() && search.resumable(), "No opportunity after relief");
             check(b.threadTicks() == ticks, "Observing an opportunity must not spend work");
             if (cancel) {
                 b.cancel();
@@ -113,10 +113,10 @@ public final class CountEqualityPressureTest {
 
     private static void drain(CountViewSearch search) {
         for (int i = 0; i < 1024; i++) {
-            search.resume(4096);
+            search.resume();
             while (!search.step()) {}
             check(!search.infeasible(), "False proof on planted witness");
-            if (search.counts() != null || !search.resumable(4096)) return;
+            if (search.counts() != null || !search.resumable()) return;
         }
         throw new AssertionError("Unproductive wakeup");
     }

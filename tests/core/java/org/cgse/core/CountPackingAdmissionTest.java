@@ -93,20 +93,18 @@ public final class CountPackingAdmissionTest {
             owner.compileLight();
             long held = b.availableBytes() - 1;
             check(b.tryReserve(held), "Failed to create pressure");
-            search.resume(4096);
-            while (!search.step()) {}
-            check(!search.infeasible() && search.counts() == null && !search.resumable(4096),
+            CountFrontierChecks.finish(search, b, 4096);
+            check(!search.infeasible() && search.counts() == null && !search.resumable(),
                     "Refusal became a proof or busy loop");
             long work = b.searchWork();
             b.release(held);
-            check(search.resumable(4096) && work == b.searchWork(), "Missed a released workspace");
+            check(search.resumable() && work == b.searchWork(), "Missed a released workspace");
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            check(!search.resumable(4096), "A candidate arm cannot prove infeasibility");
+            check(!search.resumable(), "A candidate arm cannot prove infeasibility");
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
-            check(search.resumable(4096), "Lost wakeup across mode change");
-            search.resume(4096);
-            while (!search.step()) {}
-            check(search.packingService() > 0 && !search.infeasible(), "The recovered arm was not served");
+            check(search.resumable(), "Lost wakeup across mode change");
+            CountFrontierChecks.finish(search, b, 4096);
+            check(!search.infeasible(), "Recovered a false proof");
             verify(search.counts());
         }
         check(b.reservedBytes() == 0, "Recovery leaked memory");

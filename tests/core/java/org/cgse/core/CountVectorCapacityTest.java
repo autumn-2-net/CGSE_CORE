@@ -33,7 +33,7 @@ public final class CountVectorCapacityTest {
             check(Arrays.equals(solve(model, 127, null).counts, solve(model, 127, worker).counts),
                     "Worker handoff changed the wide allocation");
         } finally { worker.shutdownNow(); }
-        residualIdentity(model);
+        residualIdentity();
         boundaries(model);
         System.out.println("Wide vector allocations: ten-dimensional/large-count, shifted, handoff, exact identity and lifetime checks passed");
     }
@@ -74,55 +74,38 @@ public final class CountVectorCapacityTest {
 
     private static Result solve(Model model, long quantum, ExecutorService worker) throws Exception {
         var budget = budget(() -> false); BigInteger[] counts;
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, quantum)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Wide allocation refused");
-            while (true) {
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get();
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
-            }
+            CountFrontierChecks.finish(search, budget, quantum, worker);
             counts = search.counts();
             if (counts != null) check(valid(model, counts), "Candidate violates an original row or bound");
-            check(search.work() < 8_400_000, "Local work quota renewed");
+            check(search.work() <= budget.nodes(), "Allocation overcharged its owner");
         }
         check(budget.reservedBytes() == 0, "Wide allocation retained workspace");
         return new Result(counts, budget.nodes());
     }
 
-    private static void residualIdentity(Model model) throws Exception {
-        var budget = budget(() -> false);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
-            check(search != null, "Residual identity admission");
-            var field = CountVectorPartition.class.getDeclaredField("remaining"); field.setAccessible(true);
-            var key = CountVectorPartition.class.getDeclaredMethod("residualKey"); key.setAccessible(true);
-            var remaining = (BigInteger[]) field.get(search);
-            var original = remaining[0]; var keys = new HashSet<>();
-            // These residuals share their low byte. Reusing an exact rejection
-            // between them would incorrectly prune a different feasible branch.
-            for (int value : new int[] {0, 256, 65536, (1 << 30) - 256}) {
-                remaining[0] = BigInteger.valueOf(value);
-                check(keys.add(key.invoke(search)), "Distinct multiplicities aliased in residual conflict cache");
-            }
-            remaining[0] = original;
-            Object first = key.invoke(search);
-            var attempt = CountVectorPartition.class.getDeclaredField("attempt"); attempt.setAccessible(true);
-            attempt.setInt(search, 1);
-            check(!first.equals(key.invoke(search)), "Different destination reused a residual rejection");
-            attempt.setInt(search, 2);
-            check(first.equals(key.invoke(search)), "Column-order retry changed the same residual identity");
+    private static void residualIdentity() {
+        var remaining = new BigInteger[]{BigInteger.ZERO, BigInteger.ONE};
+        var keys = new HashSet<CountVectorPartition.Residual>();
+        for (int bits : new int[]{0, 8, 16, 30, 32, 72, 128}) {
+            remaining[0] = bits == 0 ? BigInteger.ZERO : BigInteger.ONE.shiftLeft(bits);
+            check(keys.add(new CountVectorPartition.Residual(0, remaining)), "Wide multiplicities aliased");
         }
-        check(budget.reservedBytes() == 0, "Residual identity retained workspace");
+        check(keys.add(new CountVectorPartition.Residual(1, remaining)), "Different destination reused a residual");
+        remaining[0] = BigInteger.ZERO;
+        check(!keys.add(new CountVectorPartition.Residual(0, remaining)), "Residual keys depended on a mutable buffer");
     }
 
     private static void boundaries(Model model) throws Exception {
         var rows = new ArrayList<>(model.rows);
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), model.low[0]));
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), model.low[0].add(BigInteger.ONE).negate()));
-        check(solve(new Model(rows, model.low, model.high, null), 4096, null).counts == null,
-                "Decomposed candidate bypassed contradictory original side conditions");
+        var conflict = budget(() -> false);
+        check(CountAllocationLayout.offer(rows, model.low, model.high, conflict).search() == null &&
+                conflict.reservedBytes() == 0, "Conflicting wide singleton bounds admitted");
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
-        try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 113)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Cancellation admission"); search.step(); cancelled.set(true);
             boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
@@ -141,12 +124,12 @@ public final class CountVectorCapacityTest {
             var expanded = new Model(model.rows, model.low, high, null);
             var recovered = solve(expanded, 4096, null);
             check(recovered.counts != null && valid(model, recovered.counts), "Implied group capacity lost");
-            try (var refused = CountVectorPartition.create(unbounded, model.low, high, budget, 4096)) {
+            try (var refused = CountAllocationLayout.offer(unbounded, model.low, high, budget).search()) {
                 check(refused == null, "Unsupported endpoint truncated without a capacity row");
             }
         }
         long held = budget.availableBytes(); check(budget.tryReserve(held), "Reserve guard");
-        check(CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096) == null, "Memory guard ignored");
+        check(CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search() == null, "Memory guard ignored");
         budget.release(held);
         check(budget.reservedBytes() == 0, "Refusal retained workspace");
     }

@@ -200,22 +200,21 @@ public final class CountSparseBoundsTest {
             long held = b.availableBytes() - available;
             b.reserve(held);
             try {
-                var input = CountAllocationLayout.inspect(rows, low, high, b, 16384, true);
-                if (input != null) {
-                    var offer = CountAllocationLayout.offer(input, b, 16384, true, true);
-                    check(offer.search() == null && offer.pendingBytes() > b.availableBytes() / 8,
-                            "A temporary workspace shortage was recorded as a structural failure");
-                }
-                search.resume(16384);
-                check(!search.hasGroupedPartition(), "Started while workspace unavailable");
+                var offer = CountAllocationLayout.offer(rows, low, high, b);
+                check(offer.search() == null && offer.pendingBytes() > b.availableBytes(),
+                        "A temporary workspace shortage was recorded as a structural failure");
+                long bytes = b.reservedBytes();
+                search.resume();
+                check(b.reservedBytes() == bytes, "Started while workspace unavailable");
                 long work = b.searchTicks();
-                search.resume(16384);
+                search.resume();
                 check(b.searchTicks() == work, "Retried with unchanged free space");
             } finally {
                 b.release(held);
             }
-            search.resume(16384);
-            check(search.hasGroupedPartition(), "A transient workspace refusal closed the vector arm");
+            long before = b.reservedBytes();
+            search.resume();
+            check(b.reservedBytes() > before, "A transient workspace refusal closed the vector arm");
         }
         check(b.reservedBytes() == 0, "Leaked resumed partition");
     }
@@ -226,22 +225,29 @@ public final class CountSparseBoundsTest {
         var low = filled(n, ZERO);
         var high = filled(n, ZERO);
         Arrays.fill(high, 0, 8, ONE);
-        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE), ONE));
-        long held = b.availableBytes() - (8L << 20);
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE), ONE),
+                new ExactLinearProgram.Constraint(Map.of(2, ONE, 3, ONE), ONE),
+                new ExactLinearProgram.Constraint(Map.of(4, ONE, 5, ONE), ONE),
+                new ExactLinearProgram.Constraint(Map.of(6, ONE, 7, ONE), ONE),
+                new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 2, ONE.negate(), 4, ONE.negate(), 6, ONE.negate()), ONE.negate()),
+                new ExactLinearProgram.Constraint(Map.of(1, ONE.negate(), 3, ONE.negate(), 5, ONE.negate(), 7, ONE.negate()), ONE.negate()));
+        long held = b.availableBytes() - (1L << 20);
         b.reserve(held);
         try {
             long start = b.searchTicks();
-            check(CountAllocationLayout.inspect(rows, low, high, b, 32768, true) == null &&
+            check(CountAllocationLayout.offer(rows, low, high, b).pendingBytes() > b.availableBytes() &&
                     b.searchTicks() == start, "Inspected a matrix neither engine can afford");
         } finally {
             b.release(held);
         }
-        check(CountAllocationLayout.inspect(rows, low, high, b, 32768, true) != null, "Permanent memory rejection");
+        try (var search = CountAllocationLayout.offer(rows, low, high, b).search()) {
+            check(search != null, "Permanent memory rejection");
+        }
     }
 
     public static void main(String[] args) {
-        retryPartition(4L << 20); // scalar only
-        retryPartition(1L << 20); // neither
+        retryPartition(384L << 10); // scalar workspace fits, vector does not
+        retryPartition(128L << 10); // neither
         partitionAdmission();
         for (int n : new int[]{1025, 8192}) {
             roots(n);

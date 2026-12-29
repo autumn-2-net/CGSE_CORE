@@ -45,14 +45,9 @@ public final class CountGroupedPartitionTest {
     private static BigInteger[] run(Model model, long quantum, ExecutorService worker, long work) throws Exception {
         var budget = new PlanningBudget(0, work, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountGroupedPartition.create(model.rows, model.low, model.high, budget, quantum)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Expected supported allocation");
-            while (true) {
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
-            }
+            CountFrontierChecks.finish(search, budget, quantum, worker);
             result = search.counts();
         }
         check(budget.reservedBytes() == 0, "Retained workspace");
@@ -127,25 +122,33 @@ public final class CountGroupedPartitionTest {
         Model model = model(2, 8, 3);
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountGroupedPartition.create(model.rows, model.low, model.high, budget, 1)) {
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, budget).search()) {
             check(search != null, "Missing cancellation frontier");
-            while (!search.step()) {}
-            check(search.paused() && search.counts() == null, "Pause is not completion");
-            search.resume(Long.MAX_VALUE);
+            check(!CountFrontierChecks.visit(budget, 1, search::step) && search.counts() == null, "Pause is not completion");
             cancelled.set(true);
             try { search.step(); throw new AssertionError("Cancellation ignored"); }
             catch (CancellationException expected) {}
         }
         check(budget.reservedBytes() == 0, "Cancellation leak");
         var noMemory = new PlanningBudget(0, 8_000_000, 1, () -> false, System::nanoTime);
-        check(CountGroupedPartition.create(model.rows, model.low, model.high, noMemory, 1000) == null, "Ignored memory budget");
+        check(CountAllocationLayout.offer(model.rows, model.low, model.high, noMemory).search() == null, "Ignored memory budget");
         var lowWork = new PlanningBudget(0, 200, 64L << 20, () -> false, System::nanoTime);
-        check(CountGroupedPartition.create(model.rows, model.low, model.high, lowWork, 1000) == null, "Low budget admission");
+        try (var search = CountAllocationLayout.offer(model.rows, model.low, model.high, lowWork).search()) {
+            if (search != null) {
+                while (!search.step()) {}
+                check(search.counts() == null || valid(model, search.counts()), "Unchecked point on a tiny budget");
+            }
+        } catch (PlanningBudget.Exhausted expected) {
+            check(lowWork.searchWork() >= 200, "Premature local cutoff");
+        }
         check(noMemory.reservedBytes() == 0 && lowWork.reservedBytes() == 0, "Refusal leak");
         Model scalar = model(19, 12, 2);
         var scalarBudget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
-        check(CountGroupedPartition.createMultiway(scalar.rows, scalar.low, scalar.high, scalarBudget, 1000) == null,
-                "Coupled portfolio displaced an existing scalar partition path");
+        try (var search = CountAllocationLayout.offer(scalar.rows, scalar.low, scalar.high, scalarBudget).search()) {
+            check(search instanceof CountGroupedPartition, "Two-bin model lost its scalar owner");
+            while (!search.step()) {}
+            check(search.counts() != null && valid(scalar, search.counts()), "Two-bin scalar witness");
+        }
         check(scalarBudget.reservedBytes() == 0, "Scalar admission leak");
     }
 
@@ -169,7 +172,7 @@ public final class CountGroupedPartitionTest {
         var candidate = run(wide, 17, null);
         check(candidate != null && valid(wide, candidate), "Wide offset / gcd failed");
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountGroupedPartition.create(rows, lo, hi, budget, 100)) {
+        try (var search = CountAllocationLayout.offer(rows, lo, hi, budget).search()) {
             check(search != null && search.matches(rows, lo, hi), "Owned scope");
             var changed = lo.clone(); changed[0] = changed[0].add(BigInteger.ONE);
             check(!search.matches(rows, changed, hi), "Changed stock/domain reused");
@@ -181,7 +184,8 @@ public final class CountGroupedPartitionTest {
         check(budget.reservedBytes() == 0, "Scope workspace leak");
         var impossible = new ArrayList<>(original.rows);
         impossible.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), original.low[0].subtract(BigInteger.ONE)));
-        check(run(new Model(impossible, original.low, original.high), 31, null) == null, "Ignored an extra original row");
+        check(CountAllocationLayout.offer(impossible, original.low, original.high, budget).search() == null &&
+                budget.reservedBytes() == 0, "Admitted an impossible side row");
     }
 
     private static void binOrdering() throws Exception {
@@ -240,19 +244,31 @@ public final class CountGroupedPartitionTest {
         var budget = new PlanningBudget(0, 8_000_000, 64L << 20, () -> false, System::nanoTime);
         try (var views = CountModelViews.create(model.rows, model.low, model.high, budget);
              var search = new CountViewSearch(views, budget)) {
-            search.resume(16384);
-            check(search.hasGroupedPartition(), "Original capacity groups were hidden behind compilation");
+            long baseline = budget.reservedBytes();
             search.mode(CountPortfolioPolicy.Mode.PROOF);
-            check(!search.hasGroupedPartition(), "Candidate task remained eligible for a proof-only turn");
+            search.resume();
+            check(budget.reservedBytes() == baseline, "Candidate allocation admitted in proof mode");
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
-            check(search.hasGroupedPartition(), "Goal change lost the retained candidate task");
+            search.resume();
+            long retained = budget.reservedBytes();
+            check(retained > baseline, "Original capacity groups hidden before compilation");
+            search.mode(CountPortfolioPolicy.Mode.PROOF);
+            search.resume();
+            search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
+            search.resume();
+            check(budget.reservedBytes() == retained, "Goal change lost or rebuilt the retained task");
             while (true) {
                 if (!search.step()) continue;
                 if (search.counts() != null || !search.retained()) break;
-                search.resume(16384);
+                search.resume();
             }
             check(search.counts() != null && valid(model, search.counts()), "Retained table failed to deliver a checked witness");
-            check(!search.hasGroupedPartition(), "Finished table stayed live");
+            var origin = search.candidateOrigin();
+            search.resume();
+            check(origin != null && origin.equals(search.candidateOrigin()), "Pending candidate changed");
+            search.feedback(origin, CountViewSearch.CandidateOutcome.REJECTED, 0);
+            search.resume();
+            check(search.candidateOrigin() == null && search.counts() == null, "Reissued a rejected proposal");
             check(!search.infeasible(), "Candidate completion became a negative proof");
         }
         check(budget.reservedBytes() == 0, "Portfolio workspace leak");
