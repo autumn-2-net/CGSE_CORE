@@ -34,6 +34,7 @@ public final class CountVectorPartitionTest {
             check(Arrays.equals(solve(model, 127, null).counts, solve(model, 127, pool).counts), "Worker handoff changed the candidate");
         } finally { pool.shutdownNow(); }
         compiledAdmission();
+        repeatedSuppliers();
         residualMatching();
         reusedCandidates();
         firstBinEnumeration();
@@ -43,6 +44,37 @@ public final class CountVectorPartitionTest {
         capacityProjection();
         boundaries();
         System.out.println("Vector partition: 12 whole/sliced pairs, 12 permutations, worker handoff and scope/limit controls; solved=" + solved);
+    }
+
+    private static void repeatedSuppliers() throws Exception {
+        var source = model(2, true);
+        int alias = source.low.length;
+        var low = Arrays.copyOf(source.low, alias + 1);
+        var high = Arrays.copyOf(source.high, alias + 1);
+        var witness = Arrays.copyOf(source.witness, alias + 1);
+        low[alias] = witness[alias] = BigInteger.valueOf(7);
+        high[alias] = low[alias].add(high[0].subtract(low[0]));
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (var row : source.rows) {
+            var terms = new TreeMap<>(row.terms());
+            if (terms.containsKey(0)) terms.put(alias, terms.get(0));
+            rows.add(new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
+        }
+        var model = new Model(rows, low, high, witness);
+        check(valid(model, witness), "Shifted duplicate oracle");
+        check(solve(model, 1, null).counts != null, "Duplicate supplier blocked an allocation");
+        check(solve(permute(model, 8403), 113, null).counts != null, "Alias depended on column order");
+        // Equal membership alone cannot merge two different suppliers.
+        var port = rows.stream().filter(r -> r.terms().getOrDefault(alias, BigInteger.ZERO).signum() < 0)
+                .findFirst().orElseThrow();
+        var terms = new TreeMap<>(port.terms());
+        terms.put(alias, terms.get(alias).subtract(BigInteger.ONE));
+        rows.set(rows.indexOf(port), new ExactLinearProgram.Constraint(terms, activity(terms, witness)));
+        var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
+        try (var search = CountVectorPartition.create(rows, low, high, budget, 4096)) {
+            check(search == null, "Different contributions were combined");
+        }
+        check(budget.reservedBytes() == 0, "Rejected alias retained memory");
     }
 
     private static void compiledAdmission() {

@@ -23,9 +23,13 @@ final class CountVectorPartition implements CountContinuation {
     }
     private static final class Bin {
         final int[] variables;
+        final Set<Integer> members;
         final Map<List<BigInteger>, Interval> dimensions = new LinkedHashMap<>();
         BigInteger[] target;
-        Bin(int[] variables) { this.variables = variables; }
+        Bin(int[] variables, Set<Integer> members) {
+            this.variables = variables;
+            this.members = members;
+        }
     }
     private static final class Declined extends RuntimeException {
         Declined() { super(null, null, false, false); }
@@ -158,6 +162,7 @@ final class CountVectorPartition implements CountContinuation {
         // Wide bins use a small restricted repair, without building a dense
         // lattice over every group. Admission is not a domain restriction.
         if (unassigned != 0 || groups.size() < 4 || groups.size() > 128) throw new Declined();
+        var used = new BitSet(lower.length);
         for (var row : reduced) {
             prepareCheck();
             if (row.terms().size() == 1) continue;
@@ -171,30 +176,45 @@ final class CountVectorPartition implements CountContinuation {
                 integer(gcd, term.getValue()); gcd = gcd.gcd(term.getValue().abs());
             }
             if (uniform) continue;
-            if (row.terms().size() != groups.size()) throw new Declined();
+            if (row.terms().size() < groups.size()) throw new Declined();
             var vector = new BigInteger[groups.size()]; var variables = new int[groups.size()];
             Arrays.fill(variables, -1);
             for (var term : row.terms().entrySet()) {
                 prepareCheck(); int g = owner[term.getKey()];
-                if (variables[g] >= 0) throw new Declined();
+                // In shifted coordinates each member can hold the full
+                // group capacity. Equal columns in the same bin can put
+                // all increments on the first member. Side conditions
+                // are still checked on the original candidate.
+                if (variables[g] >= 0) {
+                    if (!term.getValue().equals(row.terms().get(variables[g]))) throw new Declined();
+                    continue;
+                }
                 variables[g] = term.getKey(); vector[g] = term.getValue().abs().divide(gcd);
             }
             Bin target = null;
-            for (var existing : bins) if (Arrays.equals(existing.variables, variables)) { target = existing; break; }
-            if (target == null) { target = new Bin(variables); bins.add(target); }
+            for (var existing : bins) if (existing.members.equals(row.terms().keySet())) { target = existing; break; }
+            if (target == null) {
+                if (bins.size() == 8) throw new Declined();
+                for (int id : variables) if (id < 0) throw new Declined();
+                for (int id : row.terms().keySet()) {
+                    if (used.get(id)) throw new Declined();
+                    used.set(id);
+                }
+                target = new Bin(variables, row.terms().keySet());
+                bins.add(target);
+            }
             var interval = target.dimensions.computeIfAbsent(List.of(vector), ignored -> new Interval());
             var bound = IntegerBounds.floor(row.upper(), gcd);
             if (a.signum() > 0) interval.high = interval.high == null ? bound : interval.high.min(bound);
             else interval.low = interval.low.max(bound.negate());
         }
-        if (bins.size() < 2 || bins.size() > 8) throw new Declined();
+        if (bins.size() < 2) throw new Declined();
         dimensions = new ArrayList<>(bins.get(0).dimensions.keySet());
         if (dimensions.size() < 2 || dimensions.size() > 10) throw new Declined();
         for (var target : bins) if (!target.dimensions.keySet().equals(bins.get(0).dimensions.keySet())) throw new Declined();
-        for (int g = 0; g < groups.size(); g++) {
+        for (var group : groups) {
             prepareCheck();
-            var variables = new HashSet<Integer>(); for (var target : bins) variables.add(target.variables[g]);
-            if (variables.size() != bins.size() || groups.get(g).variables.length != bins.size()) throw new Declined();
+            for (int id : group.variables) if (!used.get(id)) throw new Declined();
         }
         for (var target : bins) target.target = new BigInteger[dimensions.size()];
         for (int d = 0; d < dimensions.size(); d++) {
@@ -396,6 +416,19 @@ final class CountVectorPartition implements CountContinuation {
         centeredTried = false;
         neighborhoodAt = work + (order.length > 48 ? 0 : 3_145_728);
         affine = new CountAffineLattice(projected, lo, hi, budget, 32768).retained();
+        // A half-box target can exhaust a shared capacity too early.
+        // Prefer an interior split only when every live bin could take
+        // a positive share of every group. Bounds remain unchanged.
+        if (bins.size() - bin > 2) {
+            var shares = BigInteger.valueOf(bins.size() - bin);
+            var center = new BigInteger[hi.length];
+            for (int i = 0; i < hi.length; i++) {
+                if (hi[i].compareTo(shares) < 0) { center = null; break; }
+                integer(hi[i], shares);
+                center[i] = hi[i].divide(shares);
+            }
+            if (center != null) affine.interior(center);
+        }
         // Broad first allocations make the sphere tree too expensive. Smaller
         // first bins and stalled residuals may reuse their reduced basis;
         // inexpensive matching and the ordinary kernel keep their frontiers.
@@ -508,8 +541,8 @@ final class CountVectorPartition implements CountContinuation {
     }
     private void restart() {
         centeredAllocation = false;
-        // Every accepted allocation writes all live coordinates before
-        // verification. Keep fixed coordinates in place across retries.
+        // Every accepted allocation writes all representatives. Fixed
+        // coordinates and their unused aliases stay at the lower bound.
         if (candidate == null) candidate = lower.clone();
         remaining = new BigInteger[groups.size()];
         for (int g = 0; g < groups.size(); g++) { budget.check(); remaining[g] = groups.get(g).capacity; }

@@ -923,11 +923,12 @@ final class CountViewSearch implements AutoCloseable {
             if (active.engine.initialTrial() &&
                     searches.stream().allMatch(s -> s == active || s.done && s.engine.initialTrial())) {
                 if (active.done || gained == 0 && policy.idleSlices(active.scheduling) != 0) return true;
-                // During local enumeration a completed block says nothing
-                // about the joint allocation. Yield to a runnable partition
-                // after startup, retaining the table for its next turn.
-                if (active.specialist instanceof CountCarrierProjection table && table.buildingBlocks() &&
-                        policy.selections(active.scheduling) == 1) {
+                // Local block or face progress need not improve the joint
+                // allocation. Probe the actual partition once after startup,
+                // retaining this frontier even when the shape hint matches.
+                if (policy.selections(active.scheduling) == 1 &&
+                        (active.specialist instanceof CountCarrierProjection table && table.buildingBlocks() ||
+                                active.engine == Engine.TIGHT_FACE && active.view.shape().vectorAllocation())) {
                     long started = budget.threadTicks();
                     try {
                         addGroupedPartition();
