@@ -21,6 +21,9 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private final GraphPlan<K> value;
     private final int count, height;
     private final long bytes, largest, sample, minimum, tie, repeatedSupports;
+    // Payload already funded by the producer of this sequence. Used only
+    // within that producer's comparison. It conveys no budget ownership.
+    private final long payload;
     private final java.math.BigInteger uniformTotal;
     private final int uniformKeys;
     private final long amountBits, supportBits;
@@ -36,22 +39,25 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     private ReceiptOptions() {
         left = right = null;
         value = null;
-        minimum = tie = repeatedSupports = bytes = largest = sample = count = height = 0;
+        payload = minimum = tie = repeatedSupports = bytes = largest = sample = count = height = 0;
         uniformTotal = null;
         uniformKeys = -1;
         amountBits = supportBits = 0;
         exposure = Exposure.ORIGINAL;
     }
 
-    private ReceiptOptions(GraphPlan<K> option) {
+    private ReceiptOptions(GraphPlan<K> option) { this(option, 0); }
+
+    private ReceiptOptions(GraphPlan<K> option, long payload) {
+        this.payload = payload;
         if (!option.alternatives().isEmpty()) throw new IllegalArgumentException("Nested refill frontier");
         left = right = null;
         value = option;
         count = height = 1;
         // A result shell and index nodes, material maps and immutable binding
         // table. Recipes themselves belong to the shared catalogue.
-        bytes = 624L + 192L * option.recipes().size()
-                + 160L * ((long) option.missingExact().size() + option.initialExact().size() + option.seeds().size());
+        bytes = Math.max(payload, 640L + 192L * option.recipes().size()
+                + 160L * ((long) option.missingExact().size() + option.initialExact().size() + option.seeds().size()));
         minimum = largest = bytes;
         repeatedSupports = 0;
         var indexed = option.missingExact() instanceof ReceiptAmounts<?, ?> a ? a : null;
@@ -70,6 +76,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         count = Math.addExact(first.count, second.count);
         height = 1 + Math.max(first.height, second.height);
         bytes = Math.addExact(first.bytes, second.bytes);
+        payload = Math.addExact(first.payload, second.payload);
         largest = Math.max(first.largest, second.largest);
         sample = first.larger(second) ? first.sample : second.sample;
         uniformTotal = Objects.equals(first.uniformTotal, second.uniformTotal) ? first.uniformTotal : null;
@@ -90,6 +97,7 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
         count = original.count;
         height = original.height;
         bytes = original.bytes;
+        payload = original.payload;
         largest = original.largest;
         sample = original.sample;
         uniformTotal = original.uniformTotal;
@@ -202,6 +210,12 @@ final class ReceiptOptions<K> extends AbstractList<GraphPlan<K>> implements Rand
     }
 
     ReceiptOptions<K> append(GraphPlan<K> option) { return concat(new ReceiptOptions<>(option)); }
+
+    ReceiptOptions<K> append(GraphPlan<K> option, long reserved) {
+        return concat(new ReceiptOptions<>(option, reserved));
+    }
+
+    long payload() { return payload; }
 
     private ReceiptOptions<K> first() { return left.expose(exposure); }
     private ReceiptOptions<K> last() { return right.expose(exposure); }

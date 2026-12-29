@@ -13,6 +13,7 @@ final class RefillFrontier<K> {
     private GraphPlan<K> primary, published, candidate;
     private ReceiptOptions<K> options, kept;
     private Comparison<K> comparison;
+    private long primaryBytes, offerBytes;
     private int at, start;
     private boolean promote, replace, preferTrade, preferSeed;
 
@@ -43,10 +44,22 @@ final class RefillFrontier<K> {
         return trial;
     }
 
+    // Offer payloads are live until the dominance sweep commits. Only
+    // then can the caller release funding for the removed witnesses.
+    void account(long leader, long offer) {
+        primaryBytes = leader;
+        offerBytes = offer;
+    }
+
+    long primaryBytes() { return primaryBytes; }
+    long retainedBytes() { return primaryBytes + options.payload(); }
+    void preferProposal() { preferTrade = true; }
+
     void offer(GraphPlan<K> plan) { offer(plan, false, null); }
 
     void offer(GraphPlan<K> plan, boolean preferTrade, GraphCompiler<K> sources) {
         if (candidate != null || !plan.alternatives().isEmpty()) throw new IllegalArgumentException("Pending or nested receipt");
+        offerBytes = 0;
         this.preferTrade = preferTrade;
         candidate = plan;
         at = -1;
@@ -127,9 +140,10 @@ final class RefillFrontier<K> {
     private boolean insert() {
         options = kept.concat(options.range(start, options.size()));
         if (promote) {
-            if (!replace) options = options.append(primary);
+            if (!replace) options = options.append(primary, primaryBytes);
+            primaryBytes = offerBytes;
             primary = candidate;
-        } else options = options.append(candidate);
+        } else options = options.append(candidate, offerBytes);
         var next = options.isEmpty() ? primary : published.alternativesCompared()
                 ? primary.comparedAlternatives(options) : primary.withAlternatives(options);
         if (candidate.alternativesLimited() || published.alternativesLimited()) next = next.withLimitedAlternatives();

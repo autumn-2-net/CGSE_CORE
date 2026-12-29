@@ -28,6 +28,42 @@ public final class ReceiptArchiveTest {
         return plan;
     }
 
+    private static void payloads(long mainCharge) {
+        var b = new PlanningBudget(0, 100_000, 1L << 20, () -> false, System::nanoTime);
+        var primary = make(0);
+        var a = share("ore", 5, "dust", 8);
+        var c = share("ore", 6, "dust", 6);
+        var d = share("ore", 5, "dust", 7);
+        var bad = share("ore", 7, "dust", 7);
+        var e = share("ore", 3, "dust", 5);
+        var path = List.of(a, c, d, bad, e);
+        // The third offer replaces one option, the fourth is dominated.
+        // The last takes over and deletes both former siblings.
+        var sizes = List.of(1700L, 4100L, 9000L, 2100L, 7300L);
+        var kept = List.of(1700L, 5800L, 13100L, 13100L, 7300L);
+        b.reserve(mainCharge);
+        var result = primary;
+        for (int i = 0; i < path.size(); i++) {
+            var candidate = path.get(i);
+            long before = b.reservedBytes();
+            b.reserve(sizes.get(i));
+            var merge = RefillFrontier.trade(result, candidate, i == path.size() - 1, b);
+            merge.account(mainCharge, sizes.get(i));
+            while (!merge.step()) {
+                if (b.reservedBytes() != before + sizes.get(i)) throw new AssertionError("Premature release");
+            }
+            result = merge.result();
+            if (merge.retainedBytes() != mainCharge + kept.get(i) ||
+                    merge.primaryBytes() != (i == path.size() - 1 ? sizes.get(i) : mainCharge))
+                throw new AssertionError("Wrong receipt charge at " + i + " " + merge.retainedBytes());
+            b.release(b.reservedBytes() - merge.retainedBytes());
+        }
+        if (!PlanRetention.sameWitness(result, e) || result.alternatives().size() != 1 ||
+                !PlanRetention.sameWitness(result.alternatives().get(0), primary))
+            throw new AssertionError("Lost non-dominated material choice");
+        b.release(b.reservedBytes());
+    }
+
     private static void families() {
         var main = make(0);
         var group = new ArrayList<GraphPlan<String>>();
@@ -67,6 +103,8 @@ public final class ReceiptArchiveTest {
     }
 
     public static void main(String[] args) {
+        payloads(0); // previously transferred to the parent
+        payloads(3200);
         families();
         var start = make(0);
         var published = new PlanChannel<String>(1);

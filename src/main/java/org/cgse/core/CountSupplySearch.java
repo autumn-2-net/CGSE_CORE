@@ -42,7 +42,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private int row;
     private long lotBytes;
     private PlanVerification.Fold<K> checkedFold;
-    private RefillPublication<K> publication;
+    private RefillFrontier<K> publication;
     private GraphPlan<K> candidate, checked, archive;
     private boolean reviewingCorner;
     private BigInteger extra = BigInteger.ZERO;
@@ -112,19 +112,19 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 replay = null;
                 releaseReceipt(candidateBytes);
             }
-            if (publication != null) publication.close();
             if (checkedFold != null) releaseReceipt(checkedFold.bytes());
             checkedFold = null;
             retained += bytes;
-            savedBytes = bytes;
-            checked = plan;
             joint = false;
             if (prior == null) {
+                checked = plan;
+                savedBytes = bytes;
                 attained = plan.missingExact().size();
                 finish();
             } else {
                 archive = RefillPublication.interrupted(plan, prior, budget);
-                publication = new RefillPublication<>(plan, prior, budget);
+                publication = RefillFrontier.trade(prior, plan, true, budget);
+                publication.account(savedBytes, bytes);
                 reviewingCorner = true;
                 phase = Phase.PUBLISH;
             }
@@ -139,6 +139,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             boolean done = stepPricing();
             return done && (funded == null || tight() || tightTransfer() || checked != null && checked.feasible());
         }
+        // The archive has a single incremental writer. While its caller
+        // prices/commits a word, preserve the other cursor for the next turn.
+        countsTurn.ready(publication == null);
         pricesTurn.ready(phase != Phase.DONE);
         var turn = alternatives.select();
         try (var visit = turn.begin()) {
@@ -608,7 +611,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             var price = replay.relation(checked);
             archive = price == null ? RefillPublication.interrupted(checked, candidate, budget)
                     : price.provisional(checked, candidate, false, budget);
-            publication = new RefillPublication<>(checked, candidate, budget);
+            publication = RefillFrontier.trade(checked, candidate, budget);
+            publication.account(savedBytes, candidateBytes);
+            publication.priced(price);
         } else {
             if (checked != null) releaseReceipt(retained - candidateBytes -
                     (checkedFold == null ? 0L : checkedFold.bytes()));
@@ -647,18 +652,14 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private boolean publish() {
         if (!publication.step()) return false;
         var merged = publication.result();
-        publication.close();
-        publication = null;
         boolean promoted = !PlanRetention.sameWitness(merged, checked);
-        if (reviewingCorner) {
-            // Reuse a bound only for the bill which attained it.
-            attained = promoted ? 0 : checked.missingExact().size();
-        } else if (!promoted && merged.alternatives().size() == checked.alternatives().size()) {
-            releaseReceipt(candidateBytes);
-        } else if (promoted) {
-            if (merged.alternatives().isEmpty()) releaseReceipt(savedBytes);
-            savedBytes = candidateBytes;
-        }
+        // Replacing a witness can leave the number of alternatives unchanged.
+        // The retained subtrees carry the exact sum of active reservations.
+        long folds = checkedFold == null ? 0L : checkedFold.bytes();
+        releaseReceipt(retained - folds - publication.retainedBytes());
+        savedBytes = publication.primaryBytes();
+        publication = null;
+        if (reviewingCorner) attained = promoted ? merged.missingExact().size() : 0;
         checked = archive = merged;
         if (reviewingCorner || !checkingAlternative && descent == null) return finish();
         if (descent != null) {
@@ -1101,7 +1102,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (residual != null) { residual.close(); residual = null; }
         releaseModel();
         if (descent != null) { descent.close(); descent = null; }
-        if (publication != null) { publication.close(); publication = null; }
+        publication = null;
         if (deferred != null) { deferred.close(); deferred = null; }
         if (cyclic != null) { cyclic.close(); cyclic = null; }
         if (demand != null) { demand.close(); demand = null; }
