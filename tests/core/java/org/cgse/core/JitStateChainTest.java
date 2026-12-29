@@ -156,11 +156,11 @@ public final class JitStateChainTest implements GraphJobRuntime.Adapter<String> 
             recipes.put("r2", wrong);
             var q = new GraphPlan<>(p.target(), p.amount(), true, p.steps(), recipes, p.initial(), Map.of(), Map.of(),
                     GraphPlan.Result.FEASIBLE, 0, 0);
-            check(JitStateChain.capture(q) == null, "unsafe chain " + wrong);
+            check(!IncrementalPlanning.validStateBindings(q, IncrementalPlanning.selectedStates(q)), "unsafe chain " + wrong);
         }
         var seeded = new GraphPlan<>(p.target(), p.amount(), true, p.steps(), p.recipes(), p.initial(), Map.of("w3", 1L),
                 Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
-        check(JitStateChain.capture(seeded) == null, "seed obligation");
+        check(!IncrementalPlanning.validStateBindings(seeded, IncrementalPlanning.selectedStates(seeded)), "seed obligation");
     }
 
     private static void funding() {

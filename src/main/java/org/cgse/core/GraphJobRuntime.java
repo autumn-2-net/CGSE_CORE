@@ -85,7 +85,9 @@ public final class GraphJobRuntime<K> {
     private final ToLongFunction<K> forecastAmount = this::forecast;
     private final Backend backend;
     private JitGraphScheduler<K> jit;
-    private JitStateChain<K> stateChain;
+    // After the first state repair the active suffix may use only a subset.
+    // Keep the submitted binding ids with the program, including across saves.
+    private List<String> stateBindings = List.of();
     private boolean inTick, disableAfterTick;
     private DagScheduler<K> dag;
     private DependencyScheduler<K> pipeline;
@@ -226,6 +228,11 @@ public final class GraphJobRuntime<K> {
         this.backend = java.util.Objects.requireNonNull(saved.backend());
         this.plan = saved.plan();
         plan.verifyFunding(true);
+        // The extension is optional. If normalization changed its shape,
+        // retain only the independently verified current program.
+        if (backend == Backend.JIT_GRAPH && !saved.stateBindings().isEmpty() &&
+                IncrementalPlanning.validStateBindings(plan, saved.stateBindings()))
+            stateBindings = saved.stateBindings();
         this.owned = new ResourceLedger<>(saved.owned());
         expected.putAll(GraphRecipe.amounts(saved.expected()));
         obligations = new OutputObligations<>(saved.obligations());
@@ -1511,7 +1518,7 @@ public final class GraphJobRuntime<K> {
         dag = newDag;
         pipeline = newPipeline;
         jit = newJit;
-        stateChain = null;
+        stateBindings = List.of();
         adaptive.reset();
         suffixInstalled = true;
         replanning = false;
@@ -1535,9 +1542,9 @@ public final class GraphJobRuntime<K> {
     }
 
     /**
-     * Reuse only a proved single-binding chain, after all variable returns have
-     * settled. The host checks the next live binding; ordinary dispatch still
-     * requires a fresh grant and exact physical payment for every firing.
+     * Submit settled state changes to incremental planning. A declined or
+     * stale repair leaves the order paused for the normal replan owner.
+     * Dispatch still requires a fresh grant and actual physical payment.
      */
     public boolean resumeStateChain(java.util.function.Predicate<GraphRecipe<K>> live) {
         if (jit == null || suspended || inTick || !stateReplanReady() || obligations.ambiguous() ||
@@ -1553,16 +1560,16 @@ public final class GraphJobRuntime<K> {
             changed();
             return true;
         }
-        if (stateChain == null) stateChain = JitStateChain.capture(plan);
-        if (stateChain == null) return false;
-        var replacement = stateChain.resume(plan, forecastInventory(), pendingWork.outputs.exact(plan.target()));
-        // The immutable candidate includes the full forecast. Independently
-        // replay every concrete batch before touching any live account.
-        if (replacement == null || !PlanVerifier.fundedBatches(replacement)) return false;
-        var steps = ((PlanStep.Sequence) replacement.steps()).children();
         long epoch = version;
-        if (steps.isEmpty() || !live.test(plan.recipes().get(((PlanStep.Batch) steps.get(0)).recipe()))) return false;
-        if (version != epoch || !stateReplanReady() || suspended) return false;
+        var selected = stateBindings.isEmpty() ? IncrementalPlanning.selectedStates(plan) : stateBindings;
+        if (selected.isEmpty()) return false;
+        var replacement = IncrementalPlanning.repairStates(plan, selected, pendingWork.runs.snapshot(),
+                forecastInventory(), pendingWork.outputs.exact(plan.target()));
+        if (replacement == null || version != epoch) return false;
+        for (String id : replacement.patternTimesExact().keySet()) {
+            if (!live.test(replacement.recipes().get(id)) || version != epoch || !stateReplanReady() || suspended)
+                return false;
+        }
         var next = new JitGraphScheduler<>(replacement, replacement.steps(), replacement.patternTimesExact(), this::forecast);
         var history = nextHistory();
         var pending = new Pending<K>();
@@ -1584,6 +1591,7 @@ public final class GraphJobRuntime<K> {
         plan = replacement;
         lastBatch = null;
         jit = next;
+        stateBindings = selected;
         needsStateReplan = false;
         reason = "";
         changed();
@@ -1787,7 +1795,7 @@ public final class GraphJobRuntime<K> {
             return new Snapshot<>(plan, owned.snapshot(), GraphRecipe.amounts(expected), settlementEscrow,
                     acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery,
                     State.NEEDS_ATTENTION, suspended, "SETTLEMENT_IN_DOUBT_SAVED_DURING_HANDOFF", obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal),
-                    pendingSteps(), needsStateReplan, backend);
+                    pendingSteps(), needsStateReplan, backend, stateBindings);
         }
         if (preparedInputs != null) {
             Map<K, Long> held = new LinkedHashMap<>(owned.snapshot());
@@ -1798,11 +1806,11 @@ public final class GraphJobRuntime<K> {
             return new Snapshot<>(plan, GraphRecipe.amounts(held), preparedExpected(), preparedInputs,
                     acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery,
                     State.NEEDS_ATTENTION, suspended, "DISPATCH_IN_DOUBT_SAVED_DURING_HANDOFF", obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal),
-                    pendingSteps(), needsStateReplan, backend);
+                    pendingSteps(), needsStateReplan, backend, stateBindings);
         }
         return new Snapshot<>(plan, owned.snapshot(), GraphRecipe.amounts(expected), uncertainInputs,
                 acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery, state, suspended, reason,
-                obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal), pendingSteps(), needsStateReplan, backend);
+                obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal), pendingSteps(), needsStateReplan, backend, stateBindings);
     }
 
     public record Snapshot<K>(GraphPlan<K> plan, Map<K, Long> owned, Map<K, Long> expected,
@@ -1810,7 +1818,24 @@ public final class GraphJobRuntime<K> {
                               List<PlanCursor.Position> cursor, List<PlanStep.Batch> pipeline, long remainingDelivery, State state,
                               boolean suspended, String reason, OutputObligations.Snapshot<K> obligations,
                               RecoveryObligation<K> recovery, Map<String, BigInteger> committedHistory, Map<K, BigInteger> deferredExternal, PlanStep pendingSteps,
-                              boolean needsStateReplan, Backend backend) {
+                              boolean needsStateReplan, Backend backend, List<String> stateBindings) {
+
+        public Snapshot {
+            stateBindings = List.copyOf(stateBindings);
+        }
+
+        /** Previous JIT saves carry no proof of earlier selected bindings.
+         * Only positive occurrences of the current word may be reused. */
+        public Snapshot(GraphPlan<K> plan, Map<K, Long> owned, Map<K, Long> expected,
+                        Map<K, Long> uncertainInputs, Map<String, BigInteger> acceptedRuns,
+                        List<PlanCursor.Position> cursor, List<PlanStep.Batch> pipeline, long remainingDelivery, State state,
+                        boolean suspended, String reason, OutputObligations.Snapshot<K> obligations,
+                        RecoveryObligation<K> recovery, Map<String, BigInteger> committedHistory, Map<K, BigInteger> deferredExternal,
+                        PlanStep pendingSteps, boolean needsStateReplan, Backend backend) {
+            this(plan, owned, expected, uncertainInputs, acceptedRuns, cursor, pipeline, remainingDelivery, state,
+                    suspended, reason, obligations, recovery, committedHistory, deferredExternal, pendingSteps, needsStateReplan,
+                    backend, List.of());
+        }
 
         /** Saves written before JIT-Graph always belong to the original scheduler. */
         public Snapshot(GraphPlan<K> plan, Map<K, Long> owned, Map<K, Long> expected,
