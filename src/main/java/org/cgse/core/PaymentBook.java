@@ -96,7 +96,8 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             return;
         }
         boolean promote = reduces || prefer && option < 0;
-        accepted = promote ? RefillPublication.interrupted(candidate, current, budget)
+        accepted = check.samePrice(current) ? current :
+                promote ? RefillPublication.interrupted(candidate, current, budget)
                 : RefillPublication.interrupted(current, candidate, budget);
         if (!promote && option < 0)
             ranking = new RefillPreviewSelection<>(current, candidate, budget, produces, stock);
@@ -112,7 +113,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             if (!ranking.step()) return;
             boolean promote = ranking.result() == candidate;
             merge = RefillFrontier.trade(current, candidate, promote, budget);
-            if (promote) accepted = RefillPublication.interrupted(candidate, current, budget);
+            if (promote && accepted != current) accepted = RefillPublication.interrupted(candidate, current, budget);
             ranking = null;
             return;
         } else if (candidate != null) {

@@ -13,7 +13,7 @@ final class RefillWitnessCheck<K> {
     private final Set<String> excluded;
     private final boolean force;
     private final PlanningBudget budget;
-    private Iterator<Map.Entry<K, Long>> seeds;
+    private Iterator<Map.Entry<K, Long>> seeds, reserveCheck;
     private Iterator<Map.Entry<K, BigInteger>> initial;
     private Iterator<Map.Entry<String, GraphRecipe<K>>> recipes;
     private Iterator<GraphRecipe<K>> sources;
@@ -27,7 +27,7 @@ final class RefillWitnessCheck<K> {
     private int deficits;
     private GraphRecipe<K> indexed;
     private GraphPlan<K> subject, reference;
-    private boolean differentOpening, cheaper, costlier;
+    private boolean differentOpening, differentReserve, cheaper, costlier;
     private boolean terminal, repriced, done, retired, accepted;
 
     RefillWitnessCheck(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
@@ -89,6 +89,15 @@ final class RefillWitnessCheck<K> {
                 (differentOpening || subject.initialExact().size() != paid.initialExact().size());
     }
 
+    /** All three dimensions of a receipt, compared while paying for
+     * verification. No map read is needed at the handoff boundary. */
+    boolean samePrice(GraphPlan<K> paid) {
+        return accepted() && PlanRetention.sameWitness(reference, paid) &&
+                !differentOpening && !differentReserve && !costlier && !cheaper &&
+                subject.initialExact().size() == paid.initialExact().size() &&
+                deficits == paid.missingExact().size();
+    }
+
     /** Every positive gap was visited during replay. With no increases,
      * fewer keys mean at least one former gap has disappeared. This says
      * nothing about reserve dominance or optimality of the count vector. */
@@ -125,6 +134,10 @@ final class RefillWitnessCheck<K> {
         if (seeds == null) {
             seeds = mandatory.entrySet().iterator();
             initial = plan.initialExact().entrySet().iterator();
+            if (reference != null && plan.seeds() != reference.seeds()) {
+                differentReserve = reference.seeds().size() != plan.seeds().size();
+                if (!differentReserve) reserveCheck = plan.seeds().entrySet().iterator();
+            }
             recipes = plan.recipes().entrySet().iterator();
             if (plan.feasible() != plan.missingExact().isEmpty() || !PlanRetention.usable(plan)) return true;
         }
@@ -151,7 +164,10 @@ final class RefillWitnessCheck<K> {
                     deficits++;
                 }
             } else if (deficits != plan.missingExact().size()) return true;
-            else if (sources != null) {
+            else if (reserveCheck != null && !differentReserve && !differentOpening && reserveCheck.hasNext()) {
+                var entry = reserveCheck.next();
+                differentReserve = !entry.getValue().equals(reference.seeds().get(entry.getKey()));
+            } else if (sources != null) {
                 if (!sources.hasNext()) return true;
                 // The concrete recipe owns the exact resolved slots and return
                 // contract. Reusing an id from another projection is insufficient.
@@ -242,14 +258,14 @@ final class RefillWitnessCheck<K> {
         assembled = null;
         proof = null;
         replay = null;
-        seeds = null;
+        seeds = reserveCheck = null;
         initial = null;
         recipes = null;
         sources = null;
         recipe = indexed = null;
         deficits = 0;
         reference = subject = null;
-        differentOpening = cheaper = costlier = false;
+        differentOpening = differentReserve = cheaper = costlier = false;
         done = retired = accepted = false;
     }
 }

@@ -12,6 +12,8 @@ import java.util.*;
 final class RefillPublication<K> implements AutoCloseable {
     private final PlanningBudget budget;
     private final GraphPlan<K> retained;
+    private final GraphPlan<K> proposal;
+    private boolean retainedVerified;
     private ReceiptOptions<K> pending;
     private int cursor;
     private GraphPlan<K> current;
@@ -26,6 +28,7 @@ final class RefillPublication<K> implements AutoCloseable {
     RefillPublication(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget) {
         this.budget = budget;
         this.retained = retained;
+        this.proposal = proposed;
         frontier = new RefillFrontier<>(RefillFrontier.flat(retained), budget);
         pending = ReceiptOptions.empty();
         if (proposed != retained) pending = pending.append(RefillFrontier.flat(proposed));
@@ -122,6 +125,29 @@ final class RefillPublication<K> implements AutoCloseable {
         return this;
     }
 
+    void review(RefillWitnessCheck<K> check, java.util.function.Predicate<GraphPlan<K>> approved) {
+        recheck(check);
+        retainedVerified = approved.test(retained);
+    }
+
+    /** A replayed prefix has already consumed the corresponding input rows.
+     * On interruption only the unvisited, previously approved suffixes may
+     * be joined to it. Rejoining both inputs duplicates receipts and can
+     * even restore rejected rows. The split is persistent and logarithmic. */
+    GraphPlan<K> reviewedPrefix(GraphPlan<K> approved) {
+        if (cursor == 0 || check == null || !PlanRetention.sameWitness(proposal, approved)) return null;
+        var prefix = result();
+        if (prefix.feasible() || cursor == pending.size()) return prefix;
+        int split = (proposal == retained ? 0 : 1) + retained.alternatives().size();
+        var options = ReceiptOptions.copy(prefix.alternatives());
+        if (cursor < split && retainedVerified)
+            options = options.concat(pending.range(cursor, split));
+        int start = Math.max(cursor, split);
+        if (start < pending.size() && PlanRetention.sameArchive(proposal, approved))
+            options = options.concat(pending.range(start, pending.size()));
+        return options == prefix.alternatives() ? prefix : prefix.withAlternatives(options);
+    }
+
     /** The joint price is already tight. Replay only complete raw-material
      * alternatives, without launching another optimization. */
     RefillPublication<K> terminalTrade() {
@@ -163,10 +189,11 @@ final class RefillPublication<K> implements AutoCloseable {
         }
         if (check != null) {
             boolean reduction = check.reducesBill(frontier.primary());
+            boolean same = check.samePrice(frontier.primary());
             check.reset();
             if (terminalTrade) next = PlanRetention.terminalResult(next);
             var paid = frontier.result();
-            committed = reduction ? interrupted(next, paid, budget) : interrupted(paid, next, budget);
+            committed = same ? paid : reduction ? interrupted(next, paid, budget) : interrupted(paid, next, budget);
         }
         frontier.offer(next, prefer && cursor == 0, terminalSources);
         current = null; cursor++;

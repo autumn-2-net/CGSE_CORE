@@ -16,39 +16,23 @@ public final class OrderUnionTest {
     private static final Set<Map<String,Long>> EXPECTED = Set.of(Map.of("B",5L),
             Map.of("B",4L,"ore",1L),Map.of("B",1L,"ore",4L));
 
-    private static final class Clock implements java.util.function.LongSupplier {
-        boolean cut, expired;
-        @Override public long getAsLong() {
-            if (!cut || expired) return expired ? 2_000_000_000L : 0L;
-            boolean join=false;
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(RefillPublication.class.getName())) join=true;
-                if (join && frame.getClassName().equals(CountPayments.class.getName())) {
-                    expired=true;
-                    return 2_000_000_000L;
-                }
-            }
-            return 0;
-        }
-    }
-
-    private static void run(String mode) {
-        var clock=new Clock();
-        clock.cut=!mode.startsWith("whole");
-        var b=new PlanningBudget(1000,2_000_000,2_000_000,8192,64L<<20,
-                ()->false,clock,mode.endsWith("Next"));
-        boolean force=mode.contains("Force");
-        var w=new GraphPlanningWork<>(new GraphCompiler<>(CATALOG),"G",1,Map.of(),false,force,b)
+    private static void run(boolean force, boolean cut, boolean reverse) {
+        var now = new java.util.concurrent.atomic.AtomicLong();
+        var b = new PlanningBudget(1000, 2_000_000, 64L << 20, () -> false, now::get);
+        var recipes = new ArrayList<>(CATALOG);
+        if (reverse) Collections.reverse(recipes);
+        var w = new GraphPlanningWork<>(new GraphCompiler<>(recipes),"G",1,Map.of(),false,force,b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {
-            GraphPlan<String> p;
-            try {
-                while(!w.step()) {}
-                p=w.result();
-            } catch(PlanningBudget.Exhausted ex) {
-                if(ex.limit()!=PlanningBudget.Limit.TIMEOUT || !clock.expired) throw ex;
-                p=w.limited(ex);
+            while (!w.step()) {
+                var published = w.latest().plan();
+                if (!cut || published == null || now.get() != 0) continue;
+                var live = new HashSet<Map<String, Long>>();
+                live.add(published.missing());
+                for (var choice : published.alternatives()) live.add(choice.missing());
+                if (live.containsAll(EXPECTED)) now.set(2_000_000_000L);
             }
+            var p = w.result();
             var rows=new ArrayList<GraphPlan<String>>();
             rows.add(p);rows.addAll(p.alternatives());
             var seen=new LinkedHashSet<Map<String,Long>>();
@@ -61,16 +45,16 @@ public final class OrderUnionTest {
                 PlanVerifier.verify(q.fundedForVerification());
                 if(!seen.add(q.missing())) throw new AssertionError("Duplicate funded bill "+q.missing());
             }
-            if (clock.cut && !clock.expired) throw new AssertionError("Missed merge deadline");
-            if (seen.isEmpty()) throw new AssertionError("No paid bill was retained");
-            if(!clock.cut && !seen.containsAll(EXPECTED)) throw new AssertionError("Control choices lost");
+            if (cut && (now.get() == 0 || w.domainStop() != PlanningBudget.Limit.TIMEOUT))
+                throw new AssertionError("Deadline not exercised after publication");
+            if (!seen.containsAll(EXPECTED)) throw new AssertionError("Lost a verified option " + seen);
         } finally {
             w.close();
             if(b.reservedBytes()!=0) throw new AssertionError("Charge leak");
         }
     }
     public static void main(String[] args) {
-        for(String m:args.length==0?"whole wholeForce wholeNext wholeForceNext cut cutForce cutNext cutForceNext".split(" "):args)
-            run(m);
+        for (boolean force : List.of(false, true)) for (boolean reverse : List.of(false, true))
+            for (boolean cut : List.of(false, true)) run(force, cut, reverse);
     }
 }

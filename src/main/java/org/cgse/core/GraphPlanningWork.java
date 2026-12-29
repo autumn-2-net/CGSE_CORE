@@ -2444,7 +2444,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             } else if (displacedSource != null && result.alternatives().isEmpty())
                 refillPublication = new RefillPublication<>(result, displacedSource, budget).terminalTrade();
             else return true;
-            refillPublication.recheck(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded, forceCraft, budget));
+            refillPublication.review(new RefillWitnessCheck<>(compiler, stock, external, requiredSeeds, excluded,
+                    forceCraft, budget), this::alternativesApproved);
         }
         boolean complete = refillPublication.step();
         // The new prefix and the previous, fully verified archive have
@@ -3327,7 +3328,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             else retained = failure(reason);
         }
         retained = approvedPrefix(retainWitness(retained));
-        if (refillChoice != null && !retained.feasible() && retained.result() != GraphPlan.Result.INFEASIBLE &&
+        var reviewed = refillPublication == null ? null : refillPublication.reviewedPrefix(retained);
+        if (reviewed != null) {
+            retained = productionVerified = alternativesVerified = reviewed;
+        } else if (refillChoice != null && !retained.feasible() && retained.result() != GraphPlan.Result.INFEASIBLE &&
                 (PlanRetention.preview(retained) || conditionalRefillMayReplace(retained))) {
             var saved = approvedPrefix(refillChoice);
             // These receipts belong to one request, unlike comparisons
