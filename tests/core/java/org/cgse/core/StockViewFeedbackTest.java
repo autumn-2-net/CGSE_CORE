@@ -11,7 +11,7 @@ public final class StockViewFeedbackTest {
         rejectedProposalContinues();
         sameViewChangesSource();
         sameSourcesDifferentExecution();
-        validationConsumesViewQuota();
+        validationServiceIsShared();
         productionCutoffIsInconclusive();
         cancellationAndClose();
         candidateMetrics();
@@ -104,14 +104,14 @@ public final class StockViewFeedbackTest {
                 Map.of("seed", first, "make", main), Map.of("A", 1L, "B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
         // One indivisible make already produces the entire order. No smaller
         // output submultiset can preserve its positive gain.
-        production(plan, ForceCraftProof.Outcome.PROVED, ForceCraftProof.Outcome.PROVED);
+        production(plan, ForceCraftProof.Outcome.PROVED);
 
         var grow = recipe("grow", Map.of("C", 1L), Map.of("C", 2L));
         var growOnce = new PlanStep.Batch("grow", 1);
         // Two grows gain two. Under the two-output cap only one grow fits.
         production(new GraphPlan<>("C", 3, false, new PlanStep.Sequence(List.of(growOnce, growOnce)),
                 Map.of("grow", grow), Map.of("C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
-                ForceCraftProof.Outcome.PROVED, ForceCraftProof.Outcome.PROVED);
+                ForceCraftProof.Outcome.PROVED);
 
         // Each make produces one C. Two makes match the required net gain
         // exactly, so the strict ratio bound cannot decide either case.
@@ -121,7 +121,7 @@ public final class StockViewFeedbackTest {
         // Without A in stock every productive subsequence must first spend C.
         production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", catalyst),
                 Map.of("B", 3L, "C", 1L), Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
-                ForceCraftProof.Outcome.WORK_LIMIT, ForceCraftProof.Outcome.PROVED);
+                ForceCraftProof.Outcome.PROVED);
 
         var consumable = recipe("make", Map.of("A", 1L, "B", 1L), Map.of("C", 1L));
         var stock = Map.of("A", 2L, "B", 3L, "C", 1L);
@@ -131,19 +131,35 @@ public final class StockViewFeedbackTest {
                 Map.of("make", consumable), stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0));
         production(new GraphPlan<>("C", 3, false, word, Map.of("seed", first, "make", consumable),
                 stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0),
-                ForceCraftProof.Outcome.WORK_LIMIT, ForceCraftProof.Outcome.RELAXATION_INCONCLUSIVE);
+                ForceCraftProof.Outcome.RELAXATION_INCONCLUSIVE);
     }
 
-    private static void production(GraphPlan<String> plan, ForceCraftProof.Outcome low, ForceCraftProof.Outcome full) {
+    private static void production(GraphPlan<String> plan, ForceCraftProof.Outcome expected) {
         var budget = budget();
         try (var verification = new PlanVerification<>(plan, budget)) {
             while (!verification.step()) {}
-            var limited = new PlanningBudget(0, 1000, () -> false);
-            checkProduction(plan, verification, limited, low);
-            check(limited.reservedBytes() == 0, "Cutoff leaked");
-            checkProduction(plan, verification, budget, full);
+            var control = budget();
+            checkProduction(plan, verification, control, expected);
+            long units = control.searchWork();
+            check(control.reservedBytes() == 0, "Control leaked");
+            var exact = new PlanningBudget(0, units, () -> false);
+            checkProduction(plan, verification, exact, expected);
+            check(exact.reservedBytes() == 0, "Exact proof leaked");
+            if (units > 1) {
+                var interrupted = new PlanningBudget(0, units - 1, () -> false);
+                try (var proof = new ForceCraftProof<>(plan, verification, Map.of(), interrupted)) {
+                    try {
+                        while (!proof.step()) {}
+                        check(!proof.proved() && proof.feedback() == CandidateFeedback.INCONCLUSIVE,
+                                "Incomplete proof reported a conclusion");
+                    } catch (PlanningBudget.Exhausted stop) {
+                        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT && !proof.proved(), "Wrong proof scope");
+                    }
+                }
+                check(interrupted.reservedBytes() == 0, "Interrupted proof leaked");
+            }
         }
-        check(budget.reservedBytes() == 0, "Proof leaked");
+        check(budget.reservedBytes() == 0, "Verification leaked");
     }
 
     private static void checkProduction(GraphPlan<String> plan, PlanVerification<String> verification,
@@ -174,7 +190,7 @@ public final class StockViewFeedbackTest {
         check(budget.reservedBytes() == 0, "Same-source execution retry leaked");
     }
 
-    private static void validationConsumesViewQuota() {
+    private static void validationServiceIsShared() {
         var budget = budget();
         try (var work = portfolio(compiler(), budget)) {
             while (!work.step()) {}
@@ -186,7 +202,7 @@ public final class StockViewFeedbackTest {
             work.validationTicks(origin, 300_000L * PlanningBudget.WORK_SCALE);
             check(budget.nodes() == charged, "Validation was charged twice to the request");
             while (!work.step()) {}
-            check(work.result() != null && work.proposalView() != origin, "Expired validation starved a sibling");
+            check(work.result() != null && work.proposalView() != origin, "Paid validation starved a sibling");
         }
         check(budget.reservedBytes() == 0, "Validation handoff leaked");
     }

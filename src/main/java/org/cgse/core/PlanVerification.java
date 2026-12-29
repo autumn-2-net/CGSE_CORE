@@ -247,11 +247,17 @@ public final class PlanVerification<K> implements AutoCloseable {
         return java.util.Objects.equals(key, plan.target()) ? targetDelta : checked.delta(key);
     }
 
-    boolean provesNetPrefix(GraphPlan<K> subject) {
+    // A private funded copy clears the invoice while retaining its exact
+    // opening. This covers physical replay only. Bill publication still
+    // checks the missing vector against the actual request inventory.
+    boolean sameFunding(GraphPlan<K> subject) {
         return checkedFold(subject) != null && java.util.Objects.equals(plan.target(), subject.target()) &&
                 plan.amount() == subject.amount() && plan.preserveSeeds() == subject.preserveSeeds() &&
-                plan.seeds() == subject.seeds() && plan.initialExact() == subject.initialExact() &&
-                targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;
+                plan.seeds() == subject.seeds() && plan.initialExact() == subject.initialExact();
+    }
+
+    boolean provesNetPrefix(GraphPlan<K> subject) {
+        return sameFunding(subject) && targetDelta.compareTo(BigInteger.valueOf(plan.amount())) >= 0;
     }
 
     boolean exactTarget() { return phase == 4 && exactTarget; }

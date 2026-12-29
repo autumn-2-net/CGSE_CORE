@@ -111,7 +111,37 @@ public final class TerminalPriceProofTest {
         } catch (CancellationException expected) {}
     }
 
+    private static long boundary(long limit, boolean sliced) {
+        var request = new GraphPlan<>("T", 3, false, new PlanStep.Sequence(List.of()),
+                Map.of(), Map.of(), Map.of(), Map.of("R", 8L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var base = new GraphRecipe<>("main", "main", List.of(new GraphRecipe.Slot<>("R", 5)),
+                Map.of("T", 1L, "R", 3L));
+        var b = new PlanningBudget(0, limit, 16L << 20, () -> false, System::nanoTime);
+        try (var price = new TerminalPriceProof<>(new GraphCompiler<>(List.of(base)), request,
+                Map.of("R", 1L), Map.of(), Set.of(), b)) {
+            try {
+                if (sliced) while (!CountFrontierChecks.visit(b, 1, price::step)) {}
+                else while (!price.step()) {}
+            } catch (PlanningBudget.Exhausted stop) {
+                if (price.minimum()) throw new AssertionError("Unpaid terminal price");
+                throw stop;
+            }
+            if (!price.minimum()) throw new AssertionError("Incomplete at paid boundary");
+            return b.searchWork();
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Price lease leaked");
+        }
+    }
+
     public static void main(String[] args) {
+        long paid = boundary(100_000, false);
+        if (boundary(paid, true) != paid) throw new AssertionError("Revisited terminal price");
+        try {
+            boundary(paid - 1, true);
+            throw new AssertionError("Ignored global cutoff");
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+        }
         enumerate();
         guards();
         System.out.println("TerminalPriceProofTest PASS");
