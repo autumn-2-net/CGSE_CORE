@@ -86,7 +86,8 @@ public record SequenceSummary<K>(Map<K, BigInteger> required, Map<K, BigInteger>
     SequenceSummary<K> repeat(BigInteger n) {
         if (n.signum() < 0) throw new IllegalArgumentException("Negative repeat");
         if (n.signum() == 0) return empty();
-        if (n.equals(BigInteger.ONE)) return this;
+        // A leaf may omit zero requirements on pure outputs. Even the
+        // identity repeat must expose the same ordered rows as a word fold.
         BigInteger preceding = n.subtract(BigInteger.ONE);
         Map<K, BigInteger> need = new LinkedHashMap<>(), change = new LinkedHashMap<>(), maximum = new LinkedHashMap<>();
         for (K key : keys()) {
