@@ -502,7 +502,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
             var status = supportSearch.result();
-            if (status == CountSupportSearch.Result.UNKNOWN && !execution.refine(model)) return;
+            // One more shared separation turn can help another candidate.
+            // Partitioning this rejected vector never requires exhausting
+            // the antichain of possible material sets.
+            if (status == CountSupportSearch.Result.UNKNOWN) execution.refine(model);
             if (status == CountSupportSearch.Result.WITNESS) {
                 // This witness may use different counts than the dead candidate.
                 // It is checked against the immutable order, not accepted as a
