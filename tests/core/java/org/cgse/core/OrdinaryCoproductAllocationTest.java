@@ -36,7 +36,15 @@ public final class OrdinaryCoproductAllocationTest {
             check(plan.seeds().equals(seeds) && plan.preserveSeeds(), "implicit seed inferred or explicit reserve removed");
             var missing = new LinkedHashMap<String, BigInteger>(); if (raw < 2) missing.put("raw", BigInteger.valueOf(2 - raw)); if (reserve) missing.put("reserve", BigInteger.ONE);
             check(plan.missingExact().equals(missing), "wrong finite purchases: " + plan.missingExact());
-            if (mode == GraphMode.ACYCLIC) check(!budget.diagnostics().contains("seed_optimization"), "restricted domain inferred automatic seeds");
+            if (mode == GraphMode.ACYCLIC) {
+                check(!work.latest().originalInfeasible(), "Restricted domain claimed a full-domain shortage proof");
+                check(plan.seedOptimality() == null, "Restricted domain claimed automatic seed optimization");
+                for (var alternative : plan.alternatives()) {
+                    physical(alternative);
+                    check(alternative.seeds().equals(seeds) && alternative.preserveSeeds() && alternative.seedOptimality() == null,
+                            "Alternative changed an explicit reserve or inferred a cycle seed");
+                }
+            }
         } finally { work.close(); }
         check(budget.reservedBytes() == 0, "joint ordinary allocation leaked workspace");
     }
