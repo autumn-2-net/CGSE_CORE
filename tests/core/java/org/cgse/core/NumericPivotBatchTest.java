@@ -57,7 +57,41 @@ public final class NumericPivotBatchTest {
         }
     }
 
+    // Detect unbilled visits directly. Looking only at final counters cannot
+    // tell whether a numerical loop performed work before its first debit.
+    private static void prepaid(boolean sparse, int limit) {
+        var budget = new PlanningBudget(0, limit, () -> false);
+        final int scalarsPerUnit = 16;
+        var reads = new AtomicInteger();
+        var unit = new BigInteger("1") {
+            @Override public double doubleValue() {
+                if (reads.incrementAndGet() > budget.searchWork() * scalarsPerUnit)
+                    throw new AssertionError("Unpaid coefficient conversion");
+                return 1.0;
+            }
+        };
+        var costs = new BigInteger[257];
+        Arrays.fill(costs, unit);
+        var terms = new LinkedHashMap<Integer, BigInteger>();
+        for (int j = 0; j < costs.length; j++) terms.put(j, unit);
+        var rows = List.of(new ExactLinearProgram.Constraint(terms, ONE));
+        try (var revised = new CountSparseRelaxation(true)) {
+            if (sparse) revised.solve(costs.length, rows, costs, budget);
+            else CountNumericRelaxation.solve(costs.length, rows, costs, budget);
+            throw new AssertionError("Insufficient budget accepted");
+        } catch (PlanningBudget.Exhausted stop) {
+            if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            if (reads.get() == 0 || reads.get() > limit * scalarsPerUnit)
+                throw new AssertionError("Inconsistent scalar prefix");
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Interrupted setup leaked");
+    }
+
     public static void main(String[] args) {
+        for (int limit : new int[]{1, 4, 12}) {
+            prepaid(false, limit);
+            prepaid(true, limit);
+        }
         var random = new Random(2026101407L);
         int cancelled = 0, limited = 0;
         for (int sample = 0; sample < 4096; sample++) {

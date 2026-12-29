@@ -28,7 +28,7 @@ final class CountSparseRelaxation implements AutoCloseable {
     }
 
     // Same scalar kernel units as CountNumericRelaxation.
-    private static final int OPS = 16;
+    private static final int OPS = CountNumericRelaxation.OPERATIONS_PER_UNIT;
     private final boolean borrowed;
 
     CountSparseRelaxation() { this(false); }
@@ -204,7 +204,7 @@ final class CountSparseRelaxation implements AutoCloseable {
     private Rebase rebasing;
 
     private PlanningBudget budget;
-    private long held, ticks, charged;
+    private long held, ticks;
     private int prepaid;
     private int pivots, leavingId = -1;
     int[] basic() { return basic; }
@@ -240,7 +240,7 @@ final class CountSparseRelaxation implements AutoCloseable {
             budget = account;
         }
         if (leavingId >= 0) close();
-        ticks = charged = pivots = 0;
+        ticks = pivots = 0;
         try {
             try {
                 budget.checkpoint();
@@ -331,8 +331,7 @@ final class CountSparseRelaxation implements AutoCloseable {
                     pivot(r, entering, 1);
                 }
             } finally {
-                flush();
-                prepaid = pending && borrowed ? (int) (charged * OPS - ticks) : 0;
+                prepaid = pending && borrowed ? (int) (units() * OPS - ticks) : 0;
             }
         } catch (Stop stopped) {
             close();
@@ -663,8 +662,9 @@ final class CountSparseRelaxation implements AutoCloseable {
             if (afterBlock()) return 0;
             // Keep copies at the same cancellation cadence as scalar work.
             int count = Math.min(left, 256 / width);
-            ticks += (long) count * width;
-            flush();
+            long next = ticks + (long) count * width;
+            budget.charge(CountNumericRelaxation.scalarUnits(next) - units());
+            ticks = next;
             return count;
         }
 
@@ -1184,17 +1184,10 @@ final class CountSparseRelaxation implements AutoCloseable {
         return v;
     }
 
-    private long units() { return (ticks + OPS - 1) / OPS; }
+    private long units() { return CountNumericRelaxation.scalarUnits(ticks); }
 
-    private void op() {
-        if ((++ticks & 255) == 0) flush();
-    }
-    private void flush() {
-        long more = units() - charged;
-        charged += more;
-        if (more > 0) budget.charge(more);
-        else budget.checkpoint();
-    }
+    private void op() { ticks = CountNumericRelaxation.scalar(ticks, budget); }
+
     private void reserve(long bytes) {
         if (!budget.tryReserve(bytes)) throw new Stop();
         held += bytes;

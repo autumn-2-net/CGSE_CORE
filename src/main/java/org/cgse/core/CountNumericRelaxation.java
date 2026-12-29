@@ -81,7 +81,8 @@ final class CountNumericRelaxation {
                             // Every mutation and basis swap of this pivot committed.
                         } catch (Stop ignored) {
                             coldPending = warmPending = false;
-                        } finally { solver.flush(); }
+                        }
+                        budget.checkpoint();
                         if (pending() || result != null || !wasWarm) {
                             if (!pending() && (result == null || result.phaseOneInfeasible())) clearActive();
                             return result == null ? null : accounted(result, started);
@@ -121,9 +122,8 @@ final class CountNumericRelaxation {
                             // pivots under the same request's existing budget.
                         } catch (Stop ignored) {
                             warmPending = false;
-                        } finally {
-                            solver.flush();
                         }
+                        budget.checkpoint();
                         if (warmPending) return null;
                         if (result != null) {
                             reused++;
@@ -181,7 +181,7 @@ final class CountNumericRelaxation {
                         previous = null;
                         memory = bytes;
                         budget.release(surplus);
-                        solver.flush();
+                        budget.checkpoint();
                     }
                     if (rejected) {
                         solver = null;
@@ -203,9 +203,8 @@ final class CountNumericRelaxation {
                 } catch (Stop ignored) {
                     coldPending = false;
                     result = null;
-                } finally {
-                    solver.flush();
                 }
+                budget.checkpoint();
                 if (!expanded) rebuilt++;
                 if (result != null && !result.phaseOneInfeasible()) {
                     matrix = List.copyOf(rows);
@@ -376,7 +375,7 @@ final class CountNumericRelaxation {
             } catch (Stop declined) {
                 return null;
             } finally {
-                dense.flush();
+                budget.checkpoint();
             }
         }
 
@@ -404,7 +403,7 @@ final class CountNumericRelaxation {
     }
 
     private static final double EPSILON = 1e-8;
-    private static final int OPERATIONS_PER_UNIT = 16;
+    static final int OPERATIONS_PER_UNIT = 16;
 
     private static final class Stop extends RuntimeException {
 
@@ -423,7 +422,7 @@ final class CountNumericRelaxation {
     private final double[] rowScales, rightHandSides, transformedBounds;
     private final PlanningBudget budget;
     private double objectiveScale;
-    private long operations, charged;
+    private long operations;
     private int pivots;
     private int coldPhase, coldRow, coldIterations;
     private int warmPhase, warmRow, warmColumn, warmIterations;
@@ -441,9 +440,8 @@ final class CountNumericRelaxation {
         if (!admissible(variables, rows, objective, wideProjection)) return null;
         long bytes = workspaceBytes(variables, rows.size());
         if (!budget.tryReserve(bytes)) return null;
-        CountNumericRelaxation solver = null;
         try {
-            solver = new CountNumericRelaxation(variables, rows.size(), budget);
+            var solver = new CountNumericRelaxation(variables, rows.size(), budget);
             // Initialize only after assigning solver so a rejected conversion
             // still charges its last partial batch and releases its workspace.
             solver.initialize(rows, objective, wideProjection);
@@ -451,11 +449,7 @@ final class CountNumericRelaxation {
         } catch (Stop stopped) {
             return null;
         } finally {
-            try {
-                if (solver != null) solver.flush();
-            } finally {
-                budget.release(bytes);
-            }
+            budget.release(bytes);
         }
     }
 
@@ -499,7 +493,7 @@ final class CountNumericRelaxation {
     private void beginWarm() {
         // A new RHS starts a new solve. Handoffs within the same solve carry
         // the partly billed scalar batch so it cannot be rounded up twice.
-        operations = charged = 0;
+        operations = 0;
         pivots = 0;
         warmPhase = warmRow = warmColumn = warmIterations = 0;
         warmObjective = 0;
@@ -623,8 +617,8 @@ final class CountNumericRelaxation {
                     operation();
                     ray[row] = finite(ray[row] / rowScales[row]);
                 }
-                flush();
-                return new Result(null, ray, true, charged, pivots);
+                budget.checkpoint();
+                return new Result(null, ray, true, scalarUnits(operations), pivots);
             }
             warmIterations++;
             pivotThenYield(leaving, entering);
@@ -649,12 +643,12 @@ final class CountNumericRelaxation {
             if (sum > rightHandSides[warmRow] + EPSILON * magnitude) throw new Stop();
             warmRow++;
             if (retainedCold && warmRow < rowCount && budget.yieldRequested()) {
-                flush();
+                budget.checkpoint();
                 throw new Pause();
             }
         }
-        flush();
-        var result = new Result(warmResult.point(), warmResult.dual(), false, charged, pivots);
+        budget.checkpoint();
+        var result = new Result(warmResult.point(), warmResult.dual(), false, scalarUnits(operations), pivots);
         warmResult = null;
         return result;
     }
@@ -678,7 +672,7 @@ final class CountNumericRelaxation {
             if (added < 0) throw new Stop();
             estimate += added * (rowCount + 1L);
         }
-        long needed = (estimate + operations + OPERATIONS_PER_UNIT - 1) / OPERATIONS_PER_UNIT - charged;
+        long needed = scalarUnits(estimate + operations) - scalarUnits(operations);
         if (needed > budget.remainingWork()) return false;
         objectiveScale = old.objectiveScale;
         // Reuse pivot scratch for the inverse map. Slots through prior belong
@@ -828,8 +822,8 @@ final class CountNumericRelaxation {
             if (!simplex(rowCount + 1)) return null;
             if (tableau[rowCount + 1][variables + 1] < -EPSILON) {
                 var dual = dual(rowCount + 1);
-                flush();
-                return new Result(null, dual, true, charged, pivots);
+                budget.checkpoint();
+                return new Result(null, dual, true, scalarUnits(operations), pivots);
             }
             if (Math.abs(tableau[rowCount + 1][variables + 1]) > EPSILON) return null;
             coldPhase = 2;
@@ -889,7 +883,7 @@ final class CountNumericRelaxation {
     private void pivotThenYield(int row, int column) {
         pivot(row, column);
         if (retainedCold) {
-            flush();
+            budget.checkpoint();
             if (budget.yieldRequested()) throw new Pause();
         }
     }
@@ -901,8 +895,8 @@ final class CountNumericRelaxation {
             if (basic[row] >= 0 && basic[row] < variables) point[basic[row]] = tableau[row][variables + 1];
         }
         var dual = dual(rowCount);
-        flush();
-        return new Result(point, dual, false, charged, pivots);
+        budget.checkpoint();
+        return new Result(point, dual, false, scalarUnits(operations), pivots);
     }
 
     private double[] dual(int objectiveRow) {
@@ -937,26 +931,14 @@ final class CountNumericRelaxation {
             double[] values = tableau[other];
             if (other == row || values[column] == 0) continue;
             double factor = finite(values[column] / pivot);
+            // Reserve before mutating any cell, retaining the paid tail across rows.
             for (int index = 0; index < columns;) {
-                // Keep the original check BEFORE each 256th scalar operation.
-                // Between those boundaries, count locally so the hot cell loop
-                // need not update the solver object or call operation each time.
-                int batch = Math.min(columns - index, 255 - (int) (operations & 255));
+                int offset = (int) (operations % OPERATIONS_PER_UNIT);
+                if (offset == 0) budget.check();
+                int batch = Math.min(columns - index, OPERATIONS_PER_UNIT - offset);
+                operations += batch;
                 int end = index + batch;
-                int visited = 0;
-                try {
-                    while (index < end) {
-                        int target = pivotColumns[index++];
-                        visited++;
-                        values[target] = finite(values[target] - pivotRow[target] * factor);
-                    }
-                } finally {
-                    // A non-finite cell still consumes its scalar operation,
-                    // exactly as the original operation(); finite(...) order.
-                    operations += visited;
-                }
-                if (index < columns) {
-                    operation();
+                while (index < end) {
                     int target = pivotColumns[index++];
                     values[target] = finite(values[target] - pivotRow[target] * factor);
                 }
@@ -981,18 +963,16 @@ final class CountNumericRelaxation {
         return value;
     }
 
-    private void operation() {
-        if ((++operations & 255) == 0) flush();
+    // Charge the first scalar of each group. A continuation carries the paid
+    // remainder, so a handoff does not pay twice or execute an unpaid prefix.
+    static long scalar(long ticks, PlanningBudget budget) {
+        if (ticks % OPERATIONS_PER_UNIT == 0) budget.check();
+        return ticks + 1;
     }
 
-    private void flush() {
-        // Scalar numerical operations are cheaper than exact rational pivots.
-        // The shared work budget still checks time/cancellation every batch.
-        long next = (operations + OPERATIONS_PER_UNIT - 1) / OPERATIONS_PER_UNIT;
-        if (next > charged) {
-            long delta = next - charged;
-            charged = next;
-            budget.charge(delta);
-        } else budget.checkpoint();
+    static long scalarUnits(long ticks) {
+        return (ticks + OPERATIONS_PER_UNIT - 1) / OPERATIONS_PER_UNIT;
     }
+
+    private void operation() { operations = scalar(operations, budget); }
 }
