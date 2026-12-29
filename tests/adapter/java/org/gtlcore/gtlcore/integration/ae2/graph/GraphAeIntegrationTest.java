@@ -116,7 +116,7 @@ public final class GraphAeIntegrationTest {
         long amount = 9_007_199_254_740_993L;
         var recipe = new GraphRecipe<AEKey>("test", "test", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var plan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, amount, Map.of(input, amount),
-                true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+                true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         if (!plan.feasible()) throw new AssertionError(plan.result());
         var runtime = new GraphJobRuntime<>(plan, plan.initial(), Map.of());
         CompoundTag saved = GraphJobCodec.write(runtime.snapshot());
@@ -229,7 +229,7 @@ public final class GraphAeIntegrationTest {
     private static void wideQuantity(AEKey input, AEKey output, IPatternDetails pattern) {
         var recipe = new GraphRecipe<AEKey>("wide", "wide", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var graph = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         var view = new AeGraphPlan(graph, Map.of("wide", pattern), Set.of(), Map.of(input, Long.MAX_VALUE));
         if (view.bytes() != Long.MAX_VALUE || view.usedItems().get(input) != Long.MAX_VALUE || view.simulation())
             throw new AssertionError("AE byte estimate must saturate without truncating material");
@@ -237,7 +237,7 @@ public final class GraphAeIntegrationTest {
             throw new AssertionError("CPU admission lost the full storage charge");
         recipe = new GraphRecipe<>("wide", "wide", List.of(new GraphRecipe.Slot<>(input, 32)), Map.of(output, 1L));
         graph = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+                Map.of(input, Long.MAX_VALUE), true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         for (boolean fallback : List.of(false, true)) {
             boolean refused = false;
             try {
@@ -255,7 +255,7 @@ public final class GraphAeIntegrationTest {
             throw new AssertionError("Missing view must subtract exact totals before bounding display");
         var exactStock = PlanningInventory.exactSnapshot(Map.of(input, java.math.BigInteger.valueOf(Long.MAX_VALUE).multiply(java.math.BigInteger.valueOf(32))));
         var exactPlan = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe))).plan(output, Long.MAX_VALUE,
-                exactStock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+                exactStock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         var exactView = new AeGraphPlan(exactPlan, Map.of("wide", pattern), Set.of(), exactStock);
         if (!exactPlan.feasible() || exactView.simulation() || !exactView.missingItems().isEmpty() ||
                 !exactPlan.initialExact().get(input).equals(PlanningInventory.exactAmount(exactStock, input)))
@@ -505,7 +505,7 @@ public final class GraphAeIntegrationTest {
                                           AEKey water, AEKey input, AEKey output) {
         var planner = new GraphPlanner<>(new GraphCompiler<>(List.of(recipe)));
         var stock = Map.of(water, 1000L, input, 2L);
-        var missing = planner.plan(output, 4, stock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+        var missing = planner.plan(output, 4, stock, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         var nativePlan = new AeGraphPlan(missing, Map.of(recipe.binding(), pattern), Set.of(), stock);
         var display = nativePlan.summaryView();
         if (!display.simulation() || display.usedItems().get(water) != 1000 || display.usedItems().get(input) != 2 ||
@@ -519,7 +519,7 @@ public final class GraphAeIntegrationTest {
         if (nativePlan.graph() != missing || nativePlan.graph().feasible()) throw new AssertionError("Display replaced execution ownership");
 
         var available = Map.of(water, 4000L, input, 8L);
-        var feasible = planner.plan(output, 4, available, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime, true));
+        var feasible = planner.plan(output, 4, available, true, true, new PlanningBudget(5000, 10000, 10000, 8192, 64L << 20, () -> false, System::nanoTime));
         var mutableBindings = new java.util.LinkedHashMap<String, IPatternDetails>();
         mutableBindings.put(recipe.binding(), pattern);
         var executable = new AeGraphPlan(feasible, mutableBindings, Set.of(), available);

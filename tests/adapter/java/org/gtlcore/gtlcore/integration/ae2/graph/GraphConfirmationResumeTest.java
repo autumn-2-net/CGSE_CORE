@@ -45,11 +45,9 @@ public final class GraphConfirmationResumeTest implements Opcodes {
 
     static void run(AEKey target) throws Exception {
         fixture = fixtureClass();
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        pendingCheck = ((sun.misc.Unsafe) unsafeField.get(null)).allocateInstance(GraphProviderRequirements.class);
         try {
             var feasible = plan(target, false);
+            pendingCheck = new GraphProviderRequirements(feasible);
             var missing = plan(target, true);
 
             // The future is published after broadcast HEAD, so this first RETURN

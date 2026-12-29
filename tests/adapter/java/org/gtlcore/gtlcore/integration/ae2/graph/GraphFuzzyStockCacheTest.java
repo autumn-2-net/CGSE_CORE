@@ -89,6 +89,7 @@ final class GraphFuzzyStockCacheTest {
                     "old catalog really lacks the new physical alternative");
             frozen[0] = false;
             var replacement = capture(pattern, counter(c, 1));
+            var fresh = capture(pattern, initialStock);
             frozen[0] = true;
             var rebuilt = build(scheduler, replacement);
             var withNewKey = solve(scheduler, rebuilt.candidates(), target, Map.of(c, 1L));
@@ -96,13 +97,24 @@ final class GraphFuzzyStockCacheTest {
                     "recapture incorporates new input identity and enables its real stock");
             PlanVerifier.verify(withNewKey);
 
+            check(catalog.sameSources(fresh) && !catalog.sameSources(replacement),
+                    "fresh equivalents must preserve the full substitution domain");
+            var observation = new GtlPatternCatalog.Snapshot(structure, Map.of(b, 2L), Set.of(), 0, false);
             catalog.invalidate();
-            try {
-                build(scheduler, structure.catalog());
-                throw new AssertionError("fuzzy coverage bypassed disproved binding invalidation");
-            } catch (java.util.concurrent.ExecutionException expected) {
-                check(expected.getCause() instanceof GraphSnapshotChanged, "binding invalidation remains authoritative");
-            }
+            check(observation.sourcesNeedReview(null, null) && !fresh.sameSources(catalog),
+                    "a disproved binding must never satisfy a fresh review");
+            check(build(scheduler, catalog) == prepared && catalog.sameSources(fresh),
+                    "in-flight immutable compilation must survive pending source review");
+            var pendingBudget = new PlanningBudget(0, 100_000, () -> false);
+            var pending = fresh.build(pendingBudget);
+            fresh.invalidate();
+            var detached = scheduler.submit(pending, pendingBudget).get(10, TimeUnit.SECONDS);
+            check(fresh.stale() && !catalog.sameSources(fresh) && detached.candidates() != null,
+                    "cold compilation revived a stale source");
+            var original = solve(scheduler, detached.candidates(), target, Map.of(b, 1L));
+            check(original.feasible() && original.initial().equals(Map.of(b, 1L)),
+                    "captured variant changed before compilation finished");
+            PlanVerifier.verify(original);
         }
         System.out.println("GraphFuzzyStockCacheTest: PASS (unchanged, quantity changes, zero crossings, new variants, invalidation)");
     }
@@ -122,7 +134,7 @@ final class GraphFuzzyStockCacheTest {
 
     private static GraphPlan<AEKey> solve(PlanningScheduler scheduler, CapturedCatalog<AEKey> catalog, AEKey target,
                                           Map<AEKey, Long> stock) throws Exception {
-        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
         return scheduler.submit(catalog.begin(target, 1, stock, false, true, budget), budget).get(10, TimeUnit.SECONDS).plan();
     }
 

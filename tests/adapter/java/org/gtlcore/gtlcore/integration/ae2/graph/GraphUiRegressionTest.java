@@ -167,7 +167,7 @@ public final class GraphUiRegressionTest {
                 new GraphRecipe<AEKey>("b", "b", List.of(new GraphRecipe.Slot<>(a, 1)), Map.of(b, 1L)));
         for (boolean fallback : List.of(false, true)) {
             var compiler = new GraphCompiler<>(recipes);
-            var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             var plan = fallback ? GraphFallback.plan(compiler, target, Long.MAX_VALUE, Map.of(), Set.of(), Map.of(), false, true, budget) :
                     new GraphPlanner<>(compiler).plan(target, Long.MAX_VALUE, Map.of(), false, true, budget);
             var originalCounts = plan.patternTimesExact(); var originalMissing = plan.missingExact();

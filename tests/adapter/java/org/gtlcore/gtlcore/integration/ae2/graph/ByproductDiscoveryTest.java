@@ -126,19 +126,20 @@ final class ByproductDiscoveryTest {
         check(GraphPlanningFailure.messageKey(new IllegalStateException("unexpected")) == null, "unexpected crashes retain original error path");
         check(GraphPlanningFailure.messageKey(new java.util.concurrent.CompletionException(new GraphSnapshotChanged("changed")))
                 .endsWith(".snapshot_changed"), "real capture edits have a retry outcome, not a shortage or crash");
-        var definitions=GtlPatternCatalog.class.getDeclaredMethod("sameDefinitions",List.class,List.class);
-        definitions.setAccessible(true);
-        var a=new GtlPatternCatalog.Signature(PatternFingerprint.capture(joint),0);
-        var b=new GtlPatternCatalog.Signature(PatternFingerprint.capture(direct),0);
-        check((boolean)definitions.invoke(null,List.of(a,b),List.of(b,a)),"equal recipe permutations invalidate capture");
-        check(!(boolean)definitions.invoke(null,List.of(a,a),List.of(a,b)),"changed recipe multiplicity accepted");
-        check(!(boolean)definitions.invoke(null,List.of(a),List.of(new GtlPatternCatalog.Signature(a.values(),1))),"priority change accepted");
+        var a = new GtlPatternCatalog.Signature(PatternFingerprint.capture(joint), 0);
+        var b = new GtlPatternCatalog.Signature(PatternFingerprint.capture(direct), 0);
+        check(CapturedPatternCatalog.sameMembers(List.of(a, b), List.of(b, a)),
+                "equal recipe permutations invalidated capture");
+        check(!CapturedPatternCatalog.sameMembers(List.of(a, a), List.of(a, b)),
+                "changed recipe multiplicity accepted");
+        check(!CapturedPatternCatalog.sameMembers(List.of(a), List.of(new GtlPatternCatalog.Signature(a.values(), 1))),
+                "priority change must refresh the ranking, even with equal physical capability");
         check(GraphPlanningFailure.messageKey(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)).endsWith(".search_limit"), "budget stop is not mislabeled infeasible");
         System.out.println("Byproduct sources: joint accounting, long quantities, duplicate sources, NBT and proof display passed");
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(5000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(5000, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static IPatternDetails pattern(AEKey raw, GenericStack... output) {

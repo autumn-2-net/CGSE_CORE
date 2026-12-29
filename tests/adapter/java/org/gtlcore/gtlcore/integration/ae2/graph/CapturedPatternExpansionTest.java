@@ -136,7 +136,7 @@ final class CapturedPatternExpansionTest {
             // Only the mixed selection can be funded. Check the actual symbolic request against
             // the complete three-choice reference, including the two different containers.
             var stock = Map.of(a, 3_000_000_000L, b, 3_000_000_000L);
-            var solve = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            var solve = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             var answer = workers.submit(prepared.candidates().begin(book, 1, stock, false, true, solve), solve)
                     .get(5, java.util.concurrent.TimeUnit.SECONDS).plan();
             if (!answer.feasible() || !answer.initial().equals(stock) || answer.recipes().values().stream().noneMatch(

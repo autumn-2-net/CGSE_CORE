@@ -37,7 +37,6 @@ final class GraphBudgetConfigTest {
         try {
             migration();
             configuredAccounts();
-            retainedCacheLimit(input, output);
             routedFallback(input, output, 1);
             routedFallback(input, output, 10_000);
             System.out.println("Graph budget configuration: YAML migration/priority/defaults/ranges, independent accounts, INT_MAX parallel expansion and routed fallback passed");
@@ -177,7 +176,7 @@ final class GraphBudgetConfigTest {
                 settings.ae.ae2GraphPlannerMaxSteps == 80000 && settings.interaction.ae2CgseNextProgressMs == 700 &&
                 settings.interaction.ae2CgseNextRateDelayMs == 0, "Migration changed an independent setting");
         var budget = CraftingEngineRouter.planningBudget(1);
-        try { check(budget.nextEnabled() && !budget.acyclicUnitFlow(), "Retired toggle still selected a planner"); }
+        try { check(!budget.acyclicUnitFlow(), "Migration changed the independent flow hint"); }
         finally { budget.closeMemory(); }
         var explicit = load("retired-jit", migrate("ae:\n  ae2CgseNext: false\n  ae2JitGraph: true\n"));
         check(explicit.ae.ae2JitGraph && explicit.ae.ae2CgseNextUnitFlow, "Old planner selection disabled JIT or unit flow");
@@ -221,56 +220,30 @@ final class GraphBudgetConfigTest {
             memoryA.closeMemory();
             memoryB.reserve(16L << 20);
         } finally { memoryA.closeMemory(); memoryB.closeMemory(); }
-        var b = CraftingEngineRouter.planningBudget(4);
-        charge(b, "compilationCharge", 6); charge(b, "charge", 20_000);
-        check((boolean) charge(b, "tryCacheCharge", 2) && !(boolean) charge(b, "tryCacheCharge", 1), "Cache cap multiplied or ignored");
-        expectLimit(b::compilationCheck, "compilation_work=7/6");
-        expectLimit(b::check, "search_work=20001/20000");
+        for (boolean expanded : List.of(false, true)) {
+            ConfigHolder.INSTANCE.ae.ae2GraphPlannerParallelWorkBudget = expanded;
+            for (int width : new int[]{1, 2, 4, 7}) {
+                long factor = expanded ? width : 1;
+                limits(width, 10_000 * factor, 3 * factor, 2);
+            }
+        }
         var fallback = CraftingEngineRouter.fallbackLimits();
         check(fallback.milliseconds() == 0 && fallback.maxWork() == 777 && fallback.maxBytes() == 9L << 20,
                 "Fallback configuration ignored or multiplied");
         ConfigHolder.INSTANCE.ae.ae2GraphPlannerMaxSteps = Integer.MAX_VALUE;
         ConfigHolder.INSTANCE.ae.ae2GraphCompilerMaxSteps = Integer.MAX_VALUE;
         ConfigHolder.INSTANCE.ae.ae2GraphCachePreparationMaxSteps = Integer.MAX_VALUE;
-        b = CraftingEngineRouter.planningBudget(4);
-        long limit = 4_294_967_294L;
-        charge(b, "charge", limit); charge(b, "compilationCharge", limit);
-        check((boolean) charge(b, "tryCacheCharge", Integer.MAX_VALUE) && !(boolean) charge(b, "tryCacheCharge", 1), "Large cache cap overflow");
-        check(b.searchWork() == limit && b.compilationWork() == limit, "Parallel int-sized budgets overflowed");
+        long limit = 4L * Integer.MAX_VALUE;
+        limits(4, limit, limit, Integer.MAX_VALUE);
         ConfigHolder.INSTANCE.ae.ae2GraphCompilerMaxSteps = 0;
         ConfigHolder.INSTANCE.ae.ae2GraphCachePreparationMaxSteps = 0;
-        b = CraftingEngineRouter.planningBudget(4);
-        charge(b, "compilationCharge", limit);
-        expectLimit(b::compilationCheck, "/4294967294");
-        check(!(boolean) charge(b, "tryCacheCharge", 1) && b.searchWork() == 0, "Zero cache cap disabled compiler or borrowed work");
+        limits(4, limit, limit, 0);
     }
 
-    @SuppressWarnings("unchecked")
-    private static void retainedCacheLimit(AEKey input, AEKey output) throws Exception {
-        ConfigHolder.INSTANCE = new ConfigHolder();
-        ConfigHolder.INSTANCE.ae.ae2GraphCacheMemoryMiB = 1;
-        var owner = new GtlPatternCatalog();
-        var cacheField = GtlPatternCatalog.class.getDeclaredField("cache"); cacheField.setAccessible(true);
-        var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(owner);
-        var roots = Class.forName(GtlPatternCatalog.class.getName() + "$Roots").getDeclaredConstructors()[0]; roots.setAccessible(true);
-        Object first = roots.newInstance(input, Set.of(), false), last = roots.newInstance(output, Set.of(), false);
-        check(first.equals(roots.newInstance(input, Set.of(), false)) &&
-                !first.equals(roots.newInstance(input, Set.of(), true)) &&
-                !first.equals(roots.newInstance(input, Set.of(output), false)), "Capture cache lost discovery or recovery scope");
-        var older = new CapturedPatternCatalog(List.of(), 0);
-        var newer = new CapturedPatternCatalog(List.of(), 0);
-        var bytes = CapturedPatternCatalog.class.getDeclaredField("retainedBytes"); bytes.setAccessible(true);
-        var access = CapturedPatternCatalog.class.getDeclaredField("lastAccess"); access.setAccessible(true);
-        bytes.setLong(older, 700_000); bytes.setLong(newer, 700_000); access.setLong(older, 1); access.setLong(newer, 2);
-        var activeSnapshot = new GtlPatternCatalog.Structure(older, Set.of(input), Set.of(), Set.of(), false, Map.of(), 0);
-        cache.put(first, activeSnapshot);
-        cache.put(last, new GtlPatternCatalog.Structure(newer, Set.of(output), Set.of(), Set.of(), false, Map.of(), 0));
-        GtlPatternCatalog.trimRetainedCaches();
-        check(!cache.containsKey(first) && cache.containsKey(last), "Cache memory target did not evict the older snapshot first");
-        check(activeSnapshot.catalog() == older && activeSnapshot.resources().contains(input), "Eviction invalidated a captured request");
-        ConfigHolder.INSTANCE.ae.ae2GraphCacheMemoryMiB = 0;
-        GtlPatternCatalog.trimRetainedCaches();
-        check(cache.isEmpty(), "Zero cache target retained snapshots");
+    private static void limits(int width, long search, long compilation, long cache) {
+        var budget = CraftingEngineRouter.planningBudget(width);
+        try { org.cgse.core.HostBudgetChecks.exhaust(budget, search, compilation, cache); }
+        finally { budget.closeMemory(); }
     }
 
     @SuppressWarnings("unchecked")
@@ -286,7 +259,7 @@ final class GraphBudgetConfigTest {
         tag.put("in", inputs); tag.put("out", outputs);
         var binding = new AEProcessingPattern(AEItemKey.of(Items.PAPER, tag));
         long configuredWork = 10_000;
-        var budget = new PlanningBudget(0, configuredWork, configuredWork, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, configuredWork, configuredWork, 8192, 64L << 20, () -> false, System::nanoTime);
         var recipe = new GraphRecipe<AEKey>("make", "binding", List.of(new GraphRecipe.Slot<>(input, 1)), Map.of(output, 1L));
         var catalog = new CapturedPatternCatalog(List.of(), 1);
         var prepared = CapturedPatternCatalog.class.getDeclaredField("prepared"); prepared.setAccessible(true);
@@ -363,12 +336,6 @@ final class GraphBudgetConfigTest {
                         "Recovery spent unavailable stock");
         }
         check(budget.reservedBytes() == 0 && fresh.get().reservedBytes() == 0, "Routed recovery leaked account ownership");
-    }
-
-    private static Object charge(PlanningBudget b, String name, long amount) throws Exception {
-        var method = PlanningBudget.class.getDeclaredMethod(name, long.class); method.setAccessible(true);
-        try { return method.invoke(b, amount); }
-        catch (InvocationTargetException failure) { throw new AssertionError(failure.getCause()); }
     }
 
     private static void expectLimit(Runnable work, String detail) {

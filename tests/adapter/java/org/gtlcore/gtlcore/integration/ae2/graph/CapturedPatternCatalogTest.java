@@ -58,6 +58,7 @@ final class CapturedPatternCatalogTest {
         data.put("in", in);
         data.put("out", out);
         var actual = new AEProcessingPattern(AEItemKey.of(Items.PAPER, data));
+        GraphCaptureCacheTest.run(actual);
         IPatternDetails guarded = new IPatternDetails() {
 
             private void guard() {
@@ -137,7 +138,7 @@ final class CapturedPatternCatalogTest {
                     List.of(new GenericStack(output, 1)), true, false);
             var symbolic = new CapturedPatternCatalog(List.of(
                     new CapturedPatternCatalog.Entry(guarded, values, 10, choices)), choices.structuralSize());
-            var justEnough = new PlanningBudget(0, 2, 2, 8192, 1L << 20, () -> false, System::nanoTime, true);
+            var justEnough = new PlanningBudget(0, 2, 2, 8192, 1L << 20, () -> false, System::nanoTime);
             var captured = scheduler.submit(symbolic.build(justEnough), justEnough).get(5, TimeUnit.SECONDS);
             if (captured.candidates() == null || captured.compiler() != null || justEnough.searchWork() != 0)
                 throw new AssertionError("Symbolic preparation charged planning or expanded choices");
@@ -161,34 +162,6 @@ final class CapturedPatternCatalogTest {
             if (prepared.bindings().get(binding) != guarded) throw new AssertionError("Original provider handle lost");
             if (!prepared.compiler().producers(output).equals(originals)) throw new AssertionError("Detached catalog changed IDs, amounts or deduplication");
             if (!catalog.mayContainBinding(binding) || catalog.mayContainBinding("absent")) throw new AssertionError("Binding invalidation lookup changed");
-        }
-        var cacheOwner = new GtlPatternCatalog();
-        var rootsType = Class.forName(GtlPatternCatalog.class.getName() + "$Roots");
-        var rootsConstructor = rootsType.getDeclaredConstructor(AEKey.class, Set.class, boolean.class);
-        rootsConstructor.setAccessible(true);
-        var cacheField = GtlPatternCatalog.class.getDeclaredField("cache");
-        cacheField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        var cache = (Map<Object, GtlPatternCatalog.Structure>) cacheField.get(cacheOwner);
-        for (boolean byproducts : new boolean[] {false, true}) {
-            cache.put(rootsConstructor.newInstance(output, Set.of(), byproducts), new GtlPatternCatalog.Structure(catalog,
-                    Set.of(output), Set.of(), Set.of(), false, Map.of(), 0));
-        }
-        if (cache.size() != 2 || !cache.containsKey(rootsConstructor.newInstance(output, Set.of(), true)))
-            throw new AssertionError("Byproduct coverage lost its own catalog key");
-        cacheOwner.invalidateBinding("absent");
-        catalog.checkValid();
-        if (cache.size() != 2) throw new AssertionError("Unrelated binding failure evicted a valid catalog");
-        cacheOwner.invalidateBinding(binding);
-        if (!cache.isEmpty()) throw new AssertionError("Disproved binding retained in cache");
-        try (var scheduler = new PlanningScheduler(1, 4, 32, 100_000L)) {
-            var b = new PlanningBudget(0, 10_000, () -> false);
-            try {
-                scheduler.submit(catalog.build(b), b).get(5, TimeUnit.SECONDS);
-                throw new AssertionError("An in-flight owner reused a disproved compiled catalog");
-            } catch (java.util.concurrent.ExecutionException expected) {
-                if (!(expected.getCause() instanceof GraphSnapshotChanged)) throw expected;
-            }
         }
         // Duplicate bindings and simultaneous builders must keep the same order and share
         // one published catalog. Use an independent single-worker build as the oracle.
