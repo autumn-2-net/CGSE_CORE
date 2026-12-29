@@ -53,7 +53,7 @@ public final class CapturedRefillPreviewTest {
             }
         }
         laterCandidate(); limitHandoff(); durabilityRefills(); interruptedRecovery();
-        recoveredSources(); rejectedSources();
+        recoveredSources(); rejectedSources(); recoveryArchive();
         System.out.println("CapturedRefillPreviewTest: assertions=" + checks);
     }
 
@@ -159,11 +159,19 @@ public final class CapturedRefillPreviewTest {
     }
 
     private static void verifyFunded(GraphPlan<String> p, Map<String, Long> stock) {
-        check(p.seedOptimality() == null && p.alternatives().isEmpty(), "Exported unsupported optimality");
-        for (var e : p.initialExact().entrySet()) {
-            var deficit = e.getValue().subtract(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L))).max(BigInteger.ZERO);
-            check(deficit.equals(p.missingExact().getOrDefault(e.getKey(), BigInteger.ZERO)), "Unaccounted initial stock");
+        check(p.conditionalPreview() && p.seedOptimality() == null && p.refillOptimality() == null,
+                "Exported unsupported optimality");
+        for (var other : p.alternatives()) {
+            check(other.alternatives().isEmpty() && other.target().equals(p.target()) && other.amount() == p.amount()
+                    && other.preserveSeeds() == p.preserveSeeds(), "Foreign or nested tool option");
+            verifyFunded(other, stock);
         }
+        var gaps = new java.util.HashMap<String, BigInteger>();
+        for (var e : p.initialExact().entrySet()) {
+            var deficit = e.getValue().subtract(BigInteger.valueOf(stock.getOrDefault(e.getKey(), 0L)));
+            if (deficit.signum() > 0) gaps.put(e.getKey(), deficit);
+        }
+        check(gaps.equals(p.missingExact()), "Unaccounted initial stock");
         var funded = new GraphPlan<>(p.target(), p.amount(), p.preserveSeeds(), p.steps(), p.recipes(), p.initialExact(),
                 p.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, p.searchNodes(), p.planningNanos());
         PlanVerifier.verify(funded);
@@ -213,15 +221,58 @@ public final class CapturedRefillPreviewTest {
         }
     }
 
-    private static void interruptedRecovery() throws Exception {
+    /** Four A can consume B or C. Reserving three B and two C for final
+     * assembly leaves only three inputs, so both one-unit loans are tight.
+     * Recovering the tool once must not lose the other material choice. */
+    private static void recoveryArchive() {
+        var tokens = new ArrayList<CapturedRecipe.Candidate<String>>();
+        var held = new java.util.LinkedHashMap<String, Long>();
+        held.put("B", 5L); held.put("C", 3L); held.put("tool:3", 1L);
+        for (int i = 0; i < 257; i++) {
+            String key = "part" + i;
+            tokens.add(new CapturedRecipe.Candidate<>(new CapturedRecipe.Amount<>(key, 1), null, false));
+            held.put(key, 1L);
+        }
+        var tool = new CapturedRecipe.Input<>(1, List.of(new CapturedRecipe.Candidate<>(
+                new CapturedRecipe.Amount<>("tool:3", 1), "tool:2", false, false, new Worn())));
+        var rows = List.of(entry("finish", List.of(input("A", 4), input("B", 3), input("C", 2),
+                        new CapturedRecipe.Input<>(1, tokens, CapturedRecipe.InputMode.INDIVISIBLE), tool), "book"),
+                entry("b2a", List.of(input("B", 1)), "A"), entry("c2a", List.of(input("C", 1)), "A"));
+        for (boolean preserve : List.of(false, true)) for (boolean stop : List.of(false, true)) {
+            var b = budget();
+            try (var work = new CapturedCatalog<>(rows).begin("book", 1, held, preserve, true, b)
+                    .conditionalPreviews(true)) {
+                boolean cut = false;
+                while (!work.step()) {
+                    var published = work.latest().plan();
+                    if (stop && published != null && bothLoans(published)) {
+                        verifyFunded(published, held);
+                        work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
+                        cut = true;
+                        break;
+                    }
+                }
+                var plan = work.result().plan();
+                check(cut == stop && bothLoans(plan), "Tool recovery dropped a verified raw-material loan");
+                verifyFunded(plan, held);
+            }
+            check(b.reservedBytes() == 0, "Leaked recovered tool options");
+        }
+    }
+
+    private static boolean bothLoans(GraphPlan<String> plan) {
+        var debts = new java.util.HashSet<Map<String, BigInteger>>();
+        debts.add(plan.missingExact());
+        for (var other : plan.alternatives()) debts.add(other.missingExact());
+        return debts.contains(Map.of("B", BigInteger.ONE)) && debts.contains(Map.of("C", BigInteger.ONE));
+    }
+
+    private static void interruptedRecovery() {
         for (var limit : List.of(PlanningBudget.Limit.SEARCH_LIMIT, PlanningBudget.Limit.MEMORY_LIMIT, PlanningBudget.Limit.TIMEOUT)) {
             var b = budget();
             try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
-                var field = work.getClass().getDeclaredField("refillRecovery"); field.setAccessible(true);
-                int steps = 0;
-                while (field.get(work) == null) {
-                    check(++steps < 1_000_000 && !work.step(), "No optional recovery boundary");
-                }
+                while (work.latest().plan() == null || !work.latest().plan().conditionalPreview())
+                    check(!work.step(), "No published preview before completion");
                 var result = work.limited(new PlanningBudget.Exhausted(limit));
                 verify(result.plan(), stock(false));
                 check(!result.coverage().complete(), "Interrupted recovery gained a global proof");
@@ -231,8 +282,8 @@ public final class CapturedRefillPreviewTest {
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         var b = new PlanningBudget(0, 4_000_000, 64L << 20, cancelled::get, System::nanoTime);
         try (var work = new CapturedCatalog<>(entries()).begin("book", 1, stock(false), false, true, b).conditionalPreviews(true)) {
-            var field = work.getClass().getDeclaredField("refillRecovery"); field.setAccessible(true);
-            while (field.get(work) == null) check(!work.step(), "No cancellation boundary");
+            while (work.latest().plan() == null || !work.latest().plan().conditionalPreview())
+                check(!work.step(), "No cancellation boundary");
             cancelled.set(true);
             try { work.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT)); throw new AssertionError("Cancellation returned a refill"); }
             catch (java.util.concurrent.CancellationException expected) { checks++; }

@@ -338,7 +338,8 @@ final class CapturedRefillRecovery<K> implements AutoCloseable {
                         GraphPlan.Result.INCOMPLETE_MODEL, budget.nodes());
         // The outer FULL owner verifies startup against all original
         // producers before publishing either kind of physical retry.
-        if (recipient != null) recipient.selectPrimary(result);
+        if (recipient != null) recipient.selectArchive(deficits.isEmpty() ? result :
+                RefillPublication.interrupted(result, preview, budget), false);
         if (deficits.isEmpty()) done = true;
         else sources = new CapturedRefillSources<>(preview, result, budget);
         budget.note("candidate_refill", "state_refill_verified; missing_keys=" + deficits.size() + "; verified_physical_execution=true");

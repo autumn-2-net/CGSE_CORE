@@ -8,8 +8,9 @@ import java.util.*;
 /** Restricted physical words must not hide unused productive seed sources. */
 public final class CapturedStartupPublicationTest {
     private static int checks;
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
         finiteGuard();
+        retainedChoices();
         alternativeDomain();
         stateSource();
         stateRepairBoundary();
@@ -85,6 +86,79 @@ public final class CapturedStartupPublicationTest {
             }
         }
     }
+    private static void retainedChoices() throws java.io.IOException {
+        var entries = new ArrayList<CapturedCatalog.Entry<String>>();
+        var proposals = new ArrayList<GraphPlan<String>>();
+        var stock = new LinkedHashMap<String, Long>();
+        var expected = new ArrayList<String>();
+        for (int i = 0; i < 79; i++) {
+            String key = "raw" + i;
+            String id = "finish" + i;
+            entries.add(entry(id, List.of(candidate(key)), "G", 1));
+            entries.add(entry("grow" + i, List.of(candidate(key)), key, 2));
+            // Distinct retained seed choices; the first several and some
+            // interior proposals spend their last productive starter.
+            boolean retain = i >= 3 && i % 5 != 0;
+            if (retain) expected.add(key);
+            long count = retain ? 2 : 1;
+            stock.put(key, count);
+            var recipe = new GraphRecipe<>(id + "#0", id, List.of(new GraphRecipe.Slot<>(key, 1, 0)), Map.of("G", 1L));
+            var word = new GraphPlan<>("G", 1, true, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
+                    Map.of(key, count), retain ? Map.of(key, 1L) : Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+            PlanVerifier.verify(word);
+            proposals.add(word);
+        }
+        var request = proposals.get(0).withAlternatives(proposals.subList(1, proposals.size()));
+        var updates = new PlanChannel<String>(1);
+        var order = new CapturedBounds.Order<>("G", 1, stock, Set.of(), Map.of(), true);
+        updates.capture(new CapturedProof.Subject<>(List.copyOf(entries), true, order, true, GraphMode.FULL));
+        var choices = new CapturedCatalog.CheckedChoices<>(request, updates);
+        var index = producers(entries);
+        var budget = budget();
+        var snapshots = new ArrayList<PlanningSnapshot<String>>();
+        int approved = 0;
+        boolean done;
+        do {
+            var word = choices.current();
+            try (var test = new CapturedStartupVerification<>(entries, index, word, stock, Set.of(), budget, false)) {
+                while (!test.step()) {}
+                if (test.accepted()) approved++;
+                done = choices.advance(test.accepted() ? word : null);
+            }
+            var paid = choices.result();
+            var update = updates.latest();
+            if (approved == 0) {
+                if (paid != null || update.plan() != null) throw new AssertionError("unchecked primary escaped");
+            } else {
+                eq(approved - 1, paid.alternatives().size(), "interrupted prefix");
+                eq(approved - 1, update.plan().alternatives().size(), "published prefix");
+                if (snapshots.size() < approved) snapshots.add(update);
+            }
+        } while (!done);
+        eq(0L, budget.reservedBytes(), "archive retained startup workspace");
+        eq(expected.size(), snapshots.size(), "valid siblings lost after failed startup");
+        for (int i = 0; i < snapshots.size(); i++) {
+            var snapshot = snapshots.get(i);
+            eq(i, snapshot.plan().alternatives().size(), "a later check mutated a published snapshot");
+            var word = i == 0 ? snapshot.plan() : snapshot.plan().alternatives().get(i - 1);
+            eq(Map.of(expected.get(i), 1L), word.seeds(), "wrong retained starter");
+            if (i != 0 && !word.alternatives().isEmpty()) throw new AssertionError("nested option list");
+            PlanVerifier.verifyRuntimeInventory(word);
+        }
+        // A receipt attests to its primary, not to every subsequently added
+        // alternative, and a rejected original never becomes its witness.
+        var last = updates.latest();
+        if (!last.receipt().matches(last.plan()) || last.receipt().matches(request) ||
+                last.receipt().matches(last.plan().alternatives().get(0)))
+            throw new AssertionError("wrong witness scope");
+        var file = java.nio.file.Path.of("build/test-artifacts/captured-proof/startup-choice.cgd");
+        java.nio.file.Files.createDirectories(file.getParent());
+        CapturedProof.write(file, last.receipt().certificate(4_000_000, 64L << 20));
+        var replay = CapturedProof.verify(CapturedProof.read(file), 4_000_000, 64L << 20);
+        eq(CountProof.Verdict.VERIFIED, replay.execution(), "first accepted option failed independent replay");
+        eq(Set.of(), replay.checked(), "unearned global claims");
+    }
+
     private static void finiteGuard() {
         var entries = List.of(entry("finish", List.of(candidate("A")), "G", 1), entry("grow", List.of(candidate("A")), "A", 2));
         eq(false, verify(entries, proposal(true, 0), false), "unused grower hidden by restricted bindings");

@@ -119,8 +119,20 @@ public final class CapturedVerifiedRetentionTest {
             if (!plan.conditionalPreview() || !plan.missingExact().equals(expected))
                 throw new AssertionError("verified physical refill displaced by the old bill: " + b.diagnostics());
             PlanVerifier.verify(plan.fundedForVerification());
-            if (!plan.netProductionVerified() || plan.seedOptimality() != null || !plan.alternatives().isEmpty())
+            if (!plan.netProductionVerified() || plan.seedOptimality() != null || plan.refillOptimality() != null)
                 throw new AssertionError("Physical net receipt lost or broader claims retained");
+            // A cut before comparison can still show the previously checked
+            // finite word. Its three distinct tools cost two extra entities.
+            if (!plan.alternatives().isEmpty() && (!cut || plan.alternativesCompared() ||
+                    plan.alternatives().size() != 1)) throw new AssertionError("Superseded tool bill survived pruning");
+            for (var previous : plan.alternatives()) {
+                if (!previous.conditionalPreview() || previous.seedOptimality() != null ||
+                        previous.refillOptimality() != null || !previous.alternatives().isEmpty() ||
+                        !previous.missingExact().equals(Map.of("raw", BigInteger.TWO, "other", BigInteger.ONE,
+                                "tool:3", BigInteger.TWO))) throw new AssertionError("Invalid predecessor");
+                PlanVerifier.verify(previous.fundedForVerification());
+                PlanVerifier.verifyRuntimeInventory(previous.fundedForVerification());
+            }
         } catch (CancellationException cancelled) {
             if (!cancel) throw cancelled;
         } finally {

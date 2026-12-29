@@ -142,7 +142,10 @@ public final class CapturedProof {
 
         Receipt(Subject<K> subject, CapturedCatalog.Result<K> result, CapturedBounds.Facts<K> facts) {
             this.subject = subject;
-            this.result = result;
+            // A receipt attests to this witness alone. It can outlive the
+            // selected archive and must not pin any displaced siblings.
+            this.result = result != null && !result.plan().alternatives().isEmpty() ?
+                    new CapturedCatalog.Result<>(result.plan().withAlternatives(List.of()), result.coverage()) : result;
             this.facts = facts;
         }
 
