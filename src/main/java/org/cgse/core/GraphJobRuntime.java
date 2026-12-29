@@ -113,7 +113,9 @@ public final class GraphJobRuntime<K> {
         }
     };
     private Map<K, Long> expected = new LinkedHashMap<>();
-    private final Map<K, BigInteger> deferredExternal = new LinkedHashMap<>();
+    private Map<K, BigInteger> deferredExternal = new LinkedHashMap<>();
+    private Map<K, BigInteger> supplyConsent;
+    private final Object replanOwner = new Object();
     private final OutputObligations<K> obligations;
     private final String recoveryOwner;
     private long recoveryStage;
@@ -195,6 +197,13 @@ public final class GraphJobRuntime<K> {
 
     public GraphJobRuntime(GraphPlan<K> plan, Map<K, Long> initial, Map<K, Long> emitted,
                            Map<K, BigInteger> deferred, Backend backend) {
+        this(plan, initial, emitted, deferred, backend, null);
+    }
+
+    /** Legacy orders identify only the existing external debt. New hosts
+     * distinguish the part the requester explicitly agreed to supply. */
+    public GraphJobRuntime(GraphPlan<K> plan, Map<K, Long> initial, Map<K, Long> emitted,
+                           Map<K, BigInteger> deferred, Backend backend, Map<K, BigInteger> consent) {
         plan.verifyFunding(true);
         this.backend = java.util.Objects.requireNonNull(backend);
         this.plan = plan;
@@ -209,6 +218,7 @@ public final class GraphJobRuntime<K> {
         this.expected.putAll(GraphRecipe.amounts(emitted));
         this.obligations = new OutputObligations<>(emitted);
         deferredExternal.putAll(ExactAmounts.copy(deferred));
+        supplyConsent = validateConsent(consent);
         recoveryOwner = UUID.randomUUID().toString();
         Set<K> supplied = new LinkedHashSet<>(plan.initialExact().keySet());
         supplied.addAll(initial.keySet());
@@ -237,6 +247,7 @@ public final class GraphJobRuntime<K> {
         expected.putAll(GraphRecipe.amounts(saved.expected()));
         obligations = new OutputObligations<>(saved.obligations());
         deferredExternal.putAll(ExactAmounts.copy(saved.deferredExternal()));
+        supplyConsent = validateConsent(saved.supplyConsent());
         deferredExternal.forEach((key, count) -> {
             if (count.compareTo(plan.initialExact().getOrDefault(key, BigInteger.ZERO)) > 0)
                 throw new IllegalArgumentException("Invalid deferred supply");
@@ -1389,7 +1400,10 @@ public final class GraphJobRuntime<K> {
             throw new IllegalStateException("Task cannot be replanned during an ambiguous handoff");
         if (obligations.hasChoices()) throw new IllegalStateException("Unresolved state returns cannot fund a replacement");
         long revision = version;
-        var checkpoint = new ReplanCheckpoint<>(replanEpoch + 1, plan.target(), remainingDelivery, plan.seeds(), forecastInventory());
+        var inventory = replanInventory();
+        var checkpoint = new ReplanCheckpoint<>(replanEpoch + 1, plan.target(), remainingDelivery, plan.seeds(),
+                forecastInventory(), inventory, new RemainingPlan<>(plan, pendingSteps(), pendingWork.runs.snapshot(),
+                pendingWork.outputs.exact(plan.target()).signum() > 0));
         if (version != revision) throw new IllegalStateException("Task changed during replan capture");
         if (jit != null) jit.invalidateTemplate();
         replanEpoch = checkpoint.epoch();
@@ -1405,6 +1419,38 @@ public final class GraphJobRuntime<K> {
         Map<K, Long> forecast = new LinkedHashMap<>(owned.snapshot());
         expected.forEach((key, count) -> forecast.merge(key, count, CheckedAmounts::add));
         return GraphRecipe.amounts(forecast);
+    }
+
+    private Map<K, BigInteger> validateConsent(Map<K, BigInteger> consent) {
+        if (consent != null && consent.isEmpty()) return Map.of();
+        var waiting = externalWaitingExact();
+        if (consent == null) return waiting;
+        var granted = ExactAmounts.copy(consent);
+        for (var entry : granted.entrySet())
+            if (entry.getValue().compareTo(waiting.getOrDefault(entry.getKey(), BigInteger.ZERO)) > 0)
+                throw new IllegalArgumentException("Supply consent exceeds unreceived inputs");
+        return granted;
+    }
+
+    private Map<K, BigInteger> remainingConsent() {
+        if (supplyConsent.isEmpty()) return Map.of();
+        Map<K, BigInteger> active = new LinkedHashMap<>();
+        supplyConsent.forEach((key, cap) -> {
+            var due = deferredExternal.getOrDefault(key, BigInteger.ZERO).add(BigInteger.valueOf(obligations.external(key)));
+            if (due.signum() > 0) active.put(key, due.min(cap));
+        });
+        return ExactAmounts.copy(active);
+    }
+
+    private ReplanInventory<K> replanInventory() {
+        return new ReplanInventory<>(owned.snapshot(), inFlight(), externalWaitingExact(), remainingConsent());
+    }
+
+    /** Call after resolving current emitters and before extracting any stock. */
+    public ReplanInventory.Quote<K> quoteSuffix(long epoch, GraphPlan<K> replacement, Map<K, BigInteger> emissions) {
+        if (!replanCurrent(epoch)) throw new IllegalStateException("Stale replacement");
+        long revision = version;
+        return replanInventory().quote(replanOwner, epoch, revision, replacement, emissions);
     }
 
     public boolean replanCurrent(long epoch) {
@@ -1431,8 +1477,18 @@ public final class GraphJobRuntime<K> {
 
     /** Replace the uncommitted program while keeping actual inventory and every accepted output owner. */
     public boolean replaceSuffix(long epoch, GraphPlan<K> replacement, Map<K, Long> extraHeld, Map<K, Long> extraExternal) {
-        if (!replanCurrent(epoch)) return false;
-        long revision = version;
+        return installSuffix(epoch, version, replacement, extraHeld, extraExternal, null);
+    }
+
+    public boolean replaceSuffix(ReplanInventory.Quote<K> quote, Map<K, Long> taken) {
+        if (quote.owner != replanOwner || quote.revision != version || !replanCurrent(quote.epoch) ||
+                !quote.accepts(taken)) return false;
+        return installSuffix(quote.epoch, quote.revision, quote.replacement, taken, Map.of(), quote);
+    }
+
+    private boolean installSuffix(long epoch, long revision, GraphPlan<K> replacement, Map<K, Long> extraHeld,
+                                  Map<K, Long> extraExternal, ReplanInventory.Quote<K> quote) {
+        if (revision != version || !replanCurrent(epoch)) return false;
         if (!replacement.target().equals(plan.target()) || replacement.amount() != remainingDelivery)
             throw new IllegalArgumentException("Replan changed the order target");
         // The order's policy also covers startup materials inferred by planning,
@@ -1441,14 +1497,14 @@ public final class GraphJobRuntime<K> {
             throw new IllegalArgumentException("Replan dropped seed preservation");
         for (var seed : plan.seeds().entrySet())
             if (replacement.seeds().getOrDefault(seed.getKey(), 0L) < seed.getValue()) throw new IllegalArgumentException("Replan dropped recovery ownership");
-        PlanVerifier.checkInventory(replacement, true);
+        replacement.verifyFunding(true);
         extraHeld = GraphRecipe.amounts(extraHeld);
         extraExternal = GraphRecipe.amounts(extraExternal);
         // Rebuild the request window, never the physical tickets. Old
         // external requests can be reduced or retired, even when the new
         // suffix also produces that key. Only real surplus is refundable.
         var previous = obligations.external();
-        var requiredWindow = replacement.initial();
+        var required = replacement.initialExact();
         Map<K, Long> due = new LinkedHashMap<>(expected);
         previous.forEach((key, n) -> due.compute(key, (k, total) -> total.equals(n) ? null : total - n));
         Map<K, Long> projected = new LinkedHashMap<>(owned.snapshot());
@@ -1456,33 +1512,56 @@ public final class GraphJobRuntime<K> {
         // In-flight returns belong in the forecast but never in held stock.
         var nextOwned = new ResourceLedger<>(projected);
         due.forEach((key, count) -> projected.merge(key, count, CheckedAmounts::add));
-        // Preserve explicit incoming transfers unrelated to retired work
-        // (including those accepted with the replacement). At most the
-        // outstanding input demand of the retired suffix is revocable.
-        Map<K, Long> window = new LinkedHashMap<>(extraExternal);
-        previous.forEach((key, amount) -> {
-            long funded = CheckedAmounts.add(projected.getOrDefault(key, 0L), window.getOrDefault(key, 0L));
-            long unmet = requiredWindow.getOrDefault(key, 0L) - funded;
-            long retain = Math.max(amount - pendingWork.inputs.capped(key), Math.min(amount, unmet));
-            if (retain > 0) window.merge(key, retain, CheckedAmounts::add);
+        // Rebuild the exact unpaid side independently of the long-sized
+        // receiving window. A quoted replacement renews only the new
+        // demand. The legacy overload also accepts explicit transfers
+        // unrelated to the work being retired.
+        Map<K, BigInteger> outstanding;
+        Map<K, BigInteger> permission;
+        if (quote != null) {
+            outstanding = quote.waiting(extraHeld);
+            permission = quote.consent(extraHeld);
+        } else {
+            outstanding = new LinkedHashMap<>(ExactAmounts.copy(extraExternal));
+            externalWaitingExact().forEach((key, count) -> {
+                var charged = BigInteger.valueOf(projected.getOrDefault(key, 0L))
+                        .add(outstanding.getOrDefault(key, BigInteger.ZERO));
+                var unmet = required.getOrDefault(key, BigInteger.ZERO).subtract(charged);
+                var retain = count.subtract(pendingWork.inputs.exact(key)).max(count.min(unmet));
+                if (retain.signum() > 0) outstanding.merge(key, retain, BigInteger::add);
+            });
+            permission = new LinkedHashMap<>();
+            remainingConsent().forEach((key, cap) -> {
+                var left = cap.min(outstanding.getOrDefault(key, BigInteger.ZERO));
+                if (left.signum() > 0) permission.put(key, left);
+            });
+        }
+        Map<K, Long> window = new LinkedHashMap<>();
+        Map<K, BigInteger> later = new LinkedHashMap<>();
+        outstanding.forEach((key, count) -> {
+            long space = Long.MAX_VALUE - projected.getOrDefault(key, 0L);
+            long receive = Math.min(space, ExactAmounts.capped(count));
+            if (receive > 0) {
+                window.put(key, receive);
+                projected.merge(key, receive, CheckedAmounts::add);
+                due.merge(key, receive, CheckedAmounts::add);
+            }
+            var rest = count.subtract(BigInteger.valueOf(receive));
+            if (rest.signum() > 0) later.put(key, rest);
         });
-        window.forEach((key, amount) -> {
-            projected.merge(key, amount, CheckedAmounts::add);
-            due.merge(key, amount, CheckedAmounts::add);
-        });
-        for (var required : replacement.initial().entrySet())
-            if (projected.getOrDefault(required.getKey(), 0L) < required.getValue())
+        Map<K, BigInteger> opening = new LinkedHashMap<>(ExactAmounts.copy(projected));
+        later.forEach((key, count) -> opening.merge(key, count, BigInteger::add));
+        for (var entry : required.entrySet())
+            if (opening.getOrDefault(entry.getKey(), BigInteger.ZERO).compareTo(entry.getValue()) < 0)
                 throw new IllegalArgumentException("Unfunded replacement suffix");
-        // Surplus from the old prefix remains owned until an actual refund.
-        // Verify the whole initial reservation before replacing the suffix.
-        var funded = GraphPlan.ownedRefill(replacement, replacement.steps(), replacement.recipes(),
-                ExactAmounts.copy(projected), replacement.missingExact(), replacement.result(), replacement.searchNodes());
-        PlanVerifier.verifyRuntimeInventory(funded);
-        // Explicit incoming surplus may be deferred to open a return slot.
-        // A save must still prove that deferred owner against its opening.
-        for (var supply : window.entrySet()) {
-            if (supply.getValue() > requiredWindow.getOrDefault(supply.getKey(), 0L)) {
-                replacement = funded;
+        // The replacement has already passed physical verification. A
+        // larger opening cannot invalidate that lower bound. Include a
+        // retained surplus transfer in the saved ownership certificate.
+        for (var supply : outstanding.entrySet()) {
+            if (supply.getValue().compareTo(required.getOrDefault(supply.getKey(), BigInteger.ZERO)) > 0) {
+                replacement = GraphPlan.ownedRefill(replacement, replacement.steps(), replacement.recipes(),
+                        ExactAmounts.copy(opening), Map.of(), replacement.result(), replacement.searchNodes());
+                replacement.verifyFunding(false);
                 break;
             }
         }
@@ -1492,7 +1571,7 @@ public final class GraphJobRuntime<K> {
         var newJit = jit == null ? null : new JitGraphScheduler<>(replacement, replacement.steps(),
                 replacement.patternTimesExact(), key -> projected.getOrDefault(key, 0L));
         var pending = new Pending<K>();
-        initializePending(pending, replacement.patternTimesExact(), replacement, newJit, nextOwned, due, Map.of());
+        initializePending(pending, replacement.patternTimesExact(), replacement, newJit, nextOwned, due, later);
         var notifications = copyChanges();
         notifications.addAll(previous.keySet());
         notifications.addAll(deferredExternal.keySet());
@@ -1506,7 +1585,8 @@ public final class GraphJobRuntime<K> {
         if (version != revision || !replanCurrent(epoch)) return false;
         publishWindow.run();
         owned = nextOwned;
-        deferredExternal.clear();
+        deferredExternal = later;
+        supplyConsent = permission;
         expected = due;
         committedHistory = history;
         acceptedRuns.clear();
@@ -1605,7 +1685,16 @@ public final class GraphJobRuntime<K> {
         return ExactAmounts.longView(all);
     }
 
-    public record ReplanCheckpoint<K>(long epoch, K target, long remaining, Map<K, Long> recoverySeeds, Map<K, Long> forecast) {}
+    /** Hints only. Current bindings, physical prefix and seed floors must be checked again. */
+    public record RemainingPlan<K>(GraphPlan<K> source, PlanStep steps, Map<String, BigInteger> counts,
+                                   boolean producingTarget) {}
+
+    public record ReplanCheckpoint<K>(long epoch, K target, long remaining, Map<K, Long> recoverySeeds,
+                                      Map<K, Long> forecast, ReplanInventory<K> inventory, RemainingPlan<K> previous) {
+        public ReplanCheckpoint(long epoch, K target, long remaining, Map<K, Long> recoverySeeds, Map<K, Long> forecast) {
+            this(epoch, target, remaining, recoverySeeds, forecast, null, null);
+        }
+    }
 
     public State state() {
         return state;
@@ -1795,7 +1884,7 @@ public final class GraphJobRuntime<K> {
             return new Snapshot<>(plan, owned.snapshot(), GraphRecipe.amounts(expected), settlementEscrow,
                     acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery,
                     State.NEEDS_ATTENTION, suspended, "SETTLEMENT_IN_DOUBT_SAVED_DURING_HANDOFF", obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal),
-                    pendingSteps(), needsStateReplan, backend, stateBindings);
+                    pendingSteps(), needsStateReplan, backend, stateBindings, remainingConsent());
         }
         if (preparedInputs != null) {
             Map<K, Long> held = new LinkedHashMap<>(owned.snapshot());
@@ -1806,11 +1895,11 @@ public final class GraphJobRuntime<K> {
             return new Snapshot<>(plan, GraphRecipe.amounts(held), preparedExpected(), preparedInputs,
                     acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery,
                     State.NEEDS_ATTENTION, suspended, "DISPATCH_IN_DOUBT_SAVED_DURING_HANDOFF", obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal),
-                    pendingSteps(), needsStateReplan, backend, stateBindings);
+                    pendingSteps(), needsStateReplan, backend, stateBindings, remainingConsent());
         }
         return new Snapshot<>(plan, owned.snapshot(), GraphRecipe.amounts(expected), uncertainInputs,
                 acceptedRuns.snapshot(), List.of(), List.of(), remainingDelivery, state, suspended, reason,
-                obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal), pendingSteps(), needsStateReplan, backend, stateBindings);
+                obligations.snapshot(), recovery(), Map.copyOf(committedHistory), ExactAmounts.copy(deferredExternal), pendingSteps(), needsStateReplan, backend, stateBindings, remainingConsent());
     }
 
     public record Snapshot<K>(GraphPlan<K> plan, Map<K, Long> owned, Map<K, Long> expected,
@@ -1818,10 +1907,22 @@ public final class GraphJobRuntime<K> {
                               List<PlanCursor.Position> cursor, List<PlanStep.Batch> pipeline, long remainingDelivery, State state,
                               boolean suspended, String reason, OutputObligations.Snapshot<K> obligations,
                               RecoveryObligation<K> recovery, Map<String, BigInteger> committedHistory, Map<K, BigInteger> deferredExternal, PlanStep pendingSteps,
-                              boolean needsStateReplan, Backend backend, List<String> stateBindings) {
+                              boolean needsStateReplan, Backend backend, List<String> stateBindings, Map<K, BigInteger> supplyConsent) {
 
         public Snapshot {
             stateBindings = List.copyOf(stateBindings);
+            if (supplyConsent != null) supplyConsent = ExactAmounts.copy(supplyConsent);
+        }
+
+        public Snapshot(GraphPlan<K> plan, Map<K, Long> owned, Map<K, Long> expected,
+                        Map<K, Long> uncertainInputs, Map<String, BigInteger> acceptedRuns,
+                        List<PlanCursor.Position> cursor, List<PlanStep.Batch> pipeline, long remainingDelivery, State state,
+                        boolean suspended, String reason, OutputObligations.Snapshot<K> obligations,
+                        RecoveryObligation<K> recovery, Map<String, BigInteger> committedHistory, Map<K, BigInteger> deferredExternal,
+                        PlanStep pendingSteps, boolean needsStateReplan, Backend backend, List<String> stateBindings) {
+            this(plan, owned, expected, uncertainInputs, acceptedRuns, cursor, pipeline, remainingDelivery, state,
+                    suspended, reason, obligations, recovery, committedHistory, deferredExternal, pendingSteps, needsStateReplan,
+                    backend, stateBindings, null);
         }
 
         /** Previous JIT saves carry no proof of earlier selected bindings.
