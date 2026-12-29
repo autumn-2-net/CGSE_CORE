@@ -101,7 +101,7 @@ public final class CountSparseCutTest {
         var source = new CountModelViews.View("source", rows, low, high, shape, null,
                 CountModelViews.Semantics.EQUIVALENT, new CountMapping(expressions));
         var target = new CountModelViews.View("target", List.of(), low, high, shape, null, CountModelViews.Semantics.EQUIVALENT, null);
-        try (var pool = CountViewCuts.create(budget)) {
+        try (var pool = CountViewCuts.create(budget, target)) {
             pool.publish(source, List.of(cut), 0, new Object());
             var received = new ArrayList<ExactLinearProgram.Constraint>();
             check(pool.transfer(target, 0, new Object(), received::add) == 1, "mapped transfer missing");

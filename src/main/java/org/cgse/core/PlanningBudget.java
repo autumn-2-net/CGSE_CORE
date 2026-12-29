@@ -888,7 +888,7 @@ public final class PlanningBudget {
         if (bytes < 0) throw new IllegalArgumentException("Negative memory reservation");
         var denied = admit(bytes);
         if (denied == null) return;
-        if (!expansion && reclaim(bytes, true)) {
+        if (!expansion && reclaim(bytes, Reclaim.REQUIRED)) {
             denied = admit(bytes);
             if (denied == null) return;
         }
@@ -943,14 +943,16 @@ public final class PlanningBudget {
         return memoryAccount == null ? local : Math.max(local, memoryAccount.shortage(bytes));
     }
 
-    private boolean reclaim(long bytes, boolean required) {
+    private enum Reclaim { CACHE_ONLY, OPTIONAL, REQUIRED }
+
+    private boolean reclaim(long bytes, Reclaim mode) {
         if (bytes > memoryLimitBytes() || bytes == 0) return false;
         WorkerWork worker = workers.get(Thread.currentThread());
         if (worker == null) return false;
         var current = worker.retained;
         if (current != null && current.trimming) return false;
         if (current != null && current.depth == 0) current = null;
-        if (current == null && (required || worker.parked == null)) return false;
+        if (current == null && (mode != Reclaim.OPTIONAL || worker.parked == null)) return false;
         long need = shortage(bytes);
         if (need > reservedBytes.get()) return false;
         if (need > 0 && current != null) {
@@ -958,14 +960,14 @@ public final class PlanningBudget {
             current.trimming = true;
             try {
                 current.trim(bytes, Pressure.CACHE);
-                if (required) {
+                if (mode == Reclaim.REQUIRED) {
                     current.trim(bytes, Pressure.CHECKPOINT);
                     current.trim(bytes, Pressure.RETIRE);
                 }
             } finally { current.trimming = false; }
             need = shortage(bytes);
         }
-        if (need > 0 && (required || worker.parked == null || !worker.parked.releaseFor(need))) return false;
+        if (need > 0 && (mode != Reclaim.OPTIONAL || worker.parked == null || !worker.parked.releaseFor(need))) return false;
         checkpoint();
         return true;
     }
@@ -988,10 +990,15 @@ public final class PlanningBudget {
         return admit(bytes) == null;
     }
 
+    /** Borrow only from reconstructible caches, never from a live search checkpoint. */
+    boolean tryReserveAfterCache(long bytes) {
+        return tryReserveSpare(bytes) || reclaim(bytes, Reclaim.CACHE_ONLY) && admit(bytes) == null;
+    }
+
     /** Optional strategies may decline a workspace without exhausting the order. */
     boolean tryReserve(long bytes) {
         if (tryReserveSpare(bytes)) return true;
-        return reclaim(bytes, false) && admit(bytes) == null;
+        return reclaim(bytes, Reclaim.OPTIONAL) && admit(bytes) == null;
     }
 
     // No callback inside a CAS loop or a shared account lock. Return the

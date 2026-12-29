@@ -1164,6 +1164,60 @@
       "migration": "Retain the 2500 enumerated boxes, 1000 renamings and cancellation and ownership checks. Check a real 2200-row sparse model and a measured whole-request boundary after removal of fixed row and work ceilings.",
       "source_artifact_sha256": "ce4c96f759c4fd8023722f5160234bae97420d3f3600ddaa6bbddb687b9f7628",
       "original_sha256_lf": "8dc9cf34ea61fa0367e00982d2a0c40f91b59014c327f3c960cc20b18540d87f"
+    },
+    {
+      "id": "ConflictBoundaryProbe-4dc212edea4c",
+      "original_path": "probes/java/review-conflicts-20261004/ConflictBoundaryProbe-4dc212edea4c/ConflictBoundaryProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Keep the 64 unbounded signed examples and constant, coupled and contradictory premises. Extend the signed cases to 2048 bits. Publish 1000 distinct valid facts under actual cache pressure and replay the stream without the retired 64-fact cap.",
+      "source_artifact_sha256": "4dc212edea4ca7e36890f4e3abc2d6e61598aff2f76197f6326d162ad31e87d4",
+      "original_sha256_lf": "2bd8dde8d9fbc30018235500849517a11f5abb0ca149b6b96330b91535b9e1fc"
+    },
+    {
+      "id": "ViewCutsProbe-60403b381a69",
+      "original_path": "probes/java/structural-stage-20261004/ViewCutsProbe-60403b381a69/ViewCutsProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Retain 1600 signed affine boxes, 1800 production models in the original draw order, malformed certificates, independent enumeration and 300 cancellations. Consolidate the four historical variants. Replay exact journal transfers and use a real owner turn before imports.",
+      "source_artifact_sha256": "60403b381a6902c0a843dee262e66d11977ac9d21f4d756eb79e5c4b993d30e3",
+      "original_sha256_lf": "948d9f26715f2ab3e8ce8f886e355e6ce53416a0c5e29fccda58724a41909af7"
+    },
+    {
+      "id": "ConflictProbe-8f6b211574ba",
+      "original_path": "probes/java/review-conflicts-20261004/ConflictProbe-8f6b211574ba/ConflictProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Retain 1200 bounded models including restricted domains, 96 signed coordinate permutations, 80 live imports, 24 journal models and 480 interruption boundaries. Check every forbidden conjunction against all feasible assignments. Use queue turns and real ownership without changing private trails.",
+      "source_artifact_sha256": "8f6b211574baa83296df3b00ec3e5dc2b9af4ae3e99f74d30fe04902cb6e7cae",
+      "original_sha256_lf": "602c8d3475a00416b8e932cfba3c621019a79b659f477c098964cca249f9b4cc"
+    },
+    {
+      "id": "ViewCutsProbe-bc084b06ef6d",
+      "original_path": "probes/java/next-boundary-20261004/ViewCutsProbe-bc084b06ef6d/ViewCutsProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Retain 1600 signed affine boxes, 1800 production models in the original draw order, malformed certificates, independent enumeration and 300 cancellations. Consolidate the four historical variants. Replay exact journal transfers and use a real owner turn before imports.",
+      "source_artifact_sha256": "bc084b06ef6d7eb5d053450c14674d188700259476fce6678e10e087b0072093",
+      "original_sha256_lf": "5ae7257b2669beaa6e77ca06f1da57f262f7bbc9ca18ec42dcdd3b52d5f1c9d7"
+    },
+    {
+      "id": "ViewCutsProbe-bc75db247fc9",
+      "original_path": "probes/java/review-expansion-20261004/ViewCutsProbe-bc75db247fc9/ViewCutsProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Retain 1600 signed affine boxes, 1800 production models in the original draw order, malformed certificates, independent enumeration and 300 cancellations. Consolidate the four historical variants. Replay exact journal transfers and use a real owner turn before imports.",
+      "source_artifact_sha256": "bc75db247fc96f4a94257366eefd72f6758a0311e110b6939604bf842c634ac9",
+      "original_sha256_lf": "7d6b10fdce3e0c31ab3a0bf711e2b477b122e5929f55346cf652c2fa34a0d69c"
+    },
+    {
+      "id": "ViewCutsProbe-d9b1be51a2ef",
+      "original_path": "probes/java/structural-stage-20261004/ViewCutsProbe-d9b1be51a2ef/ViewCutsProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalViewSharingTest.java",
+      "class": "org.cgse.core.HistoricalViewSharingTest",
+      "migration": "Retain 1600 signed affine boxes, 1800 production models in the original draw order, malformed certificates, independent enumeration and 300 cancellations. Consolidate the four historical variants. Replay exact journal transfers and use a real owner turn before imports.",
+      "source_artifact_sha256": "d9b1be51a2ef511d62355a7bdf454af510d21540f018401a302e9b6458b8b43a",
+      "original_sha256_lf": "69f182d6425f7fa0e6ad88762a5c935be027a89ea4838e4a2e9552f19e9c13f6"
     }
   ]
 }

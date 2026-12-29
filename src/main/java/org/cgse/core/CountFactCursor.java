@@ -56,7 +56,9 @@ class CountFactCursor {
     }
 
     boolean reserve(PlanningBudget budget, long bytes) {
-        if (budget.tryReserve(bytes)) return true;
+        // Opportunistic exchange may wait for spare space. It must not
+        // retire one of the frontiers whose work it was meant to share.
+        if (budget.tryReserveAfterCache(bytes)) return true;
         waiting = bytes;
         return false;
     }
