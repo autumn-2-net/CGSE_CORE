@@ -65,7 +65,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     CountScale scaling;
     boolean splitWitness;
     CountDiophantine diophantine;
-    boolean equationScout;
+    boolean equationPending;
     CountStructureSearch structural;
     boolean peersStarted, companionsOnly;
     CountCongruence congruence;
@@ -88,7 +88,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     int sourceFaceAttempt;
     boolean compileRecovery = true;
     CountMeetInMiddle matching;
-    boolean wideEquationTried, matchingTried;
+    boolean matchingTried;
     CountRepairPortfolio repair;
     ExactRational[] repairPoint;
     ExactRational[] uncutRepairPoint;
@@ -565,25 +565,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             congruence = null;
             if (impossible) {
                 learnContradiction();
-            } else diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget).retained();
+            } else {
+                if (peers == null) peers = new BranchServices();
+                diophantine = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                equationPending = true;
+            }
             return;
         }
-        if (diophantine != null) {
-            if (!diophantine.step()) return;
-            counts = reduction.expand(diophantine.counts());
-            if (viewSearch == null || !viewSearch.retain(reduction, diophantine)) diophantine.close();
-            diophantine = null;
-            if (equationScout) {
-                equationScout = false;
-                if (counts == null) beginCompiledPortfolio();
-                else {
-                    viewCandidateStage = AfterView.PORTFOLIO;
-                    beginScheduling();
-                }
-                return;
-            }
-            if (counts != null) beginScheduling();
-            else if (current.isEmpty()) afterStructure();
+        if (equationPending) {
+            equationPending = false;
+            if (current.isEmpty()) afterStructure();
             else dispatchCompiledStrategies();
             return;
         }
@@ -1041,14 +1032,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                         budget.note("count_integer_lp_auxiliary", "bounded_integer_support; retained_root_witness; shared_request_budget");
                 }
             }
-            else {
-                if (!wideEquationTried && current.isEmpty()) {
-                    wideEquationTried = true;
-                    diophantine = CountDiophantine.wideBalanceScout(reduction, budget);
-                    if (diophantine != null) equationScout = true;
-                    else beginCompiledPortfolio();
-                } else beginCompiledPortfolio();
-            }
+            else beginCompiledPortfolio();
             return;
         }
         if (!linear.step()) return;
@@ -1133,7 +1117,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (rescue) return "count_assemble";
         if (viewStage != AfterView.NONE) return "count_views";
         if (congruence != null) return "count_congruence";
-        if (diophantine != null) return "count_diophantine";
         if (sourceFace != null) return "count_source_face";
         if (packing != null) return "count_dp";
         if (rowBalance != null) return "count_row_balance";
@@ -2006,13 +1989,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private boolean hasCompanions() {
-        return matching != null || structural != null || lpSearch != null || scaling != null || jumping != null ||
+        return diophantine != null || matching != null || structural != null || lpSearch != null || scaling != null || jumping != null ||
                 viewSearch != null && viewSearch.resumable();
     }
 
     private void closeCompanions() {
+        if (diophantine != null) diophantine.close();
+        diophantine = null;
         if (matching != null) matching.close();
         matching = null;
+        equationPending = false;
         matchingTried = false;
         if (structural != null) structural.close();
         if (lpSearch != null) lpSearch.close();
@@ -2038,16 +2024,24 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket lp = queue.add("count_lp");
         final AnytimeQueue.Ticket views = queue.add("count_views");
         final AnytimeQueue.Ticket scale = queue.add("count_scale");
+        final AnytimeQueue.Ticket equation = queue.add("count_diophantine");
         final AnytimeQueue.Ticket jump = queue.add("count_heuristics");
         final AnytimeQueue.Ticket join = queue.add("count_mitm");
 
         void advance(BooleanSupplier stopped) {
-            primary.ready(!companionsOnly);
-            views.ready(viewSearch != null && viewSearch.resumable());
+            boolean hasViews = viewSearch != null && viewSearch.resumable();
+            // Delay the second, restricted face while the original equations
+            // are still producing a direct point. Once enumeration starts,
+            // or if no other peer can run, both domains get independent turns.
+            boolean deferFace = equationPending && diophantine != null && !diophantine.enumerating()
+                    && (hasViews || lpSearch != null || structural != null || matching != null);
+            primary.ready(!companionsOnly && !deferFace);
+            views.ready(hasViews);
             lp.ready(lpSearch != null);
             structure.ready(structural != null);
             scale.ready(scaling != null);
             jump.ready(jumping != null);
+            equation.ready(diophantine != null);
             join.ready(matching != null);
             var choice = queue.select();
             if (choice == null) { state = State.UNRESOLVED; return; }
@@ -2066,7 +2060,12 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     return;
                 }
                 boolean impossible = false;
-                if (choice == join) {
+                if (choice == equation) {
+                    if (!diophantine.step()) return;
+                    counts = reduction.expand(diophantine.counts());
+                    diophantine.close();
+                    diophantine = null;
+                } else if (choice == join) {
                     if (!matching.step()) return;
                     counts = reduction.expand(matching.counts());
                     impossible = matching.infeasible();
@@ -2159,8 +2158,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (!sharedSchedules) scheduleContinuations.close();
         closeViews();
         closeCompanions();
-        if (diophantine != null) diophantine.close();
-        diophantine = null;
         if (repair != null) repair.close();
         repair = null;
         repairPoint = null;

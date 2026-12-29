@@ -28,9 +28,9 @@ public final class NumericContinuationTest {
         // Also drive the same live basis through repeated single-work grants.
         for (boolean affine : new boolean[] {true, false}) {
             Model m = independentPairs();
-            var one = solve(m, affine, 1024, 1);
+            var one = solve(m, affine, 1, 1);
             var whole = solve(m, affine, 131072, 131072);
-            check(one.pauses > 100 && one.counts != null && valid(m, one.counts) &&
+            check(one.pauses > 100 && one.work == whole.work && one.counts != null && valid(m, one.counts) &&
                     Arrays.equals(one.counts, whole.counts), "Sparse projection did not survive small grants");
             pauses += one.pauses;
         }
@@ -49,15 +49,10 @@ public final class NumericContinuationTest {
         int pauses = 0;
         long sliceStart = budget.nodes(), granted = first;
         try (var lattice = affine ? new CountAffineLattice(m.rows, m.low, m.high, budget) : null;
-             var diophantine = affine ? null : new CountDiophantine(m.rows, m.low, m.high, budget, first).retained()) {
+             var equation = affine ? null : new CountDiophantine(m.rows, m.low, m.high, budget)) {
             while (true) {
-                boolean paused;
-                if (affine) paused = !CountFrontierChecks.visit(budget, granted, lattice::step);
-                else {
-                    while (!diophantine.step()) {}
-                    paused = diophantine.paused();
-                }
-                counts = affine ? lattice.counts() : diophantine.counts();
+                boolean paused = !CountFrontierChecks.visit(budget, granted, affine ? lattice::step : equation::step);
+                counts = affine ? lattice.counts() : equation.counts();
                 if (!paused) break;
                 check(counts == null, "Paused incomplete witness escaped");
                 long work = budget.nodes(), bytes = budget.reservedBytes();
@@ -66,9 +61,8 @@ public final class NumericContinuationTest {
                 sliceStart = work;
                 granted = quantum;
                 for (int i = 0; i < 3; i++)
-                    check((affine ? lattice.counts() : diophantine.counts()) == null, "Paused witness escaped");
+                    check((affine ? lattice.counts() : equation.counts()) == null, "Paused witness escaped");
                 check(work == budget.nodes() && bytes == budget.reservedBytes(), "Paused poll changed work or memory");
-                if (!affine) diophantine.resume(quantum);
                 check(++pauses < 50000, "No arithmetic progress");
             }
         }
@@ -181,24 +175,20 @@ public final class NumericContinuationTest {
         Model m = model(19);
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 1_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        var search = new CountDiophantine(m.rows, m.low, m.high, budget, 1024).retained();
-        while (!search.step()) {}
-        check(search.paused(), "Cancellation case did not pause");
+        var search = new CountDiophantine(m.rows, m.low, m.high, budget);
+        check(!CountFrontierChecks.visit(budget, 1024, search::step), "No cancellation frontier");
         check(search.matches(m.rows, m.low, m.high), "Same scope rejected");
         var changed = m.high.clone(); changed[0] = changed[0].add(BigInteger.ONE);
         check(!search.matches(m.rows, m.low, changed), "Different scope accepted");
-        boolean rejected = false;
-        try { search.resume(0); } catch (IllegalArgumentException expected) { rejected = true; }
-        check(rejected, "Zero quantum accepted");
         cancelled.set(true);
-        rejected = false;
-        try { search.resume(Long.MAX_VALUE); } catch (java.util.concurrent.CancellationException expected) { rejected = true; }
+        boolean rejected = false;
+        try { search.step(); } catch (java.util.concurrent.CancellationException expected) { rejected = true; }
         check(rejected, "Cancelled continuation resumed");
         search.close(); search.close();
         check(budget.reservedBytes() == 0, "Cancelled close leaked");
         for (long memory : new long[] {1, 1024, 65536}) {
             budget = new PlanningBudget(0, 500000, memory, () -> false, System::nanoTime);
-            try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget, 1024).retained()) {
+            try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget)) {
                 while (!attempt.step()) {}
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
@@ -210,24 +200,19 @@ public final class NumericContinuationTest {
         } catch (PlanningBudget.Exhausted expected) {}
         check(budget.reservedBytes() == 0, "Request cutoff leaked");
         budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget, 1024).retained()) {
-            while (!attempt.step()) {}
-            check(attempt.paused(), "No frontier to test exhausted resume");
+        try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget)) {
+            check(!CountFrontierChecks.visit(budget, 1024, attempt::step), "No frontier to test exhausted resume");
             budget.charge(budget.remainingWork());
             rejected = false;
-            try { attempt.resume(Long.MAX_VALUE); } catch (PlanningBudget.Exhausted expected) { rejected = true; }
+            try { attempt.step(); } catch (PlanningBudget.Exhausted expected) { rejected = true; }
             check(rejected, "Exhausted request resumed");
         }
         check(budget.reservedBytes() == 0, "Exhausted resume leaked");
         for (int stop : new int[] {1, 20, 200, 2000, 4000}) {
             var checks = new java.util.concurrent.atomic.AtomicInteger();
             budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
-            try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget, 1024).retained()) {
-                while (true) {
-                    while (!attempt.step()) {}
-                    if (!attempt.paused()) break;
-                    attempt.resume(Long.MAX_VALUE);
-                }
+            try (var attempt = new CountDiophantine(m.rows, m.low, m.high, budget)) {
+                CountFrontierChecks.finish(budget, 1024, attempt::step);
             } catch (CancellationException expected) {}
             check(budget.reservedBytes() == 0, "In-flight cancellation leaked at " + stop);
         }
@@ -243,11 +228,8 @@ public final class NumericContinuationTest {
                 for (int seed = 0; seed < 16; seed++) {
                     Model m = model(seed);
                     jobs.add(pool.submit(() -> {
-                        try (var search = new CountDiophantine(m.rows, m.low, m.high, budget, 1024).retained()) {
-                            do {
-                                if (search.paused()) search.resume(2048);
-                                while (!search.step()) {}
-                            } while (search.paused());
+                        try (var search = new CountDiophantine(m.rows, m.low, m.high, budget)) {
+                        CountFrontierChecks.finish(budget, 2048, search::step);
                             check(search.counts() != null && valid(m, search.counts()), "Parallel numeric witness invalid");
                         }
                     }));

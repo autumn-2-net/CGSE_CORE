@@ -14,6 +14,14 @@ public final class CountEquationPeelTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
 
     public static void main(String[] args) {
+        embedded();
+        var huge = new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO};
+        var high = new BigInteger[] {BigInteger.ONE, BigInteger.ONE, BigInteger.TWO, BigInteger.ONE.shiftLeft(1600)};
+        var free = new Model(List.of(
+                new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.ONE), BigInteger.ONE),
+                new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate(), 1, BigInteger.ONE.negate()), BigInteger.ONE.negate())),
+                huge, high);
+        verify(free, attempt(free, 16L << 20));
         for (int order = 0; order < 12; order++) {
             Model m = system(order);
             BigInteger[] point = attempt(m, 16L << 20);
@@ -28,8 +36,7 @@ public final class CountEquationPeelTest {
                 var isolated = budget(16L << 20);
                 try (var reduction = new CountReduction(m.rows, m.low, m.high, isolated)) {
                     while (!reduction.step()) {}
-                    try (var search = CountDiophantine.wideBalanceScout(reduction, isolated)) {
-                        check(search != null, "Missed wide system");
+                try (var search = new CountDiophantine(reduction.rows(), reduction.lower(), reduction.upper(), isolated)) {
                         while (!search.step()) {}
                         verify(m, reduction.expand(search.counts()));
                     }
@@ -119,9 +126,33 @@ public final class CountEquationPeelTest {
         }
     }
 
+    // Most dimensions are fixed. Raw matrix width and repeated bounds
+    // cannot invalidate a finite two-column equation in the original box.
+    private static void embedded() {
+        int dimension = 307;
+        var low = new BigInteger[dimension];
+        var high = new BigInteger[dimension];
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < dimension; i++) {
+            low[i] = BigInteger.valueOf(i);
+            high[i] = i < 2 ? BigInteger.TEN : low[i];
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), high[i]));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), low[i].negate()));
+        }
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO, 1, BigInteger.ONE), BigInteger.valueOf(19)));
+        rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO.negate(), 1, BigInteger.ONE.negate()),
+                BigInteger.valueOf(-19)));
+        var budget = budget(1L << 20);
+        try (var search = new CountDiophantine(rows, low, high, budget)) {
+            CountFrontierChecks.finish(budget, 17, search::step);
+            verify(new Model(rows, low, high), search.counts());
+        }
+        check(budget.reservedBytes() == 0, "Embedded equation leaked");
+    }
+
     private static void verify(Model m, BigInteger[] point) {
-        check(point != null && point.length == N, "Missing witness");
-        for (int i = 0; i < N; i++)
+        check(point != null && point.length == m.low.length, "Missing witness");
+        for (int i = 0; i < point.length; i++)
             check(point[i].compareTo(m.low[i]) >= 0 && point[i].compareTo(m.high[i]) <= 0, "Out of bounds");
         for (var row : m.rows) check(sum(row.terms(), point).compareTo(row.upper()) <= 0, "Invalid original row");
     }

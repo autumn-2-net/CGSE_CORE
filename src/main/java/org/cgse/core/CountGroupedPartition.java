@@ -274,17 +274,13 @@ final class CountGroupedPartition implements CountContinuation {
         // The interval includes all other bins' remaining demands. This trial
         // still chooses only one distribution; failure is never a global cut.
         scalar = new CountDiophantine(List.of(new ExactLinearProgram.Constraint(positive, hi),
-                new ExactLinearProgram.Constraint(negative, lo.negate())), low, high, budget, 4096).retained();
+                new ExactLinearProgram.Constraint(negative, lo.negate())), low, high, budget);
     }
 
     private void stepScalar() {
         long before = budget.threadTicks(), previousWork = work;
         try {
             if (!scalar.step()) return;
-            if (scalar.paused()) {
-                scalar.resume(Math.max(1, Math.min(4096, maximumWork - work)));
-                return;
-            }
             var values = scalar.counts();
             if (values == null) { retry(); return; }
             Bin target = bins.get((bin + attempt) % bins.size());
