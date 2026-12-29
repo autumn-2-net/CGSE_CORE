@@ -14,8 +14,8 @@ interface CountContinuation extends AutoCloseable {
     }
 
     boolean step();
-    boolean paused();
-    void resume(long quantum);
+    default boolean paused() { return false; }
+    default void resume(long quantum) { throw new IllegalStateException("Frontier does not own a local deadline"); }
     BigInteger[] counts();
     boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper);
     long work();
