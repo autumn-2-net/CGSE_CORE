@@ -20,12 +20,12 @@ public final class CountInterfaceClosureTest {
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"last", "first", "open", "memory", "single",
+        for (String mode : args.length == 0 ? new String[]{"last", "first", "open", "memory", "reclaimed", "single",
                 "closed", "reverse", "plain", "cut"} : args) run(mode);
     }
 
     private static void run(String mode) {
-        boolean sat = mode.equals("last") || mode.equals("first") || mode.equals("open") || mode.equals("memory");
+        boolean sat = mode.equals("last") || mode.equals("first") || mode.equals("open") || mode.equals("memory") || mode.equals("reclaimed");
         boolean skipped = mode.equals("memory");
         boolean stop = mode.equals("open") || mode.equals("cut");
         var rows = new ArrayList<ExactLinearProgram.Constraint>();
@@ -40,14 +40,18 @@ public final class CountInterfaceClosureTest {
         boolean done = false, stopped = false, closed;
         BigInteger[] counts;
         int certificates = 0;
-        try (var s = new CountSeparator(rows, low, high, b, 200_000)) {
+        try (var s = new CountSeparator(rows, low, high, b)) {
             long held = 0;
             try {
                 for (int step = 1; step <= 10000; step++) {
                     done = s.step();
-                    if (step == 1 && mode.equals("memory")) {
-                        held = b.availableBytes();
-                        b.reserve(held);
+                    // Reuse of cutset storage must be safe if it funds another exact
+                    // representation. Holding all released space instead must
+                    // produce no witness and no contradiction.
+                    if (skipped || step == 1 && mode.equals("reclaimed")) {
+                        long available = b.availableBytes();
+                        b.reserve(available);
+                        held += available;
                     }
                     if (b.proofJournal() != null) {
                         certificates = 0;

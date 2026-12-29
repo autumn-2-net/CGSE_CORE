@@ -13,11 +13,19 @@ public final class CountSeparatorReverseScopeTest {
         var one = BigInteger.ONE;
         var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO), one),
                            new ExactLinearProgram.Constraint(Map.of(0, BigInteger.TWO.negate()), one.negate()));
+        // Locate the final physical decision from an unconstrained run
+        // rather than assuming a fixed number of preprocessing steps.
+        int visits = 0;
+        var base = new PlanningBudget(0, 1_000_000, 1L<<20, () -> false, System::nanoTime);
+        try (var control = new CountSeparator(rows, new BigInteger[]{BigInteger.ZERO}, new BigInteger[]{one}, base)) {
+            while (!control.step()) visits++;
+            if (!control.infeasible()) throw new AssertionError("Expected 2x = 1 to fail");
+        }
+        if (base.reservedBytes() != 0) throw new AssertionError("control leak");
         var b = new PlanningBudget(0, 1_000_000, 1L<<20, () -> false, System::nanoTime);
         if (!mode.equals("nomemo")) b.proofJournal(new CountProof.Journal(1L<<20));
         try (var s = new CountSeparator(rows, new BigInteger[]{BigInteger.ZERO}, new BigInteger[]{one}, b)) {
-            // Build the dense variable, shift each row, create a singleton bucket, finalize its shape.
-            for (int i=0; i<6; i++) if (s.step()) throw new AssertionError("fixture " + i + " " + b.diagnostics());
+            for (int i=0; i<visits; i++) if (s.step()) throw new AssertionError("fixture " + i + " " + b.diagnostics());
             long free = switch(mode) { case "control" -> b.availableBytes(); case "empty" -> 1024;
                 case "last" -> 512; case "both","nomemo" -> 0; default -> throw new IllegalArgumentException(mode); };
             long holding = b.availableBytes() - free;

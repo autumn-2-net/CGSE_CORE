@@ -39,28 +39,21 @@ public final class CountContinuationTest {
         booleanFrontiers();
         lazyAndInterface();
         limits();
+        separatorGeometry();
         scopeAndOwnership();
         sharedBudget();
         System.out.println("Continuation oracle: " + cases + " engine/order cases; pauses=" + pauses +
                 "; infeasible boxes=" + impossible + "; independent proofs, ownership, cancellation and parallel budgets passed");
     }
 
-    private static CountContinuation search(Engine engine, Model model, PlanningBudget budget, long quantum) {
+    private static CountContinuation.WithProof search(Engine engine, Model model, PlanningBudget budget) {
         return switch (engine) {
             case MITM -> new CountMeetInMiddle(model.rows, model.low, model.high, budget);
-            case SEPARATOR -> new CountSeparator(model.rows, model.low, model.high, budget, quantum).retained();
+            case SEPARATOR -> new CountSeparator(model.rows, model.low, model.high, budget);
             case DIAGRAM -> new CountDecisionDiagram(model.rows, model.low, model.high, budget);
             case DOMAIN -> new CountDomainSearch(model.rows, model.low, model.high, budget);
             case BOOLEAN -> new CountBoolean(model.rows, model.low, model.high, budget);
         };
-    }
-
-    private static boolean impossible(CountContinuation search) {
-        if (search instanceof CountMeetInMiddle value) return value.infeasible();
-        if (search instanceof CountSeparator value) return value.infeasible();
-        if (search instanceof CountDecisionDiagram value) return value.infeasible();
-        if (search instanceof CountDomainSearch value) return value.infeasible();
-        return ((CountBoolean) search).infeasible();
     }
 
     private static Result run(Engine engine, Model model, long quantum, boolean proof) throws Exception {
@@ -69,31 +62,11 @@ public final class CountContinuationTest {
         if (proof) budget.proofJournal(journal);
         int pauses = 0;
         Result result;
-        try (var search = search(engine, model, budget, quantum)) {
-            var queue = new AnytimeQueue(budget);
-            if (proof) queue.add(search);
-            for (;;) {
-                if (proof) {
-                    boolean done;
-                    try (var turn = queue.select().begin()) {
-                        do { done = search.step(); } while (!done && !turn.yielded());
-                    }
-                    if (!done) {
-                        check(!impossible(search) && search.counts() == null, "Interrupted cursor leaked a result");
-                        pauses++;
-                        continue;
-                    }
-                } else while (!search.step()) {}
-                if (!search.paused()) break;
-                check(!impossible(search) && search.counts() == null, "Pause escaped as a conclusion");
-                long work = budget.searchWork(), bytes = budget.reservedBytes();
-                for (int i = 0; i < 3; i++) check(search.step(), "Paused frontier ran without a new quantum");
-                check(work == budget.searchWork() && bytes == budget.reservedBytes(), "Paused polling charged or allocated");
-                search.resume(quantum);
-                pauses++;
-            }
+        try (var search = search(engine, model, budget)) {
+            if (proof) pauses = CountFrontierChecks.finish(search, budget, Math.max(1, quantum / PlanningBudget.WORK_SCALE));
+            else while (!search.step()) {}
             if (search.counts() != null) check(valid(model, search.counts()), "Witness escaped original coordinates");
-            result = new Result(search.counts(), impossible(search), budget.searchWork(), pauses);
+            result = new Result(search.counts(), search.infeasible(), budget.searchWork(), pauses);
         }
         check(budget.reservedBytes() == 0, "Workspace leaked after continuation");
         for (var entry : journal.entries()) check(CountProof.verify(entry, 10_000_000) == CountProof.Verdict.VERIFIED,
@@ -312,7 +285,7 @@ public final class CountContinuationTest {
     private static void limits() {
         for (Engine engine : Engine.values()) for (long bytes : new long[]{1024, 16384, 65536, 1L << 20}) {
             var budget = new PlanningBudget(0, 1_000_000, bytes, () -> false, System::nanoTime);
-            var search = search(engine, model(4, engine == Engine.BOOLEAN), budget, 2048);
+            var search = search(engine, model(4, engine == Engine.BOOLEAN), budget);
             try {
                 while (!search.step()) {}
             } catch (PlanningBudget.Exhausted expected) {
@@ -324,26 +297,23 @@ public final class CountContinuationTest {
             var stop = new AtomicBoolean();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, stop::get, System::nanoTime);
             Model model = chain(40);
-            try (var search = search(Engine.SEPARATOR, model, budget, 2048)) {
-                while (!search.step()) {}
-                check(search.paused(), "Expected a retained table");
+            try (var search = search(Engine.SEPARATOR, model, budget)) {
+                check(!CountFrontierChecks.visit(budget, 1, search::step) && search.counts() == null &&
+                        !search.infeasible(), "Expected an unfinished table");
                 if (cancelled) stop.set(true); else budget.charge(budget.remainingWork());
-                try { search.resume(Long.MAX_VALUE); throw new AssertionError("Exhausted/cancelled resume succeeded"); }
+                try { search.step(); throw new AssertionError("Exhausted/cancelled resume succeeded"); }
                 catch (CancellationException expected) { check(cancelled, "Unexpected cancellation"); }
                 catch (PlanningBudget.Exhausted expected) { check(!cancelled, "Cancellation became budget exhaustion"); }
             }
             check(budget.reservedBytes() == 0, "Stopped table leaked");
         }
-        var budget = new PlanningBudget(0, Long.MAX_VALUE, 64L << 20, () -> false, System::nanoTime);
-        check(CountContinuation.deadline(Long.MAX_VALUE - 2, Long.MAX_VALUE, budget) == Long.MAX_VALUE,
-                "Continuation deadline overflowed");
     }
 
     private static void scopeAndOwnership() {
         for (Engine engine : Engine.values()) {
             Model input = model(5, engine == Engine.BOOLEAN);
             var owner = new PlanningBudget(0, 16_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var frontier = search(engine, input, owner, 2048)) {
+            try (var frontier = search(engine, input, owner)) {
                 check(frontier.matches(new ArrayList<>(input.rows), input.low.clone(), input.high.clone()),
                         engine + " rejected equivalent immutable constraints");
                 var changed = new ArrayList<>(input.rows);
@@ -372,14 +342,14 @@ public final class CountContinuationTest {
             try (var models = CountModelViews.create(model.rows, model.low, model.high, budget);
                  var views = new CountViewSearch(models, budget)) {
                 models.addReduced(reduction);
-                var solver = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget, 2048).retained();
-                while (!solver.step()) {}
-                check(solver.paused(), "Scope test needs a paused table");
+                var solver = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+                check(!CountFrontierChecks.visit(budget, 16, solver::step) && solver.work() > 0,
+                        "Scope test needs a partially paid table");
                 var different = reduction.upper().clone();
                 different[0] = different[0].add(BigInteger.ONE);
                 check(!solver.matches(reduction.rows(), reduction.lower(), different), "Changed bounds reused a frontier");
-                check(views.retain(reduction, solver), "Existing table was not adopted");
-                check(!views.retain(reduction, solver), "Same table transferred twice");
+                check(views.adopt(reduction, solver), "Existing table was not adopted");
+                check(!views.adopt(reduction, solver), "Same table transferred twice");
                 int turns = 0;
                 do {
                     views.resume();
@@ -389,6 +359,45 @@ public final class CountContinuationTest {
             }
         }
         check(budget.reservedBytes() == 0, "Transferred frontier leaked or released another owner's memory");
+    }
+
+    private static void separatorGeometry() {
+        // A sparse path with a known unique endpoint, a clique wider than
+        // a small fixed separator and a translated unary domain. The latter
+        // must not allocate one proof row or support slot per possible value.
+        for (int n : new int[]{1050, 10, 1}) {
+            var lo = new BigInteger[n];
+            var hi = new BigInteger[n];
+            Arrays.fill(lo, BigInteger.ZERO);
+            Arrays.fill(hi, BigInteger.ONE);
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            if (n > 10) {
+                for (int i = 1; i < n; i++) for (int sign : new int[]{-1, 1}) {
+                    var terms = Map.of(i-1, BigInteger.valueOf(sign), i, BigInteger.valueOf(-sign));
+                    rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.ZERO));
+                }
+            } else if (n == 1) {
+                lo[0] = BigInteger.ONE.shiftLeft(90).negate();
+                hi[0] = lo[0].add(BigInteger.ONE.shiftLeft(29));
+            }
+            var force = new LinkedHashMap<Integer, BigInteger>();
+            for (int i = 0; i < (n == 10 ? n : 1); i++) force.put(i, BigInteger.ONE.negate());
+            rows.add(new ExactLinearProgram.Constraint(force, lo[0].add(BigInteger.valueOf(force.size())).negate()));
+            var b = new PlanningBudget(0, 200_000, 4L << 20, () -> false, System::nanoTime);
+            if (n == 1) b.proofJournal(new CountProof.Journal(1L << 20));
+            try (var solver = new CountSeparator(rows, lo, hi, b)) {
+                CountFrontierChecks.finish(b, 21, solver::step);
+                var point = solver.counts();
+                check(point != null && valid(new Model(rows, lo, hi), point), "Lost exact separator witness, n=" + n);
+                for (int i = 0; i < n; i++) check(lo[i].add(BigInteger.ONE).equals(point[i]), "Wrong support");
+                if (b.proofJournal() != null) {
+                    var certs = b.proofJournal().entries();
+                    check(certs.size() == 1 && CountProof.verify(certs.get(0), 200_000) == CountProof.Verdict.VERIFIED,
+                            "Lost sparse translated certificate");
+                }
+            }
+            check(b.reservedBytes() == 0, "Table workspace leaked");
+        }
     }
 
     private static void sharedBudget() throws Exception {
@@ -402,11 +411,8 @@ public final class CountContinuationTest {
                     int fixed = seed;
                     tasks.add(workers.submit(() -> {
                         Model model = chain(16 + fixed);
-                        try (var search = search(Engine.SEPARATOR, model, budget, 2048)) {
-                            do {
-                                if (search.paused()) search.resume(2048);
-                                while (!search.step()) {}
-                            } while (search.paused());
+                    try (var search = search(Engine.SEPARATOR, model, budget)) {
+                        CountFrontierChecks.finish(search, budget, 2048);
                             check(search.counts() != null && valid(model, search.counts()), "Parallel continuation escaped its scope");
                         }
                     }));

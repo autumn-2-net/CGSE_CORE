@@ -70,21 +70,16 @@ public final class CountNestedTurnTest {
         }
         if (args.length == 0 || args[0].equals("separator")) {
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var s = new CountSeparator(rows, low, high, budget, 4096).retained()) {
-                long deadline = 4096;
+            try (var s = new CountSeparator(rows, low, high, budget)) {
                 for (int visit = 0; visit < 24; visit++) {
-                    if (visit > 0) {
-                        long q = (visit & 1) == 0 ? 4096 : 1024;
-                        deadline = s.work() + q;
-                        s.resume(q);
-                    }
-                    while (!s.step()) {}
+                    long before = s.work();
+                    boolean done = CountFrontierChecks.visit(budget, (visit & 1) == 0 ? 4096 : 1024, s::step);
                     check(!s.infeasible(), "Separator rejected a planted solution");
-                    if (!s.paused()) {
+                    if (done) {
                         valid(rows, high, s.counts());
                         break;
                     }
-                    check(s.work() >= deadline, "Replayed a stale interface pause");
+                    check(s.work() > before, "Replayed a stale interface pause");
                 }
             }
             check(budget.reservedBytes() == 0, "Separator retained memory");

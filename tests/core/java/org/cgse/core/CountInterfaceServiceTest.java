@@ -20,8 +20,7 @@ public final class CountInterfaceServiceTest {
         BigInteger[] low = {z, z, z}, high = {BigInteger.ONE, h, h};
         var outer = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
         var direct = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-        long cap = 200_000;
-        try (var separator = new CountSeparator(rows, low, high, outer, cap)) {
+        try (var separator = new CountSeparator(rows, low, high, outer)) {
             check(!separator.step(), "Failed to prepare wide search");
             long setup = separator.work();
             direct.charge(setup);

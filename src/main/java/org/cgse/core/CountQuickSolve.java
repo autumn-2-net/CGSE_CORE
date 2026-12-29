@@ -33,7 +33,7 @@ final class CountQuickSolve implements AutoCloseable {
     private boolean congruenceAttempted;
     private CountLpSearch lpScout;
     private AnytimeQueue portfolio;
-    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding, booleans, sums, parts;
+    private AnytimeQueue.Ticket ordinary, lp, table, domains, rounding, booleans, sums, parts, buckets;
     private boolean equationAttempted, ordinaryStarted, originalBoolean;
     private BigInteger[] counts;
     private int phase;
@@ -166,6 +166,15 @@ final class CountQuickSolve implements AutoCloseable {
         var ticket = portfolio.select();
         if (ticket == null) return complete = true;
         try (var turn = ticket.begin(); var retained = repair == null ? null : budget.retained(repair)) {
+            if (ticket == buckets) {
+                if (!separator.step()) return false;
+                ticket.finish();
+                var value = separator.counts();
+                boolean impossible = separator.infeasible();
+                separator.close();
+                separator = null;
+                return (value != null || impossible) && finish(value, impossible);
+            }
             if (ticket == parts) {
                 if (!components.step()) return false;
                 ticket.finish();
@@ -304,15 +313,7 @@ final class CountQuickSolve implements AutoCloseable {
                 partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             }
             separator = new CountSeparator(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            phase = 8;
-        }
-        if (phase == 8) {
-            if (!separator.step()) return false;
-            var value = separator.counts();
-            boolean impossible = separator.infeasible();
-            separator.close();
-            separator = null;
-            if (value != null || impossible) return finish(value, impossible);
+            buckets = portfolio.add(CountSeparator.class);
             network = new CountNetwork(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             phase = 9;
         }

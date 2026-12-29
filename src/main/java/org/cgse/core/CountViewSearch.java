@@ -170,9 +170,9 @@ final class CountViewSearch implements AutoCloseable {
                 specialist = new CountNetwork(view.rows(), domains.lower(), domains.upper(), budget,
                         view.shape().resourceRow());
             }
-            else if (engine == Engine.SEPARATOR) {
+            else if (engine == Engine.FINITE) {
                 covering = true;
-                specialist = new CountSeparator(view.rows(), domains.lower(), domains.upper(), budget, quantum).retained();
+                specialist = new CountSeparator(view.rows(), domains.lower(), domains.upper(), budget);
             } else if (engine == Engine.MITM) {
                 covering = true;
                 specialist = new CountMeetInMiddle(view.rows(), domains.lower(), domains.upper(), budget);
@@ -314,7 +314,7 @@ final class CountViewSearch implements AutoCloseable {
         PB,
         LOCKS,
         JUMP,
-        SEPARATOR,
+        FINITE,
         MITM,
         GROUPED_PARTITION,
         PRICED_TABLE,
@@ -324,14 +324,11 @@ final class CountViewSearch implements AutoCloseable {
         POPULATION,
         EQUALITY_SUPPORT,
         EQUALITY_DOMAINS,
-        EQUALITY_MESSAGE,
-        DOMAIN,
-        DIAGRAM,
-        BOOLEAN,
-        DIOPHANTINE;
+        EQUALITY_MESSAGE;
 
         boolean provesInfeasibility() {
-            return this == LCG || this == INTEGER_LP || this == PB || this == LOCKS || this == RESOURCE_FLOW;
+            return this == LCG || this == INTEGER_LP || this == PB || this == LOCKS || this == RESOURCE_FLOW ||
+                    this == FINITE || this == MITM;
         }
     }
 
@@ -577,28 +574,17 @@ final class CountViewSearch implements AutoCloseable {
         } finally { budget.release(bytes); }
     }
 
-    /** Transfer an already-paid frontier, only in its unchanged reduced coordinate scope. */
-    boolean retain(CountReduction reduction, CountContinuation frontier) {
-        if (!frontier.paused()) return false;
-        return adopt(reduction, frontier);
-    }
-
-    /** Transfer an unfinished frontier at a safe step boundary. Its exact
-     * reduced coordinates and full domain must belong to this owner. */
-    boolean adopt(CountReduction reduction, CountContinuation frontier) {
+    /** Reduced finite searches and stride tables take turns in one
+     * family. An owned continuation retains both paid service and
+     * its proof scope. Never rebase it onto a different projected box. */
+    boolean adopt(CountReduction reduction, CountContinuation.WithProof frontier) {
         var view = models.reduced();
         if (view == null) {
             models.addReduced(reduction);
             view = models.reduced();
         }
         if (view == null || !frontier.matches(view.rows(), view.lower(), view.upper())) return false;
-        Engine engine = frontier instanceof CountSeparator ? Engine.SEPARATOR :
-                frontier instanceof CountMeetInMiddle ? Engine.MITM :
-                frontier instanceof CountDomainSearch ? Engine.DOMAIN :
-                frontier instanceof CountDecisionDiagram ? Engine.DIAGRAM :
-                frontier instanceof CountDiophantine ? Engine.DIOPHANTINE :
-                frontier instanceof CountBoolean ? Engine.BOOLEAN : null;
-        if (engine == null) throw new IllegalArgumentException("Unknown count continuation");
+        Engine engine = Engine.FINITE;
         for (Search search : searches) if (search.view == view && search.engine == engine) return false;
         Search search = new Search(view, engine);
         search.specialist = frontier;
@@ -633,7 +619,7 @@ final class CountViewSearch implements AutoCloseable {
         if (reduced == null) return;
         strideScoutAttempted = true;
         Engine engine = null;
-        if (separatorDomains(stride) && !separatorDomains(reduced)) engine = Engine.SEPARATOR;
+        if (widest(stride) < widest(reduced)) engine = Engine.FINITE;
         else if (CountMeetInMiddle.supports(stride.rows(), stride.lower(), stride.upper(), budget) &&
                 !CountMeetInMiddle.supports(reduced.rows(), reduced.lower(), reduced.upper(), budget))
             engine = Engine.MITM;
@@ -643,15 +629,16 @@ final class CountViewSearch implements AutoCloseable {
         }
     }
 
-    private boolean separatorDomains(CountModelViews.View view) {
-        if (view.lower().length > 256 || view.rows().size() > 2048) return false;
+    private long widest(CountModelViews.View view) {
+        long largest = 0;
         for (int i = 0; i < view.lower().length; i++) {
             budget.check();
-            if (view.upper()[i] == null) return false;
-            BigInteger width = view.upper()[i].subtract(view.lower()[i]);
-            if (width.signum() < 0 || width.compareTo(BigInteger.valueOf(31)) > 0) return false;
+            if (view.upper()[i] == null) return Long.MAX_VALUE;
+            var width = view.upper()[i].subtract(view.lower()[i]);
+            if (width.signum() < 0 || width.bitLength() > 31) return Long.MAX_VALUE;
+            largest = Math.max(largest, width.intValue());
         }
-        return true;
+        return largest;
     }
 
     private boolean binary(CountModelViews.View view) {

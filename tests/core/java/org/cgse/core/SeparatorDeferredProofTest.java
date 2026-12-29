@@ -80,15 +80,11 @@ public final class SeparatorDeferredProofTest {
         var journal = new CountProof.Journal(CAP);
         budget.proofJournal(journal);
         int stops = 0;
-        try (var search = new CountSeparator(input(1, 0), LOW, point(7), budget, 1024).retained()) {
-            do {
-                if (search.paused()) {
-                    stops++;
-                    check(journal.entries().isEmpty() && !search.infeasible(), "partial publication");
-                    search.resume(137);
-                }
-                while (!search.step()) {}
-            } while (search.paused());
+        try (var search = new CountSeparator(input(1, 0), LOW, point(7), budget)) {
+            while (!CountFrontierChecks.visit(budget, stops == 0 ? 1024 : 137, search::step)) {
+                stops++;
+                check(journal.entries().isEmpty() && !search.infeasible(), "partial publication");
+            }
             check(stops > 0 && Arrays.equals(search.counts(), LOW), "resume result");
             var previous = budget.nodes();
             check(search.step() && previous == budget.nodes(), "completed search replayed");
