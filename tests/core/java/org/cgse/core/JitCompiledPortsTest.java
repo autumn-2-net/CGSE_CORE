@@ -20,7 +20,7 @@ public final class JitCompiledPortsTest {
 
     private static PlanningBudget budget(long cache) {
         return new PlanningBudget(0, 60_000_000, 60_000_000, cache, 128L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     private static void compare(Random rng, int size, int variant) {
@@ -71,7 +71,7 @@ public final class JitCompiledPortsTest {
             check(shape.path() == (variant == 0 || variant == 8), "chain proof ignored extra or missing edge");
             if (variant == 0) {
                 var tight = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 512L * size,
-                        () -> false, System::nanoTime, true);
+                        () -> false, System::nanoTime);
                 check(JitExecutionGraph.compile(plan2, tight) != null && tight.reservedBytes() == 0,
                         "preparing a chain retained its port table");
             }

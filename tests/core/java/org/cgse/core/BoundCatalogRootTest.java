@@ -22,7 +22,7 @@ public final class BoundCatalogRootTest {
     }
 
     private static void run(boolean binary, GraphMode mode) {
-        var b = new PlanningBudget(0, WORK, WORK, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, WORK, WORK, 8192, 8L << 20, () -> false, System::nanoTime);
         var j = new CountProof.Journal(128L << 10);
         b.proofJournal(j);
         var templates = List.of(recipe("irrelevant", "s"), recipe("selected", "T"));

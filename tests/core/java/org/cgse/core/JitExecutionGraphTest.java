@@ -24,7 +24,7 @@ public final class JitExecutionGraphTest {
     }
 
     private static PlanningBudget budget(long cache) {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, cache, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000_000, 60_000_000, cache, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static void publication() throws Exception {

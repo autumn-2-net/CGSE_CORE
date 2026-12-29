@@ -41,7 +41,7 @@ public final class CountWitnessCacheFaultTest {
         var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L));
         var compiler = new GraphCompiler<>(List.of(make));
         var clock = new Clock(mode);
-        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock, true);
+        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock);
         b.start();
         Map<String, Long> stock=Map.of("raw", 1L);
         try (var model = RecipeCountModel.create(compiler, "part", 1, stock, Map.of(), Set.of(), Set.of(), true, b);

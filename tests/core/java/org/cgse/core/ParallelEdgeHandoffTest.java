@@ -34,7 +34,7 @@ public final class ParallelEdgeHandoffTest {
 
     private static PlanningBudget budget(BooleanSupplier cancelled, PlanningMemory memory) {
         return new PlanningBudget(0, 100_000, 100_000, 0, 8L << 20,
-                cancelled, System::nanoTime, true).memory(memory);
+                cancelled, System::nanoTime).memory(memory);
     }
 
     private static boolean ring(GraphCompiler.Compiled<String> result) {

@@ -40,7 +40,7 @@ public final class CountCacheOwnershipTest {
     }
 
     private static PlanningBudget budget(long limit, long cache, Clock clock) {
-        var b = new PlanningBudget(1, limit, HIGH, cache, 64L << 20, () -> false, clock, true);
+        var b = new PlanningBudget(1, limit, HIGH, cache, 64L << 20, () -> false, clock);
         b.start();
         b.threadWork();
         return b;

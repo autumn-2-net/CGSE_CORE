@@ -51,7 +51,7 @@ public final class CountClosedDemandTest {
             rows.add(row(total.subtract(x[i].multiply(yield)), coefficients));
         }
         Collections.shuffle(rows, random);
-        verify(rows, x, 120_000, false);
+        verify(rows, x, 120_000);
     }
 
     private static void twoUnitMargins(int seed) {
@@ -64,7 +64,7 @@ public final class CountClosedDemandTest {
                 row(n.negate(), Map.of(0, a.add(ONE).negate(), 1, a)),
                 row(a.subtract(n), Map.of(1, a.add(ONE).negate(), 0, a))));
         if ((seed & 1) != 0) Collections.reverse(rows);
-        verify(rows, new BigInteger[]{n, n}, 4_000, true);
+        verify(rows, new BigInteger[]{n, n}, 4_000);
         rows.add(row(n.subtract(ONE), Map.of(1, ONE)));
         var b = budget(8L << 20, new AtomicBoolean());
         try (var p = new CountDemandProjection(2, rows, b)) {
@@ -93,21 +93,22 @@ public final class CountClosedDemandTest {
         }
         expected[n] = valueOf(8);
         expected[n + 1] = ZERO;
-        verify(rows, expected, 100_000, false);
+        verify(rows, expected, 100_000);
     }
 
     private static PlanningBudget budget(long bytes, AtomicBoolean cancel) {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 8192, bytes, cancel::get, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 8192, bytes, cancel::get, System::nanoTime);
     }
 
     private static void verify(List<ExactLinearProgram.Constraint> rows, BigInteger[] expected,
-                               int allowance, boolean jump) {
+                               int allowance) {
         var b = budget(16L << 20, new AtomicBoolean());
         try (var p = new CountDemandProjection(expected.length, rows, b)) {
             while (!p.step()) {}
             var x = p.result();
             require(Arrays.equals(x, expected), "Wrong fixed point at " + expected.length + ", work " + p.work());
-            if (jump) require(b.diagnostics().matches("(?s).*jumps=[1-9].*"), "Missed forced sweep");
+            // A linear walk to n = a*a + 17 cannot finish inside 4000 units.
+            require(b.searchWork() <= allowance, "Exceeded actual work bound " + b.searchWork());
             require(p.work() <= allowance, "Exceeded projection budget");
             for (var row : rows) {
                 var rest = row.upper();

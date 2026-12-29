@@ -20,7 +20,7 @@ public final class ReturnedStockBoundsTest {
     private static int checks;
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static List<ExactLinearProgram.Constraint> rows(List<GraphRecipe<Integer>> recipes,

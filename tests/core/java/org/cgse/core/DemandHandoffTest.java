@@ -25,7 +25,7 @@ public final class DemandHandoffTest {
     }
 
     private static PlanningBudget budget(long cache, long memory) {
-        return new PlanningBudget(0, 4_000_000, 4_000_000, cache, memory, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 4_000_000, 4_000_000, cache, memory, () -> false, System::nanoTime);
     }
 
     private static PlanningBudget budget() { return budget(8192, 128L << 20); }
@@ -114,7 +114,7 @@ public final class DemandHandoffTest {
             int n = calls.incrementAndGet();
             if (n == 1) check(compiler.demandProgram(graph, peer) == null, "incomplete cursor escaped");
             return n >= 5;
-        }, System::nanoTime, true);
+        }, System::nanoTime);
         try {
             compiler.demandProgram(graph, stopped);
             throw new AssertionError("cancelled preparation completed");

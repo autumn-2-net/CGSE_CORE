@@ -8,7 +8,7 @@ import java.util.*;
  * transition of CountSupplySearch as an interruption can publish blocked. */
 public final class StockBarrierTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
     }
     private static GraphRecipe<String> arc(String id, String from, long a, String to, long b) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(from,a)),Map.of(to,b));

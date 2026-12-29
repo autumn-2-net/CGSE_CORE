@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** Independently expand required lots on trees, then replay every unfolded row. */
 public final class CountStockFoldingTest {
     private static PlanningBudget budget(long bytes) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, () -> false, System::nanoTime);
     }
 
     private static BalancedFlow.Material<String> row(String key, int... coefficients) {
@@ -105,7 +105,7 @@ public final class CountStockFoldingTest {
 
     private static void order(List<CapturedCatalog.Entry<String>> rules, Map<String, Long> stock,
                               int goal, long missing) {
-        var b = new PlanningBudget(0, 8_000, 8_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 8_000, 8_000, 8192, 32L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(rules).begin("T", goal, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
             while (!work.step()) {}

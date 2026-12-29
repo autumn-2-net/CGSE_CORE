@@ -100,7 +100,7 @@ public final class StockLaneTest {
         var catalog = List.of(new CapturedCatalog.Entry<>("r", "r", recipe));
         var stock = Map.of("T", 7L, "B", unit * 2 * pairs + 3);
         for (long seed : new long[]{3, 4}) {
-            var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 4L << 20, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, 100_000, 100_000, 8192, 4L << 20, () -> false, System::nanoTime);
             try (var search = CapturedStockFrontier.begin(catalog, 1, i -> i, Set.of("T", "B", "A"),
                     Map.of("B", unit), "T", 1, stock, Set.of(), Map.of("B", seed), true, budget)) {
                 while (!search.step()) {}
@@ -143,7 +143,7 @@ public final class StockLaneTest {
                 rules.add(new GraphRecipe<>(pair, pair, ins, outs));
             }
             if (test > 0) Collections.shuffle(rules, random);
-            var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 32L << 20, () -> false, System::nanoTime);
             var planner = new GraphPlanner<>(new GraphCompiler<>(rules));
             var plan = planner.plan("T", 2 * lot.get("T"), stock, false, true, budget);
             if (!plan.feasible() || !plan.missingExact().isEmpty()) throw new AssertionError(budget.diagnostics());

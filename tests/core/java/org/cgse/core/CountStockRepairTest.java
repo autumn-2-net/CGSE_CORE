@@ -17,7 +17,7 @@ public final class CountStockRepairTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) {
@@ -80,16 +80,31 @@ public final class CountStockRepairTest {
         var compiler = new GraphCompiler<>(rules);
         var b = budget();
         try (var flow = new BalancedFlow<>(compiler, null, null, "T", 7, stock, Set.of(), true, b)) {
-            while (!flow.step()) {}
-            if (!flow.success() || !flow.gaps().isEmpty() || !b.diagnostics().contains("rounded;"))
-                throw new AssertionError(b.diagnostics());
-            // Simulate rejection by the order checker. Cutting must remain
-            // possible without repeating a failed rounding probe.
-            if (!flow.rescale()) throw new AssertionError("lost count search");
-            while (!flow.step()) {}
-            if (!flow.success() || !flow.gaps().isEmpty() ||
-                    b.diagnostics().indexOf("rounded;") != b.diagnostics().lastIndexOf("rounded;"))
-                throw new AssertionError(b.diagnostics());
+            // Rejection must leave the count search alive. Both the
+            // first point and its replacement must fund every output lot.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (attempt > 0 && !flow.rescale()) throw new AssertionError("lost count search");
+                while (!flow.step()) {}
+                if (!flow.success() || !flow.gaps().isEmpty()) throw new AssertionError(b.diagnostics());
+                var word = new ArrayList<PlanStep>();
+                var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
+                for (var recipe : rules) {
+                    var count = flow.counts().getOrDefault(recipe.id(), ZERO);
+                    if (count.signum() == 0) continue;
+                    bindings.put(recipe.id(), recipe);
+                    word.add(PlanStep.batch(recipe.id(), count));
+                }
+                var witness = new GraphPlan<>("T", 7, false, new PlanStep.Sequence(word), bindings,
+                        stock, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+                PlanVerifier.verify(witness);
+                PlanVerifier.verifyRuntimeInventory(witness);
+                if (!witness.patternTimesExact().equals(flow.counts())) throw new AssertionError(flow.counts());
+            }
+            // Continued rejection must drain, not regenerate the same lot forever.
+            while (flow.rescale()) {
+                while (!flow.step()) {}
+                if (!flow.success()) break;
+            }
         }
         if (b.reservedBytes() != 0) throw new AssertionError("retry leak");
         try (var trial = new BalanceTrial<>(compiler, "T", 7, stock, Set.of(), false, true, b, System.nanoTime())) {

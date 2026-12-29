@@ -12,7 +12,7 @@ import static java.math.BigInteger.*;
 public final class StockBoundaryTest {
     public static void main(String[] args) {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 16L << 20, () -> false,
-                System::nanoTime, true);
+                System::nanoTime);
         for (var factor : List.of(ONE, valueOf(7), ONE.shiftLeft(181))) {
             pivot(budget, factor, true);
             pivot(budget, factor, false);

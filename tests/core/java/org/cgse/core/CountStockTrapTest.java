@@ -8,7 +8,7 @@ import java.util.concurrent.CancellationException;
 /** Check separation against every subset of the candidate empty places. */
 public final class CountStockTrapTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 50_000, 50_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 50_000, 50_000, 8192, 1L << 20, () -> false, System::nanoTime);
     }
 
     private static boolean closed(int subset, int[] inputs, int[] outputs) {

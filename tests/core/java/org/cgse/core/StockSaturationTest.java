@@ -36,7 +36,7 @@ public final class StockSaturationTest {
 
     private static void run(String label, List<GraphRecipe<String>> rows, Map<String,Long> stock,
                             Verdict expected, boolean full) {
-        var b=new PlanningBudget(0,500_000,500_000,0,4L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,500_000,500_000,0,4L<<20,()->false,System::nanoTime);
         var compiler=new GraphCompiler<>(rows);
         checked++;
         try (var f=CapturedStockFrontier.priced(compiler,"T",1,stock,b)) {

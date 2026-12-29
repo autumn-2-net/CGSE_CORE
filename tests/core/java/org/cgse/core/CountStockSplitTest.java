@@ -48,7 +48,7 @@ public final class CountStockSplitTest {
         catalog.add(new GraphRecipe<>("finish", "finish", inputs, Map.of("goal", 1L)));
         if (reverse) Collections.reverse(catalog);
         var stop = new AtomicBoolean();
-        var b = new PlanningBudget(0, 100_000, 100_000, 8192, 1L << 20, stop::get, System::nanoTime, true);
+        var b = new PlanningBudget(0, 100_000, 100_000, 8192, 1L << 20, stop::get, System::nanoTime);
         var compiler = new GraphCompiler<>(catalog);
         if (which == Case.SINGLE) {
             try (var trial = new BalanceTrial<>(compiler, "goal", 1, stock, Set.of(), false, false, b, System.nanoTime())) {

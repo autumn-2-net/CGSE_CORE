@@ -22,7 +22,7 @@ public final class ClosedGraphEdgesTest {
     private static void run(Mode mode) throws Exception {
         var memory = new PlanningMemory(64L << 20);
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, () -> 0L, true).memory(memory);
+                () -> false, () -> 0L).memory(memory);
         var catalog = new ArrayList<GraphRecipe<String>>();
         for (int i = 1; i <= 512; ++i)
             catalog.add(new GraphRecipe<>("r" + i, "r" + i,

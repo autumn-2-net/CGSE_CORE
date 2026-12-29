@@ -36,7 +36,7 @@ public final class ClosedCatalogRelayTest {
     private static void attempt(String[] args) {
         var mode = GraphMode.valueOf(args[0]);
         var stage = Stage.valueOf(args[1]);
-        var b = new PlanningBudget(0, 1_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var stock = Map.of("raw", 1L, "spare", 1L);
         var request = new RequestPlanningWork<>(null, domain("raw"), "G", 1, stock,
                 Set.of(), null, false, false, "DEFAULT", CatalystPolicy.MINIMAL,

@@ -28,7 +28,7 @@ public final class StockSplitExchangeTest {
                 row("v", -14, 4, 0, 0, 4, 1, 0));
         for (int i = 1; i <= 3; i++) rows.get(i).raw = true;
         var stock = Map.of("f", 4L, "g", 1L, "h", 4L);
-        var budget = new PlanningBudget(0, work, work, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, work, work, 8192, 1L << 20, () -> false, System::nanoTime);
         try (var repair = CountSplitRepair.stock(rows, stock, 7, BigInteger.ONE, budget)) {
             if (repair == null) throw new AssertionError("no stock proposal");
             while (!repair.step()) {}

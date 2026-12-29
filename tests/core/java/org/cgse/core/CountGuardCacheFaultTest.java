@@ -41,7 +41,7 @@ public final class CountGuardCacheFaultTest {
         var make = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L));
         var compiler = new GraphCompiler<>(List.of(make));
         var clock = new Clock(mode);
-        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock, true);
+        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock);
         b.start();
         Map<String, Long> stock=Map.of("raw", 1L);
         var noRun = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);
