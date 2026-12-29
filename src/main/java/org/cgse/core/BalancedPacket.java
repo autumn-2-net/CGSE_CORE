@@ -10,7 +10,8 @@ import static org.cgse.core.PlanningBudget.Operation.SCAN;
 /**
  * Positive proposal for repeated co-production. For d deliveries of one
  * target lot, look for a word using each binding zero or one time. Unstocked
- * internal rows must balance exactly. For each stocked row, require
+ * internal rows must balance exactly. Unused co-products can remain.
+ * For each stocked row, require
  * net change >= -floor(opening/d). These are sufficient net balances, not
  * necessary conditions for the order. Prefix solvency, seed obligations and
  * the original demand are independently checked on the full repeated word.
@@ -20,18 +21,20 @@ final class BalancedPacket<K> implements AutoCloseable {
     private static final class Row {
         final List<Term> terms = new ArrayList<>();
         final List<Action> waiting = new ArrayList<>();
-        boolean queued, produces;
+        Term offer;
+        boolean queued, produces, consumes;
         // low/high bound the residual with every free term independently 0/1.
-        long opening, available, unit, low, high, max, balance;
+        long opening, available, low, high, max, balance;
 
-        boolean satisfied() { return balance == 0 || opening != 0 && balance > 0; }
+        boolean exact() { return opening == 0 && consumes; }
+        boolean satisfied() { return balance == 0 || !exact() && balance > 0; }
     }
 
     private static final class Action {
         final String id;
         final List<Term> terms = new ArrayList<>();
         int value = -1;
-        boolean spends;
+        boolean spends, refunds;
         double priority;
         Action(String id) { this.id = id; }
     }
@@ -39,6 +42,8 @@ final class BalancedPacket<K> implements AutoCloseable {
     private record Term(Row row, Action action, long amount) {}
 
     private final PlanningBudget budget;
+    private final PlanningBudget.Meter service;
+    private final long deadline;
     private final Map<K, Long> stock;
     private final K target;
     private final long output, repeats;
@@ -51,7 +56,8 @@ final class BalancedPacket<K> implements AutoCloseable {
     private final List<Action> delayed = new ArrayList<>();
     private final List<Action> actions = new ArrayList<>();
     private final List<PlanStep> order = new ArrayList<>();
-    private int pending, scored, best, score = -1, unsatisfied;
+    private int pending, scored, best, unsatisfied;
+    private long score = -1;
     private boolean reverse, scheduling;
     private long memory;
     PlanStep proposal;
@@ -59,12 +65,32 @@ final class BalancedPacket<K> implements AutoCloseable {
 
     BalancedPacket(Iterator<GraphRecipe<K>> recipes, Map<K, Long> stock, K target,
                    long output, long repeats, PlanningBudget budget) {
+        this(recipes, stock, target, output, repeats, budget, null, Long.MAX_VALUE);
+    }
+
+    BalancedPacket(Iterator<GraphRecipe<K>> recipes, Map<K, Long> stock, K target,
+                   long output, long repeats, PlanningBudget budget, PlanningBudget.Meter service, long deadline) {
         sources = recipes;
         this.stock = stock;
         this.target = target;
         this.output = output;
         this.repeats = repeats;
         this.budget = budget;
+        this.service = service;
+        this.deadline = deadline;
+    }
+
+    // One row can force many columns, each with many ports. Check the
+    // enclosing turn before each scan, including inside propagation. A
+    // declined scan retires only this packet, leaving the balance intact.
+    private boolean room(long units) {
+        return service == null || units <= deadline - service.search() && units <= budget.remainingWork();
+    }
+
+    private boolean scan(int size) {
+        if (!room(PlanningBudget.units((long) size * SCAN.ticks))) return false;
+        budget.operations(SCAN, 0, size);
+        return true;
     }
 
     private boolean add(Action action, K key, long delta) {
@@ -79,8 +105,9 @@ final class BalancedPacket<K> implements AutoCloseable {
             wake(row);
         }
         long amount = Math.abs(delta);
-        if (row.opening == 0 && row.unit != 0 && row.unit != amount) return false;
-        row.unit = amount;
+        // The endpoints use the actual weights. A row can combine several
+        // unequal debits and credits even with a single use of each column.
+        if (delta < 0) row.consumes = true;
         row.max = Math.max(row.max, amount);
         if (delta > 0) {
             if (row.high > Long.MAX_VALUE - delta) return false;
@@ -105,9 +132,9 @@ final class BalancedPacket<K> implements AutoCloseable {
 
     // Fixing a binary variable either raises the minimum by |a| or
     // lowers the maximum by |a|. Undo reverses just that endpoint.
-    private void set(Action action, int value) {
+    private boolean set(Action action, int value) {
         int old = action.value;
-        budget.operations(SCAN, 0, action.terms.size());
+        if (!scan(action.terms.size())) return false;
         for (var edge : action.terms) {
             Row row = edge.row;
             int fixed = value == -1 ? old : value;
@@ -123,25 +150,32 @@ final class BalancedPacket<K> implements AutoCloseable {
         }
         action.value = value;
         if (value != -1) trail.push(action);
+        return true;
     }
 
-    private void propagate(Row row) {
+    private boolean propagate(Row row) {
         row.queued = false;
-        if (row.high < 0 || row.opening == 0 && row.low > 0) { reverse = true; return; }
-        if (row.high >= row.max && (row.opening != 0 || row.low <= -row.max)) return;
-        budget.operations(SCAN, 0, row.terms.size());
+        if (row.high < 0 || row.exact() && row.low > 0) { reverse = true; return true; }
+        if (row.high >= row.max && (!row.exact() || row.low <= -row.max)) return true;
+        if (!scan(row.terms.size())) return false;
         for (var e : row.terms) {
             if (e.action.value != -1) continue;
-            if (Math.abs(e.amount) > row.high) set(e.action, e.amount > 0 ? 1 : 0);
-            else if (row.opening == 0 && row.low > -Math.abs(e.amount)) set(e.action, e.amount < 0 ? 1 : 0);
+            if (Math.abs(e.amount) > row.high) {
+                if (!set(e.action, e.amount > 0 ? 1 : 0)) return false;
+            } else if (row.exact() && row.low > -Math.abs(e.amount)) {
+                if (!set(e.action, e.amount < 0 ? 1 : 0)) return false;
+            }
         }
+        return true;
     }
 
     boolean step() {
         if (sources.hasNext()) {
             var recipe = sources.next();
             if (recipe.hasInputReturns() || !recipe.configurationInputs().isEmpty()) return true;
-            long bytes = 512L + 384L * (recipe.inputs().size() + (long) recipe.outputs().size());
+            long ports = recipe.inputs().size() + (long) recipe.outputs().size();
+            if (!room(ports)) return true;
+            long bytes = 512L + 384L * ports;
             if (!budget.tryReserveSpare(bytes)) return true;
             memory += bytes;
             bindings.put(recipe.id(), recipe);
@@ -157,66 +191,76 @@ final class BalancedPacket<K> implements AutoCloseable {
         if (reverse) {
             if (marks.isEmpty()) return true;
             var action = trail.pop();
-            set(action, -1);
+            if (!set(action, -1)) return true;
             if (trail.size() == marks.peek()) {
                 marks.pop();
                 reverse = false;
-                set(action, 0);
+                if (!set(action, 0)) return true;
             }
             return false;
         }
-        if (!work.isEmpty()) {
-            propagate(work.removeFirst());
-            return false;
-        }
+        if (!work.isEmpty()) return !propagate(work.removeFirst());
         // With free columns set to zero the selected rows may already
         // balance. Schedule that packet before adding optional suppliers.
         // A stocked carrier can otherwise be manufactured once per repeat.
         if (unsatisfied == 0) return beginSchedule();
         Action branch = null;
-        budget.operations(SCAN, 0, actions.size());
+        if (!scan(actions.size())) return true;
         for (var a : actions) if (a.value == -1) {
             if (a.priority == 0) {
-                budget.operations(SCAN, 0, a.terms.size());
+                if (!scan(a.terms.size())) return true;
                 for (var e : a.terms) a.priority += 1.0 / e.row.terms.size();
             }
             if (branch == null || branch.priority < a.priority) branch = a;
         }
         if (branch == null) return true;
         marks.push(trail.size());
-        set(branch, 1);
-        return false;
+        return !set(branch, 1);
     }
 
     private boolean beginSchedule() {
         scheduling = true;
-        budget.operations(SCAN, 0, actions.size());
+        if (!scan(actions.size())) return true;
         for (var a : actions) if (a.value == 1) {
             pending++;
             ready.addLast(a);
-            budget.operations(SCAN, 0, a.terms.size());
-            for (var e : a.terms) if (e.amount < 0 && e.row.opening > 0 && e.row.produces) a.spends = true;
+            if (!scan(a.terms.size())) return true;
+            for (var e : a.terms) if (e.row.opening > 0) {
+                if (e.amount < 0 && e.row.produces) a.spends = true;
+                if (e.amount > 0 && e.row.consumes) a.refunds = true;
+            }
         }
         return false;
     }
 
-    // Park a blocked action on a single missing input. When looking
-    // ahead through one offered output, never mutate the waiting lists.
-    private boolean payable(Action a, Row except) {
-        budget.operations(SCAN, 0, a.terms.size());
-        for (var e : a.terms) if (e.amount < 0 && e.row != except && e.row.available < -e.amount) {
-            if (except == null) e.row.waiting.add(a);
+    // The caller pays for the scan. Park a blocked action on one input.
+    // A speculative dispatch changes neither stock nor the waiting lists.
+    private boolean payable(Action a, Action trial) {
+        for (var e : a.terms) if (e.amount < 0) {
+            var offer = e.row.offer;
+            long change = trial != null && offer != null && offer.action == trial ? offer.amount : 0;
+            if (-e.amount - e.row.available <= change) continue;
+            if (trial == null) e.row.waiting.add(a);
             return false;
         }
         return true;
     }
 
-    private int enables(Action a) {
-        int score = 0;
-        for (var e : a.terms) if (e.amount > 0) {
-            budget.operations(SCAN, 0, e.row.terms.size());
-            for (var consumer : e.row.terms)
-                if (consumer.amount < 0 && consumer.action.value == 1 && payable(consumer.action, e.row)) score++;
+    // A join waiting on several co-products is parked exactly once.
+    // Evaluate all credits and competing debits of the same offer together.
+    private long enables(Action a) {
+        if (!scan(a.terms.size())) return -1;
+        for (var e : a.terms) e.row.offer = e;
+        if (!scan(a.terms.size())) return -1;
+        long score = 0;
+        for (var e : a.terms) if (e.amount > 0 && !e.row.waiting.isEmpty()) {
+            if (!scan(e.row.waiting.size())) return -1;
+            for (var consumer : e.row.waiting) {
+                if (!scan(consumer.terms.size())) return -1;
+                // Compare immediately enabled refunds first, then other
+                // joins. Each waiting action contributes at most once.
+                if (payable(consumer, a)) score += consumer.refunds ? actions.size() + 1L : 1L;
+            }
         }
         return score;
     }
@@ -225,6 +269,7 @@ final class BalancedPacket<K> implements AutoCloseable {
         Action a;
         if (!ready.isEmpty()) {
             a = ready.removeFirst();
+            if (!scan(a.terms.size())) return true;
             if (!payable(a, null)) return false;
             if (a.spends) {
                 delayed.add(a);
@@ -233,32 +278,35 @@ final class BalancedPacket<K> implements AutoCloseable {
         } else if (!delayed.isEmpty()) {
             // Release constrained working stock as early as possible.
             // A producer that completes a join can unlock a refund now.
-            if (scored < delayed.size()) {
-                int value = enables(delayed.get(scored));
+            if (delayed.size() == 1) best = 0;
+            else if (scored < delayed.size()) {
+                long value = enables(delayed.get(scored));
+                if (value < 0) return true;
                 if (value > score) { best = scored; score = value; }
                 scored++;
                 return false;
             }
             scored = 0;
             score = -1;
-            budget.operations(SCAN, 0, delayed.size() - best);
+            if (!scan(delayed.size() - best)) return true;
             a = delayed.remove(best);
+            if (!scan(a.terms.size())) return true;
             if (!payable(a, null)) return false;
         } else return true;
         a.value = 2;
-        budget.operations(SCAN, 0, a.terms.size());
+        if (!scan(a.terms.size())) return true;
         for (var e : a.terms) {
             if (e.amount > 0 && e.row.available > Long.MAX_VALUE - e.amount) return true;
             e.row.available += e.amount;
             if (e.amount > 0 && !e.row.waiting.isEmpty()) {
-                budget.operations(SCAN, 0, e.row.waiting.size());
+                if (!scan(e.row.waiting.size())) return true;
                 ready.addAll(e.row.waiting);
                 e.row.waiting.clear();
             }
         }
         order.add(new PlanStep.Batch(a.id, 1));
         if (--pending != 0) return false;
-        budget.operations(SCAN, 0, order.size());
+        if (!scan(order.size())) return true;
         proposal = new PlanStep.Repeat(new PlanStep.Sequence(order), repeats);
         return true;
     }

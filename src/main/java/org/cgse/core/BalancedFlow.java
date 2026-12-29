@@ -1019,18 +1019,19 @@ final class BalancedFlow<K> implements AutoCloseable {
 
     // Offer a repeatable integral word before building a relaxation.
     // Limit the trial to a logarithmic number of discovery-equivalent
-    // passes or a third of the remaining turn, checked between steps.
+    // passes or a third of the remaining turn, including nested row scans.
     private boolean beginPacket() {
         if (compiler == null || !coupled || !alternatives || purchaseDomain != null || incumbent != null ||
-                !external.isEmpty() || stock.containsKey(target) || compiler.producers(target).size() != 1) return false;
+                !external.isEmpty() || PlanningInventory.exactAmount(stock, target).signum() != 0 ||
+                compiler.producers(target).size() != 1) return false;
         long lot = compiler.producers(target).get(0).outputs().get(target);
         long spent = activeWork();
         long quota = Math.min((allowance - spent) / 3,
                 spent * (1 + Integer.SIZE - Integer.numberOfLeadingZeros(columns)));
         if (amount.longValue() <= lot || quota < actions.size() + order.size()) return false;
-        packet = new BalancedPacket<>(actions.stream().map(a -> a.recipe).iterator(),
-                stock, target, lot, (amount.longValue() - 1) / lot + 1, budget);
         packetEnd = spent + quota;
+        packet = new BalancedPacket<>(actions.stream().map(a -> a.recipe).iterator(),
+                stock, target, lot, (amount.longValue() - 1) / lot + 1, budget, service, packetEnd);
         phase = Phase.PACKET;
         return true;
     }

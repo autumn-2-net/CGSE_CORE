@@ -35,13 +35,15 @@ final class BalanceTrial<K> implements AutoCloseable {
         this.compiler = compiler;
         this.target = target;
         this.amount = amount;
-        this.stock = stock;
+        // Share an owned snapshot with both the balance and the schedule.
+        // Explicit zero entries must not create a different stock domain.
+        this.stock = PlanningInventory.snapshot(stock);
         this.external = external;
         this.preserve = preserve;
         this.budget = budget;
         this.started = started;
         try (var visit = service.enter(budget)) {
-            flow = new BalancedFlow<>(compiler, null, null, target, amount, stock, external, preview, budget);
+            flow = new BalancedFlow<>(compiler, null, null, target, amount, this.stock, external, preview, budget);
             flow.preserve(preserve);
         }
     }
