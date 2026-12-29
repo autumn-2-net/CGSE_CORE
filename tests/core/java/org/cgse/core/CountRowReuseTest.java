@@ -106,7 +106,8 @@ public final class CountRowReuseTest {
             slots.add(new GraphRecipe.Slot<>("Aa", 1L, -1, true, true));
             slots.add(new GraphRecipe.Slot<>("BB", 3L, -1, true));
             recipes.set(i, new GraphRecipe<>(old.id(), old.binding(), slots,
-                    Map.of("m", 1L + i % 3, "Aa", 1L, "BB", 1L)));
+                    i == 0 ? Map.of("m", 1L, "Aa", 1L, "BB", 1L, "target1", 1L, "target2", 2L) :
+                            Map.of("m", 1L + i % 3, "Aa", 1L, "BB", 1L)));
         }
         var compiler = new GraphCompiler<>(recipes);
         snapshot(compiler, "target0", 1, 10, Set.of(), Set.of());
@@ -114,6 +115,10 @@ public final class CountRowReuseTest {
         var current = snapshot(compiler, "target2", 5, 21, Set.of(), Set.of());
         same(snapshot(new GraphCompiler<>(recipes), "target2", 5, 21, Set.of(), Set.of()), current);
         check(current.get("ore1").terms() == donor.get("ore1").terms(), "Unaffected material was rebuilt");
+        int column = current.get("column:source0").terms().keySet().iterator().next();
+        check(!donor.containsKey("target2") &&
+                BigInteger.TWO.negate().equals(current.get("target2").terms().get(column)),
+                "A donor coproduct became the target but lost its producer");
         check(!current.get("ore0").terms().isEmpty(), "Previously external material lost its constraint");
         check(current.get("Aa").terms().isEmpty() && !current.get("BB").terms().isEmpty(),
                 "Resource hash or read-arc semantics were confused");
@@ -137,6 +142,7 @@ public final class CountRowReuseTest {
             }
             check(a.reservedBytes() == 0 && b.reservedBytes() == 0, "Dense overlay leaked request memory");
         }
+        System.out.println("Dense overlap warmWork=" + warmWork + " coldWork=" + coldWork);
         check(warmWork * 4 < coldWork, "Overlap rebuilt the common dense matrix: " + warmWork + " / " + coldWork);
         check(compiler.cacheMetrics().caches().get("count_catalog").evictions() > 0,
                 "Fixture no longer exceeds the whole-model cache capacity");

@@ -384,8 +384,14 @@ final class RecipeCountModel<K> extends CountScheduleInput<K> {
                     if (terms == null) {
                         terms = new LinkedHashMap<>();
                         for (int i = 0; i < recipes.size(); i++) {
+                            // A new goal or a previously supplied material can
+                            // lack a donor row. Inspect both ports before any
+                            // configuration arithmetic or exact term allocation.
+                            var recipe = recipes.get(i);
+                            budget.operations(PlanningBudget.Operation.SCAN, 0, 2);
+                            if (!recipe.inputs().containsKey(key) && !recipe.outputs().containsKey(key)) continue;
                             budget.check();
-                            BigInteger value = coefficient(recipes.get(i), key);
+                            BigInteger value = coefficient(recipe, key);
                             if (value.signum() != 0) terms.put(i, value);
                         }
                     }

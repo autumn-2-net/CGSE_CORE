@@ -89,9 +89,9 @@ final class CountCatalog<K> {
                                                            Set<K> supplied, PlanningBudget budget) {
         // Matching immutable identities is a sparse scan. A repeated identity
         // has no one-to-one translation and must use cold construction.
-        budget.operations(PlanningBudget.Operation.SCAN, 0, recipes.size());
+        // Encode a matched column as its index plus one. The zeroed
+        // array already marks every unmatched donor column.
         int[] mapped = new int[recipes.size()];
-        Arrays.fill(mapped, -1);
         var added = new ArrayList<Integer>();
         int unchanged = 0;
         boolean moved = false;
@@ -100,8 +100,8 @@ final class CountCatalog<K> {
             Integer old = this.columns.get(current.get(i));
             if (old == null) added.add(i);
             else {
-                if (mapped[old] != -1) return Map.of();
-                mapped[old] = i;
+                if (mapped[old] != 0) return Map.of();
+                mapped[old] = i + 1;
                 unchanged++;
                 moved |= old != i;
             }
@@ -110,7 +110,7 @@ final class CountCatalog<K> {
         Set<K> changed = new HashSet<>();
         for (int i = 0; i < recipes.size(); i++) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            if (mapped[i] < 0) {
+            if (mapped[i] == 0) {
                 var recipe = recipes.get(i);
                 for (K key : recipe.inputs().keySet()) { budget.operation(PlanningBudget.Operation.SCAN, 0); changed.add(key); }
                 for (K key : recipe.outputs().keySet()) { budget.operation(PlanningBudget.Operation.SCAN, 0); changed.add(key); }
@@ -158,7 +158,7 @@ final class CountCatalog<K> {
                     // Coordinate lookup/reference copy, not another exact
                     // material-delta calculation. Use the existing scan cost.
                     budget.operation(PlanningBudget.Operation.SCAN, 0);
-                    int next = mapped[term.getKey()];
+                    int next = mapped[term.getKey()] - 1;
                     if (next >= 0) row.add(next, term.getValue());
                 }
                 var extra = additions.get(key);
