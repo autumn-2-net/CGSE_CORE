@@ -11,30 +11,23 @@ final class CountScheduleWord<K> implements AutoCloseable {
     record Jump<K>(PlanStep body, SequenceSummary<K> summary, BigInteger[] counts, BigInteger copies, int passes) {}
 
     private final PlanningBudget budget;
-    private final long allowance;
     private final int maxPasses;
     private final BitSet fired, active;
     private final List<PlanStep> bodies = new ArrayList<>();
     private BigInteger[] counts;
     private SequenceSummary<K> summary = SequenceSummary.empty();
-    private long work, memory;
-
-    CountScheduleWord(List<SequenceSummary<K>> actions, BigInteger[] original, PlanningBudget budget) {
-        this(actions, original, budget, null);
-    }
+    private long memory;
 
     CountScheduleWord(List<SequenceSummary<K>> actions, BigInteger[] original, PlanningBudget budget, BitSet fired) {
         this.budget = budget;
         this.fired = fired;
         active = fired == null ? null : new BitSet();
-        allowance = fired == null ? Math.min(16_384, budget.remainingWork() / 16) : budget.remainingWork() / 16;
-        maxPasses = fired == null ? Math.min(64, original.length) : original.length;
+        maxPasses = original.length;
         // Optional working set, not a domain restriction. The ordinary passes,
         // ordering repairs and exact continuations remain available on refusal.
-        if ((fired == null && original.length > 128) || maxPasses < 2 || allowance < 512) return;
+        if (maxPasses < 2) return;
         // Count every actual port, including coproducts outside the count rows.
         long ports = actions.stream().mapToLong(a -> a.required().size() + a.delta().size()).sum();
-        if (fired == null && ports > 2048) return;
         long bits = 80;
         for (BigInteger count : original) bits = Math.max(bits, count.bitLength() + 80L);
         long bytes = 2048 + 256L * original.length + 64L * maxPasses +
@@ -55,7 +48,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         // Keep only the current pass if an older part has become unrepeatable.
         if (active != null) active.or(fired);
         for (int i = nextActive(0); i < counts.length; i = nextActive(i + 1)) {
-            if (!tick()) return null;
+            budget.check();
             if (counts[i].add(used[i]).compareTo(remaining[i]) > 0) {
                 reset();
                 if (active != null) active.or(fired);
@@ -64,7 +57,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         }
         BigInteger copies = null;
         for (int i = nextActive(0); i < counts.length; i = nextActive(i + 1)) {
-            if (!tick()) return null;
+            budget.check();
             counts[i] = counts[i].add(used[i]);
             if (counts[i].signum() > 0) {
                 BigInteger bound = remaining[i].divide(counts[i]);
@@ -75,7 +68,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         Map<K, BigInteger> need = new LinkedHashMap<>(), delta = new LinkedHashMap<>(), peak = new LinkedHashMap<>();
         Set<K> keys = summary.keys(); keys.addAll(next.keys());
         for (K key : keys) {
-            if (!tick()) return null;
+            budget.check();
             need.put(key, summary.required(key).max(next.required(key).subtract(summary.delta(key))));
             delta.put(key, summary.delta(key).add(next.delta(key)));
             peak.put(key, summary.peak(key).max(summary.delta(key).add(next.peak(key))));
@@ -84,7 +77,7 @@ final class CountScheduleWord<K> implements AutoCloseable {
         bodies.add(body);
         if (bodies.size() < 2) return null;
         for (K key : keys) {
-            if (!tick()) return null;
+            budget.check();
             if (external.contains(key)) continue;
             BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
             if (available.compareTo(summary.required(key)) < 0) return null;
@@ -101,11 +94,6 @@ final class CountScheduleWord<K> implements AutoCloseable {
         if (active == null) return from;
         int id = active.nextSetBit(from);
         return id < 0 ? counts.length : id;
-    }
-
-    private boolean tick() {
-        if (work >= allowance) { close(); return false; }
-        budget.check(); work++; return true;
     }
 
     void reset() {

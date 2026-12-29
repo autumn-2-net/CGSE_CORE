@@ -165,23 +165,30 @@ public final class CountScheduleWordTest {
         var actions = recipes.stream().map(SequenceSummary::recipe).toList();
         BigInteger[] counts = {BigInteger.valueOf(100_000), BigInteger.valueOf(100_000)};
         var budget = budget(40_000); long denied = budget.availableBytes(); budget.reserve(denied);
-        try (var word = new CountScheduleWord<>(actions, counts, budget)) {
+        try (var word = new CountScheduleWord<>(actions, counts, budget, null)) {
             check(word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of()) == null,
                     "Optional word ignored memory refusal");
         } finally { budget.release(denied); }
-        try (var word = new CountScheduleWord<>(actions, counts, budget)) {
-            for (int i = 0; i < 10_000; i++) {
-                word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
-                word.observe(new PlanStep.Batch("ba", 1), actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
-                word.reset();
+        try (var word = new CountScheduleWord<>(actions, counts, budget, null)) {
+            long completed = 0;
+            try {
+                while (completed < 10_000) {
+                    word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
+                    var jump = word.observe(new PlanStep.Batch("ba", 1), actions.get(1), new BigInteger[]{BigInteger.ZERO, BigInteger.ONE}, counts, Map.of("a", BigInteger.ONE), Set.of());
+                    check(jump != null && jump.copies().equals(counts[0]), "Funded word discarded");
+                    word.reset();
+                    completed++;
+                }
+                throw new AssertionError("Reset renewed the request budget");
+            } catch (PlanningBudget.Exhausted exhausted) {
+                check(completed > 0 && exhausted.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong word boundary");
             }
-            check(budget.searchWork() <= 2500, "Reset renewed the auxiliary work allowance");
         }
-        check(budget.reservedBytes() == 0, "Local cutoff leaked");
+        check(budget.reservedBytes() == 0, "Interrupted word leaked");
         for (long offset : new long[]{0, 1, 4, 7, 12}) {
             var stop = new AtomicLong(Long.MAX_VALUE); var holder = new PlanningBudget[1];
             var cancelling = new PlanningBudget(0, 40_000, 64L << 20, () -> holder[0].searchWork() >= stop.get(), System::nanoTime); holder[0] = cancelling;
-            try (var word = new CountScheduleWord<>(actions, counts, cancelling)) {
+            try (var word = new CountScheduleWord<>(actions, counts, cancelling, null)) {
                 stop.set(offset);
                 try {
                     word.observe(new PlanStep.Batch("ab", 1), actions.get(0), new BigInteger[]{BigInteger.ONE, BigInteger.ZERO}, counts, Map.of("b", BigInteger.ONE), Set.of());
