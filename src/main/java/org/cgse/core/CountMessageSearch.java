@@ -324,20 +324,30 @@ final class CountMessageSearch implements CountContinuation {
             if (split != null) return appendSplit(fs, split);
         }
         long words = (end >>> 6) + 1L;
-        if (start == 0 && words > values) {
-            // A single bitset layer already costs more than one word per
-            // input value. Bound the cost of this one-sided factor by the
-            // number of possible unit moves. Each signed column is shifted
-            // to a nonnegative coordinate. Divide the magnitudes and the
-            // capacity by the same unit, rounding down. This is a relaxation
-            // for proposals only, so verify() must still check the input rows.
-            int moveCount = (int) Math.min(end, values - ids.length);
-            int unit = 1 + (end - 1) / moveCount;
+        if (words > values) {
+            // Translate each signed position to a nonnegative contribution t_i.
+            // For a_i = u*q_i+r_i, m <= sum r_i*t_i <= M. Replacing [L,H]
+            // by [ceil((L-M)/u),floor((H-m)/u)] therefore drops no legal tuple.
+            // Bound a bitset layer by the live input values before activating
+            // it as an indivisible propagation step. For a one-sided capacity
+            // the cheaper unit-move projection is enough.
+            long moves = values - ids.length;
+            long cells = start > 0 ? values * Long.SIZE - moves : moves;
+            budget.wordOperations(ids.length, ids.length);
+            int unit = (int) (1 + (start > 0 ? end : end - 1) / cells);
+            int positive = 0, negative = 0;
             relaxed = true;
             int size = 0;
             values = range = 0;
             for (int i = 0; i < ids.length; i++) {
-                int a = coefficients[i] / unit;
+                int magnitude = Math.abs(coefficients[i]);
+                int rounded = magnitude / unit;
+                int remainder = magnitude % unit;
+                if (start != 0 && remainder > unit / 2) {
+                    rounded++;
+                    negative += (unit - remainder) * widths[ids[i]];
+                } else positive += remainder * widths[ids[i]];
+                int a = coefficients[i] > 0 ? rounded : -rounded;
                 if (a == 0) continue;
                 int id = ids[i];
                 ids[size] = id;
@@ -345,8 +355,11 @@ final class CountMessageSearch implements CountContinuation {
                 values += widths[id] + 1;
                 range += Math.abs(a) * widths[id];
             }
-            end /= unit;
-            if (end >= range) return true;
+            start = start <= positive ? 0 : 1 + (start - positive - 1) / unit;
+            end = (int) (((long) end + negative) / unit);
+            if (start > end || start > range) return false;
+            if (start == 0 && end >= range) return true;
+            end = Math.min(end, range);
             ids = Arrays.copyOf(ids, size);
             coefficients = Arrays.copyOf(coefficients, size);
             words = (end >>> 6) + 1L;

@@ -252,7 +252,7 @@ public final class CountMessageSearchTest {
         pair(mixed, coefficients, target);
         check(solve(new Model(mixed, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO, BigInteger.ZERO},
                 new BigInteger[]{BigInteger.valueOf(31), BigInteger.valueOf(31), BigInteger.valueOf(31)}),
-                128, true, 32L << 20) != null, "Uncached sum paths were not used");
+                128, true, 32L << 20) != null, "Wide signed-sum proposal lost its solution");
     }
 
     private static void sparseCapacity() throws Exception {
@@ -314,7 +314,54 @@ public final class CountMessageSearchTest {
         }
     }
 
+    private static void sparseBands() {
+        // The unscaled equality has only a handful of inputs but hundreds of
+        // thousands of sums. Include reversed intervals, negative offsets and
+        // fixed columns. Check each witness in the unscaled model.
+        var rng = new Random(173053147);
+        for (int sample = 0; sample < 24; sample++) {
+            var a = new LinkedHashMap<Integer, BigInteger>();
+            var low = new BigInteger[6];
+            var high = low.clone();
+            BigInteger rhs = BigInteger.ZERO;
+            for (int i = 0; i < low.length; i++) {
+                int width = i == 0 ? 0 : 1 + rng.nextInt(3);
+                low[i] = BigInteger.valueOf(i % 2 == 1 ? -1 : 1).shiftLeft(90);
+                high[i] = low[i].add(BigInteger.valueOf(width));
+                var price = BigInteger.valueOf(100_001L + rng.nextInt(100_000));
+                if (rng.nextBoolean()) price = price.negate();
+                a.put(i, price);
+                rhs = rhs.add(price.multiply(low[i].add(BigInteger.valueOf(rng.nextInt(width + 1)))));
+            }
+            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            pair(rows, a, rhs);
+            if (sample % 2 == 1) Collections.reverse(rows);
+            var budget = new PlanningBudget(0, 600_000, 2L << 20, () -> false, System::nanoTime);
+            try (var arm = CountMessageSearch.create(rows, low, high, budget)) {
+                check(arm != null, "Sparse row required a full target table");
+                while (!arm.step()) {}
+                check(arm.counts() != null, "Coarse intervals lost a feasible signed row");
+                verify(new Model(rows, low, high), arm.counts());
+            }
+            check(budget.reservedBytes() == 0, "Sparse band leaked");
+        }
+        // Several integer assignments hit the rounded band, but the only
+        // exact sums are 0, a, a+1 and 2a+1. A-1 must be rejected.
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var a = BigInteger.valueOf(100_003);
+        pair(rows, Map.of(0, a, 1, a.add(BigInteger.ONE)), a.subtract(BigInteger.ONE));
+        var budget = new PlanningBudget(0, 600_000, 2L << 20, () -> false, System::nanoTime);
+        try (var arm = CountMessageSearch.create(rows, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO},
+                new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, budget)) {
+            check(arm != null, "Rounded band not exercised");
+            while (!arm.step()) {}
+            check(arm.counts() == null, "Rounded equality accepted without checking the original");
+        }
+        check(budget.reservedBytes() == 0, "Failed sparse equality leaked");
+    }
+
     public static void main(String[] args) throws Exception {
+        sparseBands();
         receipt();
         sparseCapacity();
         wide();
