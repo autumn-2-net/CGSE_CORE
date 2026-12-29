@@ -17,7 +17,6 @@ final class BatchCoverSearch implements AutoCloseable {
     private static final Comparator<Label> ORDER = Comparator.comparing(Label::cost)
             .thenComparing(Label::net).thenComparing(Label::state);
     private final PlanningBudget budget;
-    private final long available;
     private final List<BigInteger> input = new ArrayList<>(), output = new ArrayList<>();
     private final Map<Integer, BigInteger> counts = new HashMap<>();
     private BigInteger need, single, singleRuns, cutoff, target, modulus, gcd = BigInteger.ZERO;
@@ -33,10 +32,9 @@ final class BatchCoverSearch implements AutoCloseable {
     private Phase phase = Phase.START;
     private long memory;
 
-    BatchCoverSearch(BigInteger need, PlanningBudget budget, long available) {
+    BatchCoverSearch(BigInteger need, PlanningBudget budget) {
         this.need = need;
         this.budget = budget;
-        this.available = available;
     }
 
     void add(BigInteger a, BigInteger c) {
@@ -286,13 +284,13 @@ final class BatchCoverSearch implements AutoCloseable {
 
     private boolean reserveArithmetic() {
         long bytes = 4096L + 16L * need.bitLength();
-        if (bytes > available || !budget.tryReserveSpare(bytes)) return false;
+        if (!budget.tryReserveSpare(bytes)) return false;
         memory = bytes;
         return true;
     }
 
     private boolean reserve(long bytes) {
-        if (bytes > available - memory || !budget.tryReserve(bytes)) return false;
+        if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
         return true;
     }

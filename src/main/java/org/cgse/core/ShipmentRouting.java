@@ -450,8 +450,7 @@ final class ShipmentRouting<K> implements AutoCloseable {
 
     boolean paid() { return bestPrice != 0; }
 
-    boolean step(long left) {
-        if (left <= 0) return true;
+    boolean step() {
         budget.check();
         try {
             return switch (stage) {

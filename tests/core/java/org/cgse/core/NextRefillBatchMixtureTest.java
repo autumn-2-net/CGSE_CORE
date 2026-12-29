@@ -189,14 +189,14 @@ public final class NextRefillBatchMixtureTest {
                         if (cover.step()) break;
                         if (b.nodes() - before > 64) throw new AssertionError("Oversized slice");
                     } while (true);
-                    if (large && tight) {
-                        if (cover.summary() != null || b.remainingWork() < 448) throw new AssertionError("Stole ordinary work");
-                    } else if (!BigInteger.valueOf(expected).equals(cover.summary().required("raw")) ||
-                            cover.summary().delta("G").compareTo(BigInteger.valueOf(demand)) < 0)
-                        throw new AssertionError("Sparse cover " + demand);
-                    if (large && !tight && b.nodes() <= 8192) throw new AssertionError("Long search was not exercised");
+                if (!BigInteger.valueOf(expected).equals(cover.summary().required("raw")) ||
+                        cover.summary().delta("G").compareTo(BigInteger.valueOf(demand)) < 0)
+                    throw new AssertionError("Sparse cover " + demand);
                     if (!large && b.peakBytes() > 64L << 10) throw new AssertionError("Dense residue table");
-                }
+            } catch (PlanningBudget.Exhausted stop) {
+                if (!large || !tight || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                        b.remainingWork() != 0 || !b.workRejected()) throw stop;
+            }
                 if (b.reservedBytes() != 0) throw new AssertionError("Sparse cover leaked");
             }
         }

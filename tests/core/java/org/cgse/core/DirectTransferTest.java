@@ -3,103 +3,112 @@
 
 package org.cgse.core;
 
-import java.util.*;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-/** A physical improvement from RefillDirectCover has already completed its independent replay. */
+/** Replay must finish before a receipt is visible. Publication can only merge offers. */
 public final class DirectTransferTest {
     private static GraphRecipe<String> recipe(String id, String key, long n) {
-        return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>(key,n)),Map.of("G",1L));
-    }
-    private static final GraphRecipe<String> OLD=recipe("expensive","raw",2);
-    private static final GraphRecipe<String> CHEAP=recipe("cheap","raw",1);
-    private static final GraphRecipe<String> SPARE=recipe("backup","spare",1);
-    private static final List<GraphRecipe<String>> ALL=List.of(OLD,CHEAP,SPARE);
-    private static PlanningBudget budget() {
-        return new PlanningBudget(0,1_000_000,1_000_000,8192,16L<<20,()->false,System::nanoTime,true);
+        return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(key, n)), Map.of("G", 1L));
     }
 
-    private static GraphPlan<String> bill(GraphRecipe<String> recipe, Map<String,Long> stock) {
-        var key=recipe.inputs().keySet().iterator().next();
-        return new GraphPlan<>("G",1,false,new PlanStep.Batch(recipe.id(),1),Map.of(recipe.id(),recipe),
-                recipe.inputs(),Map.of(),Map.of(key,recipe.inputs().get(key)-stock.getOrDefault(key,0L)),
-                GraphPlan.Result.INCOMPLETE_MODEL,0,0);
+    private static final GraphRecipe<String> OLD = recipe("expensive", "raw", 2);
+    private static final GraphRecipe<String> CHEAP = recipe("cheap", "raw", 1);
+    private static final GraphRecipe<String> SPARE = recipe("backup", "spare", 1);
+    private static final List<GraphRecipe<String>> ALL = List.of(OLD, CHEAP, SPARE);
+    private static final long WORK = 1_000_000;
+
+    private static PlanningBudget budget(long work) {
+        return new PlanningBudget(0, work, WORK, 8192, 16L << 20, () -> false, System::nanoTime, true);
     }
-    private static void valid(GraphPlan<String> p, Map<String,Long> stock, Set<String> excluded) {
+
+    private static GraphPlan<String> bill(GraphRecipe<String> recipe, Map<String, Long> stock) {
+        var key = recipe.inputs().keySet().iterator().next();
+        return new GraphPlan<>("G", 1, false, new PlanStep.Batch(recipe.id(), 1), Map.of(recipe.id(), recipe),
+                recipe.inputs(), Map.of(), Map.of(key, recipe.inputs().get(key) - stock.getOrDefault(key, 0L)),
+                GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+    }
+
+    private static void replay(GraphPlan<String> p, Map<String, Long> stock, Set<String> excluded) {
         PlanVerifier.verify(p.fundedForVerification());
-        var b=budget();
-        var check=new RefillWitnessCheck<>(new GraphCompiler<>(ALL),stock,Set.of(),Map.of(),excluded,true,b);
+        PlanVerifier.verifyRuntimeInventory(p.fundedForVerification());
+        var b = budget(WORK);
+        var check = new RefillWitnessCheck<>(new GraphCompiler<>(ALL), stock, Set.of(), Map.of(), excluded, true, b);
         try {
-            while(!check.step(p)) {}
-            if(!check.accepted() || !check.netProduction(p)) throw new AssertionError("bad production " + p.missing());
+            while (!check.step(p)) {}
+            if (!check.accepted() || !check.netProduction(p)) throw new AssertionError("Bad production " + p.missing());
         } finally { check.reset(); }
-        if(b.reservedBytes()!=0) throw new AssertionError("validation leak");
+        if (b.reservedBytes() != 0) throw new AssertionError("Validation leak");
     }
-    private static long run(String mode) {
-        boolean gap=mode.endsWith("Gap"), deny=mode.startsWith("deny");
-        var stock=gap?Map.<String,Long>of():Map.of("raw",1L);
-        var excluded=deny?Set.of("cheap"):Set.<String>of();
-        var first=bill(OLD,stock); var spare=bill(SPARE,stock);
-        valid(first,stock,excluded); valid(spare,stock,excluded);
-        var control=budget();
-        try(var direct=new RefillDirectCover<>(new GraphCompiler<>(ALL),first,stock,Set.of(),excluded,true,control)) {
-            while(!direct.step()) {}
-            var p=direct.result();
-            if(deny) {
-                if(p!=null) throw new AssertionError("excluded cheap entered the order");
-            } else {
-                if(p==null || !p.netProductionVerified() || !p.netPrefixVerified() || p.feasible()==gap ||
-                        !p.patternTimes().equals(Map.of("cheap",1L))) throw new AssertionError("bad standalone direct "+control.diagnostics());
-                valid(p,stock,excluded);
-            }
-        }
-        if(control.reservedBytes()!=0) throw new AssertionError("trial leak");
-        var b=budget();
-        GraphPlan<String> retained;
-        long paid=-1;
-        try(var merge=new RefillPublication<>(first,spare,b).recheck(
-                new RefillWitnessCheck<>(new GraphCompiler<>(ALL),stock,Set.of(),Map.of(),excluded,true,b))) {
+
+    private static GraphPlan<String> solve(Map<String, Long> stock, PlanningBudget b) {
+        try (var search = new SeriesBatchAllocation<>(new GraphCompiler<>(ALL), "G", 1, stock, Map.of(),
+                Set.of(), true, false, b, 0)) {
+            search.allowBill();
             try {
-                while(!merge.step()) {
-                    if(paid>=0 || !b.diagnostics().contains("backward_requirements;")) continue;
-                    paid=b.nodes();
-                    if(mode.startsWith("yield")) break;
-                    if(mode.startsWith("cut")) b.charge(b.remainingWork());
-                }
-            } catch(PlanningBudget.Exhausted limit) {
-                if(!mode.startsWith("cut") || paid<0 || limit.limit()!=PlanningBudget.Limit.SEARCH_LIMIT) throw limit;
+                while (!search.step()) {}
+            } catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || !b.workRejected()) throw stop;
             }
-            if (paid < 0 && mode.startsWith("cut")) b.charge(b.remainingWork());
-            long before=b.nodes();
-            retained=merge.result();
-            if(b.nodes()!=before) throw new AssertionError("Repeated comparison after a cut");
-            if (mode.startsWith("cut") && b.remainingWork() != 0)
-                throw new AssertionError("No budget boundary");
-            if(!deny && paid<0) {
-                if(!b.diagnostics().contains("backward_requirements;") || retained.feasible()==gap)
-                    throw new AssertionError("Missing direct acceptance");
-                paid=before; // fundable plans return in the verification call
+            var p = search.result();
+            if (p != null) {
+                if (!p.patternTimes().equals(Map.of("cheap", 1L)) || p.feasible() == stock.isEmpty() ||
+                        !p.initial().equals(Map.of("raw", 1L))) throw new AssertionError("Incorrect input prefix");
+                replay(p, stock, Set.of());
             }
+            return p;
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Leaked replacement");
         }
-        if(b.reservedBytes()!=0) throw new AssertionError("merge leak");
-        System.out.println(mode+" paid="+paid+" spent="+b.nodes()+" primary="+retained.patternTimes()+
-                " missing="+retained.missing()+" options="+retained.alternatives().stream().map(GraphPlan::missing).toList()+
-                " trace="+b.diagnostics());
-        valid(retained,stock,excluded);
-        for(var p:retained.alternatives()) valid(p,stock,excluded);
-        if(deny) {
-            if(retained.feasible() || retained.recipes().containsKey("cheap")) throw new AssertionError("scope");
-        } else if(retained.feasible()==gap || !retained.patternTimes().equals(Map.of("cheap",1L)))
-            throw new AssertionError("verified direct improvement disappeared");
-        return paid;
+    }
+
+    private static long transfer(Map<String, Long> stock, GraphPlan<String> offer, Set<String> excluded,
+                                 long work, boolean wins) {
+        var b = budget(work);
+        var first = bill(OLD, stock);
+        try (var merge = new RefillPublication<>(first, offer, b).recheck(
+                new RefillWitnessCheck<>(new GraphCompiler<>(ALL), stock, Set.of(), Map.of(), excluded, true, b))) {
+            boolean improved = false;
+            try {
+                do {
+                    var done = merge.step();
+                    var p = merge.result();
+                    if (improved && !p.patternTimes().containsKey("cheap"))
+                        throw new AssertionError("Regressed while ranking");
+                    improved = p.patternTimes().containsKey("cheap");
+                    if (done) break;
+                } while (true);
+            } catch (PlanningBudget.Exhausted stop) {
+                if (stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT || work == WORK) throw stop;
+            }
+            long before = b.nodes();
+            var retained = merge.result();
+            if (b.nodes() != before) throw new AssertionError("Repeated comparison after cut");
+            replay(retained, stock, excluded);
+            for (var p : retained.alternatives()) replay(p, stock, excluded);
+            if (retained.patternTimes().containsKey("cheap") && !wins)
+                throw new AssertionError("Published an unoffered or excluded binding");
+            if (wins && (improved || work == WORK) && (retained.feasible() == stock.isEmpty() ||
+                    !retained.patternTimes().equals(Map.of("cheap", 1L))))
+                throw new AssertionError("Lost accepted offer");
+            return b.searchWork();
+        } finally {
+            if (b.reservedBytes() != 0) throw new AssertionError("Merge leak");
+        }
     }
 
     public static void main(String[] args) {
-        for (String suffix : List.of("", "Gap")) {
-            long at = run("whole" + suffix);
-            if (at <= 0) throw new AssertionError("Did not reach a paid result");
-            run("yield" + suffix);
-            run("cut" + suffix);
-            run("deny" + suffix);
+        for (var stock : List.of(Map.<String, Long>of(), Map.of("raw", 1L))) {
+            var b = budget(WORK);
+            var offer = solve(stock, b);
+            long paid = b.searchWork();
+            if (offer == null || paid < 2 || solve(stock, budget(paid - 1)) != null ||
+                    solve(stock, budget(paid)) == null) throw new AssertionError("Replay boundary");
+            transfer(stock, bill(SPARE, stock), Set.of(), WORK, false);
+            transfer(stock, offer, Set.of("cheap"), WORK, false);
+            long cost = transfer(stock, offer, Set.of(), WORK, true);
+            for (long cut = 1; cut <= cost; cut++) transfer(stock, offer, Set.of(), cut, true);
         }
     }
 }

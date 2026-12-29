@@ -732,14 +732,11 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
                             !preferredSources.containsKey(expanding)) {
                         var gap = deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta);
                         if (refillInput != null) {
-                            pair = new RefillStockCover<>(node, recipes, gap, refillInput, key ->
+                            pair = new RefillBatchMixture<>(node, recipes, gap, refillInput, key ->
                                     external.contains(key) || forceCraft && key.equals(original.target()) ? BigInteger.ZERO :
                                             available(key).subtract(required.getOrDefault(key, BigInteger.ZERO)).max(BigInteger.ZERO), budget);
                         } else pair = RefillBatchMixture.create(node, recipes, gap, budget);
                         if (pair != null) {
-                            // A smaller remaining share can change the mixed
-                            // batch policy even with identical preferences.
-                            if (sourceTrial != null) sourceTrial.variablePolicy();
                             phase = Phase.PAIR;
                         }
                     }

@@ -93,7 +93,7 @@ public final class NextRefillStockCoverTest {
             var b = budget();
             try (var order = new RefillProducerOrder<>(new GraphCompiler<>(recipes), List.of("G"), Set.of(), Set.of(), b)) {
                 while (!order.step()) {}
-                try (var cover = new RefillStockCover<>(order.get("G"), Map.of(), BigInteger.valueOf(demand), "raw",
+                try (var cover = new RefillBatchMixture<>(order.get("G"), Map.of(), BigInteger.valueOf(demand), "raw",
                         key -> BigInteger.valueOf(stock.get(key)), b)) {
                     while (!cover.step()) {}
                     var summary = Objects.requireNonNull(cover.summary());
@@ -104,7 +104,7 @@ public final class NextRefillStockCoverTest {
                         if (summary.required(key).compareTo(BigInteger.valueOf(stock.get(key))) > 0)
                             throw new AssertionError("Stock spent twice on " + key);
                 }
-                if (trial == 0) try (var cover = new RefillStockCover<>(order.get("G"), Map.of(), BigInteger.TEN,
+                if (trial == 0) try (var cover = new RefillBatchMixture<>(order.get("G"), Map.of(), BigInteger.TEN,
                         "raw", key -> BigInteger.ONE, b)) {
                     if (cover.step()) throw new AssertionError("Expected continuation");
                     b.cancel();

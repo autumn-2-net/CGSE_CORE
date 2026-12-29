@@ -5,7 +5,7 @@ package org.cgse.core;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
-/** The first bill sets the purchase key. Inventory cannot fund both copies of a shared input. */
+/** Exact single-material projections of independent input groups and explicit reserves. */
 public final class NextRefillDirectCoverTest {
     private static final long WORK = 60_000_000, MEMORY = 64L << 20;
     private static final Map<String, Long> SEEDS = Map.of("raw", 1L, "spare", 1L);
@@ -27,28 +27,22 @@ public final class NextRefillDirectCoverTest {
     private static long batches(long amount, GraphRecipe<String> recipe) {
         return (amount + output(recipe) - 1) / output(recipe);
     }
-    private static GraphPlan<String> bill(GraphRecipe<String> recipe, long amount, Map<String, Long> stock) {
-        var initial = new LinkedHashMap<>(SEEDS);
-        var key = recipe.inputs().keySet().iterator().next();
-        long runs = batches(amount, recipe);
-        long quantity = 1 + runs * cost(recipe);
-        initial.put(key, quantity);
-        return new GraphPlan<>("G", amount, false, new PlanStep.Batch(recipe.id(), runs), Map.of(recipe.id(), recipe),
-                initial, SEEDS, Map.of(key, quantity - stock.get(key)), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
+    private static GraphPlan<String> project(List<GraphRecipe<String>> recipes, long amount, Map<String, Long> stock,
+                                             Set<String> excluded, PlanningBudget budget) {
+        var active = recipes.stream().filter(r -> !excluded.contains(r.id())).toList();
+        try (var search = new SeriesBatchAllocation<>(new GraphCompiler<>(active), "G", amount, stock, SEEDS,
+                Set.of(), true, false, budget, System.nanoTime())) {
+            search.allowBill();
+            while (!search.step()) {}
+            return search.result();
+        }
     }
 
-    private static GraphPlan<String> publish(List<GraphRecipe<String>> recipes, long amount, Map<String, Long> stock,
-                                               Set<String> excluded) {
+    private static GraphPlan<String> project(List<GraphRecipe<String>> recipes, long amount, Map<String, Long> stock) {
         var budget = budget();
-        var retained = bill(recipes.get(0), amount, stock);
-        var alternative = bill(recipes.get(2), amount, stock);
-        try (var merge = new RefillPublication<>(retained, alternative, budget).recheck(
-                new RefillWitnessCheck<>(new GraphCompiler<>(recipes), stock, Set.of(), SEEDS, excluded, true, budget))) {
-            while (!merge.step()) {}
-            return merge.result();
-        } finally {
-            if (budget.reservedBytes() != 0) throw new AssertionError("Publication leaked");
-        }
+        var proposal = project(recipes, amount, stock, Set.of(), budget);
+        if (budget.reservedBytes() != 0) throw new AssertionError("Projection leaked");
+        return Objects.requireNonNull(proposal);
     }
 
     private static void oracle() {
@@ -73,7 +67,7 @@ public final class NextRefillDirectCoverTest {
                     if (funded + x * output(a) + y * output(b) >= demand)
                         minimum = Math.min(minimum, x * cost(a) + y * cost(b));
             var expected = minimum <= raw ? Map.<String, Long>of() : Map.of("raw", minimum - raw);
-            var plan = publish(recipes, demand, stock, Set.of());
+            var plan = project(recipes, demand, stock);
             if (!plan.missing().equals(expected) || plan.feasible() != expected.isEmpty() || !plan.seeds().equals(SEEDS))
                 throw new AssertionError("Trial " + i + " expected " + expected + " got " + plan.missing());
             var counts = plan.patternTimes();
@@ -91,38 +85,39 @@ public final class NextRefillDirectCoverTest {
         var recipes = new ArrayList<>(List.of(recipe("A", "raw", 10, 10), recipe("B", "raw", 6, 6),
                 recipe("C", "spare", 2, 11), recipe("D", "raw", 14, 15)));
         var stock = Map.of("raw", 31L, "spare", 1L);
-        var filtered = publish(recipes, 42, stock, Set.of("D"));
+        var filtered = project(recipes, 42, stock, Set.of("D"), budget());
         if (!filtered.missing().equals(Map.of("raw", 12L)) || filtered.patternTimes().containsKey("D"))
             throw new AssertionError("Excluded binding was used");
-        var retained = bill(recipes.get(0), 42, stock);
-        for (String test : List.of("lower", "memory", "low-work", "cancel")) {
+        var lower = project(recipes, 29, Map.of("raw", 1L, "spare", 1L), Set.of("D"), budget());
+        if (!lower.missing().equals(Map.of("raw", 30L))) throw new AssertionError("Lost integer price bound");
+        PlanVerifier.verify(lower.fundedForVerification());
+        for (String test : List.of("memory", "low-work", "cancel")) {
             var b = budget();
-            boolean bound = test.equals("lower");
-            var held = bound ? Map.of("raw", 1L, "spare", 1L) : stock;
-            var checker = new RefillWitnessCheck<>(new GraphCompiler<>(recipes), held, Set.of(), SEEDS,
-                    bound ? Set.of("D") : Set.of(), true, b);
-            if (test.equals("low-work")) {
-                b.charge(WORK - 32);
-                if (checker.directCover(retained) != null) throw new AssertionError("Low budget entered optional work");
-                continue;
-            }
-            long reserved = test.equals("memory") ? MEMORY - 128 : 0;
-            b.reserve(reserved);
-            // At demand 29 the fractional lower bound is 29, but all
-            // remaining raw costs are even. A's three batches are optimal.
-            try (var trial = checker.directCover(bound ? bill(recipes.get(0), 29, held) : retained)) {
+            long held = test.equals("memory") ? MEMORY - 128 : 0;
+            b.reserve(held);
+            if (test.equals("low-work")) b.charge(WORK - 1);
+            try {
                 if (test.equals("cancel")) {
-                    if (trial.step()) throw new AssertionError("Expected a continuation");
-                    b.cancel();
-                    try { trial.step(); throw new AssertionError("Ignored cancellation"); }
-                    catch (CancellationException expected) {}
-                } else if (!trial.step() || trial.result() != null) throw new AssertionError("Guard failed " + test);
+                    try (var job = new SeriesBatchAllocation<>(new GraphCompiler<>(recipes), "G", 42, stock, SEEDS,
+                            Set.of(), true, false, b, System.nanoTime())) {
+                        if (job.step()) throw new AssertionError("No continuation");
+                        b.cancel();
+                        while (!job.step()) {}
+                        throw new AssertionError("Ignored cancellation");
+                    }
+                } else if (project(recipes, 42, stock, Set.of(), b) != null)
+                    throw new AssertionError("Unverified proposal on " + test);
+            } catch (CancellationException stopped) {
+                if (!test.equals("cancel")) throw stopped;
+            } catch (PlanningBudget.Exhausted stop) {
+                if (!test.equals("low-work") || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
+            } finally {
+                b.release(held);
+                if (b.reservedBytes() != 0 || b.searchWork() > WORK + 1 || b.compilationWork() > WORK) throw new AssertionError("Unbalanced on " + test);
             }
-            b.release(reserved);
-            if (b.reservedBytes() != 0) throw new AssertionError("Direct cover leaked");
         }
         recipes.add(new GraphRecipe<>("loop", "loop", List.of(new GraphRecipe.Slot<>("G", 1)), Map.of("raw", 1L)));
-        if (!publish(recipes, 42, stock, Set.of()).missing().equals(retained.missing()))
-            throw new AssertionError("Entered feedback through a nonterminal input");
+        if (project(recipes, 42, stock, Set.of(), budget()) != null)
+            throw new AssertionError("Treated feedback as an independent terminal input");
     }
 }

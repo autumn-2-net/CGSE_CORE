@@ -611,7 +611,7 @@ final class CountBalance implements AutoCloseable {
             // the unscaled demand if a per-period payment is impossible.
             if (a.signum() == residual.signum() && a.abs().compareTo(capacity) <= 0) {
                 gcd = gcd.gcd(a);
-                if (cover == null) cover = new BatchCoverSearch(capacity, budget, budget.availableBytes());
+                if (cover == null) cover = new BatchCoverSearch(capacity, budget);
                 cover.add(a.abs(), a.abs());
                 suppliers.add(id);
             }

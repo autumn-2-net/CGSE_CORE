@@ -17,8 +17,6 @@ final class RefillPublication<K> implements AutoCloseable {
     private RefillWitnessCheck<K> check;
     private boolean comparing, priorFirst;
     private boolean terminalTrade;
-    private boolean distinctBill, directDone;
-    private RefillDirectCover<K> direct;
     private GraphPlan<K> preferred, committed;
     private GraphCompiler<K> terminalSources;
 
@@ -138,33 +136,14 @@ final class RefillPublication<K> implements AutoCloseable {
     }
 
     boolean step() {
-        if (direct != null && !directDone) {
-            if (!direct.step()) return false;
-            directDone = true;
-            var improved = direct.result();
-            if (improved == null) return true;
-            // The restricted cover starts at an empty suffix with the same
-            // inventory, exclusions and required returns. Only that child
-            // can supply this receipt, after independent physical replay.
-            if (improved.netPrefixVerified() && improved.netProductionVerified()) {
-                if (improved.feasible()) {
-                    publishFunded(improved);
-                    return true;
-                }
-                committed = interrupted(improved, frontier.result(), budget);
-                frontier.offer(improved);
-                comparing = true;
-            } else pending.add(improved);
-            return false;
-        }
         if (comparing) {
             if (!frontier.step()) return false;
             comparing = false;
             if (check != null) committed = null;
             if (priorFirst && pending.isEmpty()) return false;
-            return finishIfEmpty();
+            return pending.isEmpty();
         }
-        if (pending.isEmpty()) return finishIfEmpty();
+        if (pending.isEmpty()) return true;
         var next = pending.getFirst();
         if (!retained.target().equals(next.target()) || retained.amount() != next.amount()
                 || retained.preserveSeeds() != next.preserveSeeds()
@@ -191,9 +170,6 @@ final class RefillPublication<K> implements AutoCloseable {
         if (check != null) {
             boolean reduction = check.reducesBill(frontier.primary());
             check.reset();
-            if (!terminalTrade && retained.missingExact().size() == 1 && !next.feasible() &&
-                    !next.missingExact().containsKey(retained.missingExact().keySet().iterator().next()))
-                distinctBill = true;
             if (terminalTrade) next = MissingMaterialExpansion.terminalResult(next);
             var paid = frontier.result();
             committed = reduction ? interrupted(next, paid, budget) : interrupted(paid, next, budget);
@@ -210,18 +186,6 @@ final class RefillPublication<K> implements AutoCloseable {
         pending.clear();
     }
 
-    private boolean finishIfEmpty() {
-        if (!pending.isEmpty()) return false;
-        // A source search can optimize a different material from the retained
-        // bill. Keep the existing priority, then try the winning key once.
-        if (distinctBill && direct == null && frontier.primary().steps() == retained.steps()) {
-            distinctBill = false;
-            direct = check.directCover(frontier.primary());
-            if (direct != null) return false;
-        }
-        return true;
-    }
-
     GraphPlan<K> result() {
         var current = frontier.result();
         if (current.feasible() || committed == null || pending.isEmpty() && !comparing) return current;
@@ -229,7 +193,6 @@ final class RefillPublication<K> implements AutoCloseable {
     }
 
     @Override public void close() {
-        if (direct != null) { direct.close(); direct = null; }
         if (check != null) check.reset();
         pending.clear();
         frontier = null;

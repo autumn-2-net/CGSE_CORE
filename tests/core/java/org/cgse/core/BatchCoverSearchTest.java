@@ -27,7 +27,7 @@ public final class BatchCoverSearchTest {
             best = best.min(x.multiply(first ? c : d).add(y.multiply(first ? d : c)));
         }
         var budget = budget();
-        try (var search = new BatchCoverSearch(amount, budget, budget.availableBytes())) {
+        try (var search = new BatchCoverSearch(amount, budget)) {
             search.add(a, c);
             search.add(b, d);
             while (true) {
@@ -84,7 +84,7 @@ public final class BatchCoverSearchTest {
         var budget = budget();
         var a = valueOf(514229);
         var b = valueOf(832040);
-        try (var search = new BatchCoverSearch(a.multiply(b).subtract(ONE), budget, budget.availableBytes())) {
+        try (var search = new BatchCoverSearch(a.multiply(b).subtract(ONE), budget)) {
             search.add(a, a);
             search.add(b, b);
             if (search.step() || search.complete()) throw new AssertionError("Expected a pending cover");
@@ -109,7 +109,7 @@ public final class BatchCoverSearchTest {
         var scale = trial % 4 == 0 ? ONE.shiftLeft(98) : ONE;
         int price = 1 + random.nextInt(6);
         var budget = new PlanningBudget(0, 100_000, 1L << 20, () -> false, System::nanoTime);
-        try (var search = new BatchCoverSearch(valueOf(goal).multiply(scale), budget, budget.availableBytes())) {
+        try (var search = new BatchCoverSearch(valueOf(goal).multiply(scale), budget)) {
             int single = Integer.MAX_VALUE;
             for (int i = 0; i < n; i++) {
                 lot[i] = 2 + random.nextInt(55);
@@ -143,8 +143,8 @@ public final class BatchCoverSearchTest {
         var b = a.add(TWO);
         var c = a.add(ONE.shiftLeft(39)).add(ONE);
         var goal = a.add(b).add(c.multiply(valueOf(3)));
-        var budget = budget();
-        try (var search = new BatchCoverSearch(goal, budget, 16L << 10)) {
+        var budget = new PlanningBudget(0, 4096, 4096, 4096, 16L << 10, () -> false, System::nanoTime, true);
+        try (var search = new BatchCoverSearch(goal, budget)) {
             search.add(a, a);
             search.add(b, b);
             search.add(c, c);

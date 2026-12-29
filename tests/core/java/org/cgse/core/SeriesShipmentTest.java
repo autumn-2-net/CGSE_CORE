@@ -96,7 +96,7 @@ public final class SeriesShipmentTest {
                 var budget = new PlanningBudget(0, 32_768, 1L << 20, () -> false, System::nanoTime);
                 try (var route = new ShipmentRouting<>(new GraphCompiler<>(rules), budget, Map.of("ore", lots),
                         Map.of(), finish, BigInteger.ONE, 0)) {
-                    while (!route.step(budget.remainingWork())) {}
+                    while (!route.step()) {}
                     if (route.best == null || route.paid() || route.best.length != 2)
                         throw new AssertionError("Long shipment not covered from stock");
                     for (int i = 0; i < route.best.length; i++) {

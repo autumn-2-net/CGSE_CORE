@@ -232,16 +232,6 @@ final class RefillWitnessCheck<K> {
         return retained;
     }
 
-    RefillDirectCover<K> directCover(GraphPlan<K> retained) {
-        if (retained.feasible() || retained.missingExact().size() != 1 ||
-                external.contains(retained.target())) return null;
-        int sources = compiler.producers(retained.target()).size();
-        // Scan, rank and group the sources before building a new word.
-        long preparation = 3L * sources + 2L * retained.seeds().size() + retained.recipes().size();
-        if (sources < 3 || preparation > budget.remainingWork() / 8) return null;
-        return new RefillDirectCover<>(compiler, retained, stock, external, excluded, force, budget).require(mandatory);
-    }
-
     void reset() {
         if (startup != null) { startup.close(); startup = null; }
         if (proof != null) proof.close();

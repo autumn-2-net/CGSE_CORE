@@ -118,7 +118,8 @@ public final class RefillServiceTest {
             }
         }
         if (kind.equals("cover")) {
-            try (var x = new RefillDirectCover<>(compiler, original, stock, Set.of(), Set.of(), true, b)) {
+            try (var x = new SeriesBatchAllocation<>(compiler, "G", 1, stock, Map.of(), Set.of(),
+                    true, false, b, System.nanoTime())) {
                 return run(b, worker, x::step, () -> x.result() == null ? null : checked(x.result(), stock), stop);
             }
         }
