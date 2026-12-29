@@ -68,8 +68,9 @@ public final class CountPaymentExchangeTest {
             require(budget.tryReserveSpare(withheld),"reserve");
             long baseline = budget.reservedBytes();
             long transfer = 0;
-            try (var search = new CountPaymentExchange<>(model,oldBill,budget,100_000,parents.size(), rank -> {
+            try (var search = new CountPaymentExchange<>(model,oldBill,budget,parents.size(), rank -> {
                 require(rank == pulls++, "repeated parent");
+                if (parents.get(rank) == null) return null;
                 return model.recipes.stream().map(r -> parents.get(rank).contains(r.id()) ? BigInteger.ONE : BigInteger.ZERO)
                         .toArray(BigInteger[]::new);
             })) {
@@ -122,6 +123,16 @@ public final class CountPaymentExchangeTest {
         var t = ladder();
         var result = t.run(Set.of(),-1,Long.MAX_VALUE);
         require(t.pulls==2 && result!=null && result.missingExact().equals(Map.of(A,BigInteger.ONE)), "second parent");
+        // The first parent has no insertion at all. Its empty neighborhood
+        // cannot license dropping the next parent's strict improvement.
+        var full = ladder();
+        full.parents.set(0, new HashSet<>(full.recipes.stream().map(GraphRecipe::id).toList()));
+        var improved = full.run(Set.of(), -1, Long.MAX_VALUE);
+        require(improved != null && improved.missingExact().equals(Map.of(A,BigInteger.ONE)),
+                "empty first neighborhood hid a valid second parent");
+        var retired = ladder();
+        retired.parents.set(1, null);
+        require(retired.run(Set.of(), -1, Long.MAX_VALUE) == null, "used a retired point");
         int visits=t.steps;
         for(int cut=0;cut<visits;cut++) {
             var test = ladder();

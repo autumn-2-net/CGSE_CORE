@@ -1273,15 +1273,23 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         if (best != null) budget.release(best.memory());
     }
 
-    /** A local neighborhood may borrow this idle frontier only until resume. */
     CountPaymentExchange<K> exchange(GraphPlan<K> receipt) {
+        var source = paymentSource();
+        if (source == null) return null;
+        return new CountPaymentExchange<>(model, receipt, budget, source.parentCount(), rank -> {
+            // A count turn may revise or retire the population. Only copy
+            // points from the current full coordinates while workers are idle.
+            var current = paymentSource();
+            return current == null || rank >= current.parentCount() ? null : current.parentPoint(rank);
+        });
+    }
+
+    private CountPackingPopulation paymentSource() {
         if (complete || stopped.get() || released.get() || running != null ||
                 pending.size() + deferred.size() != 1) return null;
         var branch = pending.isEmpty() ? deferred.peekFirst() : pending.peekFirst();
         if (branch.state != IntegerCountBranch.State.OPEN || branch.proofTask ||
                 branch.auxiliaryMode != 0 || branch.viewSearch == null) return null;
-        var source = branch.viewSearch.paymentSource();
-        return source == null ? null : new CountPaymentExchange<>(model, receipt, budget,
-                source.work(), source.parentCount(), source::parentPoint);
+        return branch.viewSearch.paymentSource();
     }
 }

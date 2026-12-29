@@ -548,6 +548,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         private final AnytimeQueue.Ticket quantity = queue.add("quantity");
         private final AnytimeQueue.Ticket funding = queue.add("terminal prices");
         private final AnytimeQueue.Ticket receipt = queue.add("purchase witness");
+        private final AnytimeQueue.Ticket exchange = queue.add("receipt exchange");
 
         boolean next(PlanningScheduler.Slice slice, PlanningCostTrace.Scope costs, boolean waitingStock, boolean paying,
                      boolean pricing, boolean refining) {
@@ -561,6 +562,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             stockSupply.ready(!refining && stockSupplyActive() && graph != null);
             funding.ready(!refining && paying);
             integer.ready(!refining && countSearch != null);
+            exchange.ready(!refining && paymentExchange != null);
             projection.ready(!refining && countDemand != null);
             allocation.ready(!refining && allocating != null);
             views.ready(!refining && (phase == 19 || waitingStock));
@@ -580,6 +582,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return result != null && finishResult();
                 }
                 if (chosen == integer) return counts(slice, costs);
+            if (chosen == exchange) {
+                if (costs != null) costs.select(PlanningCostTrace.Origin.INTEGER_COUNTS, PlanningCostTrace.Stage.SEARCH);
+                return stepExchange();
+            }
                 if (chosen == projection) {
                     if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
                             PlanningCostTrace.Stage.SEARCH);
@@ -1472,13 +1478,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // The original physical check and strict box improvement authorize it.
             if (!plan.feasible()) outcomes.improve(positiveRefillVerified, completeDomain());
         }
-        paymentExchange.close();
-        paymentExchange = null;
+        closeExchange();
         return result != null && finishResult();
     }
 
+    private void closeExchange() {
+        if (paymentExchange != null) {
+            paymentExchange.close();
+            paymentExchange = null;
+        }
+    }
+
     private boolean stepCountTurn(PlanningScheduler.Slice slice) {
-        if (paymentExchange != null) return stepExchange();
         if (!countSearch.step(slice)) {
             if (!paymentOffered && missingPreview && nesting == 0 && graphMode == GraphMode.FULL &&
                     countSearch.waitingFor() == null && exchangeable(positiveRefillVerified)) {
@@ -1487,6 +1498,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             return false;
         }
+        // The exchange uses this search's immutable model. Its frontier
+        // cannot outlive the count owner or delay a terminal handoff.
+        closeExchange();
         if (countSearch.terminalLimit() != null) {
             result = limited(countSearch.terminalLimit());
             return true;
@@ -3457,7 +3471,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     public void close() {
         outcomes.retire();
         if (programs != null) { programs.close(); programs = null; }
-        if (paymentExchange != null) { paymentExchange.close(); paymentExchange = null; }
+        closeExchange();
         if (countDemand != null) countDemand.close();
         countDemand = null;
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null, PlanningCostTrace.Stage.CLEANUP)) {
