@@ -100,9 +100,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private AllocationSearch<K> allocating;
     private IntegerCountSearch<K> countSearch;
     private IntegerCountSearch<K> parkedCounts;
-    private boolean packingCompletionAttempted, terminalLots;
-    private CountPackingCore packingCompletionOwner;
-    private long packingCompletionUntil;
+    private boolean terminalLots;
     private long countPausedAt;
     private long stockCountWork, stockCountStarted;
     private boolean stockCountTurn;
@@ -481,7 +479,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private void scheduleFrontiers() {
         if (waves != null) return;
-        updatePackingCompletion();
         // A cheap ordinary alternative gets a bounded turn, not ownership
         // of the remaining order budget. Keep its partial compile/solve
         // alive while stock views run, then resume the same state.
@@ -1421,14 +1418,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (countSearch.terminalLimit() != null) {
             result = limited(countSearch.terminalLimit());
             return true;
-        }
-        if (countSearch.paused() && packingCompletionOwner != null &&
-                countSearch.activePackingCompletion() == packingCompletionOwner) {
-            long left = packingCompletionUntil - budget.searchWork();
-            if (left > 0) {
-                countSearch.resumeBounded(left);
-                return false;
-            }
         }
         if (stockCountTurn) {
             stockCountWork += budget.searchWork() - stockCountStarted;
@@ -2671,49 +2660,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         phase = 6;
     }
 
-    /** The request's search clock is shared by the owner and competing
-     * frontiers. Compilation can yield a slice without buying or expiring
-     * a search grant. Keep this rare handoff outside the hot loop. */
-    private void updatePackingCompletion() {
-        if (packingCompletionOwner != null && (budget.searchWork() >= packingCompletionUntil ||
-                packingCompletionOwner.expandedCompletionWork() == 0 ||
-                (countSearch == null || !countSearch.ownsPackingCompletion(packingCompletionOwner)) &&
-                (parkedCounts == null || !parkedCounts.ownsPackingCompletion(packingCompletionOwner)))) {
-            if (countSearch != null) countSearch.clearPackingCompletion();
-            if (parkedCounts != null) parkedCounts.clearPackingCompletion();
-            packingCompletionOwner = null;
-            packingCompletionUntil = 0;
-        }
-        if (!packingCompletionAttempted &&
-                (phase == 14 || parkedCounts != null && (phase == 0 || phase == 5 || phase == 6 || phase == 9 || phase == 19)) &&
-                (terminalLots || budget.searchWork() >= 16_777_216)) {
-            var retained = phase == 14 ? countSearch : parkedCounts;
-            var owner = retained.activePackingCompletion();
-            if (owner != null) {
-                packingCompletionAttempted = true;
-                long remaining = budget.remainingWork();
-                long grant = Math.min(owner.expandedCompletionWork(), Math.min(8_388_608, remaining - remaining / 8));
-                long until = owner.completionDeadline(grant);
-                if (grant > 0 && retained.preferPackingCompletion(owner, until)) {
-                    packingCompletionOwner = owner;
-                    packingCompletionUntil = until;
-                    if (stockCountTurn) {
-                        stockCountWork += budget.searchWork() - stockCountStarted;
-                        stockCountTurn = false;
-                    }
-                    budget.note("packing_outer_completion", "grant=" + grant + "; until=" + packingCompletionUntil);
-                    if (phase != 14) {
-                        countResumePhase = phase;
-                        countSearch = parkedCounts;
-                        parkedCounts = null;
-                        countSearch.resumeBounded(grant);
-                        phase = 14;
-                    }
-                }
-            }
-        }
-    }
-
     private long stockResumeWait() {
         int currentMissing = candidate == null || candidate.missingExact().isEmpty() ?
                 Integer.MAX_VALUE : candidate.missingExact().size();
@@ -3760,8 +3706,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     public void close() {
         outcomes.retire();
         if (paymentExchange != null) { paymentExchange.close(); paymentExchange = null; }
-        packingCompletionOwner = null;
-        packingCompletionUntil = 0;
         if (countDemand != null) countDemand.close();
         countDemand = null;
         if (cyclicStockCounts != null) cyclicStockCounts.close();

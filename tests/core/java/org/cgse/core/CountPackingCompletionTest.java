@@ -131,58 +131,29 @@ public final class CountPackingCompletionTest {
         // Reuse the live, independently prepared owner. Only coordinator phase and
         // completed competing-work observations are controlled here; no solution,
         // conflict or solver domain is injected into the search.
-        budget.charge(65_536);
-        long coreLimit = (long) get(core, "maximumWork");
+
         var work = new GraphPlanner<>(new GraphCompiler<>(fixture.recipes))
                 .begin("goal", fixture.amount, fixture.stock, false, true, budget);
         try {
             set(work, "phase", 14); set(work, "countSearch", search);
-            // Reach the same logical boundary even when structural work
-            // changes. A compile miss cannot finish the initial window.
-            if (budget.searchWork() < 16_777_216) {
-                budget.charge(16_777_215 - budget.searchWork());
-                budget.compilationCheck();
-                invoke(work, "updatePackingCompletion", new Class<?>[]{});
-                check(!(boolean) get(work, "packingCompletionAttempted") &&
-                        get(work, "packingCompletionOwner") == null, "Early outer grant after compilation");
-                budget.check();
-            }
-            set(work, "stockCountTurn", true); set(work, "stockCountWork", 29L);
-            set(work, "stockCountStarted", budget.searchWork() - 17);
-            check(!work.step(), "Ownership hook manufactured a completed plan");
-            check((boolean) get(work, "packingCompletionAttempted") &&
-                    get(work, "packingCompletionOwner") == core && search.ownsPackingCompletion(core),
-                    "Coordinator did not retain the actual owner");
-            long until = (long) get(work, "packingCompletionUntil");
-            check(until > budget.searchWork() && until - budget.searchWork() <= 8_388_608 &&
-                    until - budget.searchWork() <= core.expandedCompletionWork(), "Outer window exceeded its captured owner allowance");
-            long settled = (long) get(work, "stockCountWork");
-            check(!(boolean) get(work, "stockCountTurn") && settled >= 46 && settled < 4096,
-                    "Prior stock credit was not settled before the extra window");
-            long before = budget.nodes();
-            for (int i = 0; i < 3; i++) {
-                check(!work.step(), "Fixture finished before the finite-window checks");
-                check((long) get(work, "packingCompletionUntil") == until &&
-                        (long) get(work, "stockCountWork") == settled, "Extra service renewed a grant or debited stock credit");
-            }
-            check(budget.nodes() > before && (long) get(core, "maximumWork") == coreLimit,
-                    "Outer service was free or changed the local solver budget");
-            // A competing owner may consume the last window units. The captured
-            // request deadline must expire without renewing this one's allowance.
-            long left = until - budget.searchWork();
-            check(left > 1, "Expected a partially spent grant");
-            budget.charge(left - 1);
+            // No dedicated outer window. The live solver must see every
+            // service boundary w.r.t. its own cost, independently of a cache
+            // miss or a competitor crossing the old activation threshold.
+            long used = budget.searchWork();
             budget.compilationCheck();
-            check(search.ownsPackingCompletion(core), "One compilation operation consumed the last search unit");
-            budget.check();
-            work.step();
-            check(get(work, "packingCompletionOwner") == null &&
-                    (long) get(work, "packingCompletionUntil") == 0 && !search.ownsPackingCompletion(core),
-                    "Expired owner retained preferential service");
-            check(core.expandedCompletionWork() > 0, "Expiry fixture must keep a live owner to test nonrenewal");
-            for (int i = 0; i < 2; i++) work.step();
-            check((boolean) get(work, "packingCompletionAttempted") && get(work, "packingCompletionOwner") == null,
-                    "A later observation renewed the single outer opportunity");
+            check(budget.searchWork() == used, "Compilation debited search");
+            if (used < 16_777_215) budget.charge(16_777_215 - used);
+            long before = budget.searchWork();
+            for (int i = 0; i < 16 && budget.searchWork() == before; i++) {
+                check(!work.step(), "Partial owner returned a conclusion");
+            }
+            check(budget.searchWork() > before, "Uncharged or stalled owner");
+            check(!search.infeasible() && search.result() == null, "Grant transition became a proof");
+            long remaining = budget.remainingWork();
+            check(remaining > 0, "First turn took the entire request");
+            budget.charge(remaining - 1);
+            budget.compilationCheck();
+            check(budget.remainingWork() == 1, "Shared work counter refunded or double charged");
             budget.cancel();
             try { work.step(); throw new AssertionError("Cancelled outer completion continued"); }
             catch (CancellationException expected) { checks++; }
