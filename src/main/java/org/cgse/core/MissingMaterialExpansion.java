@@ -1284,6 +1284,7 @@ final class MissingMaterialExpansion<K> implements AutoCloseable {
     }
 
     private GraphPlan<K> selection() {
+        if (periods != null) return periods.result();
         if (pruning != null) return pruning.result();
         if (boundarySearch != null && !boundarySearchDone) return boundarySearch.publication();
         if (sourceSearch != null && !sourceSearchDone) return sourceSearch.result();

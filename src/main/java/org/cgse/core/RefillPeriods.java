@@ -73,6 +73,8 @@ final class RefillPeriods<K> implements AutoCloseable {
             // The proof status of the original inventory is request-wide.
             // No price or seed optimum follows a change of opening form.
             offer = offer.reportedInDomain(original.result(), budget.nodes(), offer.planningNanos());
+            // A checked improvement must survive a yield in the full archive comparison.
+            result = PlanRetention.interruptedRefill(original, offer, budget);
             if (returnedOpening(offer)) {
                 // An existing one-unit bill already attains the discrete
                 // lower bound on its support. Only a form already stocked
