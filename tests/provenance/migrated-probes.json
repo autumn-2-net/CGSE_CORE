@@ -696,6 +696,51 @@
       "migration": "Run both original streams with their own seed reset. Check exact and interval faces with original-coordinate FiniteOracle, variable bounds and ownership after every call.",
       "source_artifact_sha256": "fc9030205f2201652d9e18dff366decb74354725501b6afd904e68adef240873",
       "original_sha256_lf": "44b7a13e0430492fa2ffc181514b85f3c79fe128d00833c7490f5124f367ac6a"
+    },
+    {
+      "id": "CoreLearningOracle-c98e354e043c",
+      "original_path": "probes/java/algorithm-review-20260928/CoreLearningOracle-c98e354e043c/CoreLearningOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoreConstraintsTest.java",
+      "class": "org.cgse.core.HistoricalCoreConstraintsTest",
+      "migration": "Preserve seed 928614 and all 3000 weighted hitting sets, partial work limits, 150-bit weights, selector 63, cancellation and memory. Replace the retired core minimizer with independent minimal contradictions, omitted premises and tampered certificate replay.",
+      "source_artifact_sha256": "c98e354e043cb7b27be07540b4f67436e5f1c2c9f4656fda376987f0fb63e9c5",
+      "original_sha256_lf": "e1dc274df545bcd1d9454eebd1b42653fb09699a5af4623affd20a95dcd940b2"
+    },
+    {
+      "id": "CoreScopeOracle-26ffcab0c5c4",
+      "original_path": "probes/java/algorithm-review-20260928/CoreScopeOracle-26ffcab0c5c4/CoreScopeOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoreConstraintsTest.java",
+      "class": "org.cgse.core.HistoricalCoreConstraintsTest",
+      "migration": "Preserve seed 928194, signed rows, shifted 100-bit boxes and the 120-bit open domain. Check every removable row against enumeration and require proofs to stay within original axioms.",
+      "source_artifact_sha256": "26ffcab0c5c488c00faf212509cd5f5976f0d5acfeff6cffb786cfa0d7e49fb9",
+      "original_sha256_lf": "eab194466e21087a89f1ac9a5363ddfcd4f23a457b9c5a5e3c92898043482e94"
+    },
+    {
+      "id": "SoftLearningCompare-1086c3447f75",
+      "original_path": "probes/java/algorithm-review-20260928/SoftLearningCompare-1086c3447f75/SoftLearningCompare.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoreConstraintsTest.java",
+      "class": "org.cgse.core.HistoricalCoreConstraintsTest",
+      "migration": "Use the exact disjoint conflict graph for the original pairs and redundant bounds. Check the weighted cover and exact optimal price without depending on retired solver timings.",
+      "source_artifact_sha256": "1086c3447f756fdb8ba6105969794e13939e17bc2de234b91437cbdb9bb998cb",
+      "original_sha256_lf": "4504593534f8ffbed502bac61f4db24fcba50205af61297771a396370840aeae"
+    },
+    {
+      "id": "MechanismsOracle-5ff3a0e6828b",
+      "original_path": "probes/java/algorithm-review-20260928/MechanismsOracle-5ff3a0e6828b/MechanismsOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalOptimizationTest.java",
+      "class": "org.cgse.core.HistoricalOptimizationTest",
+      "migration": "Keep seed 192819 and original draw order. Enumerate Hermite, Hall and binary domains, propagate the explicit objective ceiling with OBBT, replay journals and check weighted assignments with and without the final price unit.",
+      "source_artifact_sha256": "5ff3a0e6828b01f584cfbd4fdb265f6ce85b492dac03eb72c92377b6cf3d3a5d",
+      "original_sha256_lf": "4c2a2375763e984f57ee64b232ceb0582dcf2c6617fdf26dd843f0c13816cb68"
+    },
+    {
+      "id": "OptimizationOracle-0ed7d9b57bd7",
+      "original_path": "probes/java/algorithm-review-20260928/OptimizationOracle-0ed7d9b57bd7/OptimizationOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalOptimizationTest.java",
+      "class": "org.cgse.core.HistoricalOptimizationTest",
+      "migration": "Keep seed 928155 for 2000 weighted models and 2000 numerical basis proposals. Compare the production integer model to enumeration and check exact primal and dual objectives by integer cross-products.",
+      "source_artifact_sha256": "0ed7d9b57bd73af0efa95c8faaada41189f80ca227b198aa7fd5a34da53e2617",
+      "original_sha256_lf": "b465aa8b0932eef49ac37a76c1a3dfdae6b67d58f9d7c2a620fd786aec63af30"
     }
   ]
 }
