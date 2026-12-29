@@ -77,7 +77,7 @@ public final class CountProbePointTest {
                     .objective(model.objective(true));
             long quantum = mode.startsWith("tiny") ? 1 : 4096;
             for (int i = 0; i < 65536 && branch.state == IntegerCountBranch.State.OPEN; i++)
-                branch.run(quantum, List.of(), List.of(), List.of(), null, () -> false);
+                branch.run(List.of(), List.of(), List.of(), null, () -> false);
             System.out.println(mode + " state=" + branch.state + " pending=" + branch.children.size() +
                     " work=" + budget.searchWork() + " " + budget.diagnostics());
             if (second || unseeded) {

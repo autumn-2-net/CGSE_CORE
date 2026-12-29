@@ -72,7 +72,7 @@ public final class CountConditioningClosureTest {
                 boolean proved = false;
                 for (int i = 0; i < 10000 && branch.conditioning != null; i++) {
                     var inner = (CountQuickSolve) child.get(branch.conditioning);
-                    branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
+                    branch.run(List.of(), List.of(), List.of(), null, () -> false);
                     if (inner != null && inner.infeasible()) proved = true;
                 }
                 if (!proved || branch.conditioning != null) throw new AssertionError("child did not close");

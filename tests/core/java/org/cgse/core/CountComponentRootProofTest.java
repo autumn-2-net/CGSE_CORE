@@ -56,7 +56,7 @@ public final class CountComponentRootProofTest {
                 while (!branch.reduction.step()) {}
                 branch.components = new CountComponents(branch.reduction.rows(), branch.reduction.lower(), branch.reduction.upper(), budget);
                 for (int rounds = 0; rounds < 100000 && branch.state == IntegerCountBranch.State.OPEN; rounds++)
-                    branch.run(4096, List.of(), List.of(), List.of(), null, () -> false);
+                    branch.run(List.of(), List.of(), List.of(), null, () -> false);
                 if (branch.state != IntegerCountBranch.State.DEAD) throw new AssertionError("Component did not close " + branch.state);
                 if (branch.proofContradiction == guarded) throw new AssertionError("Wrong component proof scope guarded=" + guarded + " " + budget.diagnostics());
                 // A sibling may have exhausted its local grant before this root closes.

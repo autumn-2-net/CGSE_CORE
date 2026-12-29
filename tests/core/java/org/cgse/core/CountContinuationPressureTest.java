@@ -73,7 +73,7 @@ public final class CountContinuationPressureTest {
                 try (var execution = CountExecution.deferred(model, b);
                      var branch = new IntegerCountBranch<>(model, execution, N, 1, STOCK, Map.of(), Set.of(),
                              false, true, b, 0, List.of()).shareSchedules(pool)) {
-                    branch.run(1, List.of(), List.of(), List.of(), null, () -> false);
+                    branch.run(List.of(), List.of(), List.of(), null, () -> false);
                 }
                 try (var leased = worker.submit(() -> pool.acquire(counts(1))).get(10, TimeUnit.SECONDS)) {
                     check(leased == active && !pool.hasPending(), "branch restart rebuilt the paid search");
