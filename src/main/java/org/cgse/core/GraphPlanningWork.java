@@ -112,6 +112,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private boolean deferRefillView;
     private RefillBoundaryDiagnostics.Pending<K> refillView;
     private RefillBoundaryDiagnostics<K> display;
+    private RefillPreviewSelection.Display<K> selection;
     private long paidWitnessMemory;
     private CountPayments<K> positiveRefill, positiveRefillRetained;
     private GraphPlan<K> positiveRefillVerified, refillChoice;
@@ -423,6 +424,17 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 }
             }
             if (!searchDone || programs != null && !programs.idle()) return false;
+        }
+        // The physical portfolio has settled. A different primary in the
+        // same archive must never enqueue a second round of optimization.
+        if (selection == null && missingPreview && PlanRetention.preview(result) &&
+                (graphMode == GraphMode.FULL || compiler.verificationProducerIndexAvailable()) &&
+                !result.alternatives().isEmpty() && alternativesApproved(result) &&
+                (programs == null || programs.retained(result) == result))
+            selection = new RefillPreviewSelection.Display<>(result, compiler, stock, budget);
+        if (selection != null) {
+            if (!selection.step()) return false;
+            selectDisplay();
         }
         // Completion precedes any later result(), limited() or slice admission.
         result();
@@ -2450,6 +2462,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
+    private void selectDisplay() {
+        var settled = selection;
+        selection = null;
+        var selected = settled.result();
+        if (selected != result) {
+            result = approve(alternativesVerified = selected);
+            outcomes.selectArchive(result, false);
+        }
+    }
+
     private void collectDisplay() {
         // The choice and all options were committed before labeling began.
         result = approve(alternativesVerified = display.result());
@@ -3226,7 +3248,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     @Override
     public GraphPlan<K> result() {
         if (published != null && result == published) return published;
-        if (result == null || finalProductionPlan != null || refillPublication != null || display != null || needsProductionProof(result) &&
+        if (result == null || finalProductionPlan != null || refillPublication != null || selection != null || display != null || needsProductionProof(result) &&
                 (!productionApproved(result) || !result.alternatives().isEmpty() && !alternativesApproved(result)))
             throw new IllegalStateException("Search is incomplete");
         return publish(publishDomainResult(result));
@@ -3299,6 +3321,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     }
 
     private GraphPlan<K> interrupted(GraphPlan.Result reason, RuntimeException fault) {
+        if (selection != null) {
+            selectDisplay();
+            return result();
+        }
         if (display != null) {
             collectDisplay();
             return result();

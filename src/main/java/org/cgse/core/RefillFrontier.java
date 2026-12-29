@@ -169,7 +169,7 @@ final class RefillFrontier<K> {
     GraphPlan<K> primary() { return primary; }
     GraphPlan<K> result() { return published; }
 
-    private static boolean provesMore(GraphPlan<?> a, GraphPlan<?> b) {
+    static boolean provesMore(GraphPlan<?> a, GraphPlan<?> b) {
         if (PlanRetention.strongerSeedEvidence(a, b)) return true;
         var x = a.refillOptimality();
         var y = b.refillOptimality();

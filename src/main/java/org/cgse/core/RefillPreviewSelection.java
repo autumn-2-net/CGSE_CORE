@@ -38,6 +38,79 @@ final class RefillPreviewSelection<K> extends RefillComparison<K> {
         }
     }
 
+    // A settled archive can change the displayed terminal bill without
+    // steering a subsequent search. Incomparable currencies have no
+    // exchange rate. Prefer fewer restocks, fewer absent materials and
+    // then the smallest worst fractional top-up. Equal scores keep the
+    // incumbent. No scores, proofs or states are shared across orders.
+    static final class Display<K> {
+        private final GraphPlan<K> original;
+        private final GraphCompiler<K> compiler;
+        private final Map<K, Long> stock;
+        private final PlanningBudget budget;
+        private GraphPlan<K> member, selected;
+        private int index = -1, best = -1, absent, bestAbsent;
+        private Share fraction, bestFraction;
+        private java.util.Iterator<Map.Entry<K, BigInteger>> remaining;
+
+        Display(GraphPlan<K> plan, GraphCompiler<K> compiler, Map<K, Long> stock, PlanningBudget budget) {
+            original = selected = plan;
+            this.compiler = compiler;
+            this.stock = stock;
+            this.budget = budget;
+        }
+
+        boolean step() {
+            do {
+                if (index == original.alternatives().size()) return true;
+                budget.dispatch();
+                if (remaining == null) {
+                    member = index < 0 ? original : original.alternatives().get(index);
+                    if (index >= 0 && (!PlanRetention.preview(member) ||
+                            member.conditionalPreview() != original.conditionalPreview() ||
+                            member.missingExact().size() > selected.missingExact().size() ||
+                            RefillFrontier.provesMore(selected, member))) {
+                        index++;
+                        continue;
+                    }
+                    remaining = member.missingExact().entrySet().iterator();
+                    fraction = new Share();
+                    absent = 0;
+                }
+                var value = remaining.next();
+                if (compiler.hasRegisteredProducer(value.getKey())) {
+                    if (index < 0) return true;
+                } else {
+                    var have = PlanningInventory.exactAmount(stock, value.getKey());
+                    if (have.signum() == 0) absent++;
+                    else fraction.observe(value.getValue(), have);
+                    if (remaining.hasNext()) continue;
+                    if (index < 0 || member.missingExact().size() < selected.missingExact().size() ||
+                            absent < bestAbsent || absent == bestAbsent && absent == 0 &&
+                                    fraction.smallerThan(bestFraction)) {
+                        best = index;
+                        bestAbsent = absent;
+                        bestFraction = fraction;
+                        selected = member;
+                    }
+                }
+                remaining = null;
+                index++;
+            } while (budget.continueTurn());
+            return false;
+        }
+
+        GraphPlan<K> result() {
+            if (best < 0) return original;
+            var others = ReceiptOptions.copy(original.alternatives());
+            var rotated = others.range(0, best).append(RefillFrontier.flat(original))
+                    .concat(others.range(best + 1, others.size()));
+            var display = original.alternativesCompared() ? selected.comparedAlternatives(rotated)
+                    : selected.withAlternatives(rotated);
+            return original.alternativesLimited() ? display.withLimitedAlternatives() : display;
+        }
+    }
+
     RefillPreviewSelection(GraphPlan<K> retained, GraphPlan<K> proposed, PlanningBudget budget) {
         this(retained, proposed, budget, null, Map.of(), null);
     }
