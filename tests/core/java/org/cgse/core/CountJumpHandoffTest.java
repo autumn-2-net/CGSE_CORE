@@ -20,7 +20,36 @@ public final class CountJumpHandoffTest {
         long whole = solve(128, 2272, ZERO, 42000, true);
         long sliced = solve(128, 2272, ZERO, 113, true);
         if (whole != sliced) throw new AssertionError("Extra work after resumption");
+        plateau(false);
+        plateau(true);
         System.out.println("Jump handoff: signed, one-shot and sliced, verified work=" + whole);
+    }
+
+    private static void plateau(boolean impossible) {
+        // Either single flip pays as much as it improves. The two flips
+        // together satisfy the demand while preserving the equality.
+        var shift = ONE.shiftLeft(93).negate();
+        var low = new BigInteger[]{shift, shift};
+        var high = new BigInteger[]{shift.add(ONE), shift.add(ONE)};
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE, 1, ONE.negate()), ZERO),
+                new ExactLinearProgram.Constraint(Map.of(1, ONE, 0, ONE.negate()), ZERO),
+                new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, ONE.negate()),
+                        high[0].add(high[1]).negate().subtract(impossible ? ONE : ZERO)));
+        var budget = new PlanningBudget(0, 2048, 1L << 20, () -> false, System::nanoTime);
+        try (var jump = new CountJump(rows, low, high, budget, null)) {
+            while (!jump.step()) {}
+            if (impossible ? jump.counts() != null : !Arrays.equals(high, jump.counts()))
+                throw new AssertionError("Bad terminal point at shared-row plateau");
+            if (jump.paused() != impossible) throw new AssertionError("Only a stationary walk can park");
+            if (impossible) {
+                long at = budget.searchWork();
+                jump.resume();
+                while (!jump.step()) {}
+                if (!jump.paused() || jump.counts() != null || budget.searchWork() <= at)
+                    throw new AssertionError("A parked walk must keep exploring when selected again");
+            }
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked plateau workspace");
     }
 
     private static long solve(int n, int m, BigInteger offset, long quantum, boolean retained) {

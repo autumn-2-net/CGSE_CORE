@@ -16,11 +16,6 @@ import java.util.*;
 final class CountJump implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
-    // Earn the optional probe after sixteen times its grant in ordinary work.
-    // A short successful walk should finish before this additional search.
-    private static final long TRANSFER_SCOUT_WORK = 16384;
-    private static final long TRANSFER_AFTER = 16 * TRANSFER_SCOUT_WORK;
-
     private record Breakpoint(BigInteger numerator, BigInteger denominator, double slope) {}
 
     private static final class Term {
@@ -55,20 +50,21 @@ final class CountJump implements AutoCloseable {
     private final BitSet relevant = new BitSet();
     private final int[] violatedIncidences;
     private boolean wideDomains;
-    private long cachedGainBytes;
     private final List<List<Term>> affected = new ArrayList<>();
     private final BitSet dirty = new BitSet(), violated = new BitSet();
     private BinaryFrontier frontier;
     private int widest = -1;
     private final PlanningBudget budget;
-    private final long pairAfter;
     private long allowance;
     private final SplittableRandom random = new SplittableRandom(0x49f6b58dL);
     private BigInteger[] counts;
     private long memory, work, improvements;
     private double violation, bestViolation = Double.POSITIVE_INFINITY;
     private int initialized, moves, bumps, restarts, stale, pairs, last = -1;
-    private boolean complete, pairMode, retained, paused, compoundEligible;
+    private boolean complete, retained, paused, stalled, compoundEligible;
+    private long restartProgress = -1;
+    private int pairCursor = -1;
+    private final BitSet partners = new BitSet();
     private CountJumpTransfers transfers;
     private boolean transfersAttempted, transferring;
     private int transferCursor, transferBest = -1, transferDirection, transferMoves;
@@ -80,6 +76,12 @@ final class CountJump implements AutoCloseable {
     private final boolean transferScout;
     private boolean scoutAttempted;
     private CountJump scout;
+
+    CountJump(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+              PlanningBudget budget, BigInteger[] initial) {
+        this(rows, lower, upper, budget, 0, initial, false);
+        retained = true;
+    }
 
     CountJump(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
               PlanningBudget budget, long allowance) {
@@ -101,12 +103,11 @@ final class CountJump implements AutoCloseable {
         this.rows = rows;
         this.budget = budget;
         this.transferScout = transferScout;
-        this.allowance = CountContinuation.firstGrant(budget.remainingWork() / 8, allowance, 1024);
-        pairAfter = this.allowance * 3 / 4;
+        this.allowance = allowance;
         long entries = rows.stream().mapToLong(row -> row.terms().size()).sum();
         long bytes = 2048 + 260L * lower.length + 288L * rows.size() + 112L * entries;
         boolean admitted = supportsSize(lower.length, rows.size(), entries) &&
-                this.allowance > 0 && CountModelViews.admissible(lower.length, rows.size(), entries, budget) &&
+                CountModelViews.admissible(lower.length, rows.size(), entries, budget) &&
                 budget.tryReserve(bytes);
         memory = admitted ? bytes : 0;
         try {
@@ -159,6 +160,11 @@ final class CountJump implements AutoCloseable {
     void resume(long quantum) {
         if (!paused || quantum <= 0) throw new IllegalStateException("Jump search is not paused");
         allowance = CountContinuation.deadline(work, quantum, budget);
+        resume();
+    }
+
+    void resume() {
+        if (!paused) throw new IllegalStateException("Jump search is not paused");
         paused = false;
         complete = false;
     }
@@ -179,39 +185,13 @@ final class CountJump implements AutoCloseable {
 
     boolean step() {
         if (complete) return true;
-        if (work >= allowance) {
+        if (stalled) return finish("stationary_neighborhood");
+        if (paused) return finish("perturbation_pause");
+        if (allowance > 0 && work >= allowance && (initialized < rows.size() || !violated.isEmpty())) {
             paused = retained;
             return finish(retained ? "local_pause" : "work_limit");
         }
         charge();
-        // A move at a phase boundary may have satisfied the last row. Leave
-        // that point intact for the exact domain and original-row check below.
-        // A retained arm's trajectory must not depend on its first scheduling
-        // quantum. The original one-shot arm keeps its old quota split.
-        if (!pairMode && values.length <= 128 && (!retained || compoundEligible) &&
-                initialized == rows.size() && !violated.isEmpty() && work >= (retained ? 32_768 : pairAfter)) {
-            // A second heuristic starts from the same domains. Its failures
-            // have no bearing on any unvisited count or execution ordering.
-            pairMode = true;
-            System.arraycopy(lower, 0, values, 0, lower.length);
-            Arrays.fill(weights, 1.0);
-            affected.forEach(List::clear);
-            neighbors.forEach(List::clear);
-            budget.release(cachedGainBytes);
-            memory -= cachedGainBytes;
-            cachedGainBytes = 0;
-            Arrays.fill(cacheGains, false);
-            movable.clear();
-            relevant.clear();
-            Arrays.fill(violatedIncidences, 0);
-            dirty.clear();
-            violated.clear();
-            initialized = 0;
-            violation = 0;
-            stale = 0;
-            last = -1;
-            return false;
-        }
         if (initialized < rows.size()) {
             int r = initialized++;
             var row = rows.get(r);
@@ -248,7 +228,6 @@ final class CountJump implements AutoCloseable {
                     // and candidate order, without retaining gain objects.
                     cacheGains[r] = true;
                     memory += cacheBytes;
-                    cachedGainBytes += cacheBytes;
                 }
             }
             residual[r] = value;
@@ -274,6 +253,7 @@ final class CountJump implements AutoCloseable {
         }
         if (scout != null) return scoutStep();
         if (transferring) { transferStep(); return false; }
+        if (pairCursor >= 0) { pairStep(); return false; }
         if (violation < bestViolation - 1e-12 * Math.max(1, Math.abs(violation))) {
             bestViolation = violation;
             improvements++;
@@ -331,8 +311,8 @@ final class CountJump implements AutoCloseable {
         if (best >= 0 && bestScore < -1e-12) {
             move(best, jumps[best]);
             stale = 0;
-        } else if (best >= 0 && pairMode && pair()) {
-            stale = 0;
+        } else if (best >= 0 && compoundEligible && stale == 0) {
+            pairCursor = 0;
         } else if (transferScout ? beginTransfers() : beginTransferScout()) {
             return false;
         } else {
@@ -616,22 +596,38 @@ final class CountJump implements AutoCloseable {
     }
 
     private void stagnate() {
+        // A scout explores the strictly improving transfer-connected
+        // neighborhood. A failed pass returns to the untouched parent.
+        if (transferScout) {
+            stalled = true;
+            return;
+        }
         bump();
-        if (++stale >= 4 || bumps % 32 == 0) { perturb(); stale = 0; }
+        if (++stale >= 4 || bumps % 32 == 0) {
+            // A complete perturbation epoch without an improved residual
+            // lets another strategy run. Commit the perturbation before
+            // parking, so a resumed walk preserves the same random stream
+            // and verifies any solution immediately.
+            boolean unchanged = restartProgress == improvements;
+            restartProgress = improvements;
+            perturb();
+            stale = 0;
+            paused = allowance == 0 && unchanged && !violated.isEmpty();
+        }
     }
 
     /** Preserve the ordinary walk when an exchange follows a different basin.
      * The scout owns its point, weights and caches; a failed probe resumes the
-     * untouched parent. One fixed grant bounds interference with old searches. */
+     * untouched parent. Trigger only after single-coordinate descent stalls. */
     private boolean beginTransferScout() {
-        if (scoutAttempted || !retained || !wideDomains || work < TRANSFER_AFTER || budget.remainingWork() < 65536) return false;
+        if (scoutAttempted || !retained || !wideDomains) return false;
         scoutAttempted = true;
         long before = budget.threadTicks();
         CountJumpTransfers directions = null;
         try {
             directions = CountJumpTransfers.create(rows, lower, upper, budget);
             if (directions == null) return false;
-            scout = new CountJump(rows, lower, upper, budget, TRANSFER_SCOUT_WORK, values, true).retained();
+            scout = new CountJump(rows, lower, upper, budget, 0, values, true).retained();
             scout.transfers = directions;
             scout.transfersAttempted = true;
             directions = null;
@@ -642,7 +638,7 @@ final class CountJump implements AutoCloseable {
             for (int r = 0; r < weights.length; r++) {
                 budget.check(); scout.weights[r] = weights[r];
             }
-            budget.note("count_jump_transfer", "admitted; pairs=" + scout.transfers.size() + "; scout_work=" + TRANSFER_SCOUT_WORK);
+            budget.note("count_jump_transfer", "admitted; pairs=" + scout.transfers.size());
             return true;
         } finally {
             if (directions != null) directions.close();
@@ -780,36 +776,52 @@ final class CountJump implements AutoCloseable {
     }
 
     /** Cross a one-coordinate barrier without committing an expensive prefix. */
-    private boolean pair() {
-        if (values.length > 128 || retained && !compoundEligible) return false;
-        // Stop only after a complete candidate evaluation and restore the
-        // tentative first move. This private quota is independent of portfolio
-        // slices; dense or multi-value walks keep ordinary jumps instead.
-        long until = retained ? work + 32_768 : allowance;
-        List<Integer> choices = new ArrayList<>();
-        for (int i = 0; i < values.length; i++) if (jumps[i] != null) choices.add(i);
-        choices.sort(Comparator.comparingDouble((Integer i) -> scores[i]).thenComparingInt(i -> i));
-        BigInteger[] proposed = jumps.clone();
-        double[] firstScores = scores.clone();
-        int previous = last;
-        for (int k = 0; k < Math.min(6, choices.size()) && work < until; k++) {
-            int first = choices.get(k);
-            BigInteger original = values[first];
-            move(first, proposed[first]);
-            for (int second = 0; second < values.length && work < until; second++) {
-                charge();
-                if (second == first || affected.get(second).isEmpty()) continue;
-                recompute(second);
-                if (jumps[second] != null && firstScores[first] + scores[second] < -1e-12) {
-                    move(second, jumps[second]);
-                    pairs++;
-                    return true;
-                }
-            }
-            move(first, original);
-            last = previous;
+    /** At a single-flip minimum, two disjoint moves have additive scores.
+     * Only pairs sharing a row can improve. Scan one adjacency list at a
+     * time and never apply a tentative first flip to the live walk. */
+    private void pairStep() {
+        int a = movable.nextSetBit(pairCursor);
+        if (a < 0) {
+            pairCursor = -1;
+            stagnate();
+            return;
         }
-        return false;
+        pairCursor = a + 1;
+        if (jumps[a] == null) return;
+        partners.clear();
+        for (var term : affected.get(a)) for (var neighbor : neighbors.get(term.row)) {
+            charge();
+            if (neighbor.variable > a && jumps[neighbor.variable] != null) partners.set(neighbor.variable);
+        }
+        for (int b = partners.nextSetBit(0); b >= 0; b = partners.nextSetBit(b + 1)) {
+            var left = affected.get(a);
+            var right = affected.get(b);
+            double score = scores[a] + scores[b];
+            // Correct the two isolated hinge gains on shared rows.
+            int i = 0, j = 0;
+            while (i < left.size() && j < right.size()) {
+                charge();
+                Term x = left.get(i), y = right.get(j);
+                if (x.row < y.row) { i++; continue; }
+                if (y.row < x.row) { j++; continue; }
+                i++;
+                j++;
+                int r = x.row;
+                var dx = x.coefficient.multiply(jumps[a].subtract(values[a]));
+                var dy = y.coefficient.multiply(jumps[b].subtract(values[b]));
+                var z = residual[r];
+                var correction = z.add(dx).add(dy).max(BigInteger.ZERO).add(z.max(BigInteger.ZERO))
+                        .subtract(z.add(dx).max(BigInteger.ZERO)).subtract(z.add(dy).max(BigInteger.ZERO));
+                score += weights[r] * ratio(correction, scales[r]);
+            }
+            if (!(score < -1e-12)) continue;
+            BigInteger second = jumps[b];
+            move(a, jumps[a]);
+            move(b, second);
+            pairs++;
+            pairCursor = -1;
+            return;
+        }
     }
 
     private void perturb() {

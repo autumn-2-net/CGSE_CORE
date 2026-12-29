@@ -153,7 +153,7 @@ public final class CountJumpTransfersTest {
         long held = 0, ordinaryBytes = 0;
         try (var jump = new CountJump(rows, lower, upper, budget, 1024, initial).retained()) {
             while (true) {
-                if (refuseScout && held == 0 && budget.nodes() >= 250000) {
+                if (refuseScout && held == 0 && (int) field(jump, "initialized") == rows.size()) {
                     ordinaryBytes = budget.reservedBytes();
                     held = budget.availableBytes() - 4096;
                     check(budget.tryReserve(held), "Scout memory guard");
