@@ -202,6 +202,15 @@ final class RefillFrontier<K> {
             rightBetter |= sign > 0;
         }
 
+        @Override boolean omitReverse(Map<K, ? extends Number> other, int unseen) {
+            if (unseen == 0) return true;
+            if (dimension == 0 && sources != null && !leftIntermediate) return false;
+            if (!(other instanceof ReceiptAmounts<?, ?> indexed) || indexed.positiveTotal() == null) return false;
+            leftBetter = true;
+            if (dimension == 0) missingLess = true;
+            return true;
+        }
+
         @Override boolean nextDimension() {
             ++dimension;
             if (leftBetter && rightBetter) return false;
