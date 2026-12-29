@@ -15,6 +15,7 @@ public final class RefillReschedulingTest {
     private static final Map<String, GraphRecipe<String>> BINDINGS = new LinkedHashMap<>();
     static { RECIPES.forEach(r -> BINDINGS.put(r.id(), r)); }
     private static final Map<String, Long> STOCK = Map.of("feed", 9L);
+    private static final GraphCompiler<String> COMPILER = new GraphCompiler<>(RECIPES);
     private static final GraphPlan<String> ORIGINAL = RefillWordPruningTest.literalPlan(RECIPES,
             new PlanStep.Sequence(List.of(new PlanStep.Repeat(new PlanStep.Sequence(List.of(
                     new PlanStep.Batch("return", 1), new PlanStep.Batch("make", 2))), 4),
@@ -23,13 +24,15 @@ public final class RefillReschedulingTest {
     public static void main(String[] args) {
         check(ORIGINAL.missing().equals(Map.of("B", 2L)), "Rounded fixture changed");
         finiteGoals();
+        for (String scope : List.of("exact", "excluded", "rebound")) billedInputs(scope);
+        reorder();
         var b = budget(100_000, 8L << 20);
         Map<String, Long> supportOnly = new AbstractMap<>() {
             @Override public Long get(Object k) { return STOCK.get(k); }
             @Override public boolean containsKey(Object k) { return STOCK.containsKey(k); }
             @Override public Set<Entry<String, Long>> entrySet() { throw new AssertionError("Enumerated whole inventory"); }
         };
-        try (var search = new RefillRescheduling<>(ORIGINAL, supportOnly, Set.of(), true, false, b)) {
+        try (var search = new RefillRescheduling<>(ORIGINAL, supportOnly, Set.of(), true, false, COMPILER, Set.of(), b)) {
             while (!search.step()) {}
             var p = search.result();
             check(p.missing().equals(Map.of("B", 1L)), "Did not use the odd feed unit: " + p.missing());
@@ -40,7 +43,7 @@ public final class RefillReschedulingTest {
         check(b.reservedBytes() == 0, "Successful search leaked");
         for (int stop : new int[]{0, 1, 2, 4, 8, 16, 32, 64, 128}) {
             b = budget(100_000, 8L << 20);
-            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, b)) {
+            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, COMPILER, Set.of(), b)) {
                 boolean done = false;
                 for (int i = 0; i < stop && !done; i++) done = search.step();
                 var retained = search.result(); b.cancel();
@@ -55,8 +58,11 @@ public final class RefillReschedulingTest {
         }
         for (long cap : new long[]{1, 64, 1024, 8192, 16_384}) for (long bytes : new long[]{512, 2048, 8192, 32768}) {
             b = budget(cap, bytes);
-            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, b)) {
-                while (!search.step()) {}
+            try (var search = new RefillRescheduling<>(ORIGINAL, STOCK, Set.of(), true, false, COMPILER, Set.of(), b)) {
+                try { while (!search.step()) {} }
+                catch (PlanningBudget.Exhausted exhausted) {
+                    if (exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+                }
                 var p = search.result();
                 check(p.missing().getOrDefault("B", 0L) <= 2 && !p.missing().containsKey("feed"), "Limit fabricated purchases");
                 RefillWordPruningTest.literalVerify(p, STOCK, Set.of());
@@ -65,6 +71,58 @@ public final class RefillReschedulingTest {
         }
         System.out.println("RefillReschedulingTest PASS: finite bills, goal reserves, literal execution, cancellation and limits");
     }
+    private static void billedInputs(String scope) {
+        var inputs = new LinkedHashMap<String, Long>();
+        inputs.put("tool", 1L);
+        for (int i = 1; i <= 5; i++) inputs.put("R" + i, 2L);
+        var outputs = Map.of("tool", 1L, "G", 1L);
+        var old = recipe("old", inputs, outputs);
+        var stock = Map.of("tool", 1L);
+        var bill = new LinkedHashMap<>(inputs);
+        bill.remove("tool");
+        var cheaper = new LinkedHashMap<>(inputs);
+        cheaper.put("R5", 1L);
+        var cheap = recipe("cheap", cheaper, outputs);
+        var bindings = new LinkedHashMap<String, GraphRecipe<String>>();
+        bindings.put(cheap.id(), cheap);
+        bindings.put(old.id(), old);
+        var plan = new GraphPlan<>("G", 1, true, new PlanStep.Batch("old", 1), bindings, inputs,
+                stock, bill, GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var offered = scope.equals("rebound") ? recipe("cheap", cheaper, outputs) : cheap;
+        var excluded = scope.equals("excluded") ? Set.of("cheap") : Set.<String>of();
+        var compiler = new GraphCompiler<>(List.of(offered, old));
+        var b = budget(100_000, 8L << 20);
+        try (var search = new RefillRescheduling<>(plan, stock, Set.of(), true, false, compiler, excluded, b)) {
+            while (!search.step()) {}
+            var paid = search.result();
+            var expected = new LinkedHashMap<>(bill);
+            if (scope.equals("exact")) expected.put("R5", 1L);
+            check(expected.equals(paid.missing()), scope + " bill or source identity " + paid.missing());
+            RefillWordPruningTest.literalVerify(paid, stock, Set.of());
+        }
+        check(b.reservedBytes() == 0, "retained invoice");
+    }
+
+    private static void reorder() {
+        var consume = recipe("consume", Map.of("B", 1L), Map.of("G", 1L));
+        var replenish = recipe("replenish", Map.of("ore", 1L), Map.of("B", 1L, "G", 1L));
+        var rules = List.of(consume, replenish);
+        var stock = Map.of("ore", 1L);
+        var order = new PlanStep.Sequence(List.of(new PlanStep.Batch("consume", 1), new PlanStep.Batch("replenish", 1)));
+        var original = new GraphPlan<>("G", 2, false, order, Map.of("consume", consume, "replenish", replenish),
+                Map.of("ore", 1L, "B", 1L), Map.of(), Map.of("B", 1L), GraphPlan.Result.MISSING_INPUT, 0, 0);
+        var b = budget(100_000, 8L << 20);
+        try (var search = new RefillRescheduling<>(original, stock, Set.of(), true, false,
+                new GraphCompiler<>(rules), Set.of(), b)) {
+            while (!search.step()) {}
+            var paid = search.result();
+            check(paid.feasible() && paid.missing().isEmpty(), "lost a fully paid rearrangement");
+            check(paid.patternTimesExact().equals(original.patternTimesExact()), "changed the paid recipes");
+            MissingMaterialExpansionTest.verify(paid, stock);
+        }
+        check(b.reservedBytes() == 0, "retained order");
+    }
+
     private static void finiteGoals() {
         for (long feed : new long[]{8, 9}) for (boolean reversed : List.of(false, true)) {
             var goals = new LinkedHashMap<String, BigInteger>();

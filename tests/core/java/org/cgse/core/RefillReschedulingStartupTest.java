@@ -33,7 +33,7 @@ public final class RefillReschedulingStartupTest {
             for (int stop : new int[]{0, 1, 2, 4, 8, 16, 32, 64}) {
                 var budget = budget(100_000, 8L << 20);
                 try (var search = new RefillRescheduling<>(fixture.plan, STOCK, Set.of(), true, false,
-                        fixture.catalog, Set.of("source"), budget)) {
+                        new GraphCompiler<>(fixture.catalog), Set.of("source"), budget)) {
                     boolean done = false;
                     for (int i = 0; i < stop && !done; i++) done = search.step();
                     var retained = search.result(); budget.cancel();
@@ -73,8 +73,11 @@ public final class RefillReschedulingStartupTest {
         var budget = budget(work, bytes);
         GraphPlan<String> result;
         try (var search = new RefillRescheduling<>(fixture.plan, STOCK, Set.of(), true, false,
-                fixture.catalog, excluded, budget)) {
-            while (!search.step()) { }
+                new GraphCompiler<>(fixture.catalog), excluded, budget)) {
+            try { while (!search.step()) { } }
+            catch (PlanningBudget.Exhausted exhausted) {
+                if (work == 100_000 || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
+            }
             result = search.result();
         }
         check(budget.reservedBytes() == 0, "Rescheduling startup verification leaked");

@@ -11,83 +11,66 @@ final class RefillRescheduling<K> implements AutoCloseable {
     private GraphPlan<K> result;
     private final Map<K, Long> stock;
     private final Set<K> external;
-    private final Collection<GraphRecipe<K>> available;
+    private final GraphCompiler<K> compiler;
     private final Set<String> excluded;
     private final boolean force;
-    private GraphMode graphMode = GraphMode.FULL;
     private final PlanningBudget budget;
-    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
-    private final String failure;
-    private final long allowance;
+    private enum Route { DEMAND, FIXED }
+    private AnytimeQueue orders;
+    private IncumbentOrder<K> fixed;
+    private K reduced;
     private long memory;
     private Iterator<K> missing;
     private Map<K, BigInteger> held, goals;
     private DemandExpansion<K> searching;
     private AllocationSearch.Candidate<K> assembling;
     private RefillFrontier<K> comparing;
-    private PlanVerification<K> replay;
-    private GraphPlan<K> staged;
+    private RefillWitnessCheck<K> replay;
+    private List<GraphPlan<K>> alternatives;
     private GraphPlan<K> proposal;
     private boolean done;
-    private int attempts;
 
     RefillRescheduling(GraphPlan<K> plan, Map<K, Long> stock, Set<K> external,
-                       boolean force, boolean ignoreTargetStock, PlanningBudget budget) {
-        this(plan, stock, external, force, ignoreTargetStock, plan.recipes().values(), Set.of(), budget);
-    }
-
-    RefillRescheduling(GraphPlan<K> plan, Map<K, Long> stock, Set<K> external,
-                       boolean force, boolean ignoreTargetStock, Collection<GraphRecipe<K>> available,
+                       boolean force, boolean ignoreTargetStock, GraphCompiler<K> compiler,
                        Set<String> excluded, PlanningBudget budget) {
         original = result = plan;
         this.stock = ignoreTargetStock && stock.containsKey(plan.target()) ?
                 PlanningInventory.withAmount(stock, plan.target(), BigInteger.ZERO) : stock;
         this.external = external; this.force = force; this.budget = budget;
-        this.available = available; this.excluded = excluded;
-        failure = budget.failureDetail();
-        allowance = Math.min(16_384, budget.remainingWork() / 8);
+        this.compiler = compiler;
+        this.excluded = excluded;
         missing = plan.missingExact().keySet().iterator();
-        // This pass repairs final-seed rounding. Larger domains retain their
-        // completed bill and their other existing search opportunities.
-        done = plan.seeds().isEmpty() || plan.recipes().size() > 256 || allowance < 512;
-    }
-
-    RefillRescheduling<K> graphMode(GraphMode mode) {
-        graphMode = Objects.requireNonNull(mode); return this;
     }
 
     boolean step() {
         if (done) return true;
-        try (var visit = service.enter(budget)) {
+        String failure = budget.failureDetail();
+        try {
             budget.checkpoint();
-            if (service.work() >= allowance) return finish();
             if (replay != null) {
-                if (!replay.step()) return false;
-                result = proposal.feasible() ? proposal : staged;
-                replay.close(); replay = null;
+                if (!replay.step(proposal)) return false;
+                boolean improved = replay.reducesBill(original);
+                if (improved) {
+                    result = proposal.feasible() ? proposal :
+                            GraphPlan.ownedRefill(proposal, proposal.steps(), proposal.recipes(),
+                                    proposal.initialExact(), proposal.missingExact(), original.result(), budget.nodes())
+                                    .withAlternatives(alternatives);
+                }
+                replay.reset(); replay = null;
+                alternatives = null;
                 assembling.close(); assembling = null;
-                if (proposal.feasible()) return finish();
-                budget.note("refill_reschedule", "verified_finite_bill; reduced_seed_rounding");
-                done = true;
-                return false;
+                proposal = null;
+                if (!improved) return false;
+                budget.note("refill_reschedule", "verified_finite_bill");
+                return finish();
             }
             if (comparing != null) {
                 if (!comparing.step()) return false;
                 boolean better = comparing.primary() == proposal;
-                if (better) {
-                    var ranked = comparing.result();
-                    staged = GraphPlan.ownedRefill(proposal, proposal.steps(), proposal.recipes(),
-                            proposal.initialExact(), proposal.missingExact(), original.result(), budget.nodes())
-                            .withAlternatives(ranked.alternatives());
-                }
+                if (better) alternatives = comparing.result().alternatives();
                 comparing = null;
                 if (better) {
-                    // Candidate funded its own prefix under a modified inventory.
-                    // Validate the replacement against the exact promised bill.
-                    var funded = proposal.fundedForVerification();
-                    replay = assembling.proposed == proposal && proposal.steps() == assembling.witness && assembling.summary != null
-                            ? PlanVerification.refillFolded(funded, budget, proposal.steps(), assembling.summary)
-                            : PlanVerification.refill(funded, budget);
+                    verify();
                     return false;
                 }
                 proposal = null;
@@ -97,7 +80,7 @@ final class RefillRescheduling<K> implements AutoCloseable {
                 if (!assembling.step()) return false;
                 proposal = assembling.plan;
                 if (proposal != null && proposal.seeds().equals(original.seeds())) {
-                    if (proposal.feasible()) replay = new PlanVerification<>(proposal, budget, assembling);
+                    if (proposal.feasible()) verify();
                     else comparing = RefillFrontier.reduction(original, proposal, budget);
                 } else {
                     proposal = null;
@@ -105,32 +88,61 @@ final class RefillRescheduling<K> implements AutoCloseable {
                 }
                 return false;
             }
-            if (searching != null) {
-                if (!searching.step()) return false;
-                PlanStep word = searching.result(); searching.close(); searching = null;
-                if (word != null)
-                    assembling = new AllocationSearch.Candidate<>(word, original.recipes(), original.target(), original.amount(),
-                            stock, original.seeds(), external, original.preserveSeeds(), force, true, budget, System.nanoTime(), graphMode)
-                            .startupCatalog(available, excluded);
-                return false;
-            }
-            while (missing.hasNext() && attempts < 4) {
-                budget.check(); K key = missing.next();
-                // One less unit is a concrete finite hypothesis. No input can
-                // be borrowed during execution, and failure retains the bill.
-                if (original.missingExact().get(key).compareTo(BigInteger.ONE) <= 0) continue;
-                if (held == null && !prepare()) return finish();
-                attempts++;
-                BigInteger available = held.getOrDefault(key, BigInteger.ZERO);
-                held.put(key, available.subtract(BigInteger.ONE));
-                try { searching = new DemandExpansion<>(original.recipes(), held, goals, external, budget).protectFinalGoals(); }
-                finally { held.put(key, available); }
-                return false;
-            }
-            return finish();
+            if (orders != null) return order();
+            if (!missing.hasNext() || held == null && !prepare()) return finish();
+            budget.check();
+            K key = missing.next();
+            if (external.contains(key) || held.getOrDefault(key, BigInteger.ZERO).signum() <= 0) return false;
+            // One less purchased unit is a concrete finite opening. It can
+            // require a different order, different counts or both.
+            reduced = key;
+            held.put(key, held.get(key).subtract(BigInteger.ONE));
+            orders = new AnytimeQueue(budget);
+            orders.add(Route.DEMAND);
+            orders.add(Route.FIXED);
+            return false;
         } catch (PlanningBudget.Exhausted limit) {
-            budget.failureDetail(failure); return finish();
+            if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
+            budget.failureDetail(failure);
+            return finish();
         }
+    }
+
+    private boolean order() {
+        var ticket = orders.select();
+        if (ticket == null) {
+            held.put(reduced, held.get(reduced).add(BigInteger.ONE));
+            orders = null;
+            return false;
+        }
+        PlanStep word;
+        try (var turn = ticket.begin()) {
+            if (ticket.key() == Route.FIXED) {
+                if (fixed == null) fixed = new IncumbentOrder<>(original, held, goals, external, compiler.mode(), budget);
+                if (!fixed.step()) return false;
+                word = fixed.word();
+                fixed.close(); fixed = null;
+            } else {
+                if (searching == null)
+                    searching = new DemandExpansion<>(original.recipes(), held, goals, external, budget).protectFinalGoals();
+                if (!searching.step()) return false;
+                word = searching.result();
+                searching.close(); searching = null;
+            }
+            ticket.finish();
+        }
+        if (word != null)
+            assembling = new AllocationSearch.Candidate<>(word, original.recipes(), original.target(), original.amount(),
+                    stock, original.seeds(), external, original.preserveSeeds(), force, true, budget,
+                    System.nanoTime(), compiler.mode()).startupCatalog(compiler.mode() == GraphMode.FULL ?
+                    compiler.verificationCatalog() : compiler.catalog(), excluded);
+        return false;
+    }
+
+    private void verify() {
+        replay = new RefillWitnessCheck<>(compiler, stock, external, original.seeds(), excluded, force, budget);
+        replay.compareOpening(original);
+        replay.fromAssembly(assembling);
     }
 
     private boolean prepare() {
@@ -165,9 +177,11 @@ final class RefillRescheduling<K> implements AutoCloseable {
     GraphPlan<K> result() { return result; }
     @Override public void close() {
         if (searching != null) { searching.close(); searching = null; }
-        if (replay != null) { replay.close(); replay = null; }
+        if (fixed != null) { fixed.close(); fixed = null; }
+        if (replay != null) { replay.reset(); replay = null; }
         if (assembling != null) { assembling.close(); assembling = null; }
-        staged = null;
+        alternatives = null;
+        orders = null;
         held = goals = null; comparing = null; proposal = null;
         budget.release(memory); memory = 0;
     }

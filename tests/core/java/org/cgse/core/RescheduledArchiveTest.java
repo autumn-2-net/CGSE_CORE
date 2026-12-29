@@ -17,14 +17,14 @@ public final class RescheduledArchiveTest {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(key, n)), outputs);
     }
 
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget(long limit) {
+        return new PlanningBudget(0, limit, 8L << 20, () -> false, System::nanoTime);
     }
 
     private static void verify(GraphPlan<String> p, List<GraphRecipe<String>> catalog) {
         if (p.feasible() || !SEEDS.equals(p.seeds())) throw new AssertionError("Scope drift");
         PlanVerifier.verify(p.fundedForVerification());
-        var b = budget(false);
+        var b = budget(100_000);
         var replay = new RefillWitnessCheck<>(new GraphCompiler<>(catalog), STOCK, Set.of(), SEEDS, Set.of(), true, b);
         try {
             while (!replay.step(p)) {}
@@ -33,7 +33,7 @@ public final class RescheduledArchiveTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Replay leaked");
     }
 
-    private static void run(String mode, boolean two) {
+    private static long run(boolean solo, boolean two, long work, boolean complete) {
         var finish = two ? new GraphRecipe<>("finish", "finish", List.of(
                 new GraphRecipe.Slot<>("A", 10), new GraphRecipe.Slot<>("D", 1)), Map.of("G", 1L))
                 : recipe("finish", "A", 10, Map.of("G", 1L));
@@ -50,34 +50,44 @@ public final class RescheduledArchiveTest {
                 Map.of("Y", 1L), SEEDS, Map.of("Y", 1L), GraphPlan.Result.INCOMPLETE_MODEL, 0, 0);
         verify(first, catalog);
         verify(other, catalog);
-        var b = budget(mode.endsWith("Next"));
-        var before = mode.contains("Solo") ? first : first.withAlternatives(List.of(other));
+        var b = budget(work);
+        var before = solo ? first : first.withAlternatives(List.of(other));
         GraphPlan<String> retained;
-        boolean interrupted = false;
-        try (var search = new RefillRescheduling<>(before, STOCK, Set.of(), true, false, catalog, Set.of(), b)) {
-            while (!search.step()) {
-                if (interrupted || !b.diagnostics().contains("verified_finite_bill")) continue;
-                if (mode.startsWith("yield")) { interrupted = true; break; }
-                if (mode.startsWith("cut")) { interrupted = true; b.charge(b.remainingWork()); }
+        try (var search = new RefillRescheduling<>(before, STOCK, Set.of(), true, false,
+                new GraphCompiler<>(catalog), Set.of(), b)) {
+            try {
+                while (!search.step()) {
+                    if (search.result() != before) throw new AssertionError("Pending replacement escaped");
+                }
+                if (!complete) throw new AssertionError("Last replay charge was not required");
+                b.cancel();
+                if (!search.step()) throw new AssertionError("Closed work reopened on cancellation");
+            } catch (PlanningBudget.Exhausted exhausted) {
+                if (complete || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
             }
             retained = search.result();
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Search leaked");
-        if (!b.diagnostics().contains("verified_finite_bill")) throw new AssertionError("No replacement attempted");
         verify(retained, catalog);
+        if (!complete) {
+            if (retained != before) throw new AssertionError("Unverified bill replaced the incumbent");
+            return b.nodes();
+        }
         if (!retained.missing().equals(two ? Map.of("B", 1L, "D", 1L) : Map.of("B", 1L))) throw new AssertionError("New verified bill lost");
-        if (mode.contains("Solo")) return;
+        if (solo) return b.nodes();
         for (var p : retained.alternatives()) {
             verify(p, catalog);
-            if (p.missing().equals(other.missing()) && p.result() == other.result()) return;
+            if (p.missing().equals(other.missing()) && p.result() == other.result()) return b.nodes();
         }
         throw new AssertionError("Lost or upgraded an independent Y1 preview after B2 -> B1");
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"whole", "wholeNext", "cut", "yield", "cutNext", "yieldNext", "wholeSolo", "cutSolo", "yieldSolo"} : args) {
-            run(mode, false);
-            run(mode, true);
+        for (boolean solo : List.of(false, true)) for (boolean two : List.of(false, true)) {
+            long paid = run(solo, two, 100_000, true);
+            run(solo, two, paid, true);
+            run(solo, two, paid - 1, false);
+            System.out.println("solo=" + solo + " two=" + two + " complete=" + paid);
         }
     }
 }

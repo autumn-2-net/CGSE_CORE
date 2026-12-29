@@ -5,7 +5,7 @@ package org.cgse.core;
 
 import java.util.*;
 import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 public final class ConditionalReplayTest {
     private static GraphRecipe<String> make(String id, Map<String, Long> inputs, Map<String, Long> outputs) {
@@ -13,25 +13,24 @@ public final class ConditionalReplayTest {
                 .map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), outputs);
     }
 
-    private static void run(String mode) {
-        boolean trial = mode.startsWith("boundary");
-        boolean cancel = mode.endsWith("Cancel");
-        boolean control = mode.endsWith("Base");
-        var observed = new AtomicBoolean(false);
-        var b = new PlanningBudget(0, 1_000_000, () -> {
-            if (!observed.get()) {
-                boolean inside = false, checked = false;
-                for (var f : Thread.currentThread().getStackTrace()) {
-                    if (f.getClassName().equals(PlanVerification.class.getName()) && f.getMethodName().equals("step")) checked = true;
-                    if (f.getClassName().equals((trial ? RefillPublication.class : RefillRescheduling.class).getName())) inside = true;
-                }
-                if (inside && checked) observed.set(true);
+    private static int complete(PlanningBudget b, int stop, BooleanSupplier step) {
+        int steps = 0;
+        do {
+            if (steps++ == stop) {
+                b.cancel();
+                try { step.getAsBoolean(); throw new AssertionError("lost cancellation"); }
+                catch (CancellationException expected) { return steps; }
             }
-            return cancel && observed.get();
-        });
+        } while (!step.getAsBoolean());
+        if (stop >= 0) throw new AssertionError("inconsistent stage count");
+        return steps;
+    }
+
+    private static int run(boolean trial, int stop) {
+        var b = new PlanningBudget(0, 1_000_000, () -> false);
+        int steps = 0;
         var stock = Map.of("A",1L);
         GraphPlan<String> held, answer;
-        boolean cancelled = false;
         if (trial) {
             var split = make("split", Map.of("A",1L,"ore",1L), Map.of("A",1L,"B",1L));
             var join = make("join", Map.of("B",1L), Map.of("C",1L));
@@ -43,8 +42,7 @@ public final class ConditionalReplayTest {
             try (var order = new RefillProducerOrder<>(c,held.missing().keySet(),Set.of(),Set.of(),b)) {
                 while (!order.step()) {}
                 try (var work = new RefillPlanningSearch<>(c,held,order,stock,Set.of(),Set.of(),true,false,b)) {
-                    try { while (!work.step()) {} }
-                    catch(CancellationException ex) { if (!cancel) throw ex; cancelled = true; }
+                    steps = complete(b, stop, work::step);
                     answer = work.result();
                 }
             }
@@ -57,23 +55,32 @@ public final class ConditionalReplayTest {
             held = new GraphPlan<>("T",1,true,new PlanStep.Batch("costly",1),bindings,
                     costly.inputs(),Map.of("A",1L),Map.of("R",2L),GraphPlan.Result.MISSING_INPUT,0,0);
             PlanVerifier.verify(held.fundedForVerification());
-            try (var work = new RefillRescheduling<>(held,stock,Set.of(),true,false,b)) {
-                try { while (!work.step()) {} }
-                catch(CancellationException ex) { if (!cancel) throw ex; cancelled = true; }
+            try (var work = new RefillRescheduling<>(held,stock,Set.of(),true,false,
+                    new GraphCompiler<>(List.copyOf(bindings.values())),Set.of(),b)) {
+                steps = complete(b, stop, work::step);
                 answer = work.result();
             }
         }
-        System.out.println(mode + " work=" + b.nodes() + " observed=" + observed + " cancelled=" + cancelled +
-                " result=" + answer.result() + " bill=" + answer.missing() + " live=" + b.reservedBytes());
-        if (b.reservedBytes()!=0) throw new AssertionError("leak");
-        if (!control && (!observed.get() || cancelled!=cancel)) throw new AssertionError("conditional proposal bypassed replay");
-        var expected = cancel ? held.missing() : trial ? Map.of("ore",1L) : Map.of("R",1L);
-        if (answer.feasible() || !answer.missing().equals(expected)) throw new AssertionError("wrong primary");
+        if (b.reservedBytes() != 0) throw new AssertionError("leak");
+        Map<String,Long> improved = trial ? Map.of("ore",1L) : Map.of("R",1L);
+        if (answer.feasible() || !answer.missing().equals(improved) &&
+                !(stop >= 0 && answer.missing().equals(held.missing()))) throw new AssertionError("wrong primary");
+        // Rebuild the exact invoice from the retained word and real stock.
         PlanVerifier.verify(answer.fundedForVerification());
+        var invoice = new HashMap<String,Long>();
+        answer.initial().forEach((key, value) -> {
+            long gap = value - stock.getOrDefault(key, 0L);
+            if (gap > 0) invoice.put(key, gap);
+        });
+        if (!invoice.equals(answer.missing())) throw new AssertionError("unfunded proposal");
+        return steps;
     }
 
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? new String[]{"gapBase","gap","gapCancel","boundaryBase","boundary","boundaryCancel"} : args)
-            run(mode);
+        for (boolean boundary : List.of(false, true)) {
+            int steps = run(boundary, -1);
+            for (int i = 0; i < steps; i++) run(boundary, i);
+            System.out.println("boundary=" + boundary + " interruptions=" + steps);
+        }
     }
 }

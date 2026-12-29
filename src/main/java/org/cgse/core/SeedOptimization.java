@@ -38,10 +38,7 @@ final class SeedOptimization<K> implements AutoCloseable {
     private BackwardCoverability<?> searching;
     private AnytimeQueue orders;
     private AnytimeQueue.Ticket fixed;
-    private PlanCountComputation priorCounts;
-    private long orderIndexBytes;
-    private CountScheduleInput<K> fixedInput;
-    private CountSchedule<K> reschedule;
+    private IncumbentOrder<K> reschedule;
     private boolean checkingOrder;
     private SeedOutput<K> output;
     private SeedStartupGuard<K> startup;
@@ -321,8 +318,13 @@ final class SeedOptimization<K> implements AutoCloseable {
                     var ticket = orders.select();
                     try (var turn = ticket.begin()) {
                         if (ticket == fixed) {
-                            if (!reorder()) return false;
-                            PlanStep word = reschedule == null ? null : reschedule.witness();
+                            if (reschedule == null) {
+                                var opening = funding.minimumOpening();
+                                reschedule = new IncumbentOrder<>(original, opening, funding.goals(opening),
+                                        external, compiler.mode(), budget);
+                            }
+                            if (!reschedule.step()) return false;
+                            PlanStep word = reschedule.word();
                             closeOrder();
                             if (word != null) {
                                 checkingOrder = true;
@@ -516,49 +518,9 @@ final class SeedOptimization<K> implements AutoCloseable {
         return ++quantityIndex == quantityKeys.size() && finish("searched");
     }
 
-    // A retained word is a hint for this support only. A different
-    // order can remove its former loan. Never use failure of these
-    // particular counts to exclude a support or close a quantity.
-    private boolean reorder() {
-        if (reschedule != null) return reschedule.step();
-        var multiplicity = original.knownPatternTimes();
-        if (multiplicity == null) {
-            if (priorCounts == null) priorCounts = new PlanCountComputation(original.steps());
-            if (!priorCounts.step(budget)) {
-                long bytes = priorCounts.indexBytes();
-                if (bytes > orderIndexBytes) {
-                    if (!budget.tryReserveSpare(bytes - orderIndexBytes)) return true;
-                    orderIndexBytes = bytes;
-                }
-                return false;
-            }
-            original.retainCounts(priorCounts);
-            multiplicity = priorCounts.result();
-        }
-        priorCounts = null;
-        // With one active binding all repetitions are already ordered.
-        if (multiplicity.size() < 2) return true;
-        var opening = funding.minimumOpening();
-        fixedInput = CountScheduleInput.fixed(List.copyOf(original.recipes().values()), funding.goals(opening),
-                PlanningInventory.exactSnapshot(opening), external, budget);
-        if (fixedInput == null) return true;
-        var counts = new BigInteger[fixedInput.recipes.size()];
-        for (int i = 0; i < counts.length; i++) {
-            budget.check();
-            counts[i] = multiplicity.getOrDefault(fixedInput.recipes.get(i).id(), BigInteger.ZERO);
-        }
-        reschedule = new CountSchedule<>(fixedInput, counts, budget, true);
-        return false;
-    }
-
     private void closeOrder() {
-        priorCounts = null;
-        if (orderIndexBytes != 0) budget.release(orderIndexBytes);
-        orderIndexBytes = 0;
         if (reschedule != null) reschedule.close();
         reschedule = null;
-        if (fixedInput != null) fixedInput.close();
-        fixedInput = null;
         fixed = null;
         orders = null;
     }
@@ -628,6 +590,8 @@ final class SeedOptimization<K> implements AutoCloseable {
                 : new BackwardCoverability<>(actions, supplied, goals, searchExternal(),
                         displaced ? List.of() : macros, budget);
         searching.retainFrontier(displaced ? funding::restrictedReturn : null);
+        // Rescheduling the same counts may avoid a displaced loan. Its
+        // failure never closes a support or a quantity bound.
         if (quantityKeys == null && !macros.isEmpty() && !funding.allowed(original.seeds())) {
             orders = new AnytimeQueue(budget);
             fixed = orders.add("retained counts");
