@@ -237,7 +237,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         long turn = budget.serviceTicks();
         runStarted = before;
         measuringRun = true;
-        try {
+        try (var scope = budget.retained(scheduleContinuations)) {
             if (state != State.OPEN || stopped.getAsBoolean()) return;
             if (proofTask && incumbent != null) {
                 // The original-domain feasibility question is already settled.
@@ -251,7 +251,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // proof-only feedback; ordinary orders still seek their first plan.
             portfolioMode = goal;
             if (viewSearch != null) viewSearch.mode(portfolioMode);
-            scheduleContinuations.trim();
             if (!knownChoices.equals(choices)) checkedChoices = 0;
             knownChoices = choices;
             knownMaterials = materials;

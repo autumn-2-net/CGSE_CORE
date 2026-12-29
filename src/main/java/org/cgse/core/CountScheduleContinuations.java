@@ -7,7 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 
 /** Request-scoped, exclusively leased fixed-multiset work; never a negative result cache. */
-final class CountScheduleContinuations<K> implements AutoCloseable {
+final class CountScheduleContinuations<K> implements AutoCloseable, PlanningBudget.Reclaimable {
 
     private final RecipeCountModel<K> model;
     private final PlanningBudget budget;
@@ -23,23 +23,24 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
         programs = new CountProgramSummaries<>(budget);
     }
 
-    synchronized CountSchedule<K> acquire(BigInteger[] counts) {
-        for (var iterator = paused.iterator(); iterator.hasNext();) {
-            CountSchedule<K> result = iterator.next();
-            if (!result.sameCounts(counts)) continue;
-            iterator.remove();
-            budget.note("count_schedule_reuse", "resumed; exact_original_counts; same_request_model");
-            return result;
+    CountSchedule<K> acquire(BigInteger[] counts) {
+        synchronized (this) {
+            for (var iterator = paused.iterator(); iterator.hasNext();) {
+                CountSchedule<K> result = iterator.next();
+                if (!result.sameCounts(counts)) continue;
+                iterator.remove();
+                budget.note("count_schedule_reuse", "resumed; exact_original_counts; same_request_model");
+                return result;
+            }
         }
-        // Optional retained work must give way before admitting another
-        // scheduler when the shared request is already using most of its memory.
-        trim();
+        // Allocation can ask a parent scope to reclaim memory. Never hold
+        // the shared lease lock across that callback.
         return new CountSchedule<>(model, counts, budget).retainWitnessForAssembly();
     }
 
     synchronized boolean retain(CountSchedule<K> schedule) {
         budget.checkpoint();
-        if (!schedule.resumableIn(model, budget) || budget.availableBytes() < budget.reservedBytes()) return false;
+        if (!schedule.resumableIn(model, budget)) return false;
         if (paused.contains(schedule)) return true;
         // Leases are removed on acquisition, so parallel workers never mutate
         // one continuation concurrently. Reservations remain with the owner.
@@ -61,8 +62,24 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
         return paused.remove(0);
     }
 
-    synchronized void trim() {
-        if (budget.availableBytes() < budget.reservedBytes()) close();
+    @Override
+    public void trim(long request, PlanningBudget.Pressure level) {
+        if (level == PlanningBudget.Pressure.CACHE) {
+            programs.trim(request);
+            return;
+        }
+        // There is no lossless compact representation of a physical search.
+        // Only a required reservation may retire it. Drop optional copies of
+        // already published programs first, then only unleased FIFO entries.
+        if (level != PlanningBudget.Pressure.RETIRE) return;
+        synchronized (this) {
+            var it = witnesses.values().iterator();
+            while (it.hasNext() && budget.shortage(request) > 0) {
+                budget.release(it.next().bytes);
+                it.remove();
+            }
+            while (!paused.isEmpty() && budget.shortage(request) > 0) paused.remove(0).close();
+        }
     }
 
     @Override
@@ -97,7 +114,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
     }
 
     private void rememberWithinBudget(BigInteger[] counts, PlanStep program) {
-        if (budget.availableBytes() < budget.reservedBytes() || !budget.tryCacheCharge(counts.length)) return;
+        if (!budget.tryCacheCharge(counts.length)) return;
         // A supplied macro bypasses this pool. A per-push debit matters only
         // if this verified count vector actually uses the binding.
         if (model.batchSensitive(counts)) return;
@@ -119,7 +136,7 @@ final class CountScheduleContinuations<K> implements AutoCloseable {
                 pending.addAll(s.children());
             } else if (next instanceof PlanStep.Repeat r) pending.add(r.body());
         }
-        if (bytes > budget.availableBytes() / 16 || !budget.tryReserve(bytes)) return;
+        if (bytes > budget.availableBytes() / 16 || !budget.tryReserveSpare(bytes)) return;
         if (witnesses.size() == 16) {
             var iterator = witnesses.values().iterator();
             budget.release(iterator.next().bytes);
