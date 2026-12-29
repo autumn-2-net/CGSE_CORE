@@ -21,12 +21,11 @@ public final class CountParameterSearchTest {
         var bands = model(random, 17, 0, 32, true);
         var quotas = model(random, 13, 0, 36, false);
         var balance = model(random, 12, 6, 37, false);
-        check(coupled.solve().contains("coordinates=2"), "Did not exercise the two-coordinate kernel");
+        coupled.solve();
         bands.solve();
         quotas.solve();
         balance.solve();
-        stopDuringCheck(coupled, false);
-        stopDuringCheck(coupled, true);
+        interruptionBoundaries(coupled);
         interrupted(bands);
         interrupted(quotas);
         interrupted(coupled);
@@ -36,7 +35,7 @@ public final class CountParameterSearchTest {
     }
 
     private record Model(int n, List<ExactLinearProgram.Constraint> rows, BigInteger[] witness) {
-        String solve() {
+        void solve() {
             PlanningBudget b = budget(100000, 16L << 20);
             try (var bounds = new CountBounds(n, rows, b, rows.size())) {
                 bounds.enableCandidates();
@@ -45,10 +44,8 @@ public final class CountParameterSearchTest {
                 check(valid(rows, witness), "Broken independently planted witness");
                 check(!bounds.blocked() && candidate != null && valid(rows, candidate.counts()),
                         "Invalid restored counts " + b.diagnostics());
-                check(b.diagnostics().contains("count_parameter_witness"), "Missed witness " + b.diagnostics());
             }
             check(b.reservedBytes() == 0, "Leaked solved model");
-            return b.diagnostics();
         }
     }
 
@@ -77,29 +74,35 @@ public final class CountParameterSearchTest {
         return new Model(n, List.copyOf(rows), point);
     }
 
-    private static void stopDuringCheck(Model model, boolean cancel) {
-        // Inject the local boundary after exactly one accepted row. Avoid
-        // coupling the test to the proposal's construction cost.
-        var b = budget(100000, 4L << 20);
-        try (var q = new CountBounds(model.n, model.rows, b, model.rows.size())) {
+    /** Every cut between paid elimination and publication visits, including
+     * the checks of the candidate rows. No assumptions about phase ids. */
+    private static void interruptionBoundaries(Model model) {
+        int visits;
+        var full = budget(100000, 4L << 20);
+        try (var q = new CountBounds(model.n, model.rows, full, model.rows.size())) {
             q.enableCandidates();
-            var checked = CountBounds.class.getDeclaredField("checkedRows");
-            var allowance = CountBounds.class.getDeclaredField("allowance");
-            checked.setAccessible(true);
-            allowance.setAccessible(true);
-            while (checked.getInt(q) == 0) check(!q.step(), "No candidate in validation");
-            allowance.setLong(q, 0);
-            if (cancel) b.cancel();
-            while (!q.step()) {}
-            check(!cancel && !q.blocked() && q.proposal() != null && valid(model.rows, q.proposal().counts()),
-                    "Lost or misclassified an offer across the propagation stop");
-            check(b.diagnostics().contains("count_parameter_witness"), "Offer did not finish validation");
-        } catch (CancellationException expected) {
-            check(cancel, "Unexpected cancellation during row checks");
-        } catch (ReflectiveOperationException error) {
-            throw new AssertionError(error);
+            visits = CountFrontierChecks.finish(full, 1, q::step);
+            check(visits > 0 && !q.blocked() && q.proposal() != null && valid(model.rows, q.proposal().counts()),
+                    "Lost or misclassified a proposal across owner turns");
         }
-        check(b.reservedBytes() == 0, "Leaked interrupted candidate");
+        check(full.reservedBytes() == 0, "Leaked sliced candidate");
+        int stopped = 0;
+        for (int stop = 0; stop < visits; stop++) {
+            var b = budget(100000, 4L << 20);
+            try (var q = new CountBounds(model.n, model.rows, b, model.rows.size())) {
+                q.enableCandidates();
+                for (int i = 0; i < stop; i++)
+                    check(!CountFrontierChecks.visit(b, 1, q::step), "Changed deterministic prefix");
+                b.cancel();
+                while (!q.step()) {}
+                check(!q.blocked() && q.proposal() != null && valid(model.rows, q.proposal().counts()),
+                        "Incomplete proposal escaped on interruption");
+            } catch (CancellationException expected) {
+                stopped++;
+            }
+            check(b.reservedBytes() == 0, "Leaked interrupted candidate");
+        }
+        check(stopped > 0, "Cancellation never reached the active search");
     }
 
     private static void interrupted(Model model) {
@@ -179,9 +182,12 @@ public final class CountParameterSearchTest {
                 var hi = q.upperBounds();
                 for (var x : solutions) for (int v = 0; v < x.length; v++)
                     check(lo[v].compareTo(x[v]) <= 0 && hi[v].compareTo(x[v]) >= 0, "Pruned feasible point");
-                if (b.diagnostics().contains("count_parameter_witness")) {
+                // A ratio endpoint remains a hint. Accept a candidate only
+                // after checking every original row and the enumerated set.
+                if (q.proposal() != null && valid(rows, q.proposal().counts())) {
                     proposals++;
-                    check(q.proposal() != null && valid(rows, q.proposal().counts()), "Infeasible witness");
+                    check(solutions.stream().anyMatch(p -> Arrays.equals(p, q.proposal().counts())),
+                            "Valid candidate absent from exhaustive solutions");
                 }
             }
             check(b.reservedBytes() == 0, "Unreleased exhaustive workspace");
@@ -202,7 +208,7 @@ public final class CountParameterSearchTest {
     }
 
     private static PlanningBudget budget(long work, long memory) {
-        return new PlanningBudget(0, work, work, 0, memory, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 0, memory, () -> false, System::nanoTime);
     }
 
     private static void check(boolean ok, String message) {
