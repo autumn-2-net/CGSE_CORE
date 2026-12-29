@@ -24,23 +24,37 @@ final class CountObbt implements AutoCloseable {
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
-        if (lower.length > 64 || rows.size() > 256 || !CountBounds.supports(lower)) {
+        budget.wordOperations(0, lower.length);
+        if (!CountBounds.supports(lower) || rows.size() + 3L * lower.length > Integer.MAX_VALUE - 8L) {
             complete = true;
             return;
         }
-        long bytes = 2048L + 512L * lower.length + 32L * rows.size();
+        // The retained rows include both interval endpoints. A certificate
+        // can add the nonnegativity axiom and one multiplier per column.
+        budget.wordOperations(0, rows.size());
+        long bytes = 2048L + 1536L * lower.length + 320L * rows.size();
         if (!budget.tryReserve(bytes)) {
             complete = true;
             return;
         }
         memory = bytes;
-        this.rows.addAll(rows);
-        for (int i = 0; i < lower.length; i++) {
-            this.rows.add(bound(i, lower[i], true));
-            if (upper[i] != null) this.rows.add(bound(i, upper[i], false));
-            if (!lower[i].equals(upper[i])) variables.add(i);
+        try {
+            this.rows.addAll(rows);
+            var integral = new ArrayList<Integer>();
+            for (int i = 0; i < lower.length; i++) {
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                this.rows.add(bound(i, lower[i], true));
+                if (upper[i] != null) this.rows.add(bound(i, upper[i], false));
+                if (!lower[i].equals(upper[i])) {
+                    if (point != null && point[i].integral()) integral.add(i);
+                    else variables.add(i);
+                }
+            }
+            variables.addAll(integral);
+        } catch (RuntimeException | Error failed) {
+            close();
+            throw failed;
         }
-        if (point != null) variables.sort(Comparator.<Integer>comparingInt(i -> point[i].integral() ? 1 : 0).thenComparingInt(i -> i));
     }
 
     boolean step() {
@@ -53,6 +67,7 @@ final class CountObbt implements AutoCloseable {
             budget.check();
             int id = variables.get(cursor);
             if (linear == null) {
+                budget.wordOperations(0, lower.length);
                 BigInteger[] objective = new BigInteger[lower.length];
                 Arrays.fill(objective, BigInteger.ZERO);
                 objective[id] = side == 0 ? BigInteger.ONE.negate() : BigInteger.ONE;

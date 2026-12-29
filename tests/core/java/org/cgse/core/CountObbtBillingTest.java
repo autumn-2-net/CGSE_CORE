@@ -18,6 +18,8 @@ public final class CountObbtBillingTest {
 
     private static Control control(ExactLinearProgram.Constraint input, boolean integral) {
         var budget = new PlanningBudget(0, 100_000, () -> false);
+        // One scan each of the lower bound, source row, free axis and objective.
+        budget.wordOperations(0, 4);
         var rows = List.of(input, row(ONE.negate(), ZERO), row(ONE, TWO));
         int steps = 0;
         try (var lp = new ExactLinearProgram(1, rows, new BigInteger[]{ONE.negate()}, budget)) {
