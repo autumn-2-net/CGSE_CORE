@@ -12,7 +12,7 @@ public final class PropagationArithmeticTest {
             BigInteger.valueOf(Long.MIN_VALUE), BigInteger.valueOf(Long.MAX_VALUE),
             BigInteger.ONE.shiftLeft(63), BigInteger.ONE.shiftLeft(129).negate()};
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (BigInteger a : VALUES) for (BigInteger b : VALUES)
             check(a.multiply(b).equals(CheckedAmounts.product(a, b)), "signed product");
         for (int i = 0; i <= 64; i++) for (int j = 0; j <= 64; j++) {
@@ -21,14 +21,11 @@ public final class PropagationArithmeticTest {
             check(a.multiply(b).equals(CheckedAmounts.product(a, b)), "negative powers of two");
             check(a.multiply(b.negate()).equals(CheckedAmounts.product(a, b.negate())), "mixed signs");
         }
-        var addProduct = CountBounds.class.getDeclaredMethod("addProduct", BigInteger.class, BigInteger.class, BigInteger.class);
-        addProduct.setAccessible(true);
         for (BigInteger sum : VALUES) for (BigInteger a : VALUES) for (BigInteger b : VALUES)
-            check(sum.add(a.multiply(b)).equals(addProduct.invoke(null, sum, a, b)), "multiply-add overflow");
-        var residual = CountBounds.class.getDeclaredMethod("residual", BigInteger.class, BigInteger.class, BigInteger.class, BigInteger.class);
-        residual.setAccessible(true);
+            check(sum.add(a.multiply(b)).equals(CountBounds.addProduct(sum, a, b)), "multiply-add overflow");
         for (BigInteger limit : VALUES) for (BigInteger finite : VALUES) for (BigInteger coefficient : VALUES) for (BigInteger bound : VALUES)
-            check(limit.subtract(finite.subtract(coefficient.multiply(bound))).equals(residual.invoke(null, limit, finite, coefficient, bound)),
+            check(limit.subtract(finite.subtract(coefficient.multiply(bound))).equals(
+                    CountBounds.addProduct(limit.subtract(finite), coefficient, bound)),
                     "residual overflow or cancellation");
         for (BigInteger limit : VALUES) for (BigInteger coefficient : VALUES) if (coefficient.signum() < 0) {
             // The kernel may propagate in translated, signed coordinates.

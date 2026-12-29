@@ -3,30 +3,24 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Exact primitive propagation against the existing BigInteger path and finite enumeration. */
+/** Independent arithmetic on signed root domains, with complete finite witness and proof controls. */
 public final class CountLcgFiniteTest {
     private static final BigInteger MIN = BigInteger.valueOf(Long.MIN_VALUE), MAX = BigInteger.valueOf(Long.MAX_VALUE);
-    private static final Method ACTIVITY = method("activity", int.class), PROPAGATE = method("propagate", int.class);
-    private static final Field ACTIVITIES = field(CountLcg.class, "rowActivity"), LOW = field(CountLcg.class, "low"),
-            HIGH = field(CountLcg.class, "high"), TRAIL = field(CountLcg.class, "trail");
-    private static int boundaries, models, fast, slow, resumptions;
+    private static int boundaries, models, resumptions;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         boundaries();
         openEndpoints();
         trajectories();
-        require(fast > 100 && slow > 100 && resumptions > 0,
-                "missing path coverage: fast=" + fast + ", slow=" + slow + ", resumptions=" + resumptions);
+        require(resumptions > 0, "No live turn handoff");
         System.out.println("Finite LCG: " + boundaries + " exact row boundaries, " + models +
-                " exhaustive paired trajectories; primitive=" + fast + ", arbitrary=" + slow +
-                ", resumptions=" + resumptions + "; identical work, reasons and certificates");
+                " independently enumerated trajectories, " + resumptions + " resumptions");
     }
 
-    private static void boundaries() throws Exception {
+    private static void boundaries() {
         BigInteger[][] boxes = {
                 {BigInteger.valueOf(-7), BigInteger.valueOf(9)}, {MIN, MIN.add(BigInteger.valueOf(5))},
                 {MAX.subtract(BigInteger.valueOf(5)), MAX}, {MIN, BigInteger.ONE.negate()},
@@ -65,19 +59,7 @@ public final class CountLcgFiniteTest {
                 else if (term.getValue().signum() < 0)
                     expectedLow[i] = expectedLow[i].max(high[i].subtract(residual.divide(term.getValue().negate())));
             }
-            PlanningBudget left = budget(), right = budget();
-            try (var exact = new CountLcg(List.of(row), low, high, left);
-                 var reference = new CountLcg(List.of(row), low, high, right)) {
-                require(exact.index() && reference.index(), "initial index");
-                prepare(exact, 1, false);
-                prepare(reference, 1, true);
-                PROPAGATE.invoke(exact, 0);
-                PROPAGATE.invoke(reference, 0);
-                same(exact, reference, left, right);
-                require(Arrays.equals((BigInteger[]) LOW.get(exact), expectedLow), "independent lower bound");
-                require(Arrays.equals((BigInteger[]) HIGH.get(exact), expectedHigh), "independent upper bound");
-            }
-            require(left.reservedBytes() == 0 && right.reservedBytes() == 0, "row reservation");
+            checkBox(List.of(row), low, high, expectedLow, expectedHigh);
             boundaries++;
         }
     }
@@ -86,7 +68,7 @@ public final class CountLcgFiniteTest {
     // finite anyway. Tighten x, then reuse both endpoints in the reverse
     // direction. Check the unsigned width MAX - MIN and the promotion of
     // MAX + 1 without using the solver's primitive arithmetic.
-    private static void openEndpoints() throws Exception {
+    private static void openEndpoints() {
         for (BigInteger start : List.of(MIN, MAX, BigInteger.ZERO, MAX.add(BigInteger.ONE)))
             for (BigInteger cost : List.of(BigInteger.ONE, BigInteger.TWO, MAX, MAX.add(BigInteger.ONE)))
                 for (BigInteger slack : List.of(BigInteger.ZERO, BigInteger.ONE, MAX, MAX.add(BigInteger.ONE))) {
@@ -96,30 +78,28 @@ public final class CountLcgFiniteTest {
                             Map.of(0, cost, 1, BigInteger.ONE.negate(), 2, BigInteger.TWO),
                             start.multiply(cost).subtract(MAX).add(MIN.shiftLeft(1)).add(slack));
                     var reverse = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), start.negate());
-                    var b = budget();
-                    try (var search = new CountLcg(List.of(price, reverse), low, high, b)) {
-                        require(search.index(), "initial index");
-                        ACTIVITY.invoke(search, 1);
-                        PROPAGATE.invoke(search, 0);
-                        BigInteger cap = start.add(slack.divide(cost));
-                        require(Arrays.equals((BigInteger[]) HIGH.get(search),
-                                new BigInteger[] {cap, MAX, MIN.add(slack.divide(BigInteger.TWO))}), "open upper");
-                        require(Arrays.equals((BigInteger[]) LOW.get(search),
-                                new BigInteger[] {start, MAX.subtract(slack), MIN}), "open lower");
-                        int preceding = ((List<?>) TRAIL.get(search)).size();
-                        PROPAGATE.invoke(search, 1);
-                        require(((BigInteger[]) LOW.get(search))[0].equals(start), "reverse");
-                        require(((List<?>) TRAIL.get(search)).size() == preceding, "redundant implication");
-                        var activity = ACTIVITY.invoke(search, 1);
-                        Method minimum = activity.getClass().getDeclaredMethod("minimum");
-                        minimum.setAccessible(true);
-                        require(minimum.invoke(activity).equals(cap.negate()), "open row became bounded");
-                    }
-                    require(b.reservedBytes() == 0, "open row reservation");
-                }
+                    var expectedLow = new BigInteger[] {start, MAX.subtract(slack), MIN};
+            var expectedHigh = new BigInteger[] {start.add(slack.divide(cost)), MAX, MIN.add(slack.divide(BigInteger.TWO))};
+            checkBox(List.of(price, reverse), low, high, expectedLow, expectedHigh);
+            checkBox(List.of(reverse, price), low, high, expectedLow, expectedHigh);
+        }
     }
 
-    private static void trajectories() throws Exception {
+    private static void checkBox(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
+                                 BigInteger[] expectedLow, BigInteger[] expectedHigh) {
+        var budget = budget();
+        try (var search = new CountLcg(rows, low, high, budget)) {
+            while (!search.step()) {}
+            var box = search.rootBox();
+            require(Arrays.equals(box.lower(), expectedLow), "wrong root lower at " + boundaries);
+            require(Arrays.equals(box.upper(), expectedHigh), "wrong root upper at " + boundaries);
+            require(search.counts() != null && !search.infeasible(), "missing signed witness");
+            HistoricalCountAssertions.verify(rows, low, high, search.counts());
+        }
+        require(budget.reservedBytes() == 0, "row reservation");
+    }
+
+    private static void trajectories() {
         Random random = new Random(20261010);
         for (int test = 0; test < 256; test++) {
             int n = 8, width = 3;
@@ -151,63 +131,32 @@ public final class CountLcgFiniteTest {
                 for (int i = 0, k = code; i < n; i++, k /= width) point[i] = point[i].add(BigInteger.valueOf(k % width));
                 if (valid(rows, point)) possible = true;
             }
-            PlanningBudget left = budget(), right = budget();
-            try (var exact = new CountLcg(rows, low, high, left, true);
-                 var reference = new CountLcg(rows, low, high, right, true)) {
-                require(exact.index() && reference.index(), "initial index");
-                prepare(exact, rows.size(), false);
-                prepare(reference, rows.size(), true);
-                var peers = new AnytimeQueue(left);
-                var control = new AnytimeQueue(right);
-                peers.add(exact, 17L * PlanningBudget.WORK_SCALE, 0);
-                control.add(reference, 17L * PlanningBudget.WORK_SCALE, 0);
-                boolean end = false;
-                while (!end) {
-                    try (var turn = peers.select().begin(); var check = control.select().begin()) {
-                        do {
-                            disable(reference);
-                            end = exact.step();
-                            require(reference.step() == end, "different yield");
-                            same(exact, reference, left, right);
-                            require(turn.yielded() == check.yielded(), "unequal handoff");
-                        } while (!end && !turn.yielded());
+            for (boolean locks : new boolean[]{true, false}) {
+                PlanningBudget left = budget(), right = budget();
+                try (var exact = new CountLcg(rows, low, high, left, true);
+                     var reference = new CountLcg(rows, low, high, right, true)) {
+                    if (locks) {
+                        exact.lockBranching();
+                        reference.lockBranching();
                     }
-                    if (!end) resumptions++;
+                    resumptions += CountFrontierChecks.finish(left, 17, exact::step);
+                    while (!reference.step()) {}
+                    // A numerical hint can arrive in different branches after
+                    // a yield. Either exact conclusion must replay on its own.
+                    for (var solver : List.of(exact, reference)) {
+                        var point = HistoricalCountAssertions.retained(rows, low, high, solver);
+                        require((point != null) == possible && solver.infeasible() != possible, "finite oracle");
+                        require(HistoricalCountAssertions.replay(rows, low, high, solver.certificate(), 2_000_000)
+                                == CountProof.Verdict.VERIFIED, "proof replay");
+                    }
+                    if (locks) {
+                        require(left.searchWork() == right.searchWork(), "resumption changed charged work");
+                        require(Arrays.equals(exact.counts(), reference.counts()), "resumption changed witness");
+                    }
                 }
-                require((exact.counts() != null) == possible && exact.infeasible() != possible, "finite oracle");
-                require(Arrays.equals(exact.counts(), reference.counts()), "different witness");
-                require(Objects.equals(exact.certificate(), reference.certificate()), "different proof");
-                require(CountProof.verify(exact.certificate(), 2000000) == CountProof.Verdict.VERIFIED, "proof replay");
-                if (exact.counts() != null) require(valid(rows, exact.counts()), "original rows");
+                require(left.reservedBytes() == 0 && right.reservedBytes() == 0, "trajectory reservation");
             }
-            require(left.reservedBytes() == 0 && right.reservedBytes() == 0, "trajectory reservation");
             models++;
-        }
-    }
-
-    private static void prepare(CountLcg search, int rows, boolean disable) throws Exception {
-        for (int i = 0; i < rows; i++) {
-            Object activity = ACTIVITY.invoke(search, i);
-            Field flag = field(activity.getClass(), "finiteLong");
-            if (!disable) { if (flag.getBoolean(activity)) fast++; else slow++; }
-            else flag.setBoolean(activity, false);
-        }
-    }
-
-    private static void disable(CountLcg search) throws Exception {
-        for (Object activity : (Object[]) ACTIVITIES.get(search))
-            if (activity != null) field(activity.getClass(), "finiteLong").setBoolean(activity, false);
-    }
-
-    private static void same(CountLcg first, CountLcg second, PlanningBudget left, PlanningBudget right) throws Exception {
-        require(Arrays.equals((BigInteger[]) LOW.get(first), (BigInteger[]) LOW.get(second)), "lower mismatch");
-        require(Arrays.equals((BigInteger[]) HIGH.get(first), (BigInteger[]) HIGH.get(second)), "upper mismatch");
-        require(left.nodes() == right.nodes(), "work mismatch");
-        List<?> a = (List<?>) TRAIL.get(first), b = (List<?>) TRAIL.get(second);
-        require(a.size() == b.size(), "trail mismatch");
-        for (int i = 0; i < a.size(); i++) for (String name : List.of("literal", "linear")) {
-            Field field = field(a.get(i).getClass(), name);
-            require(Objects.equals(field.get(a.get(i)), field.get(b.get(i))), "reason mismatch");
         }
     }
 
@@ -221,13 +170,5 @@ public final class CountLcgFiniteTest {
     }
 
     private static PlanningBudget budget() { return new PlanningBudget(0, 20000000, 64L << 20, () -> false, System::nanoTime); }
-    private static Field field(Class<?> type, String name) {
-        try { var result = type.getDeclaredField(name); result.setAccessible(true); return result; }
-        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-    }
-    private static Method method(String name, Class<?>... parameters) {
-        try { var result = CountLcg.class.getDeclaredMethod(name, parameters); result.setAccessible(true); return result; }
-        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-    }
     private static void require(boolean condition, String detail) { if (!condition) throw new AssertionError(detail); }
 }

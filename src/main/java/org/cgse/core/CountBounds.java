@@ -868,12 +868,6 @@ final class CountBounds implements AutoCloseable {
         return (positive ? hi != null && next.compareTo(hi) >= 0 : next.compareTo(lo) <= 0) ? null : next;
     }
 
-    /** Remove the chosen term from a row minimum before comparing the remainder with its limit. */
-    static BigInteger residual(BigInteger limit, BigInteger minimum, BigInteger coefficient, BigInteger bound) {
-        BigInteger slack = limit.subtract(minimum);
-        return bound == null ? slack : addProduct(slack, coefficient, bound);
-    }
-
     /** For a negative coefficient the floor is ceil(limit / coefficient).
      *  The caller intersects it with the current, possibly signed interval. */
     static BigInteger lowerQuotient(BigInteger limit, BigInteger coefficient) {

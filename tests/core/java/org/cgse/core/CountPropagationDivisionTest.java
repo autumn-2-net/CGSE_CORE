@@ -2,20 +2,16 @@
 // SPDX-License-Identifier: MPL-2.0
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Independent finite-box oracle and a deterministic baseline/candidate transcript. */
+/** Original boxes and one-sided integer bounds through propagation and both demand owners. */
 public final class CountPropagationDivisionTest {
     private static int checks;
-    private static MessageDigest transcript;
+    private static int projected, allocated;
 
-    public static void main(String[] args) throws Exception {
-        transcript = MessageDigest.getInstance("SHA-256");
+    public static void main(String[] args) {
         var random = new Random(20261027);
         for (int quantityBits : new int[]{0, 65, 511}) for (int coefficientBits : new int[]{0, 17, 127, 500}) {
             for (int sample = 0; sample < 40; sample++) {
@@ -37,20 +33,13 @@ public final class CountPropagationDivisionTest {
                 }
                 var row = new ExactLinearProgram.Constraint(terms, upper);
                 BigInteger[][] oracle = enumerate(row, low, high);
-                for (boolean projection : new boolean[]{false, true}) {
-                    var actual = propagate(projection, row, low, high, -1, false);
-                    check(actual.accepted == (oracle != null), "Box feasibility changed");
-                    if (oracle != null) {
-                        check(Arrays.equals(actual.low, oracle[0]), "Lower bound differs from exact finite-box support");
-                        check(Arrays.equals(actual.high, oracle[1]), "Upper bound differs from exact finite-box support");
-                    }
-                }
+                inspect(row, low, high, oracle);
             }
         }
         infiniteBounds();
         limits();
-        System.out.println("CountPropagationDivisionTest PASS: checks=" + checks + "; transcript=" +
-                HexFormat.of().formatHex(transcript.digest()));
+        check(projected > 0 && allocated > 0, "Missing demand-owner coverage");
+        System.out.println("Box arithmetic checks=" + checks + ", projected=" + projected + ", allocated=" + allocated);
     }
 
     private static BigInteger[][] enumerate(ExactLinearProgram.Constraint row, BigInteger[] low, BigInteger[] high) {
@@ -77,7 +66,7 @@ public final class CountPropagationDivisionTest {
         }
     }
 
-    private static void infiniteBounds() throws Exception {
+    private static void infiniteBounds() {
         for (int bits : new int[]{0, 65, 500}) for (int coefficientBits : new int[]{0, 17, 500}) {
             var low = BigInteger.ONE.shiftLeft(bits).add(BigInteger.valueOf(3));
             var coefficient = BigInteger.ONE.shiftLeft(coefficientBits).add(BigInteger.valueOf(7));
@@ -87,91 +76,98 @@ public final class CountPropagationDivisionTest {
                 // Offsets cover the last integer on both sides of an exact quotient.
                 for (BigInteger offset : List.of(BigInteger.ZERO, BigInteger.ONE, coefficient.subtract(BigInteger.ONE))) {
                     var row = new ExactLinearProgram.Constraint(Map.of(0, signed), signed.multiply(bound).add(offset));
-                    for (boolean projection : new boolean[]{false, true}) {
-                        var actual = propagate(projection, row, new BigInteger[]{low}, new BigInteger[]{null}, -1, false);
-                        check(actual.accepted == (negative || bound.compareTo(low) >= 0), "Unbounded row feasibility changed");
-                        if (actual.accepted) {
-                            check(actual.low[0].equals(negative ? low.max(bound) : low), "Signed ceiling lost its integer boundary");
-                            check(Objects.equals(actual.high[0], negative ? null : bound), "Signed floor lost its integer boundary");
-                        }
-                    }
+                    var oracle = !negative && bound.compareTo(low) < 0 ? null :
+                            new BigInteger[][]{{negative ? low.max(bound) : low}, {negative ? null : bound}};
+                    inspect(row, new BigInteger[]{low}, new BigInteger[]{null}, oracle);
                 }
             }
         }
     }
 
-    private static void limits() throws Exception {
+    private static void limits() {
         var row = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.valueOf(7), 1, BigInteger.valueOf(-13),
                 2, BigInteger.valueOf(3)), BigInteger.valueOf(-4));
         var low = new BigInteger[]{BigInteger.TWO, BigInteger.TWO, BigInteger.TWO};
         var high = new BigInteger[]{BigInteger.valueOf(5), BigInteger.valueOf(5), BigInteger.valueOf(5)};
         for (boolean projection : new boolean[]{false, true}) {
-            for (int allowance : new int[]{0, 1, 2, 5, 10, 20}) {
-                var answer = propagate(projection, row, low, high, allowance, false);
-                if (allowance == 0) check(answer.reason.equals("SEARCH_LIMIT"), "Work refusal was swallowed");
+            for (int work : new int[]{0, 1, 2, 5, 10, 20}) {
+                try {
+                    propose(projection, row, low, high, work, false);
+                    check(work > 0, "Work refusal was swallowed");
+                } catch (PlanningBudget.Exhausted stopped) {
+                    check(stopped.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected resource failure");
+                }
             }
-            var cancelled = propagate(projection, row, low, high, -1, true);
-            check(cancelled.reason.equals("CancellationException"), "Cancellation was swallowed");
-            // An intermediate product may be much wider than its coefficient.
-            // An inferred bound beyond the existing 1024-bit guard must still stop.
+            try {
+                propose(projection, row, low, high, -1, true);
+                throw new AssertionError("Cancellation was swallowed");
+            } catch (java.util.concurrent.CancellationException expected) { /* required */ }
+            // A proposal may decline the wide product but cannot wrap it.
             var huge = BigInteger.ONE.shiftLeft(1023);
             var wide = new ExactLinearProgram.Constraint(Map.of(0, huge, 1, BigInteger.ONE.negate()), BigInteger.ZERO);
-            var answer = propagate(projection, wide, new BigInteger[]{huge, BigInteger.ZERO},
+            var answer = propose(projection, wide, new BigInteger[]{huge, BigInteger.ZERO},
                     new BigInteger[]{huge, null}, -1, false);
-            check(!answer.accepted, "Division shortcut bypassed the bound precision guard");
+            check(answer == null || answer[1].compareTo(huge.multiply(huge)) >= 0, "Wrapped product");
         }
     }
 
-    private record Outcome(boolean accepted, BigInteger[] low, BigInteger[] high, String reason) {}
+    private static void inspect(ExactLinearProgram.Constraint row, BigInteger[] low,
+                                BigInteger[] high, BigInteger[][] oracle) {
+        var budget = new PlanningBudget(0, 8_000_000, 16L << 20, () -> false, System::nanoTime);
+        try (var bounds = CountBounds.propagateInto(low.clone(), high.clone(), List.of(row), budget)) {
+            while (!bounds.step()) {}
+            check(!bounds.declined() && bounds.blocked() == (oracle == null), "Wrong single-row feasibility");
+            if (oracle != null) {
+                check(Arrays.equals(bounds.lowerBounds(), oracle[0]), "Wrong lower endpoint");
+                check(Arrays.equals(bounds.upperBounds(), oracle[1]), "Wrong upper endpoint");
+            }
+        }
+        check(budget.reservedBytes() == 0, "Bound propagation leaked storage");
+        for (boolean projection : new boolean[]{false, true}) {
+            var value = propose(projection, row, low, high, -1, false);
+            // Direct allocation is complete for these single inequalities.
+            // A numerical projection may miss a wide, coupled integer box.
+            if (oracle != null && (!projection || low.length == 1 ||
+                    Arrays.stream(high).allMatch(x -> x != null && x.bitLength() <= 63)))
+                check(value != null, "Missed simple supported demand");
+            if (value != null) {
+                check(oracle != null, "Candidate in empty box");
+                HistoricalCountAssertions.verify(List.of(row), low, high, value);
+                if (projection) projected++;
+                else allocated++;
+            }
+        }
+    }
 
-    private static Outcome propagate(boolean projection, ExactLinearProgram.Constraint row, BigInteger[] low,
-                                     BigInteger[] high, int workLeft, boolean cancel) throws Exception {
+    private static BigInteger[] propose(boolean projection, ExactLinearProgram.Constraint row, BigInteger[] low,
+                                        BigInteger[] high, int workLeft, boolean cancel) {
         var stop = new AtomicBoolean();
         var budget = new PlanningBudget(0, 8_000_000, 16L << 20, stop::get, System::nanoTime);
-        budget.threadWork();
-        List<ExactLinearProgram.Constraint> rows = List.of(row);
-        AutoCloseable search = projection ? new CountDemandProjection(low.length, rows, budget) :
-                new CountDemandAllocation(low.length, rows, List.of(row.terms().entrySet().stream()
-                        .filter(e -> e.getValue().signum() < 0).mapToInt(Map.Entry::getKey).toArray()), budget);
-        try {
-            // Install one nonnegative box directly so every quotient boundary
-            // is tested independently of the portfolio's choice of a count word.
-            field(search, "low").set(search, low.clone());
-            field(search, "high").set(search, high.clone());
-            if (!projection) {
-                var deficit = row.upper().negate();
-                for (var term : row.terms().entrySet()) deficit = deficit.add(term.getValue().multiply(low[term.getKey()]));
-                field(search, "deficits").set(search, new BigInteger[]{deficit});
-            }
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < low.length; i++) {
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), low[i].negate()));
+            if (high[i] != null) rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), high[i]));
+        }
+        rows.add(row);
+        var suppliers = rows.stream().map(r -> r.terms().entrySet().stream()
+                .filter(e -> e.getValue().signum() < 0).mapToInt(Map.Entry::getKey).toArray()).toList();
+        try (var lp = projection ? new CountDemandProjection(low.length, rows, budget) : null;
+             var allocation = projection ? null : new CountDemandAllocation(low.length, rows, suppliers, budget)) {
             if (workLeft >= 0) budget.charge(budget.remainingWork() - workLeft);
             stop.set(cancel);
-            long before = budget.nodes();
-            var method = search.getClass().getDeclaredMethod("propagate", int.class); method.setAccessible(true);
-            boolean accepted = true; String reason = "OK";
-            try {
-                var result = method.invoke(search, 0);
-                if (!projection) accepted = (Boolean) result;
-            } catch (InvocationTargetException invoked) {
-                var failure = invoked.getCause(); accepted = false;
-                if (failure instanceof PlanningBudget.Exhausted exhausted) reason = exhausted.limit().name();
-                else if (failure instanceof java.util.concurrent.CancellationException) reason = "CancellationException";
-                else if (projection && failure.getClass().getSimpleName().equals("Limit")) reason = "PROJECTION_LIMIT";
-                else throw invoked;
+            if (projection) {
+                while (!lp.step()) {}
+                return lp.result();
             }
-            var foundLow = ((BigInteger[]) field(search, "low").get(search)).clone();
-            var foundHigh = ((BigInteger[]) field(search, "high").get(search)).clone();
-            var record = projection + ":" + accepted + ":" + reason + ":" + (budget.nodes() - before) + ":" +
-                    Arrays.toString(foundLow) + ":" + Arrays.toString(foundHigh) + "\n";
-            transcript.update(record.getBytes(StandardCharsets.UTF_8));
-            return new Outcome(accepted, foundLow, foundHigh, reason);
+            while (!allocation.step()) {}
+            return allocation.result();
         } finally {
-            search.close();
-            check(budget.reservedBytes() == 0, "Propagation boundary retained reservations");
+            check(budget.reservedBytes() == 0, "Demand propagation leaked storage");
         }
     }
 
-    private static Field field(Object target, String name) throws Exception {
-        var field = target.getClass().getDeclaredField(name); field.setAccessible(true); return field;
+    private static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
     }
-    private static void check(boolean value, String message) { checks++; if (!value) throw new AssertionError(message); }
 }

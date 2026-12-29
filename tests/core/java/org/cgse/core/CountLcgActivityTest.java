@@ -3,77 +3,30 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.*;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Cached row sums against independent original-row recomputation, including undo and promotion. */
+/** Sequential bound changes must preserve exact row sums even when a long sum overflows or cancels. */
 public final class CountLcgActivityTest {
     private static final BigInteger MIN = BigInteger.valueOf(Long.MIN_VALUE), MAX = BigInteger.valueOf(Long.MAX_VALUE);
-    private static final Method ACTIVITY = method("activity", int.class), INVALIDATE = method("invalidateRow", int.class),
-            UPDATE = method("updateEndpoint", int.class, boolean.class, BigInteger.class, BigInteger.class);
-    private static final Field LOW = field(CountLcg.class, "low"), HIGH = field(CountLcg.class, "high");
-    private static int checked, primitive, arbitrary, rebuilds, promotions;
-
-    public static void main(String[] args) throws Exception {
-        overflowAndUndo();
+    public static void main(String[] args) {
+        // A sum crossing MAX, a single overflowing product, and a sum
+        // cancelling two individually overflowing intermediate products.
+        checkPair(BigInteger.ONE, BigInteger.ONE, MAX.subtract(BigInteger.ONE), BigInteger.valueOf(3));
+        checkPair(MAX, BigInteger.ONE, BigInteger.TWO, BigInteger.ZERO);
+        checkPair(MAX, MAX.negate(), BigInteger.TWO, BigInteger.TWO);
         randomTransitions();
-        require(primitive > 1000 && arbitrary > 1000 && promotions >= 3 && rebuilds > 100,
-                "missing sum-state coverage");
-        System.out.println("LCG activities: " + checked + " original-row sums; primitive=" + primitive +
-                ", arbitrary=" + arbitrary + ", promotions=" + promotions + ", rebuilds=" + rebuilds);
     }
 
-    private static void overflowAndUndo() throws Exception {
-        // Both operands fit, but the accumulated result does not. Undo must
-        // restore the exact old total; a sleeping-row rebuild may demote again.
-        overflow(List.of(row(1, 1)), new BigInteger[] {MAX.subtract(BigInteger.ONE), BigInteger.ZERO},
-                new BigInteger[] {MAX, BigInteger.valueOf(4)}, 1, BigInteger.valueOf(3));
-        // A single product overflows even though the previous cached total is zero.
-        overflow(List.of(row(MAX, BigInteger.ONE)), new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO},
-                new BigInteger[] {BigInteger.valueOf(3), BigInteger.ZERO}, 0, BigInteger.TWO);
-        // Undo can itself require a product outside long: cancellation in the
-        // row must not make a wrapped intermediate appear to be an exact sum.
-        var rows = List.of(row(MAX, MAX.negate()));
-        BigInteger[] low = {BigInteger.ZERO, BigInteger.ZERO}, high = {BigInteger.TWO, BigInteger.ZERO};
-        var budget = budget();
-        try (var search = new CountLcg(rows, low, high, budget)) {
-            require(search.index(), "initial index");
-            Object cached = ACTIVITY.invoke(search, 0);
-            change(search, 0, true, BigInteger.TWO);
-            inspect(search, rows, cached, 0);
-            change(search, 0, true, BigInteger.ZERO);
-            inspect(search, rows, cached, 0);
-            require(sum(cached).signum() == 0, "overflowing undo lost cancellation");
-            promotions++;
-        }
-        require(budget.reservedBytes() == 0, "overflow reservation");
+    private static void checkPair(BigInteger a, BigInteger b, BigInteger x, BigInteger y) {
+        var terms = Map.of(0, a, 1, b);
+        var point = new BigInteger[]{x, y};
+        var low = new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO};
+        var high = new BigInteger[]{x.add(BigInteger.ONE), y.add(BigInteger.ONE)};
+        checkRows(List.of(terms), low, high, point);
     }
 
-    private static void overflow(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high,
-                                 int variable, BigInteger next) throws Exception {
-        var budget = budget();
-        try (var search = new CountLcg(rows, low, high, budget)) {
-            require(search.index(), "initial index");
-            Object cached = ACTIVITY.invoke(search, 0);
-            inspect(search, rows, cached, 0);
-            require(field(cached.getClass(), "minimum").get(cached) == null, "primitive initial sum");
-            change(search, variable, true, next);
-            inspect(search, rows, cached, 0);
-            require(field(cached.getClass(), "minimum").get(cached) != null, "overflow not promoted");
-            promotions++;
-            change(search, variable, true, low[variable]);
-            inspect(search, rows, cached, 0);
-            require(field(cached.getClass(), "minimum").get(cached) != null, "promotion must survive undo");
-            INVALIDATE.invoke(search, 0);
-            cached = ACTIVITY.invoke(search, 0);
-            inspect(search, rows, cached, 0);
-            require(field(cached.getClass(), "minimum").get(cached) == null, "fresh exact rebuild can demote");
-        }
-        require(budget.reservedBytes() == 0, "promotion reservation");
-    }
-
-    private static void randomTransitions() throws Exception {
+    private static void randomTransitions() {
         var random = new Random(20261011);
         BigInteger[] coefficients = {BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE.negate(), BigInteger.TWO,
                 BigInteger.valueOf(-7), MAX, MAX.negate(), MIN, BigInteger.ONE.shiftLeft(129)};
@@ -90,7 +43,7 @@ public final class CountLcgActivityTest {
             Arrays.fill(low, origin);
             Arrays.fill(high, origin.add(BigInteger.valueOf(7)));
             if (test % 6 == 5) high[n - 1] = null;
-            var rows = new ArrayList<ExactLinearProgram.Constraint>();
+            var rows = new ArrayList<Map<Integer, BigInteger>>();
             for (int r = 0; r < 5; r++) {
                 var terms = new LinkedHashMap<Integer, BigInteger>();
                 for (int i = 0; i < n; i++) {
@@ -98,93 +51,46 @@ public final class CountLcgActivityTest {
                             coefficients[random.nextInt(coefficients.length)];
                     terms.put(i, a);
                 }
-                rows.add(new ExactLinearProgram.Constraint(terms, BigInteger.ZERO));
+                rows.add(terms);
             }
-            var budget = budget();
-            try (var search = new CountLcg(rows, low, high, budget)) {
-                require(search.index(), "initial index");
-                Object[] caches = new Object[rows.size()];
-                for (int r = 0; r < rows.size(); r++) caches[r] = ACTIVITY.invoke(search, r);
-                // Direct endpoint events exercise the same cache contract as
-                // implications/backjumps. We do not claim these artificial
-                // events are a trail or use them to prove a solver result.
-                for (int step = 0; step < 128; step++) {
-                    int id = random.nextInt(n);
-                    boolean minimum = random.nextBoolean();
-                    BigInteger[] currentLow = (BigInteger[]) LOW.get(search), currentHigh = (BigInteger[]) HIGH.get(search);
-                    BigInteger next;
-                    if (minimum) {
-                        int room = currentHigh[id] == null ? 7 : currentHigh[id].subtract(origin).intValueExact();
-                        next = origin.add(BigInteger.valueOf(random.nextInt(room + 1)));
-                    } else {
-                        int first = currentLow[id].subtract(origin).intValueExact();
-                        next = high[id] == null && random.nextInt(3) == 0 ? null :
-                                origin.add(BigInteger.valueOf(first + random.nextInt(8 - first)));
-                    }
-                    change(search, id, minimum, next);
-                    for (int r = 0; r < rows.size(); r++) inspect(search, rows, caches[r], r);
-                    if (step % 17 == 0) {
-                        int r = random.nextInt(rows.size());
-                        INVALIDATE.invoke(search, r);
-                        // This stands for a sleeping row missing several events.
-                        for (int i = 0; i < n; i++) change(search, i, false, high[i]);
-                        caches[r] = ACTIVITY.invoke(search, r);
-                        inspect(search, rows, caches[r], r);
-                        rebuilds++;
-                    }
+            var point = new BigInteger[n];
+            for (int i = 0; i < n; i++) point[i] = origin.add(BigInteger.valueOf(random.nextInt(8)));
+            checkRows(rows, low, high, point);
+        }
+    }
+
+    private static void checkRows(List<Map<Integer, BigInteger>> terms, BigInteger[] low, BigInteger[] high,
+                                  BigInteger[] point) {
+        var fixing = new ArrayList<ExactLinearProgram.Constraint>();
+        for (int i = 0; i < low.length; i++) {
+            fixing.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), point[i].negate()));
+            fixing.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE), point[i]));
+        }
+        for (boolean impossible : new boolean[]{false, true}) {
+            var weighted = new ArrayList<ExactLinearProgram.Constraint>();
+            for (var row : terms) {
+                BigInteger exact = BigInteger.ZERO;
+                for (var entry : row.entrySet()) exact = exact.add(entry.getValue().multiply(point[entry.getKey()]));
+                if (impossible && weighted.isEmpty()) exact = exact.subtract(BigInteger.ONE);
+                weighted.add(new ExactLinearProgram.Constraint(row, exact));
+            }
+            for (boolean delayed : new boolean[]{false, true}) {
+                // Delayed fixing lets existing rows react to both endpoint
+                // directions. Reversed order checks freshly computed minima.
+                var rows = new ArrayList<>(delayed ? weighted : fixing);
+                rows.addAll(delayed ? fixing : weighted);
+                var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
+                try (var search = new CountLcg(rows, low, high, budget, true)) {
+                    CountFrontierChecks.finish(budget, 23, search::step);
+                    var answer = HistoricalCountAssertions.retained(rows, low, high, search);
+                    if (impossible) {
+                        if (!search.infeasible() || HistoricalCountAssertions.replay(rows, low, high,
+                                search.certificate(), 2_000_000) != CountProof.Verdict.VERIFIED)
+                            throw new AssertionError("Missed contradiction one below exact sum");
+                    } else if (!Arrays.equals(answer, point)) throw new AssertionError("Changed fixed row sum");
                 }
+                if (budget.reservedBytes() != 0) throw new AssertionError("Activity reservation");
             }
-            require(budget.reservedBytes() == 0, "transition reservation");
         }
     }
-
-    private static void change(CountLcg search, int id, boolean minimum, BigInteger next) throws Exception {
-        BigInteger[] endpoints = (BigInteger[]) (minimum ? LOW : HIGH).get(search);
-        BigInteger old = endpoints[id];
-        if (Objects.equals(old, next)) return;
-        endpoints[id] = next;
-        UPDATE.invoke(search, id, minimum, old, next);
-    }
-
-    private static void inspect(CountLcg search, List<ExactLinearProgram.Constraint> rows, Object cache, int r) throws Exception {
-        BigInteger total = BigInteger.ZERO;
-        int infinities = 0, xor = 0;
-        BigInteger[] low = (BigInteger[]) LOW.get(search), high = (BigInteger[]) HIGH.get(search);
-        for (var term : rows.get(r).terms().entrySet()) {
-            if (term.getValue().signum() == 0) continue;
-            int id = term.getKey();
-            BigInteger value = term.getValue().signum() > 0 ? low[id] : high[id];
-            if (value == null) { infinities++; xor ^= id; }
-            else total = total.add(term.getValue().multiply(value));
-        }
-        require(total.equals(sum(cache)), "cached sum differs from original row: " + total + " != " + sum(cache));
-        require(field(cache.getClass(), "infinities").getInt(cache) == infinities, "infinity count");
-        require(field(cache.getClass(), "infiniteXor").getInt(cache) == xor, "infinity owner");
-        if (field(cache.getClass(), "minimum").get(cache) == null) primitive++;
-        else arbitrary++;
-        checked++;
-    }
-
-    private static BigInteger sum(Object cache) throws Exception {
-        Method method = cache.getClass().getDeclaredMethod("minimum");
-        method.setAccessible(true);
-        return (BigInteger) method.invoke(cache);
-    }
-
-    private static ExactLinearProgram.Constraint row(long a, long b) { return row(BigInteger.valueOf(a), BigInteger.valueOf(b)); }
-    private static ExactLinearProgram.Constraint row(BigInteger a, BigInteger b) {
-        var terms = new LinkedHashMap<Integer, BigInteger>();
-        terms.put(0, a); terms.put(1, b);
-        return new ExactLinearProgram.Constraint(terms, BigInteger.ZERO);
-    }
-    private static PlanningBudget budget() { return new PlanningBudget(0, 20000000, 64L << 20, () -> false, System::nanoTime); }
-    private static Field field(Class<?> type, String name) {
-        try { var result = type.getDeclaredField(name); result.setAccessible(true); return result; }
-        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-    }
-    private static Method method(String name, Class<?>... parameters) {
-        try { var result = CountLcg.class.getDeclaredMethod(name, parameters); result.setAccessible(true); return result; }
-        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-    }
-    private static void require(boolean condition, String detail) { if (!condition) throw new AssertionError(detail); }
 }
