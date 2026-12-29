@@ -39,7 +39,7 @@ public final class CountRootJournalTest {
         var low = new BigInteger[] { signed ? ONE.negate() : ZERO };
         var high = new BigInteger[] { signed ? ZERO : ONE };
         int index = after.entries().size();
-        try (var search = new CountCdcl(rows, low, high, budget, 32768, CountCdcl.Branching.ACTIVITY,
+        try (var search = new CountCdcl(rows, low, high, budget, CountCdcl.Branching.ACTIVITY,
                 source == null ? null : new CountProof.Source(before, source))) {
             if (search.step()) throw new AssertionError("Expected another row");
             budget.proofJournal(after);

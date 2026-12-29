@@ -28,8 +28,8 @@ public final class CountRootMemoryTest {
         boolean refused = mode.equals("refuse");
         var budget = new PlanningBudget(0, 1_000_000, refused ? 1 : 1L << 20, () -> false, System::nanoTime);
         if (journal) budget.proofJournal(new CountProof.Journal(1L << 20));
-        try (var integer = lcg ? new CountLcg(rows, low, high, budget, 32768) : null;
-             var bool = lcg ? null : new CountCdcl(rows, low, high, budget, 32768)) {
+        try (var integer = lcg ? new CountLcg(rows, low, high, budget) : null;
+             var bool = lcg ? null : new CountCdcl(rows, low, high, budget)) {
             // LCG needs this scratch area to derive its conflict. CDCL has
             // already covered the equivalent space with its admitted arrays.
             long analysis = lcg ? 256L + 384L * low.length : 0;

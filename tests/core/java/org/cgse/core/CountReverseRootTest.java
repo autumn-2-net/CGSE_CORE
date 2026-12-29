@@ -24,8 +24,8 @@ public final class CountReverseRootTest {
         var high = lcg ? new BigInteger[]{O} : new BigInteger[]{O, O};
         var b = new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, System::nanoTime);
         b.proofJournal(new CountProof.Journal(1L << 20));
-        try (var i = lcg ? new CountLcg(rows, low, high, b, 32768) : null;
-             var p = lcg ? null : new CountCdcl(rows, low, high, b, 32768)) {
+        try (var i = lcg ? new CountLcg(rows, low, high, b) : null;
+             var p = lcg ? null : new CountCdcl(rows, low, high, b)) {
             if (!lcg) {
                 // compile 2 rows, propagate first, consume watch, propagate second.
                 for (int n = 1; n <= 5; n++) {

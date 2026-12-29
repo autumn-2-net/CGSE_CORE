@@ -21,7 +21,7 @@ public final class CountCdclAxiomScopeTest {
         var high = new BigInteger[]{n(1), n(1), n(1)};
         var b = new PlanningBudget(0, 1_000_000, 1L << 20, () -> false, System::nanoTime);
         b.proofJournal(new CountProof.Journal(1L << 20));
-        try (var p = new CountCdcl(rows, low, high, b, 32768)) {
+        try (var p = new CountCdcl(rows, low, high, b)) {
             p.preferPhases(1);
             while (!p.step()) {}
             if (!p.infeasible() || b.proofJournal().truncated()) throw new AssertionError("fixture " + b.diagnostics());

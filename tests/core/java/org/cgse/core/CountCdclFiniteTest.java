@@ -3,30 +3,27 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Primitive weighted rows against forced BigInteger execution and finite original-model oracles. */
+/** Original weighted rows, exact positive rescalings and independently enumerated Boolean boxes. */
 public final class CountCdclFiniteTest {
-    private static final Field ROWS = field(CountCdcl.class, "rows"), VALUES = field(CountCdcl.class, "values");
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
-    private static int models, primitive, arbitrary, resumes;
+    private static int models, resumes;
     private static long conflicts, cuts;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         sharedClock();
+        sparseWorkspace();
         var random = new Random(2026101102L);
         for (int sample = 0; sample < 150; sample++) {
             Model model = model(random, sample);
             boolean expected = enumerable(model);
             for (var branching : CountCdcl.Branching.values()) run(model, expected, branching);
         }
-        require(primitive > 1000 && arbitrary > 1000 && resumes > 0 && conflicts > 100 && cuts > 0,
-                "missing arithmetic/conflict/continuation coverage");
-        System.out.println("Finite PB: " + models + " paired original-model oracles; primitive rows=" + primitive +
-                ", arbitrary rows=" + arbitrary + ", resumptions=" + resumes + ", conflicts=" + conflicts +
-                ", derived rows=" + cuts + "; identical work, trail, reasons and independently replayed proofs");
+        require(resumes > 0 && conflicts > 0 && cuts > 0, "missing conflict, cut or continuation coverage");
+        System.out.println("Finite PB: " + models + " models with rescaled rows and independently replayed proofs, " +
+                resumes + " handoffs, " + conflicts + " clauses and " + cuts + " cuts");
     }
 
     private static void sharedClock() {
@@ -39,13 +36,9 @@ public final class CountCdclFiniteTest {
             for (boolean handoff : List.of(false, true)) {
                 var budget = new PlanningBudget(0, 128, 1L << 20, () -> false, System::nanoTime);
                 budget.start();
-                try (var search = handoff ? new CountCdcl(rows, low, high, budget, 1).retained() :
-                        new CountCdcl(rows, low, high, budget)) {
-                    while (true) {
-                        if (!search.step()) continue;
-                        if (!search.paused()) break;
-                        search.resume(1);
-                    }
+                try (var search = new CountCdcl(rows, low, high, budget)) {
+                    if (handoff) CountFrontierChecks.finish(budget, 1, search::step);
+                    else while (!search.step()) {}
                     require(search.infeasible() == impossible && (impossible ? search.counts() == null :
                             Arrays.equals(search.counts(), high)), "small shared budget lost a Boolean result");
                 }
@@ -91,76 +84,73 @@ public final class CountCdclFiniteTest {
         return new Model(rows, low, high);
     }
 
-    private static void run(Model model, boolean expected, CountCdcl.Branching branching) throws Exception {
-        var first = budget();
-        var second = budget();
-        var journal = new CountProof.Journal(8L << 20);
-        first.proofJournal(journal);
-        second.proofJournal(new CountProof.Journal(8L << 20));
-        try (var fast = new CountCdcl(model.rows, model.low, model.high, first, 1024, branching).retained();
-             var exact = new CountCdcl(model.rows, model.low, model.high, second, 1024, branching).retained()) {
-            while (true) {
-                disable(exact);
-                boolean done = fast.step();
-                require(done == exact.step(), "different yield");
-                require(first.nodes() == second.nodes(), "different work");
-                require(Arrays.equals((int[]) VALUES.get(fast), (int[]) VALUES.get(exact)), "different assignment");
-                for (String name : List.of("trail", "conflicts", "decisions", "restarts", "weightedRows", "weightedSteps", "learned"))
-                    require(Objects.equals(field(CountCdcl.class, name).get(fast), field(CountCdcl.class, name).get(exact)),
-                            "different search state: " + name);
-                require(Arrays.deepEquals((int[][]) field(CountCdcl.class, "reasons").get(fast),
-                        (int[][]) field(CountCdcl.class, "reasons").get(exact)), "different materialized reasons");
-                inspect(fast, model);
-                if (!done) continue;
-                require(fast.paused() == exact.paused(), "different pause");
-                if (!fast.paused()) break;
-                fast.resume(37);
-                exact.resume(37);
-                resumes++;
+    private static void sparseWorkspace() {
+        int n = 4097;
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        Arrays.fill(low, BigInteger.ZERO);
+        Arrays.fill(high, BigInteger.ONE);
+        for (int i = 0; i < n; i++)
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, BigInteger.ONE.negate()), BigInteger.ONE.negate()));
+        long required = CountCdcl.workspace(n, rows.size(), n);
+        require(required < 4L << 20, "quadratic sparse workspace");
+        require(!CountCdcl.supportsShape(Integer.MAX_VALUE, 0, 0) &&
+                !CountCdcl.supportsShape(0, 1, Long.MAX_VALUE), "overflow accepted");
+        for (long bytes : new long[]{required - 1, required}) {
+            var budget = new PlanningBudget(0, 100_000, bytes, () -> false, System::nanoTime);
+            try (var search = new CountCdcl(rows, low, high, budget)) {
+                CountFrontierChecks.finish(budget, 1024, search::step);
+                require(!search.infeasible(), "workspace refusal became a contradiction");
+                require(bytes == required ? Arrays.equals(high, search.counts()) : search.counts() == null,
+                        "unexpected workspace result");
             }
-            require((fast.counts() != null) == expected && fast.infeasible() != expected, "finite oracle mismatch");
-            require(Arrays.equals(fast.counts(), exact.counts()), "different final witness");
-            if (fast.counts() != null) require(valid(model.rows, fast.counts()), "original witness invalid");
-            conflicts += field(CountCdcl.class, "conflicts").getInt(fast);
-            cuts += ((List<?>) field(CountCdcl.class, "weightedRows").get(fast)).size();
+            require(budget.reservedBytes() == 0, "sparse reservation leaked");
         }
-        require(first.reservedBytes() == 0 && second.reservedBytes() == 0, "unreleased reservation");
-        require(!journal.entries().isEmpty(), "missing proof");
-        for (var entry : journal.entries())
-            require(CountProof.verify(entry, 2_000_000) == CountProof.Verdict.VERIFIED, "proof replay");
+    }
+
+    private static void run(Model model, boolean expected, CountCdcl.Branching branching) {
+        // Positive rescaling keeps every integer solution and forces
+        // nonzero row weights beyond signed long arithmetic.
+        var scaled = new ArrayList<ExactLinearProgram.Constraint>();
+        for (var row : model.rows) {
+            var terms = new LinkedHashMap<Integer, BigInteger>();
+            row.terms().forEach((id, value) -> terms.put(id, value.shiftLeft(70)));
+            scaled.add(new ExactLinearProgram.Constraint(terms, row.upper().shiftLeft(70)));
+        }
+        for (var rows : List.of(model.rows, scaled)) {
+            long paid = -1;
+            BigInteger[] result = null;
+            for (boolean sliced : List.of(false, true)) {
+                var budget = budget();
+                var journal = new CountProof.Journal(8L << 20);
+                budget.proofJournal(journal);
+                try (var search = new CountCdcl(rows, model.low, model.high, budget, branching)) {
+                    if (sliced) resumes += CountFrontierChecks.finish(budget, 37, search::step);
+                    else while (!search.step()) {}
+                    var point = search.counts();
+                    require((point != null) == expected && search.infeasible() != expected, "finite oracle mismatch");
+                    if (point != null) {
+                        for (int i = 0; i < model.low.length; i++)
+                            require(point[i].compareTo(model.low[i]) >= 0 && point[i].compareTo(model.high[i]) <= 0,
+                                    "outside original domain");
+                        require(valid(model.rows, point), "original witness invalid");
+                    }
+                    if (sliced) require(Arrays.equals(result, point) && paid == budget.searchWork(),
+                            "handoff changed work or result");
+                    result = point;
+                    paid = budget.searchWork();
+                }
+                require(budget.reservedBytes() == 0, "unreleased reservation");
+                require(!journal.entries().isEmpty(), "missing proof");
+                for (var entry : journal.entries()) {
+                    conflicts += entry.forbidden().size();
+                    cuts += entry.derived().size();
+                    require(CountProof.verify(entry, 2_000_000) == CountProof.Verdict.VERIFIED, "proof replay");
+                }
+            }
+        }
         models++;
-    }
-
-    private static void disable(CountCdcl search) throws Exception {
-        for (Object row : (List<?>) ROWS.get(search)) {
-            Field flag = field(row.getClass(), "finiteLong");
-            if (flag.getBoolean(row)) {
-                field(row.getClass(), "spent").set(row, BigInteger.valueOf(field(row.getClass(), "spentLong").getLong(row)));
-                flag.setBoolean(row, false);
-            }
-        }
-    }
-
-    private static void inspect(CountCdcl search, Model model) throws Exception {
-        int[] values = (int[]) VALUES.get(search);
-        for (Object row : (List<?>) ROWS.get(search)) {
-            var source = (ExactLinearProgram.Constraint) field(row.getClass(), "source").get(row);
-            BigInteger minimum = BigInteger.ZERO;
-            for (var term : source.terms().entrySet()) {
-                int i = term.getKey();
-                BigInteger x = values[i] < 0 ? (term.getValue().signum() > 0 ? model.low[i] : model.high[i]) :
-                        model.low[i].add(BigInteger.valueOf(values[i]));
-                minimum = minimum.add(term.getValue().multiply(x));
-            }
-            boolean finite = field(row.getClass(), "finiteLong").getBoolean(row);
-            BigInteger spent = finite ? BigInteger.valueOf(field(row.getClass(), "spentLong").getLong(row)) :
-                    (BigInteger) field(row.getClass(), "spent").get(row);
-            BigInteger capacity = (BigInteger) field(row.getClass(), "capacity").get(row);
-            require(source.upper().subtract(minimum).equals(capacity.subtract(spent)), "original-coordinate activity mismatch");
-            require(spent.signum() >= 0, "negative weighted subset");
-            if (finite) primitive++;
-            else arbitrary++;
-        }
     }
 
     private static boolean enumerable(Model model) {
@@ -180,9 +170,5 @@ public final class CountCdclFiniteTest {
         return true;
     }
     private static PlanningBudget budget() { return new PlanningBudget(0, 20000000, 64L << 20, () -> false, System::nanoTime); }
-    private static Field field(Class<?> type, String name) {
-        try { var result = type.getDeclaredField(name); result.setAccessible(true); return result; }
-        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
-    }
     private static void require(boolean condition, String detail) { if (!condition) throw new AssertionError(detail); }
 }

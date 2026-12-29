@@ -35,7 +35,7 @@ public final class CountJournalSwitchTest {
             if (mode.endsWith("Late")) b.proofJournal(journal);
         };
         if (mode.startsWith("cdcl")) {
-            try (var s = new CountCdcl(rows, lo, hi, b, 20_000)) {
+            try (var s = new CountCdcl(rows, lo, hi, b)) {
                 edit.run();
                 while (!s.step()) {}
                 check(s.infeasible() && s.counts() == null,mode);

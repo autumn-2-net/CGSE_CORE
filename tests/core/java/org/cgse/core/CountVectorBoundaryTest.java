@@ -17,7 +17,7 @@ public final class CountVectorBoundaryTest {
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] lo, BigInteger[] hi) {
         Arm search(String method, PlanningBudget b) {
             if (method.equals("binary")) {
-                var s=new CountCdcl(rows,lo,hi,b,65536);
+                var s=new CountCdcl(rows,lo,hi,b);
                 return new Arm(s,s::step,s::counts);
             }
             if (method.equals("partition")) {

@@ -25,7 +25,7 @@ public final class CountRestartHandoffTest {
         System.out.println("Restart boundary: completed and neighboring assignments, fixed columns and continuations passed");
     }
 
-    private static long solve(boolean cdcl, int groups, boolean fixed, int grant) {
+    private static long solve(boolean cdcl, int groups, boolean fixed, int slice) {
         int n = 1 + 2 * groups + (fixed ? 1 : 0);
         var lo = new BigInteger[n];
         var hi = new BigInteger[n];
@@ -45,23 +45,13 @@ public final class CountRestartHandoffTest {
         b.start();
         BigInteger[] p;
         try {
-            if (cdcl) try (var search = new CountCdcl(rows, lo, hi, b, grant).retained()) {
-                while (true) {
-                    if (!search.step()) continue;
-                    if (!search.paused()) break;
-                    if (grant != 1024) throw new AssertionError("CDCL discarded a complete assignment");
-                    search.resume(grant);
-                }
+            if (cdcl) try (var search = new CountCdcl(rows, lo, hi, b)) {
+                CountFrontierChecks.finish(b, slice, search::step);
                 if (search.infeasible()) throw new AssertionError("CDCL contradiction");
                 p = search.counts();
-            } else try (var search = new CountLcg(rows, lo, hi, b, grant)) {
+            } else try (var search = new CountLcg(rows, lo, hi, b)) {
                 search.guide(new double[n]);
-                while (true) {
-                    if (!search.step()) continue;
-                    if (!search.paused()) break;
-                    if (grant != 1024) throw new AssertionError("LCG discarded a complete assignment");
-                    search.resume(grant);
-                }
+                CountFrontierChecks.finish(b, slice, search::step);
                 if (search.infeasible()) throw new AssertionError("LCG contradiction");
                 p = search.counts();
             }

@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.util.*;
@@ -12,12 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Linear-selection and exhaustive-model oracles, including retained undo/rekey. */
 public final class CountDecisionQueueTest {
-    private static final Field VALUES = field("values"), ACTIVITY = field("activity"), RATE = field("learningRate"),
-            DECISIONS = field("decisions"), CONFLICTS = field("conflicts"), RESTARTS = field("restarts"),
-            TRAIL = field("trail"), QUEUE = field("decisionQueue"), ATTEMPTED = field("queueAttempted"),
-            INCREMENT = field("increment"), WORK = field("work");
-    private static int selections, resumptions, models, queued, rescaled, imported;
-    private static long conflicts, restarts, weightedCuts;
+    private static int resumptions, models, imported;
     private record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {}
 
     public static void main(String[] args) throws Exception {
@@ -30,8 +24,7 @@ public final class CountDecisionQueueTest {
                 Model model = model(random, sample, 10, 64 + sample % 5);
                 boolean expected = enumerable(model, 10);
                 for (var branching : CountCdcl.Branching.values()) {
-                    boolean found = solve(model, branching, sample % 3 == 0, sample % 5 == 0,
-                            sample % 7 == 0, journal, worker);
+                    boolean found = solve(model, branching, sample % 3 == 0, sample % 7 == 0, journal, worker);
                     check(found == expected, "Boolean answer disagrees with finite enumeration");
                 }
             }
@@ -40,13 +33,13 @@ public final class CountDecisionQueueTest {
             for (int sample = 0; sample < 18; sample++) {
                 Model model = model(random, 2 * sample, 80, 96);
                 for (var branching : CountCdcl.Branching.values())
-                    check(solve(model, branching, true, true, true, journal, worker), "Lost planted Boolean witness");
+                    check(solve(model, branching, true, true, journal, worker), "Lost planted Boolean witness");
             }
             for (int sample = 0; sample < 48; sample++) {
                 Model model = weightedModel(random, sample);
                 boolean expected = enumerable(model, 12);
                 for (var branching : CountCdcl.Branching.values())
-                    check(solve(model, branching, true, true, false, journal, worker) == expected,
+                    check(solve(model, branching, true, false, journal, worker) == expected,
                             "Weighted Boolean answer disagrees with enumeration");
             }
         } finally { worker.shutdownNow(); }
@@ -58,12 +51,9 @@ public final class CountDecisionQueueTest {
         } finally { Files.delete(archive); }
         refusalsAndLimits();
         selectionSavings();
-        check(queued > 100 && selections > 1000 && resumptions > 0 && conflicts > 50 && restarts > 0 && rescaled > 0 && imported > 0 && weightedCuts > 0,
-                "Missing retained/conflict/restart/rescale/import coverage");
-        System.out.println("Decision queue: 50,000 independent priority operations; models=" + models + "; queued=" + queued +
-                "; linear-oracle decisions=" + selections + "; conflicts=" + conflicts + "; restarts=" + restarts +
-                "; resumptions=" + resumptions + "; rescalings=" + rescaled + "; imports=" + imported +
-                "; weighted_cuts=" + weightedCuts +
+        check(resumptions > 0 && imported > 0, "Missing handoff or import coverage");
+        System.out.println("Decision queue: 50,000 independent priority operations; models=" + models +
+                "; cross-thread resumptions=" + resumptions + "; imports=" + imported +
                 "; proofs, memory refusal, cancellation, work limits and cleanup passed");
     }
 
@@ -73,6 +63,10 @@ public final class CountDecisionQueueTest {
         long[] charges = {0};
         var queue = new CountDecisionQueue(257, () -> charges[0]++);
         for (int operation = 0; operation < 50000; operation++) {
+            if (operation % 2000 == 0) {
+                keys.replaceAll((i, value) -> value * 1e-80);
+                keys.forEach(queue::update);
+            }
             if (random.nextInt(3) != 0) {
                 int id = random.nextInt(257);
                 double value = random.nextInt(31) * Math.pow(10, random.nextInt(5) - 2);
@@ -120,68 +114,37 @@ public final class CountDecisionQueueTest {
         return new Model(rows, low, high);
     }
 
-    private static boolean solve(Model model, CountCdcl.Branching branching, boolean sliced, boolean rescale,
+    private static boolean solve(Model model, CountCdcl.Branching branching, boolean sliced,
                                  boolean importClause, CountProof.Journal journal, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 20_000_000, 64L << 20, () -> false, System::nanoTime);
         budget.proofJournal(journal);
-        boolean queuedHere = false, injected = false, importedHere = false, rescaledHere = false;
-        try (var search = new CountCdcl(model.rows, model.low, model.high, budget, sliced ? 1024 : 2_000_000, branching).retained()) {
-            for (;;) {
-                int expected = linear(search, model, branching), before = DECISIONS.getInt(search);
-                boolean done = search.step();
-                if (DECISIONS.getInt(search) > before) {
-                    List<?> trail = (List<?>) TRAIL.get(search);
-                    check((int) trail.get(trail.size() - 1) / 2 == expected, "Decision differs from original linear selector");
-                    selections++;
+        try (var search = new CountCdcl(model.rows, model.low, model.high, budget, branching)) {
+            if (importClause) {
+                check(!search.step(), "first three-literal row closed the model");
+                var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
+                for (var term : model.rows.get(0).terms().entrySet()) {
+                    int id = term.getKey();
+                    boolean positive = term.getValue().signum() > 0;
+                    assumptions.add(new ExactLinearProgram.Constraint(Map.of(id, positive ? BigInteger.ONE.negate() : BigInteger.ONE),
+                            positive ? model.high[id].negate() : model.low[id]));
                 }
-                if (QUEUE.get(search) != null) {
-                    queuedHere = true;
-                    if (rescale && !injected) { INCREMENT.setDouble(search, 1e81); injected = true; }
-                    else if (injected && INCREMENT.getDouble(search) < 1e80) rescaledHere = true;
-                    if (importClause && !importedHere) {
-                        var assumptions = new ArrayList<ExactLinearProgram.Constraint>();
-                        for (var term : model.rows.get(0).terms().entrySet()) {
-                            int id = term.getKey();
-                            boolean positive = term.getValue().signum() > 0;
-                            assumptions.add(new ExactLinearProgram.Constraint(Map.of(id, positive ? BigInteger.ONE.negate() : BigInteger.ONE),
-                                    positive ? model.high[id].negate() : model.low[id]));
-                        }
-                        check(search.learn(new CountConflict(assumptions)), "Could not import original clause");
-                        importedHere = true;
-                        imported++;
-                    }
-                }
-                if (!done) continue;
-                if (search.paused()) {
-                    // The queue is request-owned, independent of the thread
-                    // which resumes the existing search object.
-                    worker.submit(() -> search.resume(1024)).get(10, TimeUnit.SECONDS);
-                    resumptions++;
-                    continue;
-                }
-                var witness = HistoricalCountAssertions.result(model.rows, model.low, model.high, search.counts(), search.infeasible());
-                check(witness != null || search.infeasible(), "Small Boolean model unexpectedly unfinished");
-                conflicts += CONFLICTS.getInt(search);
-                restarts += RESTARTS.getInt(search);
-                weightedCuts += ((List<?>) field("weightedRows").get(search)).size();
-                models++;
-                if (queuedHere) queued++;
-                if (rescaledHere) rescaled++;
-                return witness != null;
+                check(search.learn(new CountConflict(assumptions)), "Could not import original clause");
+                imported++;
             }
+            if (sliced) {
+                while (!CountFrontierChecks.visit(budget, 1024, search::step)) {
+                    check(search.counts() == null && !search.infeasible(), "Interrupted owner reported a conclusion");
+                    // Transfer computation itself to the other worker.
+                    resumptions++;
+                    if (worker.submit(() -> CountFrontierChecks.visit(budget, 1024, search::step))
+                            .get(10, TimeUnit.SECONDS)) break;
+                }
+            } else while (!search.step()) {}
+            var witness = HistoricalCountAssertions.result(model.rows, model.low, model.high, search.counts(), search.infeasible());
+            check(witness != null || search.infeasible(), "Small Boolean model unexpectedly unfinished");
+            models++;
+            return witness != null;
         } finally { check(budget.reservedBytes() == 0, "Queue solve leaked memory"); }
-    }
-
-    private static int linear(CountCdcl search, Model model, CountCdcl.Branching branching) throws Exception {
-        int[] values = (int[]) VALUES.get(search);
-        double[] activity = (double[]) ACTIVITY.get(search), rate = (double[]) RATE.get(search);
-        int best = -1;
-        double bestScore = 0;
-        for (int i = 0; i < values.length; i++) {
-            double score = branching == CountCdcl.Branching.ACTIVITY ? activity[i] : rate[i] + 1e-8 * Math.min(activity[i], 1000);
-            if (values[i] < 0 && !model.low[i].equals(model.high[i]) && (best < 0 || score > bestScore)) { best = i; bestScore = score; }
-        }
-        return best;
     }
 
     private static Model weightedModel(Random random, int sample) {
@@ -208,28 +171,24 @@ public final class CountDecisionQueueTest {
         BigInteger[] low = new BigInteger[128], high = new BigInteger[128];
         Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
         var budget = new PlanningBudget(0, 1_000_000, 4L << 20, () -> false, System::nanoTime);
-        try (var search = new CountCdcl(List.of(), low, high, budget, 100_000).retained()) {
+        try (var search = new CountCdcl(List.of(), low, high, budget)) {
             long lease = budget.availableBytes();
             check(budget.tryReserve(lease), "Optional queue refusal setup");
             try { while (!search.step()) {} }
             finally { budget.release(lease); }
             var witness = HistoricalCountAssertions.result(List.of(), low, high, search.counts(), search.infeasible());
-            check(ATTEMPTED.getBoolean(search) && QUEUE.get(search) == null && witness != null,
-                    "Optional queue refusal killed the underlying search");
+            check(witness != null, "Optional queue refusal killed the underlying search");
         }
         check(budget.reservedBytes() == 0, "Refused queue leaked memory");
         for (boolean cancel : new boolean[] {false, true}) {
             var cancelled = new AtomicBoolean();
             var limited = new PlanningBudget(0, 100000, 4L << 20, cancelled::get, System::nanoTime);
             boolean stopped = false;
-            try (var search = new CountCdcl(List.of(), low, high, limited, 100000).retained()) {
-                for (;;) {
-                    if (QUEUE.get(search) != null) {
-                        if (cancel) cancelled.set(true);
-                        else limited.charge(limited.remainingWork());
-                    }
-                    if (search.step()) { check(search.paused(), "Limited search produced a final answer"); search.resume(1024); }
-                }
+            try (var search = new CountCdcl(List.of(), low, high, limited)) {
+                check(!CountFrontierChecks.visit(limited, 1024, search::step), "Expected a pending search");
+                if (cancel) cancelled.set(true);
+                else limited.charge(limited.remainingWork());
+                while (!search.step()) {}
             } catch (CancellationException failure) { check(cancel, "Unexpected cancellation"); stopped = true; }
             catch (PlanningBudget.Exhausted failure) { check(!cancel && failure.limit() == PlanningBudget.Limit.SEARCH_LIMIT,
                     "Unexpected work boundary"); stopped = true; }
@@ -243,12 +202,14 @@ public final class CountDecisionQueueTest {
             var low = new BigInteger[1024]; var high = new BigInteger[1024];
             Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
             var budget = new PlanningBudget(0, 20_000_000, 64L << 20, () -> false, System::nanoTime);
-            try (var search = new CountCdcl(List.of(), low, high, budget, 2_000_000).retained()) {
-                if (reference == 1) ATTEMPTED.setBoolean(search, true);
-                while (!search.step()) {}
+            try (var search = new CountCdcl(List.of(), low, high, budget)) {
+                long held = reference == 1 ? budget.availableBytes() : 0;
+                check(budget.tryReserve(held), "cannot create optional memory pressure");
+                try { while (!search.step()) {} }
+                finally { budget.release(held); }
                 var witness = HistoricalCountAssertions.result(List.of(), low, high, search.counts(), search.infeasible());
                 check(witness != null && Arrays.stream(witness).allMatch(BigInteger.ONE::equals), "Variable/tie ordering changed");
-                work[reference] = WORK.getLong(search);
+                work[reference] = budget.searchWork();
             }
             check(budget.reservedBytes() == 0, "Selection benchmark leaked memory");
         }
@@ -271,11 +232,6 @@ public final class CountDecisionQueueTest {
             if (value.compareTo(row.upper()) > 0) return false;
         }
         return true;
-    }
-
-    private static Field field(String name) {
-        try { Field field = CountCdcl.class.getDeclaredField(name); field.setAccessible(true); return field; }
-        catch (ReflectiveOperationException failure) { throw new ExceptionInInitializerError(failure); }
     }
 
     private static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

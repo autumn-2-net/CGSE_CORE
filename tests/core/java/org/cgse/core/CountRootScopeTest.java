@@ -23,7 +23,7 @@ public final class CountRootScopeTest {
         budget.proofJournal(journal);
         int prior = journal.entries().size();
         try (var solver = new CountCdcl(input, new BigInteger[] { ZERO }, new BigInteger[] { ONE },
-                budget, 32768, CountCdcl.Branching.ACTIVITY, new CountProof.Source(journal, scope))) {
+                budget, CountCdcl.Branching.ACTIVITY, new CountProof.Source(journal, scope))) {
             while (!solver.step()) {}
             if (!solver.infeasible()) throw new AssertionError("Fixture");
         }
