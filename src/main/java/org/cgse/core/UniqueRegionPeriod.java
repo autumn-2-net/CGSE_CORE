@@ -34,7 +34,13 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
     private long memory;
     private int[] precision;
     private BigInteger[] remaining, deficit, held, outputSize;
-    private boolean cyclic, ratesOnly, stocked, multipleUnits;
+    private boolean cyclic, ratesOnly, stocked, multipleUnits, revisited;
+
+    /** A shared producer, another demand on an already priced recipe or a
+     * partially undone batch turns the one-pass proposal into feedback. */
+    boolean feedback() {
+        return shared != null || revisited;
+    }
     private RegionGainCycle<K> rate;
     private int parallelism = 1;
     private Map<K, Long> catalystStock;
@@ -382,6 +388,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
             }
         }
         if (more.signum() <= 0) return;
+        if (remaining[i].signum() > 0) revisited = true;
         remaining[i] = remaining[i].add(more);
         if (!trackWidth(i, remaining[i].bitLength())) return;
         if (!setDeficit(i, deficit[i].subtract(more.multiply(outputSize[i])))) return;
@@ -461,6 +468,7 @@ final class UniqueRegionPeriod<K> implements AutoCloseable {
         var runs = held[i].divide(outputSize[i]).min(remaining[i]);
         remaining[i] = remaining[i].subtract(runs);
         if (remaining[i].signum() == 0) unfinished--;
+        else revisited = true;
         reverse.add(PlanStep.batch(recipes.get(i).id(), runs));
         change(i, runs.negate());
     }

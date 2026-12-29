@@ -24,7 +24,30 @@ public final class RegionActivationTest {
         return new GraphRecipe<>(name, name, List.of(new GraphRecipe.Slot<>(from, cost)), Map.of(to, gain));
     }
 
+    private static void repeatedGains(boolean disconnected) {
+        int length = 512;
+        var recipes = new ArrayList<GraphRecipe<Integer>>();
+        recipes.add(recipe(0, 0, 1, 0, 2));
+        for (int i = 1; i < length; i++) recipes.add(recipe(i, i - 1, 5, i, 1));
+        if (disconnected) recipes.add(recipe(length, length, 1, length, 2));
+        Collections.reverse(recipes);
+        var internal = new HashSet<Integer>();
+        for (int i = 0; i <= length; i++) internal.add(i);
+        var budget = new PlanningBudget(0, 8192, () -> false);
+        var order = new RegionOrder<>(recipes, internal, Map.of(0, 1L), Set.of(), budget);
+        try {
+            CountFrontierChecks.finish(budget, 1, order::step);
+            if (order.result() != null || order.blockedSupport() != disconnected)
+                throw new AssertionError("full support with repeated upstream gains");
+        } finally {
+            order.close();
+            if (budget.reservedBytes() != 0) throw new AssertionError("unreleased gain frontier");
+        }
+    }
+
     public static void main(String[] args) {
+        repeatedGains(false);
+        repeatedGains(true);
         var cycle = List.of(recipe(0, 0, 1, 0, 2), recipe(1, 0, 5, 1, 1), recipe(2, 1, 1, 0, 1));
         if (!blocked(cycle, Map.of(), Set.of())) throw new AssertionError("Unseeded ring");
         if (blocked(cycle, Map.of(0, 1L), Set.of())) throw new AssertionError("Can repeat the first operation");

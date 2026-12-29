@@ -33,13 +33,11 @@ final class RegionCounts<K> implements AutoCloseable {
     private CountRecurrence<K> recurrence;
     private SummaryComputation<K> computation;
     private RegionSelection.Choice<K> result;
-    private boolean complete, demandBlocked;
+    private boolean complete;
     private int refinements;
     private BigInteger[] counts, upper;
     private PlanStep body;
 
-    Map<K, BigInteger> topUp() { return topUp; }
-    boolean demandBlocked() { return demandBlocked; }
 
     RegionCounts<K> seedCredits(Map<K, Long> credits) {
         if (model != null) throw new IllegalStateException("Region counts already started");
@@ -96,7 +94,6 @@ final class RegionCounts<K> implements AutoCloseable {
         if (bounds != null) {
             if (!bounds.step()) return false;
             if (bounds.blocked()) {
-                demandBlocked = refinements == 0 && !raisedTarget;
                 return finish("selected_counts_blocked");
             }
             if (refinements == 0) {
