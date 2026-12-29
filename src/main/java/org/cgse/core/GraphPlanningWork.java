@@ -1475,20 +1475,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         // Only the filtered concrete catalog may supply the physical bindings.
         // Counts are already in transfer order. Ordinary assembly still derives
         // the prefix, actual shortfall and target obligation independently.
-        var bindings = new LinkedHashMap<String, GraphRecipe<K>>();
-        for (var recipe : compiler.catalog()) {
-            budget.compilationCheck();
-            if (!excluded.contains(recipe.id()) && hint.counts().containsKey(recipe.id()))
-                bindings.put(recipe.id(), recipe);
-        }
-        if (bindings.size() != hint.counts().size()) return;
-        var batches = new ArrayList<PlanStep>();
-        for (var entry : hint.counts().entrySet()) {
-            budget.compilationCheck();
-            batches.add(PlanStep.batch(entry.getKey(), entry.getValue()));
-        }
+        if (!excluded.isEmpty()) return;
         try {
-            flowAssembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(batches), bindings,
+            flowAssembly = new AllocationSearch.Candidate<>(hint.witness(), hint.bindings(),
                     target, amount, stock, requiredSeeds, external, preserve, forceCraft, true, budget, started, graphMode);
             phase = 28;
         } catch (PlanningBudget.Exhausted limit) {
