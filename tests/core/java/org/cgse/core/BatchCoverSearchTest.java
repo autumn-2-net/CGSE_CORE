@@ -100,6 +100,69 @@ public final class BatchCoverSearchTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("Cancelled cover leaked");
     }
 
+    // Independent minimum-cost table on the unscaled demand. Each transition
+    // strictly decreases the residual. Exact, surplus and mixed-price covers
+    // all pass through the same public result checks.
+    private static void compare(Random random, int trial) {
+        int n = 3 + random.nextInt(6), goal = 1 + random.nextInt(180);
+        int[] lot = new int[n], cost = new int[n], minimum = new int[goal + 1];
+        var scale = trial % 4 == 0 ? ONE.shiftLeft(98) : ONE;
+        int price = 1 + random.nextInt(6);
+        var budget = new PlanningBudget(0, 100_000, 1L << 20, () -> false, System::nanoTime);
+        try (var search = new BatchCoverSearch(valueOf(goal).multiply(scale), budget, budget.availableBytes())) {
+            int single = Integer.MAX_VALUE;
+            for (int i = 0; i < n; i++) {
+                lot[i] = 2 + random.nextInt(55);
+                cost[i] = lot[i] * price + (i == n-1 && trial % 5 == 0 ? 1 : 0);
+                single = Math.min(single, ((goal + lot[i] - 1) / lot[i]) * cost[i]);
+                search.add(valueOf(lot[i]).multiply(scale), valueOf(cost[i]));
+            }
+            for (int d = 1; d <= goal; d++) {
+                minimum[d] = Integer.MAX_VALUE;
+                for (int i = 0; i < n; i++)
+                    minimum[d] = Math.min(minimum[d], cost[i] + minimum[Math.max(0, d - lot[i])]);
+            }
+            do { budget.check(); } while (!search.step());
+            long made = 0, paid = 0;
+            for (int i = 0; i < n; i++) {
+                int count = search.count(i).intValueExact();
+                if (count < 0) throw new AssertionError("Negative source count");
+                made += (long) count * lot[i];
+                paid += (long) count * cost[i];
+            }
+            if (!search.complete() || made < goal || paid != minimum[goal] || search.improved() != (paid < single))
+                throw new AssertionError("Incorrect multi-lot cover " + trial);
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Leaked lot workspace");
+    }
+
+    private static void largeModulus(boolean cancel) {
+        // gcd(a,b) = 2. Both smaller supports miss, and a solution needs
+        // more than the first representative of the odd c-counts.
+        var a = ONE.shiftLeft(76);
+        var b = a.add(TWO);
+        var c = a.add(ONE.shiftLeft(39)).add(ONE);
+        var goal = a.add(b).add(c.multiply(valueOf(3)));
+        var budget = budget();
+        try (var search = new BatchCoverSearch(goal, budget, 16L << 10)) {
+            search.add(a, a);
+            search.add(b, b);
+            search.add(c, c);
+            int visits = 0;
+            while (true) {
+                budget.check();
+                if (search.step()) break;
+                if (++visits == 4 && cancel) budget.cancel();
+            }
+            if (cancel || !search.complete() || !search.improved() ||
+                    !ONE.equals(search.count(0)) || !ONE.equals(search.count(1)) ||
+                    !valueOf(3).equals(search.count(2))) throw new AssertionError("Missed large-modulus payment");
+        } catch (CancellationException stopped) {
+            if (!cancel) throw stopped;
+        }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Large payment leaked");
+    }
+
     public static void main(String[] args) {
         var rng = new Random(3577799);
         for (int i = 0; i < 2048; i++) {
@@ -118,6 +181,9 @@ public final class BatchCoverSearchTest {
         equation(280_627_996L, 103680, 311040, 86400, 667641, 280_627_999L);
         scaled();
         cancelled();
-        System.out.println("BatchCoverSearchTest PASS: 4096 mixed covers, exact rows and cancellation");
+        largeModulus(false);
+        largeModulus(true);
+        for (int i = 0; i < 4096; i++) compare(rng, i);
+        System.out.println("BatchCoverSearchTest PASS: pair and multi-lot covers, exact rows and cancellation");
     }
 }
