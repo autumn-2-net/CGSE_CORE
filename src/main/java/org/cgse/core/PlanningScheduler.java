@@ -363,7 +363,7 @@ public final class PlanningScheduler implements AutoCloseable {
                                 R value;
                                 try (var timing = account.work(phase); var costs = account.trace(context)) {
                                     checkOwner();
-                                    account.checkpoint();
+                                    account.checkPartition(phase);
                                     value = partition.get();
                                 }
                                 // A completed partition must have published its exclusive costs.
@@ -427,7 +427,7 @@ public final class PlanningScheduler implements AutoCloseable {
                 while ((id = next.getAndIncrement()) < tasks.size()) {
                     try {
                         checkOwner();
-                        account.checkpoint();
+                        account.checkPartition(phase);
                         outputs.set(id, tasks.get(id).get());
                     } catch (Throwable stopped) {
                         failure = stronger(failure, stopped);

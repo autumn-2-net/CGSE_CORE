@@ -91,6 +91,9 @@ public final class PlanningBudget {
     // cumulative across every worker, share memory/time/cancellation, and feed
     // the same local work clock so compilation still yields fairly.
     private final AtomicLong compilationNodes = new AtomicLong();
+    // The first rejecting CAS publishes the exact admitted prefix. Later
+    // requests still contribute their full attempted cost to diagnostics.
+    private long admittedSearchTicks, admittedCompilationTicks;
     // Optional retention has its own small request-wide account. It must never
     // consume search/compilation slices or abort an order when this cap is full.
     static final long CACHE_PREPARATION_WORK = 8192;
@@ -397,24 +400,17 @@ public final class PlanningBudget {
     }
 
     void compilationCharge(long units) {
-        if (units < 0) throw new IllegalArgumentException("Negative work");
-        if (units > Long.MAX_VALUE / WORK_SCALE) {
-            checkpoint();
-            accountCharge(Long.MAX_VALUE - compilationNodes.getAndSet(Long.MAX_VALUE), true);
-            throw exhausted(Limit.SEARCH_LIMIT, "compilation_work_accounting_overflow");
-        }
-        chargeTicks(units * WORK_SCALE, true);
+        chargeTicks(toTicks(units), true);
     }
 
     /** Account bounded independent checker work without a second per-unit loop. */
     void charge(long units) {
+        chargeTicks(toTicks(units));
+    }
+
+    private static long toTicks(long units) {
         if (units < 0) throw new IllegalArgumentException("Negative work");
-        if (units > Long.MAX_VALUE / WORK_SCALE) {
-            checkpoint();
-            accountCharge(Long.MAX_VALUE - nodes.getAndSet(Long.MAX_VALUE), false);
-            throw exhausted(Limit.SEARCH_LIMIT, "work_accounting_overflow");
-        }
-        chargeTicks(units * WORK_SCALE);
+        return units > Long.MAX_VALUE / WORK_SCALE ? Long.MAX_VALUE : units * WORK_SCALE;
     }
 
     /** Returns charged ticks so a local continuation uses the same cost model. */
@@ -448,23 +444,59 @@ public final class PlanningBudget {
     private void chargeTicks(long ticks, boolean compilation) {
         checkpoint();
         AtomicLong account = compilation ? compilationNodes : nodes;
-        long previous, total;
-        while (true) {
+        long cap = tickLimit(compilation);
+        long previous;
+        do {
             previous = account.get();
-            // Reserve one terminal value. Overflow must not publish a negative
-            // count or allow a later addition to reopen the exhausted request.
-            if (previous == Long.MAX_VALUE || ticks >= Long.MAX_VALUE - previous) {
-                if (previous != Long.MAX_VALUE && !account.compareAndSet(previous, Long.MAX_VALUE)) continue;
-                accountCharge(Long.MAX_VALUE - previous, compilation);
-                throw exhausted(Limit.SEARCH_LIMIT, compilation ? "compilation_work_accounting_overflow" : "work_accounting_overflow");
-            }
-            total = previous + ticks;
-            if (account.compareAndSet(previous, total)) break;
-        }
+            if (ticks > cap - previous) throw rejectCharge(account, ticks, cap, compilation);
+        } while (!account.compareAndSet(previous, previous + ticks));
         accountCharge(ticks, compilation);
-        long limit = compilation ? maxCompilationNodes : maxNodes;
-        if (units(total) > limit) throw exhausted(Limit.SEARCH_LIMIT,
-                (compilation ? "compilation_work=" : "search_work=") + units(total) + "/" + limit);
+    }
+
+    private long tickLimit(boolean compilation) {
+        long units = compilation ? maxCompilationNodes : maxNodes;
+        // Long.MAX_VALUE is reserved for sticky accounting overflow.
+        return units > Long.MAX_VALUE / WORK_SCALE ? Long.MAX_VALUE - 1 : units * WORK_SCALE;
+    }
+
+    private Exhausted rejectCharge(AtomicLong account, long ticks, long cap, boolean compilation) {
+        long previous, total;
+        // Only rejected debits serialize. A smaller racing debit can still
+        // commit until the first crossing, so take the prefix from the
+        // successful CAS rather than the caller's failed observation.
+        synchronized (account) {
+            do {
+                previous = account.get();
+                total = previous + Math.min(ticks, Long.MAX_VALUE - previous);
+                if (previous <= cap) {
+                    if (compilation) admittedCompilationTicks = previous;
+                    else admittedSearchTicks = previous;
+                }
+            } while (!account.compareAndSet(previous, total));
+        }
+        accountCharge(total - previous, compilation);
+        return exhausted(Limit.SEARCH_LIMIT, rejectionDetail(total, compilation));
+    }
+
+    private String rejectionDetail(long total, boolean compilation) {
+        long admitted = compilation ? admittedCompilationTicks : admittedSearchTicks;
+        String reason = total == Long.MAX_VALUE ?
+                (compilation ? "compilation_work_accounting_overflow" : "work_accounting_overflow") :
+                (compilation ? "compilation_work=" : "search_work=") + units(total) + "/" +
+                        (compilation ? maxCompilationNodes : maxNodes);
+        return reason + "; admitted_ticks=" + admitted + "; refused_ticks=" + (total - admitted);
+    }
+
+    /** A queued partition has not started any work. Retire it before its
+     * supplier mutates state on an already rejected ledger. Existing workers
+     * still drain and their owner can harvest all completed conclusions. */
+    void checkPartition(Phase phase) {
+        checkpoint();
+        if (phase != Phase.BUILD && phase != Phase.SOLVE) return;
+        boolean compilation = phase == Phase.BUILD;
+        long attempted = (compilation ? compilationNodes : nodes).get();
+        if (attempted > tickLimit(compilation))
+            throw new Exhausted(Limit.SEARCH_LIMIT, rejectionDetail(attempted, compilation));
     }
 
     // The sum of two nonnegative tick counters may need the unsigned high bit.
@@ -1044,9 +1076,7 @@ public final class PlanningBudget {
     // The last available unit may hold unspent fractional ticks. Only a
     // failed cumulative debit (including saturation) closes this request.
     boolean workRejected() {
-        long search = nodes.get(), compile = compilationNodes.get();
-        return search == Long.MAX_VALUE || compile == Long.MAX_VALUE ||
-                units(search) > maxNodes || units(compile) > maxCompilationNodes;
+        return nodes.get() > tickLimit(false) || compilationNodes.get() > tickLimit(true);
     }
 
     long remainingCompilationWork() {

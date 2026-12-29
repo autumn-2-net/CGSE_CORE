@@ -3,9 +3,12 @@
 
 package org.cgse.core;
 
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /** Exact fractional accounting, large caller counts, and shared-request charging. */
 public final class PlanningBudgetBatchTest {
@@ -13,6 +16,11 @@ public final class PlanningBudgetBatchTest {
         equivalent();
         boundaries();
         concurrent();
+        for (boolean compile : List.of(false, true)) {
+            simultaneous(compile);
+            queuedAfterLimit(compile, false);
+            queuedAfterLimit(compile, true);
+        }
         System.out.println("Batched budget: exact ticks, fractional handoffs, int-sized counts, cancellation and shared caps passed");
     }
 
@@ -83,6 +91,86 @@ public final class PlanningBudgetBatchTest {
             for (var job : jobs) { long work = job.get(); check(work == 1750, "Foreign worker charge"); total += work; }
             check(budget.nodes() == total, "Shared batch charge lost");
         } finally { executor.shutdownNow(); }
+    }
+
+    /** A refused block advances diagnostics but never grants part of a
+     * mutation. The sum of whole admitted operations has one exact boundary. */
+    private static void simultaneous(boolean compile) throws Exception {
+        var executor = Executors.newFixedThreadPool(4);
+        try {
+            var b = budget(257);
+            b.enableMetrics();
+            if (compile) b.compilationScan(); else b.operation(PlanningBudget.Operation.SCAN, 1);
+            var start = new CountDownLatch(1);
+            var jobs = new java.util.ArrayList<Future<Long>>();
+            var failures = new ConcurrentLinkedQueue<String>();
+            for (long block : new long[]{2, 3, 5, 7}) jobs.add(executor.submit(() -> {
+                start.await();
+                long admitted = 0;
+                while (true) {
+                    try {
+                        if (compile) b.compilationCharge(block); else b.charge(block);
+                        admitted += block;
+                    } catch (PlanningBudget.Exhausted stop) {
+                        check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Wrong rejected partition");
+                        failures.add(stop.getMessage());
+                        return admitted;
+                    }
+                }
+            }));
+            start.countDown();
+            long accepted = 0;
+            for (var job : jobs) accepted += job.get(5, TimeUnit.SECONDS);
+            long ticks = accepted * PlanningBudget.WORK_SCALE + PlanningBudget.Operation.SCAN.ticks;
+            check(accepted <= 256 && accepted >= 250, "Granted a partial or over-cap block");
+            check(failures.size() == 4 && b.workRejected(), "Reopened a rejected account");
+            check(b.nodes() == accepted + 1 + 2 + 3 + 5 + 7, "Rejected blocks disappeared from diagnostics");
+            for (String detail : failures)
+                check(detail.contains("admitted_ticks=" + ticks + ";"), "Workers saw different committed prefixes: " + detail);
+            if (compile) b.check(); else b.compilationCheck();
+            check((compile ? b.searchWork() : b.compilationWork()) == 1, "A domain stop leaked onto another ledger");
+            PlanningCostTraceTest.conserved(b);
+        } finally { executor.shutdownNow(); }
+    }
+
+    /** A single worker fixes the interleaving. In the ordinary fork its
+     * coordinator crosses the cap first. In a stealing wave task 1 does. */
+    private static void queuedAfterLimit(boolean compile, boolean steal) throws Exception {
+        var b = budget(8);
+        var entered = new AtomicInteger();
+        var phase = compile ? PlanningBudget.Phase.BUILD : PlanningBudget.Phase.SOLVE;
+        Supplier<Integer> cross = () -> {
+            if (compile) b.compilationCharge(9); else b.charge(9);
+            throw new AssertionError("Reserved a rejected block");
+        };
+        Supplier<Integer> stale = entered::incrementAndGet;
+        var owner = new PlanningScheduler.Work<Integer>() {
+            CompletableFuture<?> wave;
+            public boolean advance(PlanningScheduler.Slice slice) {
+                if (wave != null) {
+                    wave.join();
+                    throw new AssertionError("A refused wave completed");
+                }
+                if (steal) wave = slice.forkStealing(phase, List.of(cross, stale));
+                else {
+                    wave = slice.fork(phase, List.of(stale));
+                    try { cross.get(); } catch (PlanningBudget.Exhausted expected) {
+                        check(expected.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected pre-wave stop");
+                    }
+                }
+                return false;
+            }
+            public CompletableFuture<?> waitingFor() { return wave; }
+            public Integer result() { throw new AssertionError("No fresh result"); }
+            public Integer limited(PlanningBudget.Exhausted stop) {
+                check(stop.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected wave stop");
+                return entered.get();
+            }
+        };
+        try (var scheduler = new PlanningScheduler(1, 1, 128, TimeUnit.SECONDS.toNanos(1))) {
+            int starts = scheduler.submit(owner, b).get(5, TimeUnit.SECONDS);
+            check(starts == 0 && b.nodes() == 9 && b.reservedBytes() == 0, "Dispatched stale request work");
+        }
     }
 
     private static PlanningBudget budget(long work) {
