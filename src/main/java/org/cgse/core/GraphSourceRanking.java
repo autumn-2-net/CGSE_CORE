@@ -15,21 +15,21 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private final boolean force, local, quantitative;
 
     private record Label(int depth, double cost, int height, boolean growing) {}
-    private final Map<K, Label> labels = new HashMap<>();
+    private Map<K, Label> labels = new HashMap<>();
     private long memory, scratch;
 
     // A local view visits the backward cone up to stock. A global view can
     // borrow the compiler's existing (full or consumers-only) adjacency.
-    private final Deque<K> frontier = new ArrayDeque<>();
-    private final Set<K> visited = new HashSet<>();
-    private final Set<String> seen = new HashSet<>();
+    private Deque<K> frontier = new ArrayDeque<>();
+    private Set<K> visited = new HashSet<>();
+    private Set<String> seen = new HashSet<>();
     private List<GraphRecipe<K>> recipes;
     private Iterator<GraphRecipe<K>> discovering;
     private GraphSourceIndex.Builder<K> building;
     private GraphSourceIndex<K> index;
     private GraphCatalogIndex<K> catalog;
-    private final Deque<Integer> pending = new ArrayDeque<>();
-    private final BitSet queued = new BitSet();
+    private Deque<Integer> pending = new ArrayDeque<>();
+    private BitSet queued = new BitSet();
     private int first;
     private boolean indexed, initialized, done;
 
@@ -217,7 +217,9 @@ final class GraphSourceRanking<K> implements AutoCloseable {
         index = null;
         catalog = null;
         discovering = null;
-        frontier.clear(); seen.clear(); visited.clear(); queued.clear(); pending.clear();
+        // Ranking labels may outlive the scan by many turns. Drop the
+        // table storage as well as its entries before refunding scratch.
+        frontier = null; seen = null; visited = null; queued = null; pending = null;
         budget.release(scratch);
         scratch = 0;
         return true;
@@ -259,7 +261,7 @@ final class GraphSourceRanking<K> implements AutoCloseable {
 
     @Override public void close() {
         if (!done) finish();
-        labels.clear();
+        labels = null;
         budget.release(memory);
         memory = 0;
     }
