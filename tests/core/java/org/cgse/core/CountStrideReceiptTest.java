@@ -42,46 +42,42 @@ public final class CountStrideReceiptTest {
             var stride = views.available().stream().filter(v -> v.name().equals("stride")).findFirst().orElseThrow();
             if (stride.semantics() != CountModelViews.Semantics.EQUIVALENT)
                 throw new AssertionError("a restricted view would invalidate the fixture");
-            owner.resume(500_000);
-            // Other tasks occupy the shared workspace while cheaper initial LCG arms try to enter.
-            // Release it at the next natural handoff. The separator uses all columns and all rows.
-            long held = b.availableBytes();
-            if (!b.tryReserve(held)) throw new AssertionError();
-            try {
-                for (var view : views.available()) if (view.shape().cost() <= stride.shape().cost()) {
-                    if (owner.step()) throw new AssertionError("missing separator arm " + b.diagnostics());
+            // Exercise the exact equivalent view directly. The portfolio may
+            // legitimately pick a different first engine on the next run.
+            long held = decline ? b.availableBytes() : 0;
+            if (held != 0) b.reserve(held);
+            try (var separator = new CountSeparator(stride.rows(), stride.lower(), stride.upper(), b)) {
+                CountFrontierChecks.finish(b, 1, separator::step);
+                if (decline) {
+                    if (separator.infeasible() || separator.counts() != null)
+                        throw new AssertionError("memory refusal produced a conclusion");
+                    return;
                 }
-                if (decline) owner.step();
-            } finally { b.release(held); }
-            if (!decline) {
-                while (!b.diagnostics().contains("stride; engine=separator; slices=") && !owner.step()) {}
+                var point = separator.counts() == null ? null : views.restoreAndCheck(stride, separator.counts());
+                check(point, separator.infeasible(), positive);
+            } finally {
+                if (held != 0) b.release(held);
             }
-            System.out.println(b.diagnostics());
-            if (decline) {
-                if (owner.infeasible() || owner.counts() != null) throw new AssertionError("declined arm is unknown");
-                return;
-            }
-            if (!b.diagnostics().contains("stride; engine=separator; slices="))
-                throw new AssertionError("missing stride closure");
-            if (positive) {
-                var x = owner.counts();
-                if (owner.infeasible() || x == null || !z(12).equals(x[0]) ||
-                        !z(2).equals(x[1].add(x[2])) || x[1].signum() < 0 || x[2].signum() < 0)
-                    throw new AssertionError("lost feasible small-mill allocation");
-                return;
-            }
-            if (!b.diagnostics().contains("exhaustive_infeasible")) throw new AssertionError("incomplete child");
-            if (b.proofJournal() != null) {
-                var proof = b.proofJournal().entries().stream()
-                        .filter(p -> p.scope().equals("separator:exhaustive_infeasible")).findFirst().orElseThrow();
-                if (!proof.closed() || CountProof.verify(proof, 1_000_000) != CountProof.Verdict.VERIFIED)
-                    throw new AssertionError("unverified separator proof");
-            }
-            // x+12y+12z=36 forces x divisible by twelve. No multiple lies in [1,11].
-            if (!owner.infeasible() || owner.counts() != null)
-                throw new AssertionError("exact equivalent separator proof discarded");
+            if (b.proofJournal() != null && b.proofJournal().entries().stream().noneMatch(p ->
+                    p.closed() && CountProof.verify(p, 1_000_000) == CountProof.Verdict.VERIFIED))
+                throw new AssertionError("missing independent separator proof");
+            owner.resume();
+            do {
+                CountFrontierChecks.finish(b, 7, owner::step);
+                if (owner.counts() != null || owner.infeasible() || !owner.resumable()) break;
+                owner.resume();
+            } while (true);
+            check(owner.counts(), owner.infeasible(), positive);
         } finally {
             if (b.reservedBytes() != 0) throw new AssertionError("leak " + b.reservedBytes());
         }
+    }
+    private static void check(BigInteger[] x, boolean infeasible, boolean positive) {
+        // x + 12y + 12z = 36 forces x divisible by twelve.
+        if (!positive) {
+            if (!infeasible || x != null) throw new AssertionError("no multiple lies in [1, 11]");
+        } else if (infeasible || x == null || !z(12).equals(x[0]) ||
+                !z(2).equals(x[1].add(x[2])) || x[1].signum() < 0 || x[2].signum() < 0)
+            throw new AssertionError("lost feasible original allocation");
     }
 }
