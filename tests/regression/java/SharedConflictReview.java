@@ -13,7 +13,7 @@ public final class SharedConflictReview {
             for(int i=0;i<3;i++)recipes.add(r("r"+i,Map.of("raw",(long)weights[i]),Map.of("p"+i,1L)));
             recipes.add(r("rawId",Map.of("raw",1L),Map.of("raw",1L)));
             var budget=budget();
-            var model=RecipeCountModel.region(recipes,Map.of(),Map.of("raw",(long)stock),Set.of(),budget);
+            var model=RecipeCountModel.forShell(recipes,Map.of(),Map.of("raw",(long)stock),Set.of(),budget);
             try(var proofs=new OrderProofs<>(model,budget)){
                 var terms=new LinkedHashMap<Integer,BigInteger>();for(int i=0;i<3;i++)terms.put(i,z(-weights[i]));
                 proofs.publish(model,List.of(forbidden(terms,z(-stock-1))));
@@ -31,7 +31,7 @@ public final class SharedConflictReview {
             check(budget.reservedBytes()==0,"propagation memory");
         }
         var recipes=List.of(r("r0",Map.of("raw",1L),Map.of("p0",1L)),r("r1",Map.of("raw",1L),Map.of("p1",1L)),r("rawId",Map.of("raw",1L),Map.of("raw",1L)));
-        var budget=budget();var model=RecipeCountModel.region(recipes,Map.of(),Map.of("raw",7L),Set.of(),budget);
+        var budget=budget();var model=RecipeCountModel.forShell(recipes,Map.of(),Map.of("raw",7L),Set.of(),budget);
         try(var proofs=new OrderProofs<>(model,budget)){
             var conditional=new CountConflict(List.of(new ExactLinearProgram.Constraint(Map.of(0,z(-1)),z(-4)),new ExactLinearProgram.Constraint(Map.of(1,z(-1)),z(-4))));
             proofs.publish(model,List.of(conditional));
@@ -39,13 +39,13 @@ public final class SharedConflictReview {
             check(proofs.maximumAdditional(Map.of("r0",z(3)),"r1",z(99)).equals(z(99)),"unmet antecedent pruned");
             check(proofs.maximumAdditional(Map.of("r0",z(4),"r1",z(2)),"r1",z(99)).equals(z(1)),"cumulative count not subtracted");
         }
-        budget=budget();model=RecipeCountModel.region(recipes,Map.of(),Map.of("raw",Long.MAX_VALUE),Set.of(),budget);
+        budget=budget();model=RecipeCountModel.forShell(recipes,Map.of(),Map.of("raw",Long.MAX_VALUE),Set.of(),budget);
         try(var proofs=new OrderProofs<>(model,budget)){
             proofs.publish(model,List.of(forbidden(Map.of(0,z(-1),1,z(-1)),z(Long.MAX_VALUE).negate().subtract(z(1)))));
             check(proofs.maximumAdditional(Map.of("r0",z(Long.MAX_VALUE-1)),"r1",z(Long.MAX_VALUE)).equals(z(1)),"long remainder");
         }
         recipes=List.of(r("spend",Map.of("raw",1L),Map.of("p",1L)),r("restore",Map.of("s",1L),Map.of("raw",1L)));
-        budget=budget();model=RecipeCountModel.region(recipes,Map.of(),Map.of("raw",1L,"s",10L),Set.of(),budget);
+        budget=budget();model=RecipeCountModel.forShell(recipes,Map.of(),Map.of("raw",1L,"s",10L),Set.of("s"),budget);
         try(var proofs=new OrderProofs<>(model,budget)){
             proofs.publish(model,List.of(forbidden(Map.of(0,z(-1),1,z(1)),z(-2))));
             check(proofs.maximumAdditional(Map.of(),"spend",z(10)).equals(z(10)),"later refill incorrectly excluded by prefix");

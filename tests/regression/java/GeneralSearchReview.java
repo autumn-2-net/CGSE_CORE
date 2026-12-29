@@ -35,14 +35,14 @@ public class GeneralSearchReview {
    // Identity recipes keep every resource internal in the region model.
    for(int i=0;i<4;i++)rs.add(r("id"+i,Map.of("k"+i,1L),Map.of("k"+i,1L)));
    counts=Arrays.copyOf(counts,rs.size());boolean ref=schedule(rs,exact(stock),counts,new HashSet<>());var b=budget();
-   try(var model=RecipeCountModel.region(rs,Map.of(),stock,Set.of(),b);var s=new CountSchedule<>(model,Arrays.stream(counts).mapToObj(GeneralSearchReview::z).toArray(BigInteger[]::new),b)){
+   try(var model=CountScheduleInput.fixed(rs,Map.of(),stock,Set.of(),b);var s=new CountSchedule<>(model,Arrays.stream(counts).mapToObj(GeneralSearchReview::z).toArray(BigInteger[]::new),b)){
     forceExact(s);
     while(!s.step()){}check((s.result()==CountSchedule.Result.WITNESS)==ref,"schedule mismatch "+test+" ref="+ref+" got="+s.result());
     if(ref){found++;var by=new HashMap<String,GraphRecipe<String>>();rs.forEach(r->by.put(r.id(),r));replay(s.witness(),by,exact(stock));}else{dead++;check(s.result()==CountSchedule.Result.DEAD,"not proved dead");}
    }check(b.reservedBytes()==0,"schedule memory");
   }System.out.println("SCHEDULE cases=3000 found="+found+" dead="+dead+" mismatches=0");
   var rs=new ArrayList<GraphRecipe<String>>();for(int i=0;i<40;i++)rs.add(r("read"+i,Map.of("c",1L),Map.of("c",1L,"o"+i,1L)));var b=budget();var counts=new BigInteger[40];Arrays.fill(counts,z(1));
-  try(var model=RecipeCountModel.region(rs,Map.of(),Map.of("c",1L),Set.of(),b);var s=new CountSchedule<>(model,counts,b)){forceExact(s);while(!s.step()){}check(s.result()==CountSchedule.Result.WITNESS,"connected 40 actions must solve");System.out.println("CONNECTED40 "+b.diagnostics());}
+  try(var model=CountScheduleInput.fixed(rs,Map.of(),Map.of("c",1L),Set.of(),b);var s=new CountSchedule<>(model,counts,b)){forceExact(s);while(!s.step()){}check(s.result()==CountSchedule.Result.WITNESS,"connected 40 actions must solve");System.out.println("CONNECTED40 "+b.diagnostics());}
  }
  static void backward(){var random=new Random(26120926);int found=0,closed=0,unknown=0;
   for(int test=0;test<1000;test++){

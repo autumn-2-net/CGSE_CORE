@@ -40,7 +40,7 @@ public final class ReusableProofReview {
                 } else {closed++;check(back.result()==BackwardCoverability.Result.CLOSED&&!ref,"false read-arc closed");}
             }
             boolean sched=schedule(recipes,initial,counts,new HashSet<>());
-            try(var model=RecipeCountModel.region(recipes,Map.of(),stock,Set.of(),budget);
+            try(var model=CountScheduleInput.fixed(recipes,Map.of(),stock,Set.of(),budget);
                 var order=new CountSchedule<>(model,Arrays.stream(counts).mapToObj(GeneralSearchReview::z).toArray(BigInteger[]::new),budget)) {
                 forceExact(order);while(!order.step()){}
                 check((order.result()==CountSchedule.Result.WITNESS)==sched,"read-arc order mismatch");
