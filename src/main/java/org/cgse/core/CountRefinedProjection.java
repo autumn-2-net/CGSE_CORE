@@ -48,6 +48,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     private List<ExactLinearProgram.Constraint> rows;
     private CountDemandProjection projection;
     private CountExecution<K> execution;
+    private CountStartup<K> startup;
     private BigInteger[] checking, result;
     private long memory, rowMemory, pointMemory;
     private long branches;
@@ -121,7 +122,18 @@ final class CountRefinedProjection<K> implements AutoCloseable {
                 if (!execution.refine(model)) return false;
                 refinePools = false;
             }
-            CountGuard guard = condition(checking);
+            CountGuard guard = null;
+            if (startup == null) {
+                guard = condition(checking);
+                if (guard == null) startup = new CountStartup<>(model, checking, budget);
+            }
+            if (startup != null) {
+                if (!startup.step()) return false;
+                var cut = startup.cut();
+                startup.close();
+                startup = null;
+                if (cut != null) guard = cut.guard();
+            }
             if (guard != null) {
                 refined = true;
                 branch(guard);
@@ -201,10 +213,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
             for (int i = 0; i < counts.length; i++) {
                 budget.check(); point[i] = ExactRational.of(counts[i]);
             }
-            CountGuard condition = execution.violated(point);
-            if (condition != null) return condition;
-            var startup = CountStartup.separate(model, counts, budget);
-            return startup == null ? null : startup.guard();
+            return execution.violated(point);
         } finally { budget.release(pointMemory); pointMemory = 0; }
     }
 
@@ -319,6 +328,7 @@ final class CountRefinedProjection<K> implements AutoCloseable {
     @Override public void close() {
         if (projection != null) projection.close(); projection = null;
         if (execution != null) execution.close(); execution = null;
+        if (startup != null) startup.close(); startup = null;
         releasePath();
         for (var queued : pending) release(queued);
         pending.clear();

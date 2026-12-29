@@ -142,6 +142,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private CountPortfolioPolicy.Mode portfolioMode = CountPortfolioPolicy.Mode.FIRST_WITNESS;
     long commonCompilationWork;
     CountSupportSearch<K> supportSearch;
+    private CountStartup<K> startup;
     CountProgram<K> program;
     AllocationSearch.Candidate<K> assembling;
     PlanVerification<K> verifying;
@@ -382,6 +383,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 closeContradiction();
                 return;
             }
+        }
+        if (startup != null) {
+            if (!startup.step()) return;
+            var cut = startup.cut();
+            startup.close();
+            startup = null;
+            if (cut == null) beginScheduling();
+            else branch(cut);
+            return;
         }
         if (verifying != null) {
             if (verifying.step()) acceptWitness();
@@ -762,8 +772,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             groups.close();
             groups = null;
             if (counts != null) {
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else if (impossible) {
                 learnContradiction();
             } else components = new CountComponents(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -778,8 +787,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             components.close();
             components = null;
             if (counts != null) {
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else if (impossible) {
                 learnContradiction();
             } else {
@@ -828,8 +836,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             conditioning = null;
             if (impossible) learnContradiction();
             else if (counts != null) {
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             return;
         }
@@ -839,8 +846,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             partition.close();
             partition = null;
             if (counts != null) {
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else {
                 startMatching();
                 beginBoolean();
@@ -855,8 +861,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (viewSearch == null || !viewSearch.retain(reduction, binary)) binary.close();
             binary = null;
             if (counts != null) {
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else if (impossible) {
                 learnContradiction();
             } else if (current.isEmpty() && !triedCdcl) {
@@ -950,8 +955,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             repair = null;
             if (counts != null) {
                 repairPoint = null;
-                if (refineSupport()) state = State.SPLIT;
-                else beginScheduling();
+                refineSupport();
             } else {
                 repairExhausted = true;
                 neighborhoodPoint = repairPoint;
@@ -1110,6 +1114,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // Match the dispatch precedence in advance(), including parked tools.
         if (verifying != null) return "count_verify";
         if (assembling != null || program != null) return "count_assemble";
+        if (startup != null) return "count_startup";
         if (scheduling != null) return "count_schedule";
         if (failureNeighborhood != null && !failureCandidate) return "count_failure_repair";
         if (supportSearch != null) return "count_support";
@@ -1504,11 +1509,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         counts = Arrays.stream(point).map(ExactRational::numerator).toArray(BigInteger[]::new);
-        if (refineSupport()) {
-            state = State.SPLIT;
-            return;
-        }
-        beginScheduling();
+        refineSupport();
     }
 
     private void splitPoint(ExactRational[] point, int chosen) {
@@ -2157,6 +2158,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (network != null) network.close();
         if (groups != null) groups.close();
         if (conditioning != null) conditioning.close();
+        if (startup != null) startup.close();
+        startup = null;
         if (recovery != null) recovery.close();
         if (packing != null) packing.close();
         if (probing != null) probing.close();
@@ -2209,24 +2212,34 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         workspace = assemblyMemory = programEdges = 0;
     }
 
-    private boolean refineSupport() {
+    private void refineSupport() {
         var point = Arrays.stream(counts).map(ExactRational::of).toArray(ExactRational[]::new);
-        if (refineMaterials(point)) return true;
+        if (refineMaterials(point)) {
+            state = State.SPLIT;
+            return;
+        }
         CountGuard condition = execution.violated(point);
-        if (condition != null) {
-            executionRefined = true;
-            learn(condition);
-            branch(condition);
-            return true;
+        if (condition == null) {
+            startup = new CountStartup<>(model, counts, budget);
+            return;
         }
-        var startup = CountStartup.separateAll(model, counts, budget);
-        if (!startup.isEmpty()) {
-            executionRefined = true;
-            for (var proof : startup) learn(proof.guard());
-            branch(startup.get(0).guard());
-            return true;
+        executionRefined = true;
+        learn(condition);
+        branch(condition);
+        state = State.SPLIT;
+    }
+
+    private void branch(CountStartup.Cut cut) {
+        executionRefined = true;
+        if (!supportConflicts.contains(cut.guard())) supportConflicts.add(cut.guard());
+        learnedChoices.add(cut.conflict());
+        enqueue(current, cut.idle());
+        if (!cut.guard().required().terms().isEmpty()) {
+            var active = new ArrayList<>(current);
+            active.add(cut.active());
+            enqueue(active, cut.guard().required());
         }
-        return false;
+        state = State.SPLIT;
     }
 
     private boolean refineMaterials(ExactRational[] point) {

@@ -651,6 +651,24 @@
       "source_artifact_sha256": "7d6564094ab5b4b787c3b4afa511f4868bf18d2330afeb6ae5e78ed0e5ab5255",
       "original_sha256_lf": "ff662e2834b89f567abc727019a8fcbb95086e902157dc0cfb4e2639b0f5cf1f",
       "isolated": true
+    },
+    {
+      "id": "StartupFamilyProbe-a267118d6eba",
+      "original_path": "probes/java/budget-learning-20261007/StartupFamilyProbe-a267118d6eba/StartupFamilyProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalStartupBoxTest.java",
+      "class": "org.cgse.core.HistoricalStartupBoxTest",
+      "migration": "Replay the quantity threshold, competing exits, archive tampering, coordinate and inventory scope. Replace campaign input with 2048 supports on 256 generated finite models (seed 7331), using raw BFS to check every disabled binding before the first exit.",
+      "source_artifact_sha256": "a267118d6eba228f8feca94480efce675f563482a82051ae33112336fc07dd3b",
+      "original_sha256_lf": "7476a890fce7064546159c5e6be35e3581ab1f8bfe7867aa1796effbb54ff136"
+    },
+    {
+      "id": "StartupCutProbe-b6d3838e7432",
+      "original_path": "probes/java/oracle-front-20261007/StartupCutProbe-b6d3838e7432/StartupCutProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalStartupBoxTest.java",
+      "class": "org.cgse.core.HistoricalStartupBoxTest",
+      "migration": "Replay the quantity threshold, competing exits, archive tampering, coordinate and inventory scope. Replace campaign input with 2048 supports on 256 generated finite models (seed 7331), using raw BFS to check every disabled binding before the first exit.",
+      "source_artifact_sha256": "b6d3838e7432661a8e031aa2b65fe46faf59dea0d86232c319bf04d1cf10657a",
+      "original_sha256_lf": "db036a0206fa442518ce34b301e01de45c9be7b0f02b27258e38d4c0ea5b4c4a"
     }
   ]
 }

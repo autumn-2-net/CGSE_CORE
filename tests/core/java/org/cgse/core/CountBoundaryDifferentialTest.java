@@ -111,8 +111,11 @@ public final class CountBoundaryDifferentialTest {
                             counts[j] = BigInteger.valueOf(reference.path.chars().filter(c -> c == digit).count());
                         }
                         var rational = Arrays.stream(counts).map(ExactRational::of).toArray(ExactRational[]::new);
-                        if (guards.violated(rational) != null || !CountStartup.separateAll(m, counts, b).isEmpty())
-                            throw new AssertionError("guard pruned physical sequence " + detail);
+                        try (var startup = new CountStartup<>(m, counts, b)) {
+                            while (!startup.step()) {}
+                            if (guards.violated(rational) != null || startup.cut() != null)
+                                throw new AssertionError("guard pruned physical sequence " + detail);
+                        }
                         replayed++;
                     } else {
                         if (search.result() != CountSupportSearch.Result.CLOSED || !search.cut().upper().equals(O.negate()))
