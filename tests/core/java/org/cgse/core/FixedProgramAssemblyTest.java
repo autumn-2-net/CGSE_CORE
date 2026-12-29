@@ -16,7 +16,7 @@ public final class FixedProgramAssemblyTest {
         PlanStep word = new PlanStep.Sequence(List.of(new PlanStep.Batch("ab", 1),
                 new PlanStep.Batch("ba", 1), new PlanStep.Batch("use", 1)));
         var budget = new PlanningBudget(0, 1_000_000, 16L << 20, () -> false, System::nanoTime);
-        var reduced = PlanFlowPruning.optimize(word, recipes, budget);
+        var reduced = ProgramChecks.prune(word, recipes, budget);
         if (!PlanCountComputation.of(reduced).keySet().equals(Set.of("use")))
             throw new AssertionError("no alternative vector exercised");
         try (var assembly = new PlanAssembly<>("T", 1, false, word, recipes, Map.of(), stock, Set.of(),

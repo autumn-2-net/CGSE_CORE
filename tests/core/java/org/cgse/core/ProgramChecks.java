@@ -14,6 +14,10 @@ final class ProgramChecks {
         }
     }
 
+    static <K> PlanStep prune(PlanStep word, java.util.Map<String, GraphRecipe<K>> recipes, PlanningBudget budget) {
+        return run(new PlanFlowPruning<>(word, recipes, budget));
+    }
+
     static PlanStep factor(PlanStep original, PlanningBudget budget) {
         return run(new PlanFactor(original, budget));
     }

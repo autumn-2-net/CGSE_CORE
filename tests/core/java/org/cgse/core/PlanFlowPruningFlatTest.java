@@ -23,10 +23,7 @@ public final class PlanFlowPruningFlatTest {
     public static void main(String[] args) {
         for (int size : new int[]{257, 484, 644, 4096}) {
             var steps = fill(size - 3); steps.addAll(((PlanStep.Sequence) TURN).children());
-            var word = new PlanStep.Sequence(steps); var budget = budget();
-            check(PlanFlowPruning.optimize(word, RECIPES, budget) == word, "Changed an unsupported flat run");
-            check(budget.reservedBytes() == 0 && budget.peakBytes() == 0 && budget.searchWork() <= size,
-                    "Allocated/traversed an ineligible identity DAG");
+            reduced(new PlanStep.Sequence(steps), size - 3);
         }
         var steps = fill(253); steps.addAll(((PlanStep.Sequence) TURN).children());
         reduced(new PlanStep.Sequence(steps), 253);
@@ -36,14 +33,14 @@ public final class PlanFlowPruningFlatTest {
         }
         reduced(new PlanStep.Repeat(TURN, 2), 0);
         var cancelled = budget(); cancelled.cancel();
-        try { PlanFlowPruning.optimize(new PlanStep.Sequence(fill(257)), RECIPES, cancelled); throw new AssertionError("Ignored cancellation"); }
+        try { ProgramChecks.prune(new PlanStep.Sequence(fill(257)), RECIPES, cancelled); throw new AssertionError("Ignored cancellation"); }
         catch (CancellationException expected) { checks++; }
         check(cancelled.reservedBytes() == 0, "Cancelled admission leaked");
         System.out.println("PlanFlowPruningFlatTest: assertions=" + checks);
     }
 
     private static void reduced(PlanStep word, long fills) {
-        var budget = budget(); var pruned = PlanFlowPruning.optimize(word, RECIPES, budget);
+        var budget = budget(); var pruned = ProgramChecks.prune(word, RECIPES, budget);
         var counts = PlanCountComputation.of(pruned);
         check(counts.getOrDefault("ab", BigInteger.ZERO).signum() == 0, "Skipped eligible nested/small turnover");
         check(counts.getOrDefault("fill", BigInteger.ZERO).equals(BigInteger.valueOf(fills)), "Dropped useful production");

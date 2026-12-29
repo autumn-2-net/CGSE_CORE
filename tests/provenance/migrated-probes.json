@@ -622,6 +622,15 @@
       "migration": "Replay odd-cycle proofs on the original domain. Check derived-row aging with sparse allocation, live reasons, cancellation and exhaustion. Probing is now based on completed propagations only.",
       "source_artifact_sha256": "a8b2f723741effc790c9d9e4b57bf1738956c601b4e770986dcb3ada9cc55bdd",
       "original_sha256_lf": "d48fa07b3e4f8c702a7fa48b5abb6ae3a65df8b0953f3cd062e0e9bd46b9147a"
+    },
+    {
+      "id": "FlowPruningOracle-e4fadd328dd7",
+      "original_path": "probes/java/submission-review-20260929/FlowPruningOracle-e4fadd328dd7/FlowPruningOracle.java",
+      "replacement": "core/java/org/cgse/core/FlowPrefixReplayTest.java",
+      "class": "org.cgse.core.FlowPrefixReplayTest",
+      "migration": "Independently expand 5,000 tiny before/after programs, including shared, cyclic and consumed-configuration inputs. Sweep the real request cutoff across a compact turnover.",
+      "source_artifact_sha256": "e4fadd328dd7f60387cde178fd43daf5dd619eae40111a296048304bb1ec2aaf",
+      "original_sha256_lf": "29696250d6082055a218297d0761e75e1ad70578dd99a8dcc1ba548c8b2364e1"
     }
   ]
 }
