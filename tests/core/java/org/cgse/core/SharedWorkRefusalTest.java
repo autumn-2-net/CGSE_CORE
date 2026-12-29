@@ -28,24 +28,35 @@ public final class SharedWorkRefusalTest {
 
     // A two-unit bath returns physically after every coat. One unit of ore
     // cannot fund the bath. The second ore would fund all seven coats.
-    private static void compilationStop() {
+    private static void compilationStop(boolean preview) {
         var account = budget(ROOM, ROOM);
         var compiler = coating();
-        var work = new GraphPlanningWork<>(compiler, "item", 7, Map.of("ore", 1L), true, true, account);
+        var work = new GraphPlanningWork<>(compiler, "item", 7, Map.of("ore", 1L), true, true, account).missingPreview(preview);
         boolean crossed = false;
+        GraphPlan<String> receipt = null;
         try {
             while (!work.step()) {
                 if (!crossed && compiler.cacheMetrics().activeSearches() > 1) {
                     // Another task can spend the rest of a shared account.
+                    receipt = work.latest().plan();
                     account.compilationCharge(account.remainingCompilationWork());
                     crossed = true;
                 }
             }
             require(crossed, "fixture did not reach the nested order");
             require(account.compilationWork() == ROOM + 1, "second compilation refusal");
-            require(work.result().result() == GraphPlan.Result.SEARCH_LIMIT, "lost shared stop");
-            require(work.latest().plan() == null && !work.latest().originalInfeasible(),
-                    "a child cannot publish a proof or a plan for this request");
+            var answer = work.result();
+            require(account.workRejected() && !work.latest().originalInfeasible(), "lost or widened shared refusal");
+            if (receipt == null) {
+                require(answer.result() == GraphPlan.Result.SEARCH_LIMIT && work.latest().plan() == null,
+                        "nested receipt cannot escape to an unpaid parent");
+            } else {
+                require(preview && receipt.conditionalPreview() && answer.conditionalPreview() &&
+                        answer.target().equals("item") && answer.amount() == 7 &&
+                        answer.missingExact().equals(receipt.missingExact()) && answer.steps().equals(receipt.steps()),
+                        "a nested refusal displaced a verified parent bill");
+                PlanVerifier.verify(answer.fundedForVerification());
+            }
         } finally {
             work.close();
         }
@@ -102,6 +113,7 @@ public final class SharedWorkRefusalTest {
     public static void main(String[] args) {
         localStopsAreNotDebits();
         retainPaidBill();
-        compilationStop();
+        compilationStop(false);
+        compilationStop(true);
     }
 }
