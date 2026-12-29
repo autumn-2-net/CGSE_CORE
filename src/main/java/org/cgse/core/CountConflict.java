@@ -63,8 +63,13 @@ record CountConflict(List<ExactLinearProgram.Constraint> assumptions) {
         // a temporary premise list, without changing the certificate order.
         List<ExactLinearProgram.Constraint> premises = new ArrayList<>(assumptions.size() - 1);
         for (var row : assumptions) if (row != unresolved) premises.add(row);
+        return new Propagation(opposite(unresolved), premises);
+    }
+
+    /** Complement in integer coordinates, including a nonprimitive row. */
+    static ExactLinearProgram.Constraint opposite(ExactLinearProgram.Constraint row) {
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
-        unresolved.terms().forEach((key, value) -> terms.put(key, value.negate()));
-        return new Propagation(new ExactLinearProgram.Constraint(terms, unresolved.upper().negate().subtract(BigInteger.ONE)), premises);
+        row.terms().forEach((key, value) -> terms.put(key, value.negate()));
+        return new ExactLinearProgram.Constraint(terms, row.upper().negate().subtract(BigInteger.ONE));
     }
 }

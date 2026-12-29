@@ -153,19 +153,21 @@ final class CountConflictPool implements AutoCloseable, PlanningBudget.Reclaimab
 
     private long retainedBytes(CountConflict conflict) {
         long bytes = 384;
-        for (var row : conflict.assumptions()) {
+        for (var row : conflict.assumptions()) bytes += 448 + rowBytes(row, budget);
+        return bytes;
+    }
+
+    static long rowBytes(ExactLinearProgram.Constraint row, PlanningBudget budget) {
+        budget.operation(PlanningBudget.Operation.SCAN, 0);
+        long bytes = integerBytes(row.upper());
+        for (BigInteger value : row.terms().values()) {
             budget.operation(PlanningBudget.Operation.SCAN, 0);
-            // Account for the posting, row lookup and coefficient payload.
-            bytes += 448 + integerBytes(row.upper());
-            for (BigInteger value : row.terms().values()) {
-                budget.operation(PlanningBudget.Operation.SCAN, 0);
-                bytes += 128 + integerBytes(value);
-            }
+            bytes += 128 + integerBytes(value);
         }
         return bytes;
     }
 
-    static long integerBytes(BigInteger value) {
+    private static long integerBytes(BigInteger value) {
         return 64L + 4L * ((value.bitLength() + 31L) / 32);
     }
 

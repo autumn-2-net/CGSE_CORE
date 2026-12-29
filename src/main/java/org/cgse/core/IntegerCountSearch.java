@@ -27,7 +27,6 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     private final Deque<IntegerCountBranch<K>> pending = new ArrayDeque<>(), deferred = new ArrayDeque<>();
     final CountBounds.Checkpoints checkpoints = new CountBounds.Checkpoints();
     private final CountCutPool materialConflicts;
-    private final Set<CountGuard> supportConflicts = new LinkedHashSet<>();
     private final CountConflictPool choiceConflicts;
     private OrderProofs<K> proofs;
     private OrderProofs<K>.Exchange exchange;
@@ -258,6 +257,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
     boolean step(PlanningScheduler.Slice slice) {
         try (var shared = proofs == null ? null : budget.retained(proofs);
              var feedback = budget.retained(choiceConflicts);
+             var cuts = budget.retained(materialConflicts);
              var retained = budget.retained(checkpoints);
              var costs = budget.trace(budget.traceContext() == null ? PlanningCostTrace.Origin.INTEGER_COUNTS : null, PlanningCostTrace.Stage.SEARCH)) {
             return stepMeasured(slice);
@@ -395,7 +395,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
      * validated and priced solution supplies an improvement bound. */
     private final class Guidance {
         final List<ExactLinearProgram.Constraint> materials = materialConflicts.snapshot();
-        final List<CountGuard> support = List.copyOf(supportConflicts);
+        final List<CountGuard> support = materialConflicts.guards();
         final List<CountConflict> choices = choiceConflicts.snapshot();
         final PlanPreference<K> incumbent = best == null ? null : best.cost();
         final BigInteger[] counts = best == null ? null : model.recipes.stream()
@@ -715,6 +715,8 @@ final class IntegerCountSearch<K> implements AutoCloseable {
             // entries evict one another again, without new proof or usage.
             // Optional cache refusal/eviction loses pruning, never coverage.
             branch.usedMaterials.clear();
+            branch.supportConflicts.clear();
+            branch.usedSupport = null;
             branch.learnedMaterials.clear();
             // A proof scout may discover a useful count vector whose execution
             // requires support branching. Keep the primary search responsible
@@ -780,20 +782,15 @@ final class IntegerCountSearch<K> implements AutoCloseable {
         }
     }
 
+    private void shareMaterial(ExactLinearProgram.Constraint row) {
+        if (materialConflicts.offer(row))
+            choiceConflicts.add(List.of(new CountConflict(List.of(CountConflict.opposite(row)))));
+    }
+
     private void shareFeedback(IntegerCountBranch<K> branch) {
-        for (var conflict : branch.learnedMaterials) {
-            if (materialConflicts.offer(conflict)) {
-                Map<Integer, BigInteger> opposite = new LinkedHashMap<>();
-                conflict.terms().forEach((key, value) -> opposite.put(key, value.negate()));
-                choiceConflicts.add(List.of(new CountConflict(List.of(new ExactLinearProgram.Constraint(
-                        opposite, conflict.upper().negate().subtract(BigInteger.ONE))))));
-            }
-        }
-        materialConflicts.used(branch.usedMaterials);
-        if (supportConflicts.size() < 64) for (var conflict : branch.supportConflicts) {
-            if (supportConflicts.size() == 64) break;
-            supportConflicts.add(conflict);
-        }
+        for (var row : branch.learnedMaterials) shareMaterial(row);
+        for (var condition : branch.supportConflicts) materialConflicts.offer(condition);
+        materialConflicts.used(branch.usedMaterials, branch.usedSupport);
         branch.publishChoices(choiceConflicts);
     }
 

@@ -46,6 +46,7 @@ final class CountBounds implements AutoCloseable {
 
         final List<ExactLinearProgram.Constraint> globals, assumptions, rows;
         final List<List<Integer>> affected;
+        final Set<ExactLinearProgram.Constraint> propagated;
         final List<BitSet> rowReasons;
         final BigInteger[] lower, upper;
         final BitSet[] lowerReasons, upperReasons;
@@ -57,6 +58,7 @@ final class CountBounds implements AutoCloseable {
             assumptions = List.copyOf(source.originalRows.subList(source.assumptionStart, source.originalRows.size()));
             rows = List.copyOf(source.rows);
             affected = source.affected.stream().map(List::copyOf).toList();
+            propagated = Set.copyOf(source.propagatedRows);
             rowReasons = Collections.unmodifiableList(new ArrayList<>(source.rowReasons));
             lower = source.lower.clone();
             upper = source.upper.clone();
@@ -591,6 +593,7 @@ final class CountBounds implements AutoCloseable {
     private void inherit(Image seed, List<ExactLinearProgram.Constraint> input) {
         rows.clear();
         rows.addAll(seed.rows);
+        propagatedRows.addAll(seed.propagated);
         rowReasons.addAll(seed.rowReasons);
         System.arraycopy(seed.lower, 0, lower, 0, lower.length);
         System.arraycopy(seed.upper, 0, upper, 0, upper.length);
@@ -899,13 +902,29 @@ final class CountBounds implements AutoCloseable {
             contradiction(() -> support(consequence));
             return true;
         }
-        if (propagatedRows.contains(consequence.row())) return true;
-        long bytes = 192L + 128L * consequence.row().terms().size();
-        if (!budget.tryReserve(bytes)) return false;
+        var row = consequence.row();
+        if (propagatedRows.contains(row)) return true;
+        return install(row, explain ? support(consequence) : null);
+    }
+
+    /** Certified for this entire physical model. Directly attaching the
+     * row keeps the current premises separate and avoids copying every
+     * global inequality into the child's LP. */
+    void learnGlobal(List<ExactLinearProgram.Constraint> globals) {
+        if (complete) return;
+        for (var row : globals) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (!propagatedRows.contains(row)) install(row, null);
+        }
+    }
+
+    private boolean install(ExactLinearProgram.Constraint row, BitSet reason) {
+        long bytes = 192L + CountConflictPool.rowBytes(row, budget);
+        if (!budget.tryReserveSpare(bytes)) return false;
         memory += bytes;
         derivedBytes += bytes;
-        propagatedRows.add(consequence.row());
-        append(consequence.row(), explain ? support(consequence) : null);
+        propagatedRows.add(row);
+        append(row, reason);
         return true;
     }
 

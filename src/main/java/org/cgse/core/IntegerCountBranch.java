@@ -41,6 +41,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     final Set<ExactLinearProgram.Constraint> learnedMaterials = new LinkedHashSet<>();
     final Set<ExactLinearProgram.Constraint> usedMaterials = new LinkedHashSet<>();
     final List<CountGuard> supportConflicts = new ArrayList<>();
+    CountGuard usedSupport;
+    private List<CountGuard> knownSupport = List.of();
     /** Newly proved original-coordinate clauses awaiting coordinator publication. */
     final Set<CountConflict> learnedChoices = new LinkedHashSet<>();
     private long executionConflictMemory;
@@ -260,6 +262,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!knownChoices.equals(choices)) checkedChoices = 0;
             knownChoices = choices;
             knownMaterials = materials;
+            knownSupport = support;
             if (!initialized && rejectsChoices()) {
                 choicePruned = true;
                 closeContradiction();
@@ -268,7 +271,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (!admitWorkspace()) return;
             if (!initialized) {
                 initialized = true;
-                supportConflicts.addAll(support);
                 linearConstraints = new ArrayList<>(model.constraints);
                 for (int i = 0; i < model.recipes.size(); i++) {
                     var recipe = model.recipes.get(i);
@@ -282,7 +284,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                             recipe.inputs().equals(recipe.outputs()))
                         linearConstraints.add(bound(i, BigInteger.ZERO, false));
                 }
-                linearConstraints.addAll(materials);
                 globalRows = linearConstraints.size();
                 linearConstraints.addAll(current);
                 propagating = new CountBounds(model.recipes.size(), linearConstraints, budget, globalRows, inheritedBounds);
@@ -290,6 +291,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     acceptConflict();
                     return;
                 }
+                propagating.learnGlobal(materials);
                 if (auxiliaryMode == 0 && current.isEmpty() && !proofTask)
                     propagating.enableCandidates();
                 if (inheritedBounds != null) {
@@ -352,6 +354,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             work += spent;
             observedWork += spent;
             measuringRun = false;
+            knownMaterials = List.of();
+            knownSupport = List.of();
             if (auxiliaryMode != 0) auxiliaryWork += spent;
         }
     }
@@ -1059,7 +1063,14 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             state = State.SPLIT;
             return;
         }
-        for (CountGuard conflict : supportConflicts) if (conflict.violated(point, budget)) {
+        for (CountGuard conflict : knownSupport) {
+            try {
+                if (!conflict.violated(point, budget)) continue;
+            } catch (ExactRational.PrecisionLimit wide) {
+                // No optional separation. This never certifies the point.
+                continue;
+            }
+            usedSupport = conflict;
             branch(conflict);
             state = State.SPLIT;
             return;
@@ -2265,17 +2276,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         // A sibling can certify a new boundary while this LP is suspended.
         // Apply that shared proof before branching on a stale relaxation.
         for (var row : knownMaterials) {
+            try {
+                if (!CountGuard.exceeds(row, point, budget)) continue;
+            } catch (ExactRational.PrecisionLimit wide) {
+                // A sibling's cut may exceed this LP's arithmetic range.
+                continue;
+            }
             if (linearConstraints.contains(row)) continue;
-            ExactRational sum = ExactRational.ZERO;
-            for (var term : row.terms().entrySet()) {
-                budget.check();
-                sum = sum.add(point[term.getKey()].multiply(ExactRational.of(term.getValue())));
-            }
-            if (sum.compareTo(ExactRational.of(row.upper())) > 0) {
-                usedMaterials.add(row);
-                enqueue(current, row);
-                return true;
-            }
+            usedMaterials.add(row);
+            enqueue(current, row);
+            return true;
         }
         return false;
     }
@@ -2397,14 +2407,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void learnMaterialConflict(ExactRational[] proof) {
-        if (proof == null || proof.length < globalRows || learnedMaterials.size() >= 64) return;
+        if (proof == null || proof.length < globalRows) return;
         // Combine only globally valid material rows. The other Farkas terms
         // describe this branch; dropping those terms leaves a reusable resource
         // inequality that is valid for all branches of THIS inventory snapshot.
         BigInteger scale = BigInteger.ONE;
         for (int i = 0; i < globalRows; i++) {
             scale = scale.divide(scale.gcd(proof[i].denominator())).multiply(proof[i].denominator());
-            if (scale.bitLength() > 2048) return;
+            // Keep this optional LP combination within the representation
+            // of the arithmetic used to separate it on sibling relaxations.
+            if (scale.bitLength() > ExactRational.MAX_BITS) return;
         }
         Map<Integer, BigInteger> terms = new LinkedHashMap<>();
         BigInteger upper = BigInteger.ZERO;
@@ -2418,17 +2430,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 terms.merge(term.getKey(), term.getValue().multiply(weight), BigInteger::add);
             }
         }
-        terms.values().removeIf(value -> value.signum() == 0);
-        if (terms.isEmpty()) return;
-        BigInteger common = upper.abs();
-        for (BigInteger coefficient : terms.values()) common = common.gcd(coefficient);
-        BigInteger divisor = common;
-        if (divisor.signum() > 0) {
-            terms.replaceAll((key, value) -> value.divide(divisor));
-            upper = upper.divide(divisor);
-        }
-        if (upper.bitLength() > 2048 || terms.values().stream().anyMatch(value -> value.bitLength() > 2048)) return;
-        learnedMaterials.add(new ExactLinearProgram.Constraint(terms, upper));
+        var row = CountReduction.normalize(new ExactLinearProgram.Constraint(terms, upper));
+        if (row.terms().isEmpty() || row.upper().bitLength() > ExactRational.MAX_BITS) return;
+        for (var value : row.terms().values()) if (value.bitLength() > ExactRational.MAX_BITS) return;
+        learnedMaterials.add(row);
     }
 
     private void enqueue(List<ExactLinearProgram.Constraint> prefix, ExactLinearProgram.Constraint constraint) {
