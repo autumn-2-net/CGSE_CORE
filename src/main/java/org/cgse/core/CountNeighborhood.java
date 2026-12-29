@@ -33,7 +33,6 @@ final class CountNeighborhood implements AutoCloseable {
     private int relaxedAttempt;
     private BigInteger[] counts;
     private boolean complete;
-    private boolean allowPump = true;
     private boolean wideDomains;
     private AnytimeQueue portfolio;
     private AnytimeQueue.Ticket binaryArm, relaxedArm, pumpArm;
@@ -58,7 +57,6 @@ final class CountNeighborhood implements AutoCloseable {
                 if (value.compareTo(lower[i]) > 0) repairMoves.add(-i - 1);
                 if (upper[i] == null || value.compareTo(upper[i]) < 0) repairMoves.add(i + 1);
             }
-            allowPump = false;
             return this;
         } catch (RuntimeException | Error failure) {
             close();
@@ -79,16 +77,11 @@ final class CountNeighborhood implements AutoCloseable {
         portfolio = new AnytimeQueue(budget);
         binaryArm = portfolio.add(CountCdcl.class);
         if (wideDomains) relaxedArm = portfolio.add(CountLcg.class);
-        if (allowPump) pumpArm = portfolio.add(CountFeasibilityPump.class);
-    }
-
-    CountNeighborhood pump(boolean enabled) {
-        allowPump = enabled;
-        return this;
+        pumpArm = portfolio.add(CountFeasibilityPump.class);
     }
 
     CountNeighborhood incumbent(BigInteger[] values, BigInteger[] costs) {
-        if (values != null && values.length == lower.length) {
+        if (!complete && values != null && values.length == lower.length) {
             improvement = null;
             incumbent = values.clone();
             operationCosts = costs.clone();
@@ -103,57 +96,86 @@ final class CountNeighborhood implements AutoCloseable {
         this.upper = upper;
         this.point = point;
         this.budget = budget;
-        if (point == null || lower.length > 256 || rows.size() > 1024) {
+        if (point == null) {
             complete = true;
             return;
         }
         // Includes the three optional scheduling arms and their retained observations.
-        long bytes = 2048 + 384L * lower.length;
+        long bytes = 2048L + 384L * lower.length + 16L * rows.size();
         if (!budget.tryReserve(bytes)) {
             complete = true;
             return;
         }
         memory = bytes;
-        long before = budget.threadTicks();
-        try {
-            int[] connections = new int[lower.length];
-            for (var row : rows) {
-                boolean fractional = false;
-                for (int id : row.terms().keySet()) {
-                    budget.check();
-                    fractional |= !point[id].integral();
-                }
-                for (int id : row.terms().keySet()) {
-                    budget.check();
-                    connections[id] += fractional ? 4 : 1;
-                }
-            }
-            for (int i = 0; i < point.length; i++) {
+    }
+
+    // Only the leading coordinates can be released in these neighborhoods.
+    // Insert them as we scan, without sorting the full variable space.
+    private final class Ranking {
+        private final long[] connections = new long[lower.length];
+        private final Comparator<Integer> score = Comparator.<Integer>comparingLong(i -> -connections[i]);
+        private final Comparator<Integer> fixed = score.thenComparingInt(i -> i);
+        private final Comparator<Integer> loose = score.thenComparingInt(i -> point[i].integral() ? 1 : 0)
+                .thenComparingInt(i -> i);
+        private int row, variable;
+        private Iterator<Integer> terms;
+        private boolean fractional, adding;
+
+        private void retain(List<Integer> order, Comparator<Integer> comparator, int id, int width) {
+            int position = ~Collections.binarySearch(order, id, comparator);
+            if (position >= width) return;
+            order.add(position, id);
+            if (order.size() > width) order.remove(width);
+        }
+
+        boolean step() {
+            do {
                 budget.check();
-                if (lower[i].equals(upper[i])) continue;
-                relax.add(i);
-                wideDomains |= upper[i] == null || upper[i].subtract(lower[i]).compareTo(BigInteger.ONE) > 0;
-                if (point[i].integral()) release.add(i);
-            }
-            release.sort(Comparator.<Integer>comparingInt(i -> -connections[i]).thenComparingInt(i -> i));
-            relax.sort(Comparator.<Integer>comparingInt(i -> -connections[i])
-                    .thenComparingInt(i -> point[i].integral() ? 1 : 0).thenComparingInt(i -> i));
-        } catch (RuntimeException | Error failure) {
-            close();
-            throw failure;
-        } finally {
-            work += charges.add(budget, before);
+                if (row < rows.size()) {
+                    var ids = rows.get(row).terms().keySet();
+                    if (terms == null) terms = ids.iterator();
+                    if (terms.hasNext()) {
+                        int id = terms.next();
+                        if (adding) connections[id] += fractional ? 4 : 1;
+                        else fractional |= !point[id].integral();
+                    }
+                    if (!terms.hasNext()) {
+                        if (adding || ids.isEmpty()) {
+                            row++;
+                            terms = null;
+                            fractional = adding = false;
+                        } else {
+                            adding = true;
+                            terms = ids.iterator();
+                        }
+                    }
+                } else if (variable < lower.length) {
+                    int i = variable++;
+                    if (lower[i].equals(upper[i])) continue;
+                    retain(relax, loose, i, 32);
+                    wideDomains |= upper[i] == null || upper[i].subtract(lower[i]).compareTo(BigInteger.ONE) > 0;
+                    if (point[i].integral()) retain(release, fixed, i, 24);
+                } else return true;
+            } while (!budget.yieldRequested());
+            return false;
         }
     }
+
+    private Ranking ranking;
 
     boolean step() {
         if (complete) return true;
         long before = budget.threadTicks();
         try {
+            if (failureRegion == null && portfolio == null) {
+                if (ranking == null) ranking = new Ranking();
+                if (!ranking.step()) return false;
+                ranking = null;
+                initializePortfolio();
+            }
             budget.check();
             if (failureRegion != null) return repairFailure();
             if (incumbent != null && incumbentAttempt < 3) return improveIncumbent();
-            if (portfolio == null) initializePortfolio();
             var ticket = portfolio.select();
             if (ticket == null) return finish("neighborhoods_unresolved");
             try (var turn = ticket.begin()) {
@@ -234,10 +256,6 @@ final class CountNeighborhood implements AutoCloseable {
     }
 
     private void stepPump(AnytimeQueue.Turn turn) {
-        if (!allowPump) {
-            pumpArm.finish();
-            return;
-        }
         if (pump == null) pump = new CountFeasibilityPump(rows, lower, upper, point, budget);
         if (!pump.step()) return;
         counts = pump.counts();
@@ -359,6 +377,7 @@ final class CountNeighborhood implements AutoCloseable {
 
     @Override
     public void close() {
+        ranking = null;
         if (failureSearch != null) failureSearch.close();
         failureSearch = null;
         if (incumbentSearch != null) incumbentSearch.close();

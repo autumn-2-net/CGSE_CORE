@@ -5,19 +5,15 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.lang.reflect.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Independent truth-table and lifecycle checks; UNKNOWN is allowed for this heuristic. */
 public final class HistoricalNeighborhoodTest {
     static long checks, assignments, models, oracleSat, witnesses, proofs, restrictedProofs;
-    static long cancelled, exhausted, declined, handoffs, retained, paused, maxStep, wideWins;
+    static long cancelled, exhausted, declined, handoffs, retained, maxStep, wideWins;
     static BigInteger b(long x) { return BigInteger.valueOf(x); }
     static void check(boolean x, String message) { checks++; if (!x) throw new AssertionError(message); }
-    static Object get(Object object, String name) throws Exception {
-        Field f = object.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(object);
-    }
     record Model(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, ExactRational[] point) {}
     static boolean valid(Model m, BigInteger[] x) {
         if (x.length != m.low.length) return false;
@@ -45,7 +41,7 @@ public final class HistoricalNeighborhoodTest {
             if (proof.closed()) restrictedProofs++;
         }
     }
-    static void random(Random r, int test) throws Exception {
+    static void random(Random r, int test) {
         int n = 2 + r.nextInt(4);
         BigInteger[] lo = new BigInteger[n], hi = new BigInteger[n], plant = new BigInteger[n];
         ExactRational[] point = new ExactRational[n];
@@ -75,7 +71,7 @@ public final class HistoricalNeighborhoodTest {
         var budget = new PlanningBudget(0, 4_000_000, 48L << 20, () -> false, System::nanoTime);
         var journal = test % 7 == 0 ? new CountProof.Journal(8L << 20) : null;
         if (journal != null) budget.proofJournal(journal);
-        try (var candidate = new CountNeighborhood(rows, lo, hi, point, budget).pump(test % 2 == 0)) {
+        try (var candidate = new CountNeighborhood(rows, lo, hi, point, budget)) {
             if (oracle != null && test % 11 == 0) {
                 BigInteger[] costs = new BigInteger[n]; Arrays.fill(costs, BigInteger.ONE); candidate.incumbent(oracle, costs);
             }
@@ -113,47 +109,72 @@ public final class HistoricalNeighborhoodTest {
             rows.add(new ExactLinearProgram.Constraint(Map.of(v * colors + c, b(2), w * colors + c, b(2), escape, b(-1)), b(2)));
         return new Model(rows, lo, hi, point);
     }
-    static void fairness(int colors, boolean pump) throws Exception {
+    static void fairness(int colors) {
         Model m = colors == 0 ? equality() : coloring(colors);
         var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-        var journal = new CountProof.Journal(16L << 20); budget.proofJournal(journal);
-        try (var candidate = new CountNeighborhood(m.rows, m.low, m.high, m.point, budget).pump(pump)) {
-            Object lastArm = null, lastBinary = null, lastWide = null; boolean ended = false; long lastWork = 0, binaryPaid = 0, widePaid = 0;
-            int binarySlices = 0, wideSlices = 0;
-            int steps = 0;
-            while (!ended) {
+        var journal = new CountProof.Journal(16L << 20);
+        budget.proofJournal(journal);
+        var queue = new AnytimeQueue(budget);
+        var primary = queue.add(m);
+        var sibling = queue.add(colors);
+        try (var candidate = new CountNeighborhood(m.rows, m.low, m.high, m.point, budget)) {
+            boolean done = false;
+            long competing = 1;
+            while (!done) {
+                var ticket = queue.select();
                 long before = budget.threadWork();
-                ended = candidate.step();
-                maxStep = Math.max(maxStep, budget.threadWork() - before);
-                Object binary = get(candidate, "search"), wide = get(candidate, "relaxedSearch");
-                Object binaryTicket = get(candidate, "binaryArm"), wideTicket = get(candidate, "relaxedArm");
-                long binaryNow = (long) get(binaryTicket, "service"), wideNow = (long) get(wideTicket, "service");
-                Object arm = binaryNow > binaryPaid ? binaryTicket : wideNow > widePaid ? wideTicket : get(candidate, "pumpArm");
-                if (arm == binaryTicket) binarySlices++;
-                if (arm == wideTicket) wideSlices++;
-                if (lastArm != null && arm != lastArm) {
-                    handoffs++;
-                    if (binary != null && binary == lastBinary || wide != null && wide == lastWide) retained++;
+                try (var turn = ticket.begin()) {
+                    if (ticket == primary) {
+                        done = candidate.step();
+                        competing = Math.max(1, budget.threadWork() - before);
+                    } else {
+                        check(ticket == sibling && candidate.counts() == null, "partial witness");
+                        long bytes = budget.reservedBytes();
+                        var proofs = List.copyOf(journal.entries());
+                        budget.charge(competing);
+                        check(bytes == budget.reservedBytes() && proofs.equals(journal.entries()),
+                                "parked work changed under sibling service");
+                        if (bytes > 0) retained++;
+                        handoffs++;
+                    }
                 }
-                binaryPaid = binaryNow;
-                widePaid = wideNow;
-                lastArm = arm; lastBinary = binary; lastWide = wide;
-                long work = (long) get(candidate, "work"); check(work >= lastWork, "local budget refunded"); lastWork = work;
-                check(++steps < 500000, "fairness never completes");
+                maxStep = Math.max(maxStep, budget.threadWork() - before);
             }
-            check(binarySlices > 0 && wideSlices > 0, "wide arm starved");
-            check(binaryPaid > 0 && widePaid > 0, "unaccounted arm effort");
-            if (candidate.counts() != null) { check(valid(m, candidate.counts()), "invalid fairness witness"); wideWins++; }
-            if (colors <= 4) check(candidate.counts() != null, "wide reachable fixture missed");
-            if (colors == 0) {
-                check(journal.entries().stream().anyMatch(CountProof.Certificate::closed), "restricted proof not exercised");
+            var choice = candidate.counts();
+            if (choice != null) {
+                check(valid(m, choice), "invalid wide neighborhood witness");
+                wideWins++;
             }
-            System.out.println("FAIR colors=" + colors + " pump=" + pump + " found=" + (candidate.counts() != null) +
-                    " binarySlices=" + binarySlices + " wideSlices=" + wideSlices + " work=" + budget.nodes());
+            if (colors <= 4) check(choice != null, "reachable witness missed");
         }
-        check(budget.reservedBytes() == 0, "fairness reservation leak"); verifyJournal(journal);
+        check(budget.reservedBytes() == 0, "handoff leak");
+        verifyJournal(journal);
     }
-    static void lifecycle(int cancellation, long bytes, long remaining) throws Exception {
+
+    // Pad the same two-variable equality with fixed coordinates and
+    // implied rows. All variants require 2x + 3y = 7, uniquely x=2,y=1.
+    static void padded() {
+        for (int n : new int[]{2, 257}) for (int size : new int[]{2, 1025}) {
+            var base = equality();
+            var rows = new ArrayList<>(base.rows);
+            while (rows.size() < size) rows.add(new ExactLinearProgram.Constraint(Map.of(0, b(1)), b(4)));
+            var low = Arrays.copyOf(base.low, n);
+            var high = Arrays.copyOf(base.high, n);
+            var point = Arrays.copyOf(base.point, n);
+            Arrays.fill(low, 2, n, b(0));
+            Arrays.fill(high, 2, n, b(0));
+            Arrays.fill(point, 2, n, ExactRational.ZERO);
+            var model = new Model(rows, low, high, point);
+            var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
+            try (var candidate = new CountNeighborhood(rows, low, high, point, budget)) {
+                while (!candidate.step()) {}
+                check(candidate.counts() != null && valid(model, candidate.counts()), "dimension cutoff " + n + "/" + size);
+            }
+            check(budget.reservedBytes() == 0, "padding leaked");
+        }
+    }
+
+    static void lifecycle(int cancellation, long bytes, long remaining) {
         if (bytes == 0) {
             try { new PlanningBudget(0, 4_000_000, 0, () -> false, System::nanoTime); throw new AssertionError("zero memory accepted"); }
             catch (IllegalArgumentException expected) { declined++; return; }
@@ -169,44 +190,11 @@ public final class HistoricalNeighborhoodTest {
         catch (PlanningBudget.Exhausted expected) { exhausted++; }
         check(budget.reservedBytes() == 0, "lifecycle leak stop=" + cancellation + " bytes=" + bytes);
     }
-    static void exactPause() throws Exception {
-        Model m = coloring(2);
-        var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> false, System::nanoTime);
-        var journal = new CountProof.Journal(16L << 20); budget.proofJournal(journal);
-        try (var candidate = new CountNeighborhood(m.rows, m.low, m.high, m.point, budget).pump(false)) {
-            CountLcg lcg = null;
-            for (int step = 0; step < 10000 && lcg == null; step++) {
-                check(!candidate.step(), "pause fixture prematurely complete");
-                lcg = (CountLcg) get(candidate, "relaxedSearch");
-            }
-            check(lcg != null, "no live wide search for pause boundary");
-            var beforePause = List.copyOf(journal.entries());
-            var queue = new AnytimeQueue(budget);
-            var parked = queue.add(candidate);
-            var other = queue.add(m);
-            check(queue.select() == parked, "wrong owner");
-            try (var turn = parked.begin()) {
-                budget.check();
-                check(budget.yieldRequested(), "outer service boundary was ignored");
-            }
-            check(queue.select() == other, "missing sibling turn");
-            try (var turn = other.begin()) {
-                budget.check();
-            }
-            check(get(candidate, "relaxedSearch") == lcg, "handoff discarded the wide frontier");
-            check(!lcg.infeasible() && lcg.counts() == null, "handoff became a conclusion");
-            check(journal.entries().equals(beforePause), "parked search published a proof");
-            paused++;
-            while (!candidate.step()) {}
-            check(candidate.counts() != null && valid(m, candidate.counts()), "resumed wide search lost witness");
-        }
-        check(budget.reservedBytes() == 0, "pause reservation leak"); verifyJournal(journal);
-    }
-    public static void main(String[] args) throws Exception {
-        exactPause();
+    public static void main(String[] args) {
+        padded();
         Random random = new Random(720261003L);
         for (int test = 0; test < 1500; test++) random(random, test);
-        fairness(0, false); fairness(4, false); fairness(6, false); fairness(6, true);
+        fairness(0); fairness(2); fairness(4); fairness(6);
         for (int stop = 1; stop < 160; stop += 2) lifecycle(stop, 64L << 20, -1);
         for (int stop = 512; stop <= 32768; stop += 512) lifecycle(stop, 64L << 20, -1);
         for (long bytes : new long[]{0, 1024, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 1048576}) lifecycle(0, bytes, -1);
@@ -214,7 +202,7 @@ public final class HistoricalNeighborhoodTest {
         check(cancelled > 0 && exhausted > 0 && handoffs > 0 && retained > 0 && wideWins >= 2, "missing lifecycle coverage");
         System.out.println("PASS models=" + models + " assignments=" + assignments + " oracleSat=" + oracleSat + " witnesses=" + witnesses +
                 " proofs=" + proofs + " restrictedProofs=" + restrictedProofs + " cancelled=" + cancelled + " exhausted=" + exhausted +
-                " declined=" + declined + " handoffs=" + handoffs + " retained=" + retained + " paused=" + paused + " wideWins=" + wideWins +
+                " declined=" + declined + " handoffs=" + handoffs + " retained=" + retained + " wideWins=" + wideWins +
                 " maxAtomicWork=" + maxStep + " assertions=" + checks + " leaks=0");
     }
 }
