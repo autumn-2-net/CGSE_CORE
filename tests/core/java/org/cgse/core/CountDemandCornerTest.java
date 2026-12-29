@@ -20,7 +20,9 @@ public final class CountDemandCornerTest {
 
     public static void main(String[] args) {
         compare();
-        for (boolean cancel : new boolean[]{false, true}) repair(cancel);
+        long beforeLastCharge = repair(-1);
+        if (beforeLastCharge <= 0) throw new AssertionError("No interruptible late proposal");
+        repair(beforeLastCharge);
         physical();
         System.out.println("CountDemandCornerTest PASS");
     }
@@ -75,23 +77,33 @@ public final class CountDemandCornerTest {
         released(budget);
     }
 
-    private static void repair(boolean cancel) {
+    // Calibrate a late interruption using work spent on the same
+    // constraints. The interrupted run must not publish a partial point.
+    private static long repair(long cut) {
         var rows = constraints(TIGHT, 4, 1, 2, 2, 3, 6);
         var stop = new AtomicBoolean();
         var budget = budget(stop);
+        long last = -1;
         try (var p = new CountDemandProjection(6, rows, budget, true)) {
-            while (!budget.diagnostics().contains("retry_floor;"))
-                if (p.step()) throw new AssertionError("Raw shortage did not trigger repair");
-            stop.set(cancel);
-            try {
-                while (!p.step()) {}
-                if (cancel || p.compareFloor()) throw new AssertionError("Invalid continuation");
+            while (true) {
+                long before = p.work();
+                if (cut >= 0 && before >= cut) stop.set(true);
+                boolean done;
+                try {
+                    done = p.step();
+                } catch (CancellationException cancelled) {
+                    if (p.result() != null) throw new AssertionError("Cancelled proposal published");
+                    if (!stop.get()) throw cancelled;
+                    return last;
+                }
+                if (p.work() > before) last = before;
+                if (!done) continue;
+                if (cut >= 0 || p.compareFloor()) throw new AssertionError("Invalid continuation");
                 checked(rows, p.result());
-            } catch (CancellationException expected) {
-                if (!cancel || p.result() != null) throw new AssertionError("Cancelled proposal published");
+                break;
             }
-        }
-        released(budget);
+        } finally { released(budget); }
+        return last;
     }
 
     private static void physical() {
