@@ -18,6 +18,7 @@ public final class NestedWorkerSignalTest {
     private static final class Clock implements LongSupplier {
         final String mode;
         volatile boolean fired;
+        RequestPlanningWork<String> owner;
         Clock(String mode) { this.mode = mode; }
 
         private void fail() {
@@ -44,12 +45,7 @@ public final class NestedWorkerSignalTest {
 
         @Override public long getAsLong() {
             if (fired || mode.contains("Report")) return 1;
-            for (var e : Thread.currentThread().getStackTrace()) {
-                if (mode.contains("First") && e.getClassName().equals(PlanningBudget.class.getName()) &&
-                        e.getMethodName().equals("start")) fail();
-                if (mode.contains("Clock") && e.getClassName().equals(RequestPlanningWork.class.getName()) &&
-                        e.getMethodName().equals("recordFirst")) fail();
-            }
+            if (owner != null && (mode.contains("First") || owner.latest().plan() != null)) fail();
             return 1;
         }
     }
@@ -57,7 +53,7 @@ public final class NestedWorkerSignalTest {
     private static void test(String mode) throws Exception {
         var hook = new Clock(mode);
         var pool = new PlanningMemory(32L<<20);
-        var b = new PlanningBudget(1,1_000_000,1_000_000,8192,32L<<20,()->false,hook,true).memory(pool);
+        var b = new PlanningBudget(1,1_000_000,1_000_000,8192,32L<<20,()->false,hook).memory(pool);
         var make = new GraphRecipe<>("P","P",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("T",1L));
         var c = new GraphCompiler<>(List.of(make));
         boolean report = mode.contains("Report");
@@ -66,6 +62,7 @@ public final class NestedWorkerSignalTest {
                 "REPORT_MISSING_ITEMS",CatalystPolicy.MINIMAL,true,false,b,()->false,notice->{
                     if (report) hook.fail();
                 });
+        hook.owner = r;
         try {
             GraphPlan<String> plan;
             if (report) plan = r.limited(new PlanningBudget.Exhausted(PlanningBudget.Limit.SEARCH_LIMIT));
@@ -99,9 +96,12 @@ public final class NestedWorkerSignalTest {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = ("directReportFatal directReportCancel directClockFatal directClockCancel directFirstLimit " +
-                "getReportFatal getReportCancel getClockFatal getClockCancel getFirstLimit " +
-                "getReportProbe getClockProbe getFirstProbe getFirstCancel getFirstFatal").split(" ");
+        if (args.length == 0) {
+            for (String wrap : List.of("direct", "get"))
+                for (String stage : List.of("Report", "Clock", "First"))
+                    for (String signal : List.of("Fatal", "Cancel", "Probe", "Limit"))
+                        test(wrap + stage + signal);
+        }
         for (String mode : args) test(mode);
     }
 }

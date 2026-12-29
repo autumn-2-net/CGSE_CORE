@@ -14,25 +14,22 @@ public final class CountExchangeReleaseTest {
     static final Map<String, Long> STOCK = Map.of("ore", 1L);
     static final class Stop implements BooleanSupplier {
         String at;
+        PlanningBudget budget;
+        long afterCompilation;
         boolean fired;
         public boolean getAsBoolean() {
-            if (at == null || fired) return false;
-            for (var f : Thread.currentThread().getStackTrace())
-                if (f.getClassName().equals("org.cgse.core.OrderProofs$Exchange$Delivery") &&
-                        f.getMethodName().equals("transfer")) {
-                    fired = true;
-                    if (at.equals("fault")) throw new IllegalStateException("simulated inventory monitor");
-                    if (at.equals("fatal")) throw new LinkageError("simulated fatal");
-                    return true;
-                }
-            return false;
+            if (at == null || fired || budget.searchWork() <= afterCompilation) return false;
+            fired = true;
+            if (at.equals("fault")) throw new IllegalStateException("simulated inventory monitor");
+            if (at.equals("fatal")) throw new LinkageError("simulated fatal");
+            return true;
         }
     }
     private static RecipeCountModel<String> create(GraphCompiler<String> c, PlanningBudget b) {
         return RecipeCountModel.create(c, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(), false, b);
     }
     public static void main(String[] args) {
-        for (String mode : args.length == 0 ? "control work workold cancel fault fatal".split(" ") : args)
+        for (String mode : args.length == 0 ? "control work cancel fault fatal".split(" ") : args)
             sample(mode);
     }
 
@@ -45,14 +42,15 @@ public final class CountExchangeReleaseTest {
                 List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L))));
         var memory = new PlanningMemory(MEMORY);
         var stop = new Stop();
-        var b = new PlanningBudget(0, WORK, WORK, 0, MEMORY, stop, System::nanoTime,
-                !mode.contains("old")).memory(memory);
+        var b = stop.budget = new PlanningBudget(0, WORK, WORK, 0, MEMORY, stop, System::nanoTime).memory(memory);
         try {
             var base = create(c, b);
             try (var proofs = new OrderProofs<>(base, b)) {
-                // 1 ore permits one plate, so the earlier same-order arm could rule out x_press >= 2.
+                // 1 ore permits one plate, excluding x_press >= 2 and x_press >= 3.
                 var row = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()), BigInteger.TWO.negate());
-                proofs.publish(base, List.of(new CountConflict(List.of(row))));
+                var secondRow = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE.negate()),
+                        BigInteger.valueOf(-3));
+                proofs.publish(base, List.of(new CountConflict(List.of(row)), new CountConflict(List.of(secondRow))));
                 if (!proofs.hasCountConflicts()) throw new AssertionError("missing scope");
                 if (at < 0) {
                     try (var second = create(c, b)) {
@@ -60,18 +58,22 @@ public final class CountExchangeReleaseTest {
                         return b.searchWork();
                     }
                 }
-                if (mode.startsWith("work")) b.charge(WORK - at);
+                // Pay through the independently measured second compiler.
+                // There is no solver step before construction hands off the
+                // two translated facts. Non-budget faults follow the first debit.
+                stop.afterCompilation = at;
+                if (mode.equals("work")) b.charge(WORK - at);
                 if (Set.of("cancel", "fault", "fatal").contains(mode)) stop.at = mode;
                 boolean accepted = false;
                 try (var search = new IntegerCountSearch<>(c, "plate", 1, STOCK, Map.of(), Set.of(), Set.of(),
                         false, false, b, 0, proofs)) {
                     if (!mode.equals("control")) throw new AssertionError("expected stop");
                     while (!search.step()) {}
+                    PlanVerifier.verify(search.result());
                     accepted = search.result() != null && search.result().feasible() && !search.infeasible();
                 } catch (PlanningBudget.Exhausted limit) {
-                    if (!mode.startsWith("work") || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
-                            Arrays.stream(limit.getStackTrace()).noneMatch(f -> f.getClassName().equals("org.cgse.core.OrderProofs")
-                                    && f.getMethodName().equals("translate"))) throw limit;
+                    if (!mode.equals("work") || limit.limit() != PlanningBudget.Limit.SEARCH_LIMIT ||
+                            b.searchWork() <= WORK) throw limit;
                     accepted = true;
                 } catch (CancellationException ex) {
                     if (!mode.equals("cancel") || !stop.fired) throw ex;

@@ -14,6 +14,7 @@ public final class CountArchiveFailureTest {
         private final String mode;
         private final PlanningBudget budget;
         private final CountProof.Journal next;
+        private CountDecisionDiagram owner;
         private int observed;
 
         Inputs(String mode, PlanningBudget budget, CountProof.Journal next) {
@@ -27,8 +28,8 @@ public final class CountArchiveFailureTest {
 
         public int size() { return rows.size(); }
         public ExactLinearProgram.Constraint get(int index) {
-            if (observed == 0 && StackWalker.getInstance().walk(frames -> frames.anyMatch(
-                    f -> f.getClassName().equals(CountDecisionDiagram.class.getName()) && f.getMethodName().equals("finish")))) {
+            // Arithmetic is closed, but the source rows have not yet been archived.
+            if (observed == 0 && owner != null && owner.infeasible()) {
                 observed++;
                 switch (mode) {
                     case "switch" -> budget.proofJournal(next);
@@ -51,6 +52,7 @@ public final class CountArchiveFailureTest {
         var rows = new Inputs(mode,b,next);
         try (var s = new CountDecisionDiagram(rows, new BigInteger[]{BigInteger.ZERO},
                 new BigInteger[]{BigInteger.ONE}, b)) {
+            rows.owner = s;
             try {
                 while (!s.step()) {}
                 if (mode.equals("cancel") || mode.equals("fatal")) throw new AssertionError("hidden signal");
