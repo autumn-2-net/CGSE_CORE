@@ -22,9 +22,9 @@ Files.createDirectories(Path.of("build/test-artifacts/algorithm-review"));
   check(read.inductions().equals(j.inductions()),"archive round trip");CountProof.main(new String[]{path.toString()});
   check(CountInduction.verify(saved,1,u->{})==CountProof.Verdict.INCOMPLETE,"bounded independent check");
   var falseProblem=new CountInduction.Problem(List.of(Z,Z,O),goal,saved.problem().inputs(),saved.problem().outputs());
-  check(CountInduction.verify(new CountInduction.Proof(falseProblem,saved.depth(),saved.base(),saved.induction()),2000000,u->{})==CountProof.Verdict.INVALID,"reused stock proof");
-  check(CountInduction.verify(new CountInduction.Proof(saved.problem(),saved.depth()+1,saved.base(),saved.induction()),2000000,u->{})==CountProof.Verdict.INVALID,"wrong depth");
-  check(CountInduction.verify(new CountInduction.Proof(saved.problem(),saved.depth(),saved.base(),saved.base()),2000000,u->{})==CountProof.Verdict.INVALID,"wrong induction step");
+  check(CountInduction.verify(new CountInduction.Proof(falseProblem,saved.depth(),saved.paddedStep(),saved.base(),saved.induction()),2000000,u->{})==CountProof.Verdict.INVALID,"reused stock proof");
+  check(CountInduction.verify(new CountInduction.Proof(saved.problem(),saved.depth()+1,saved.paddedStep(),saved.base(),saved.induction()),2000000,u->{})==CountProof.Verdict.INVALID,"wrong depth");
+  check(CountInduction.verify(new CountInduction.Proof(saved.problem(),saved.depth(),saved.paddedStep(),saved.base(),saved.base()),2000000,u->{})==CountProof.Verdict.INVALID,"wrong induction step");
   var tiny=new CountProof.Journal(1);tiny.add(saved);check(tiny.truncated()&&tiny.inductions().isEmpty(),"truncation");
   for(int cutoff=1;cutoff<=384;cutoff++){
    var ticks=new AtomicInteger();int limit=cutoff;
@@ -59,6 +59,6 @@ Files.createDirectories(Path.of("build/test-artifacts/algorithm-review"));
    for(int i=0;i<10;i++)check(p.counts()[i].equals(i<5?O:Z),"wrong paid preference");
   }
   check(b.reservedBytes()==0,"weighted core memory");
-  System.out.println("PASS CGPA round trip/tampered stock, horizon and induction; 384 induction + 512 weighted hitting-set cancellation limits; 5 memory boundaries; 120-bit induction and 100-bit weighted core optimization");
+  System.out.println("PASS induction journal round trip and tampered stock, horizon and step checks. 384 induction + 512 weighted hitting-set cancellation limits; 5 memory boundaries; 120-bit induction and 100-bit weighted core optimization");
  }
 }

@@ -72,7 +72,7 @@ public final class ProofAllowanceTest {
         // authorized prefix. Encoding both subproblems used to overdraw.
         var problem = new CountInduction.Problem(List.of(ZERO), List.of(ONE),
                 List.of(List.of(ONE), List.of(TWO)), List.of(List.of(ONE), List.of(ONE)));
-        var induction = new CountInduction.Proof(problem, 3, closed, closed);
+        var induction = new CountInduction.Proof(problem, 3, false, closed, closed);
         for (int grant = 0; grant < 6; grant++) {
             long[] used = {0};
             check(CountInduction.verify(induction, grant, n -> used[0] += n) == INCOMPLETE && used[0] <= grant, grant);

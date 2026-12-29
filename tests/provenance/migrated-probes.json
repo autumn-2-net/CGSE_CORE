@@ -1065,6 +1065,24 @@
       "migration": "Retain all original cancellation, interruption and memory cases, expand the unbounded affine inverse and check primitive firing counts, ratio macros, overflow and cycles independently.",
       "source_artifact_sha256": "201175c03655403b2f6fd3aee545f6100ba55f98ba44ea2ee5ecc1f25c06039f",
       "original_sha256_lf": "24c28f5bcc7df805200e7c9373d525c23cc492bc6ca74960156e735df7b7d480"
+    },
+    {
+      "id": "JournalSizeProbe-72c0acbc7271",
+      "original_path": "probes/java/solver-remaining-20261003/JournalSizeProbe-72c0acbc7271/JournalSizeProbe.java",
+      "replacement": "core/java/org/cgse/core/ProofJournalCapacityTest.java",
+      "class": "org.cgse.core.ProofJournalCapacityTest",
+      "migration": "Use measured journal capacity, original coefficient sizes, all ten proof families, file locks and mixed replay. Keep the 500 randomized derivations from seed 610037 while avoiding reflection on counters and the retired induction encoder.",
+      "source_artifact_sha256": "72c0acbc727126ae8f19363879012ea95bbc0607be9d19f5003addc2c6b580a7",
+      "original_sha256_lf": "f6a0a04dc9c1a8f0e5bd6d788db84a68ef668bbb49b9d65b2318140d9c042be8"
+    },
+    {
+      "id": "JournalSizeProbe-acabc5c48321",
+      "original_path": "probes/java/solver-remaining-20261003/JournalSizeProbe-acabc5c48321/JournalSizeProbe.java",
+      "replacement": "core/java/org/cgse/core/ProofJournalCapacityTest.java",
+      "class": "org.cgse.core.ProofJournalCapacityTest",
+      "migration": "Use measured journal capacity, original coefficient sizes, all ten proof families, file locks and mixed replay. Keep the 500 randomized derivations from seed 610037 while avoiding reflection on counters and the retired induction encoder.",
+      "source_artifact_sha256": "acabc5c483212b776cbc96f1990c392a0f17eca86e669aa58c86679b3259a6df",
+      "original_sha256_lf": "af66cd0cbbfcf832778b9689c2e7cc9bb5b462e4f292eff80d1d583033a51d75"
     }
   ]
 }

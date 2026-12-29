@@ -12,6 +12,9 @@ import java.util.*;
 public final class CountProof {
 
     static final long MAX_ARCHIVE_MEMORY = 128L << 20;
+    static final int MAX_VARIABLES = 16384;
+    // CGPF records whether each induction step includes synthetic idle moves.
+    private static final int INDUCTION_MODE = 0x43475046;
 
     private CountProof() {}
 
@@ -1100,6 +1103,7 @@ public final class CountProof {
                     version = 0x43475043;
                 if (!affine.isEmpty()) version = 0x43475044;
                 if (!affineConflicts.isEmpty()) version = 0x43475045;
+            if (inductions.stream().anyMatch(proof -> !proof.paddedStep())) version = INDUCTION_MODE;
                 output.writeInt(version);
                 output.writeBoolean(truncated);
                 output.writeInt(length(entries.size(), 8192));
@@ -1218,7 +1222,8 @@ public final class CountProof {
                         vectors(output, List.of(proof.problem().initial(), proof.problem().goal()));
                         vectors(output, proof.problem().inputs());
                         vectors(output, proof.problem().outputs());
-                        output.writeInt(length(proof.depth(), 6));
+                        if (version >= INDUCTION_MODE) output.writeBoolean(proof.paddedStep());
+                        output.writeInt(length(proof.depth(), CountInduction.maximumDepth(proof.problem(), proof.paddedStep())));
                         certificate(output, proof.base(), version);
                         certificate(output, proof.induction(), version);
                     }
@@ -1391,7 +1396,7 @@ public final class CountProof {
         }
 
         long certificate(Certificate value) {
-            require(value.variables >= 0 && value.variables <= 16384 && value.derived.size() <= MAX_PROOFS);
+            require(value.variables >= 0 && value.variables <= MAX_VARIABLES && value.derived.size() <= MAX_PROOFS);
             scan(value.forbidden.size(), MAX_PROOFS);
             scan(value.farkas.size(), 65536);
             long result = sum(128, text(value.scope), rows(value.axioms), list(value.forbidden.size()),
@@ -1464,7 +1469,8 @@ public final class CountProof {
         }
 
         long induction(CountInduction.Proof value) {
-            require(value.depth() >= 0 && value.depth() <= 6 && value.problem().initial().size() <= 16384 &&
+            require(value.depth() >= 0 && value.depth() <= CountInduction.maximumDepth(value.problem(), value.paddedStep()) &&
+                    value.problem().initial().size() <= 16384 &&
                     value.problem().goal().size() <= 16384);
             var problem = value.problem();
             return sum(256, certificate(value.base()), certificate(value.induction()), vector(problem.initial()),
@@ -1619,7 +1625,7 @@ public final class CountProof {
     }
 
     static Verdict verify(Certificate proof, long maximumWork, java.util.function.LongConsumer charged) {
-        if (proof == null || proof.variables < 0 || proof.variables > 16384) return Verdict.INVALID;
+        if (proof == null || proof.variables < 0 || proof.variables > MAX_VARIABLES) return Verdict.INVALID;
         if (maximumWork <= 0) return Verdict.INCOMPLETE;
         long[] work = { maximumWork };
         var meter = new ReplayMeter(work, charged);
@@ -2101,7 +2107,7 @@ public final class CountProof {
 
     static void certificate(DataOutputStream output, Certificate proof, int version) throws IOException {
         output.writeUTF(proof.scope);
-        output.writeInt(length(proof.variables, 16384));
+        output.writeInt(length(proof.variables, MAX_VARIABLES));
         rows(output, proof.axioms);
         output.writeInt(length(proof.forbidden.size(), 8192));
         for (var clause : proof.forbidden) rows(output, clause);
@@ -2128,7 +2134,7 @@ public final class CountProof {
     static Certificate certificate(DataInputStream input, int version) throws IOException {
         reserve(input, 320);
         String scope = text(input);
-        int variables = length(input, 16384);
+        int variables = length(input, MAX_VARIABLES);
         List<Row> axioms = rows(input);
         List<List<Row>> forbidden = new ArrayList<>();
         for (int n = items(input, 8192, 112); n > 0; n--) forbidden.add(rows(input));
@@ -2157,7 +2163,7 @@ public final class CountProof {
         Journal journal = new Journal(MAX_ARCHIVE_MEMORY);
         try (var input = Decoder.open(path, ProofArchive.MAX_FILE)) {
             int version = input.readInt();
-            if ((version < 0x43475032 || version > 0x43475039) && (version < 0x43475041 || version > 0x43475045)) throw new IOException("Unsupported certificate format");
+            if ((version < 0x43475032 || version > 0x43475039) && (version < 0x43475041 || version > INDUCTION_MODE)) throw new IOException("Unsupported certificate format");
             boolean truncated = flag(input);
             for (int remaining = items(input, 8192, 160); remaining > 0; remaining--) journal.add(certificate(input, version));
             for (int n = items(input, 8192, 160); n > 0; n--) {
@@ -2274,8 +2280,9 @@ public final class CountProof {
                 var boundaries = vectors(input);
                 if (boundaries.size() != 2) throw new IOException("Invalid induction boundaries");
                 var problem = new CountInduction.Problem(boundaries.get(0), boundaries.get(1), vectors(input), vectors(input));
-                int depth = length(input, 6);
-                journal.add(new CountInduction.Proof(problem, depth, certificate(input, version), certificate(input, version)));
+                boolean padded = version < INDUCTION_MODE || flag(input);
+                int depth = length(input, CountInduction.maximumDepth(problem, padded));
+                journal.add(new CountInduction.Proof(problem, depth, padded, certificate(input, version), certificate(input, version)));
             }
             if (version >= 0x43475044) for (int n = items(input, 8192, 160); n > 0; n--) journal.add(CountAffineProof.read(input));
             if (version >= 0x43475045) for (int n = items(input, 8192, 160); n > 0; n--) journal.add(CountAffineConflictProof.read(input));
