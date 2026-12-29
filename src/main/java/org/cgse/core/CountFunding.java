@@ -211,33 +211,54 @@ final class CountFunding<K> implements AutoCloseable {
         Iterator<GraphRecipe<K>> producers;
         Iterator<Map.Entry<K, Long>> ports;
         GraphRecipe<K> selected, producer;
-        long need, gap, times, units, unit;
+        final long runs;
+        BigInteger need, gap, times, units;
+        long unit, firstGain;
         boolean improving;
 
         Entry(GraphPlan<K> prior, GraphRecipe<K> firing) {
             this.firing = firing;
             debts = prior.missingExact().entrySet().iterator();
+            long output = firing.executionOutputs().getOrDefault(target, 0L);
+            runs = output == 0 ? 0 : 1 + (amount - 1) / output;
+        }
+
+        // Opening for an uninterrupted suffix, including its final promise.
+        // This is a candidate projection, not a bound on a different schedule.
+        BigInteger due(K key) {
+            long start = firing.inputs().getOrDefault(key, 0L);
+            long debit = start - firing.outputs().getOrDefault(key, 0L);
+            var draw = BigInteger.valueOf(debit).multiply(BigInteger.valueOf(runs));
+            var initial = BigInteger.valueOf(start);
+            if (debit > 0) initial = initial.add(draw).subtract(BigInteger.valueOf(debit));
+            return initial.max(draw.add(BigInteger.valueOf(seeds.getOrDefault(key, 0L))));
         }
 
         boolean step() {
+            if (runs == 0) return true;
             do {
                 budget.check();
                 if (ports != null) {
-                    if (times > 0 && ports.hasNext()) {
+                    if (times.signum() > 0 && ports.hasNext()) {
                         var port = ports.next();
                         K key = port.getKey();
                         if (external.contains(key)) continue;
                         long first = port.getValue();
                         long debit = first - producer.outputs().getOrDefault(key, 0L);
-                        var held = PlanningInventory.exactAmount(stock, key)
-                                .subtract(BigInteger.valueOf(firing.inputs().getOrDefault(key, 0L)));
-                        var surplus = held.subtract(BigInteger.valueOf(first));
-                        if (surplus.signum() < 0) times = 0;
-                        else if (debit > 0) times = surplus.divide(BigInteger.valueOf(debit)).add(BigInteger.ONE)
-                                .min(BigInteger.valueOf(times)).longValueExact();
+                            var held = PlanningInventory.exactAmount(stock, key);
+                        var due = due(key);
+                            // A returned tool can serve both stages. A spent input
+                            // must still cover the firing and its final reserve.
+                            if (held.compareTo(BigInteger.valueOf(first)) < 0 ||
+                                debit >= 0 && held.compareTo(due) < 0) times = BigInteger.ZERO;
+                            else if (debit > 0) {
+                                var loss = BigInteger.valueOf(debit);
+                                times = held.subtract(BigInteger.valueOf(first)).divide(loss).add(BigInteger.ONE)
+                                    .min(held.subtract(due).divide(loss)).min(times);
+                            }
                     } else {
-                        long after = times > (need - 1) / unit ? 0 : need - times * unit;
-                        if (after < gap) {
+                        var after = need.subtract(times.multiply(BigInteger.valueOf(unit))).max(BigInteger.ZERO);
+                        if (after.compareTo(gap) < 0) {
                             gap = after;
                             units = times;
                             selected = producer;
@@ -246,22 +267,41 @@ final class CountFunding<K> implements AutoCloseable {
                     }
                 } else if (producers != null) {
                     K key = debt.getKey();
-                    if (gap > 0 && producers.hasNext()) {
+                    if (gap.signum() > 0 && producers.hasNext()) {
                         producer = producers.next();
-                        if (excluded.contains(producer.id()) || producer.inputs().containsKey(key)) continue;
+                        if (excluded.contains(producer.id())) continue;
+                        long debit = producer.inputs().getOrDefault(key, 0L);
+                        long proportional = debit - producer.configurationInputs().getOrDefault(key, 0L);
+                        if (producer.executionOutputs().getOrDefault(key, 0L) > proportional)
+                            firstGain = firstGain < 0 ? debit : Math.min(firstGain, debit);
+                        if (debit > 0) continue;
                         unit = producer.outputs().getOrDefault(key, 0L);
                         if (unit <= 0) continue;
-                        times = 1 + (need - 1) / unit;
+                        times = need.subtract(BigInteger.ONE).divide(BigInteger.valueOf(unit)).add(BigInteger.ONE);
                         ports = producer.inputs().entrySet().iterator();
                     } else {
                         if (selected != null) {
-                            prefix.add(new PlanStep.Batch(selected.id(), units));
+                            prefix.add(PlanStep.batch(selected.id(), units));
                             bindings.put(selected.id(), selected);
                             selected = null;
                         }
-                        int cmp = BigInteger.valueOf(gap).compareTo(debt.getValue());
+                        // A different producer may start a cheaper cycle before
+                        // the target firing. Reuse that opening as the price box
+                        // for the joint count/schedule search.
+                        if (firstGain > 0) {
+                            var loan = BigInteger.valueOf(firstGain).subtract(PlanningInventory.exactAmount(stock, key));
+                            gap = gap.min(loan.max(BigInteger.ZERO));
+                        } else if (firstGain == 0 && gap.signum() > 0) {
+                            // Replenishment may be possible between firings. Project
+                            // the first one after the usable prefix, then let the
+                            // integer and ordering searches check the entire order.
+                            var first = BigInteger.valueOf(firing.inputs().getOrDefault(key, 0L));
+                            gap = first.subtract(PlanningInventory.exactAmount(stock, key))
+                                    .subtract(need.subtract(gap)).max(BigInteger.ZERO).min(gap);
+                        }
+                        int cmp = gap.compareTo(debt.getValue());
                         if (cmp > 0) return true;
-                        if (gap > 0) caps.put(key, BigInteger.valueOf(gap));
+                        if (gap.signum() > 0) caps.put(key, gap);
                         improving |= cmp < 0;
                         producers = null;
                     }
@@ -271,8 +311,8 @@ final class CountFunding<K> implements AutoCloseable {
                     if (target.equals(key) || external.contains(key)) return true;
                     var held = PlanningInventory.exactAmount(stock, key);
                     if (!firing.inputs().containsKey(key) && held.signum() == 0) return true;
-                    gap = need = BigInteger.valueOf(firing.inputs().getOrDefault(key, 0L))
-                            .subtract(held).max(BigInteger.ZERO).longValueExact();
+                    gap = need = due(key).subtract(held).max(BigInteger.ZERO);
+                    firstGain = -1;
                     producers = compiler.producers(key).iterator();
                 } else {
                     if (!improving) return true;
@@ -285,8 +325,8 @@ final class CountFunding<K> implements AutoCloseable {
         }
 
         void begin(Map<K, Long> paid) {
-            if (!prefix.isEmpty() && firing.executionOutputs().getOrDefault(target, 0L) >= amount) {
-                prefix.add(new PlanStep.Batch(firing.id(), 1));
+            if (!prefix.isEmpty()) {
+                prefix.add(new PlanStep.Batch(firing.id(), runs));
                 bindings.put(firing.id(), firing);
                 hint = new AllocationSearch.Candidate<>(new PlanStep.Sequence(prefix), bindings, target, amount,
                         paid, seeds, external, preserve, force, false, budget, started)

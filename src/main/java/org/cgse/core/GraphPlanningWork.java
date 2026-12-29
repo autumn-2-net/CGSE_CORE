@@ -1754,7 +1754,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 !countAttempted && !quantityDeferred && !external.contains(target)) startCountSearch();
         GraphPlan<K> plan = null;
         try {
-            if (!advanceBalance()) return;
+            if (!advanceBalance()) {
+                if (balance.paymentPending()) requestPayment();
+                return;
+            }
             plan = balance.result();
         } catch (PlanningBudget.Exhausted limit) {
             if (limit.limit() != PlanningBudget.Limit.MEMORY_LIMIT) throw limit;
@@ -2961,8 +2964,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
      * leaves the primary frontiers alive. A complete feasible word ends the
      * request just like any other verified primary witness. */
     private void requestPayment(GraphPlan<K> shortage) {
+        if (!shortage.feasible() && !shortage.missingExact().isEmpty()) requestPayment();
+    }
+
+    private void requestPayment() {
         if (positiveRefillTried || nesting != 0 || !missingPreview || positiveRefillVerified != null ||
-                shortage.feasible() || shortage.missingExact().isEmpty() || missingExpansion != null) return;
+                missingExpansion != null) return;
         positiveRefillTried = true;
         positiveRefill = CountPayments.fromRequest(compiler, target, amount, stock, external,
                 requiredSeeds, excluded, preserve, forceCraft, budget);
