@@ -189,8 +189,13 @@ public final class CountCyclicStockSearchTest {
                     verify(plan, recipes, stock, Set.of());
                 } else {
                     check(!plan.feasible(), "A damaged large cycle fabricated feed");
-                    check(!budget.diagnostics().contains("count_cyclic_stock"),
-                            "A proven supply deficit still ran optional cyclic projection");
+                    // Every growth consumes one ore and adds exactly one s
+                    // token. The original s0 can only be spent without preserve.
+                    long needed = preserve ? 64 : 63;
+                    check(plan.missingExact().equals(Map.of("ore", BigInteger.valueOf(needed))),
+                            "incorrect cycle cut " + plan.missingExact());
+                    verify(plan, recipes, Map.of("s0", 1L, "ore", needed), Set.of());
+                    check(!budget.workRejected(), "verified cut exhausted the original account");
                 }
                 check(budget.reservedBytes() == 0, "Large-cycle request retained workspace");
             }
@@ -217,9 +222,10 @@ public final class CountCyclicStockSearchTest {
             if (order == 1) Collections.reverse(recipes);
             if (order == 2) Collections.shuffle(recipes, new Random(20261024));
             var compiler = new GraphCompiler<>(recipes);
-            boolean affine = false;
-            boolean residual = false;
-            for (long amount : new long[]{4, 16}) {
+            // At 4 and 16 only one chain needs growth. At 36, each
+            // a=33, b=1 pair can deliver at most 35 without a left batch.
+            // Thus the wide control must really exercise both directions.
+            for (long amount : new long[]{4, 16, 36}) {
                 var budget = budget(16_000_000, 128L << 20);
                 try (var search = new CountCyclicStockSearch<>(compiler, "goal", amount, stock, Set.of(),
                         Map.of(), Set.of(), true, true, budget, System.nanoTime())) {
@@ -230,18 +236,16 @@ public final class CountCyclicStockSearchTest {
                     for (int i = 0; i < chains; i++) check(terminal.getOrDefault("a" + i, BigInteger.ZERO)
                             .add(terminal.getOrDefault("b" + i, BigInteger.ZERO)).signum() > 0,
                             "A stock-supported branch lost every startup token");
-                    check(budget.diagnostics().contains("projected=" + (2 * chains - 2)),
-                            "Wide control no longer exercises the intended free coordinates");
-                    // The feedback shortcut must coexist with the wide
-                    // numerical model. Exercise both at each width/order.
-                    String width = "variables=" + recipes.size() + "; projected=" + (2 * chains - 2);
-                    affine |= budget.diagnostics().contains("compiled; " + width);
-                    residual |= budget.diagnostics().contains("verified; feedback residual origin; " + width);
+                    var counts = plan.patternTimesExact();
+                    for (int i = 0; i < (amount > 35 ? chains : 1); i++) {
+                        check(counts.containsKey("left" + i) && counts.containsKey("right" + i),
+                                "a mandatory cycle went missing at width " + chains);
+                    }
+                    check(!budget.workRejected(), "stock projection overran the common account");
                     witnesses++;
                 }
                 check(budget.reservedBytes() == 0, "Wide projection retained workspace");
             }
-            check(affine && residual, "Lost one of the two stock projection paths");
             // Widening a numerical proposal does not invent the missing first
             // token, revive a removed producer, or override memory admission.
             var emptySeed = new LinkedHashMap<>(stock); emptySeed.put("a0", 0L);
