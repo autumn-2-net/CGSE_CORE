@@ -8,7 +8,7 @@ import java.util.concurrent.*;
 
 /** Only positive, physically replayed candidates may escape a stock cover. */
 public final class DisjointSupplyStealTest {
-    private static final class Cover implements PlanningScheduler.Work<List<GraphRecipe<String>>> {
+    private final class Cover implements PlanningScheduler.Work<List<GraphRecipe<String>>> {
         final DisjointSupply<String> supply;
         int waves;
         boolean pressure;
@@ -20,7 +20,9 @@ public final class DisjointSupplyStealTest {
 
         public boolean advance(PlanningScheduler.Slice slice) {
             var b = slice.budget();
-            long fill = pressure && b.searchWork() >= 4096 ? b.availableBytes() : 0;
+            // One recipe and two input checks per row. Apply pressure to
+            // the first donation, independently of its initial turn length.
+            long fill = pressure && b.searchWork() >= 3L * rows.size() ? b.availableBytes() : 0;
             if (fill > 0) {
                 b.reserve(fill);
                 pressure = false;
@@ -28,6 +30,7 @@ public final class DisjointSupplyStealTest {
             try {
                 boolean complete = supply.step(slice);
                 var projection = supply.waitingFor();
+                if (fill > 0) check(projection == null && !complete, "donation ignored pressure or lost the donor");
                 if (projection != null) {
                     waves++;
                     projection.cancel(false);
@@ -80,11 +83,16 @@ public final class DisjointSupplyStealTest {
     }
 
     void run(PlanningScheduler scheduler, boolean pressure, boolean feasible) throws Exception {
-        long work = 500_000, memory = 1L << 20;
+        run(scheduler, pressure, feasible, 500_000);
+    }
+
+    void run(PlanningScheduler scheduler, boolean pressure, boolean feasible, long work) throws Exception {
+        long memory = 1L << 20;
         var b = new PlanningBudget(0, work, work, 0, memory, () -> false, System::nanoTime);
         var cover = new Cover(DisjointSupply.begin(rows, "out", stock.size() / 2, stock, b), pressure);
         var chosen = scheduler.submit(cover, b).get(10, TimeUnit.SECONDS);
         check(!cover.pressure && cover.waves >= (forced ? 1 : 2), "missed a parallel donation");
+        if (pressure) check(b.peakBytes() == memory, "pressure never filled the ledger");
         check(b.reservedBytes() == 0 && b.peakBytes() <= memory && b.searchWork() <= work / 8 + rows.size(),
                 "cover accounting");
         check(feasible == !chosen.isEmpty(), "incorrect cover");
@@ -106,6 +114,11 @@ public final class DisjointSupplyStealTest {
                     new DisjointSupplyStealTest(forced, false, n, 8841L).run(scheduler, false, false);
                 }
             }
+        }
+        // A short stock-cover window can fund both complementary descents
+        // but cannot pay a full failed subtree before opening the sibling.
+        try (var scheduler = new PlanningScheduler(2, 2, 4096, 2_000_000)) {
+            new DisjointSupplyStealTest(true, true, 11, 1239L).run(scheduler, false, true, 48_000);
         }
     }
 }

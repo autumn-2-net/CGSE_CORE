@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -252,6 +253,10 @@ final class DisjointSupply<K> implements AutoCloseable {
             }
         }
 
+        long descent(long grant) {
+            return Math.min(grant, visitCost * (batches - floor));
+        }
+
         boolean run(long grant) {
             deepest = depth;
             long mark = budget.threadTicks();
@@ -350,13 +355,20 @@ final class DisjointSupply<K> implements AutoCloseable {
             for (var lane : lanes) {
                 // Give a new range one descent's upper bound before sharing
                 // whole quanta. Keep its stack if this first probe stalls.
-                long local = tasks.size() < active ? grant : Math.min(grant, visitCost * (batches - lane.floor));
+                long local = tasks.size() < active ? grant : lane.descent(grant);
                 tasks.add(() -> lane.run(local));
             }
+            // Start the new, short probes first. An incumbent lane can use
+            // a full quantum before the queue gets another chance to run.
+            if (active < lanes.size()) Collections.rotate(tasks, -active);
             owner = slice;
             wave = slice.fork(PlanningBudget.Phase.SOLVE, tasks);
         } else {
             var lane = lanes.remove(0);
+            // A forced root can hide a split below it. Once the first
+            // descent has had a chance, let idle workers take its siblings.
+            if (slice != null && slice.parallelism() > 1 && lane.invested == 0)
+                grant = lane.descent(grant);
             if (!lane.run(Math.max(visitCost, grant))) lanes.add(lane);
         }
         return wave == null && (witness.get() != null || lanes.isEmpty());
