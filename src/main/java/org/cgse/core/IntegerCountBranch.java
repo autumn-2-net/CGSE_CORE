@@ -320,6 +320,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 } else advance(stopped);
                 // Leave the productive first pass attached. Once a schedule
                 // needs alternatives, yield its cursor with the branch turn.
+                // A finite support boundary can take many turns, or no such
+                // boundary may exist. Let the other count vectors proceed
+                // while this branch continues the physical proof.
+                if (supportSearch != null && !partitioned && owesCoverage() && rejectedCounts != null &&
+                        budget.yieldRequested()) {
+                    partitionCounts();
+                    closeRejectedCursor();
+                    return;
+                }
                 if (scheduling != null && scheduling.reconsiderOrder() && !scheduling.checkingOrder() &&
                         budget.yieldRequested() && !forcedMultiset()) {
                     if (speculativeCandidate() && (ratioCoordinates == null || ratioCoordinates.length != 0)) {
@@ -483,8 +492,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else scheduling.close();
             scheduling = null;
             if (status == CountSchedule.Result.DEAD) {
-                needsRepair = true;
+                executionRefined = true;
                 supportSearch = new CountSupportSearch<>(model, counts, budget);
+                needsRepair = supportSearch.result() == null && !supportSearch.allSources();
             } else if (status == CountSchedule.Result.UNKNOWN) unresolved();
             return;
         }
