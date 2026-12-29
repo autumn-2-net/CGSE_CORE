@@ -25,7 +25,7 @@ final class CountModelReplay {
             }
         }
         if (engine.equals("affine-retained")) {
-            try (var search = new CountAffineLattice(rows, low, high, budget, maximumWork)) {
+            try (var search = new CountAffineLattice(rows, low, high, budget)) {
                 while (!search.step()) {}
                 return new Result(search.counts(), false);
             }

@@ -246,15 +246,12 @@ public final class CountGramSchmidtTest {
         BigInteger[] counts;
         int pauses = 0;
         long progress;
-        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, first).retained()) {
-            while (true) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                check(search.counts() == null, "Paused witness escaped");
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
+            while (!CountFrontierChecks.visit(budget, pauses == 0 ? first : quantum, search::step)) {
+                check(search.counts() == null, "Partial factorization exposed a candidate");
                 long work = budget.nodes();
                 long previousProgress = search.progress();
-                check(search.step() && work == budget.nodes() && previousProgress == search.progress(), "Paused factorization changed work or progress");
-                search.resume(quantum);
+                check(work == budget.nodes() && previousProgress == search.progress(), "Polling charged work");
                 check(++pauses < 100000, "No progress");
             }
             counts = search.counts();
@@ -284,12 +281,10 @@ public final class CountGramSchmidtTest {
         }
         for (var constraints : List.of(rows, rows.subList(0, 4))) {
             var budget = budget(2_000_000, 64L << 20);
-            try (var search = new CountAffineLattice(constraints, low, high, budget, 131072).retained()) {
-                do {
-                    if (search.paused()) search.resume(131072);
-                    while (!search.step()) {}
-                } while (search.paused());
-                check(search.counts() == null, "Large residual kernel bypassed admission");
+            try (var search = new CountAffineLattice(constraints, low, high, budget)) {
+                CountFrontierChecks.finish(budget, 131072, search::step);
+                check(search.counts() != null && valid(new Model(constraints, low, high), search.counts()),
+                        "Dependent equations suppressed a valid full-dimensional proposal");
             }
             check(budget.reservedBytes() == 0, "Rank refusal leaked");
         }
@@ -299,29 +294,24 @@ public final class CountGramSchmidtTest {
         Model model = model(64, false);
         for (long bytes : new long[] {1, 65536, 1048576}) {
             var budget = budget(1_000_000, bytes);
-            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget).retained()) {
+            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
                 while (!search.step()) {}
-                check(search.counts() == null, "Memory refusal became a candidate");
+                if (search.counts() != null) check(valid(model, search.counts()), "Low-memory proposal invalid");
+                check(budget.peakBytes() <= bytes, "Basis crossed the global memory cap");
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
         }
         for (int stop : new int[] {1, 100, 1000, 5000, 12000}) {
             AtomicInteger checks = new AtomicInteger();
             var budget = new PlanningBudget(0, 20_000_000, 64L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
-            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, 1024).retained()) {
-                do {
-                    if (search.paused()) search.resume(2048);
-                    while (!search.step()) {}
-                } while (search.paused());
+            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
+                CountFrontierChecks.finish(budget, 2048, search::step);
             } catch (CancellationException expected) {}
             check(budget.reservedBytes() == 0, "Cancelled expanded workspace leaked");
         }
         var budget = budget(35000, 64L << 20);
-        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, 1024).retained()) {
-            do {
-                if (search.paused()) search.resume(2048);
-                while (!search.step()) {}
-            } while (search.paused());
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
+            CountFrontierChecks.finish(budget, 2048, search::step);
         } catch (PlanningBudget.Exhausted expected) {}
         check(budget.reservedBytes() == 0, "Hard cutoff leaked");
     }
@@ -344,11 +334,8 @@ public final class CountGramSchmidtTest {
             long previousWork = -1;
             for (long quantum : new long[] {131072, 17}) {
                 var budget = budget(2_000_000, 64L << 20);
-                try (var search = new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget, Math.max(2048, quantum)).retained()) {
-                    do {
-                        if (search.paused()) search.resume(quantum);
-                        while (!search.step()) {}
-                    } while (search.paused());
+                try (var search = new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget)) {
+                CountFrontierChecks.finish(budget, quantum, search::step);
                     check(search.counts() != null && valid(new Model(rows, low, high), search.counts()), "Expanded projected kernel invalid");
                     if (previous != null) check(Arrays.equals(previous, search.counts()) && previousWork == budget.nodes(), "Kernel handoff changed trajectory/work");
                     previous = search.counts();
@@ -359,8 +346,9 @@ public final class CountGramSchmidtTest {
         }
         Model over = model(129, false);
         var budget = budget(2_000_000, 64L << 20);
-        try (var search = new CountAffineLattice(over.rows, over.low, over.high, budget).retained()) {
-            check(search.step() && search.counts() == null && !search.paused(), "Oversized ambient matrix admitted");
+        try (var search = new CountAffineLattice(over.rows, over.low, over.high, budget)) {
+            CountFrontierChecks.finish(budget, 127, search::step);
+            check(search.counts() != null && valid(over, search.counts()), "Former width cutoff lost a valid projection");
         }
         check(budget.reservedBytes() == 0, "Oversized admission leaked");
     }

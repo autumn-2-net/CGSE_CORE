@@ -8,7 +8,6 @@ import java.lang.reflect.*;
 public class HistoricalAffineReuseTest {
     static int checks,oldSolved,newSolved,regressions,projections;
     static Object field(Object v,String name)throws Exception{var f=v.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(v);}
-    static void field(Object v,String name,Object value)throws Exception{var f=v.getClass().getDeclaredField(name);f.setAccessible(true);f.set(v,value);}
     static Object call(Object v,String name)throws Exception{var m=v.getClass().getDeclaredMethod(name);m.setAccessible(true);return m.invoke(v);}
     static void check(boolean p,String s){checks++;if(!p)throw new AssertionError(s);}
     static BigInteger b(long n){return BigInteger.valueOf(n);}
@@ -21,7 +20,6 @@ public class HistoricalAffineReuseTest {
         for(int r=0;r<Math.min(equation,rows.size());r++){var row=rows.get(r);check(dot(row.terms(),p).equals(row.upper()),"particular equation");for(var col:basis)check(dot(row.terms(),col).signum()==0,"kernel direction");}
     }
     static void compareProjection(CountAffineLattice x)throws Exception{
-        long originalWork=(long)field(x,"work"),allowance=(long)field(x,"allowance");field(x,"allowance",Long.MAX_VALUE);
         var oldMu=copy((ExactRational[][])field(x,"mu"));var oldNorms=((ExactRational[])field(x,"norms")).clone();
         var actual=(BigInteger[])call(x,"nearestPoint");
         var basis=(List<BigInteger[]>)field(x,"basis");
@@ -48,7 +46,6 @@ public class HistoricalAffineReuseTest {
         for(int i=0;i<point.length;i++){int fraction=(boolean)field(x,"lowerFirst")?0:attempt==0?8:attempt==8?0:2+Math.floorMod(i*7+attempt*5,13);var target=ExactRational.of(lo[i]).add(new ExactRational(hi[i].subtract(lo[i]).multiply(b(fraction)),b(16)));residual[i]=target.subtract(ExactRational.of(point[i]));}
         for(int j=basis.size()-1;j>=0;j--){ExactRational value=ExactRational.ZERO;for(int i=0;i<point.length;i++)value=value.add(residual[i].multiply(orth[j][i]));var q=round(value.divide(norms[j]));for(int i=0;i<point.length;i++){var change=basis.get(j)[i].multiply(q);expected[i]=expected[i].add(change);residual[i]=residual[i].subtract(ExactRational.of(change));}}
         check(Arrays.equals(actual,expected),"Babai factorization projection differs");projections++;
-        field(x,"work",originalWork);field(x,"allowance",allowance);
     }
     static void randomized(boolean largeOffsets)throws Exception{
         Random random=new Random(9418831);

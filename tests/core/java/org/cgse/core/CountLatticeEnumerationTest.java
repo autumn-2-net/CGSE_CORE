@@ -72,14 +72,13 @@ public final class CountLatticeEnumerationTest {
 
     private static Result solve(Model model, long quantum, ExecutorService worker) throws Exception {
         var budget = budget(() -> false); long peak = 0;
-        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, 32768).retained().enumerateBox()) {
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget).enumerateBox()) {
             for (int visits = 0; ; visits++) {
                 check(visits < 1_000_000, "Retained enumeration failed to advance");
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get(30, TimeUnit.SECONDS);
-                peak = Math.max(peak, budget.reservedBytes());
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
+                boolean done = worker == null ? CountFrontierChecks.visit(budget, quantum, search::step) :
+                        worker.submit(() -> CountFrontierChecks.visit(budget, quantum, search::step)).get(30, TimeUnit.SECONDS);
+                peak = budget.peakBytes();
+                if (done) break;
             }
             check(search.counts() != null && valid(model, search.counts()), "Residual witness missing or invalid");
             check(budget.diagnostics().contains("count_affine_enum"), "New enumeration route not exercised");
@@ -138,10 +137,9 @@ public final class CountLatticeEnumerationTest {
 
     private static void limits(Model model) {
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
-        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, 32768).retained().enumerateBox()) {
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget).enumerateBox()) {
             while (!budget.diagnostics().contains("count_affine_enum")) {
-                if (!search.step()) continue;
-                check(search.paused(), "Enumeration not reached before cancellation"); search.resume(4096);
+                check(!search.step(), "Enumeration not reached before cancellation");
             }
             cancelled.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }

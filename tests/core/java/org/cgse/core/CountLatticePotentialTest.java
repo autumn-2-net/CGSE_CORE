@@ -151,11 +151,12 @@ public final class CountLatticePotentialTest {
         BigInteger insertionPotential = null;
         // Isolate the reduction boundary with a known integer lattice. Real
         // original-coordinate witnesses are separately pinned in the corpus.
-        try (var search = new CountAffineLattice(List.of(), low, high, budget, 1024).retained()) {
+        try (var search = new CountAffineLattice(List.of(), low, high, budget)) {
             ((List<BigInteger[]>) get(search, "basis")).addAll(basis);
             injectSupports(search, basis);
             set(search, "point", low.clone()); set(search, "mu", factors.mu); set(search, "norms", factors.norms);
             set(search, "deep", true); set(search, "strengthened", true); set(search, "phase", 2);
+            long next = quantum;
             while ((int) get(search, "phase") != 3) {
                 int from = (int) get(search, "insertionFrom");
                 if (from >= 0 && from == (int) get(search, "pivot"))
@@ -174,11 +175,11 @@ public final class CountLatticePotentialTest {
                     if (finished) check(potential(current).shiftLeft(2).compareTo(insertionPotential.multiply(BigInteger.valueOf(3))) < 0,
                             "Completed insertion did not certify its potential decrease");
                 }
-                if (search.paused()) {
-                    long work = budget.nodes(), memory = budget.reservedBytes(), checkpoint = search.progress();
-                    check(search.step() && search.step(), "Paused reduction ran");
-                    check(work == budget.nodes() && memory == budget.reservedBytes() && checkpoint == search.progress(), "Paused poll changed state");
-                    search.resume(quantum);
+                if (budget.nodes() >= next) {
+                    next = budget.nodes() + quantum;
+                    long work = budget.nodes(), memory = budget.reservedBytes();
+                    check(search.counts() == null && work == budget.nodes() && memory == budget.reservedBytes(),
+                            "Paused poll changed state");
                     check(++pauses < 50000, "Reduction stalled");
                 }
             }
@@ -255,11 +256,11 @@ public final class CountLatticePotentialTest {
 
     @SuppressWarnings("unchecked")
     private static CountAffineLattice injected(List<BigInteger[]> input, PlanningBudget budget) throws Exception {
-        var low = new BigInteger[input.size()]; Arrays.fill(low, BigInteger.ZERO);
-        var high = new BigInteger[input.size()]; Arrays.fill(high, BigInteger.TEN);
+        var low = new BigInteger[input.get(0).length]; Arrays.fill(low, BigInteger.ZERO);
+        var high = new BigInteger[input.get(0).length]; Arrays.fill(high, BigInteger.TEN);
         var basis = input.stream().map(BigInteger[]::clone).toList();
         var factors = factors(basis);
-        var search = new CountAffineLattice(List.of(), low, high, budget, 1024).retained();
+        var search = new CountAffineLattice(List.of(), low, high, budget);
         ((List<BigInteger[]>) get(search, "basis")).addAll(basis);
         injectSupports(search, basis);
         set(search, "point", low.clone()); set(search, "repairPoint", low.clone());
@@ -286,9 +287,8 @@ public final class CountLatticePotentialTest {
                 var budget = new PlanningBudget(0, 8_000_000, 1L << 20, cancelled::get, System::nanoTime);
                 try (var search = injected(basis(9, 1000 + seed), budget)) {
                     while ((int) get(search, "phase") != 3) {
-                        if (search.paused()) search.resume(37);
                         search.step();
-                        if ((int) get(search, "phase") == 7 && !search.paused() &&
+                    if ((int) get(search, "phase") == 7 &&
                                 (duringInsertion ? (int) get(search, "insertionFrom") > (int) get(search, "insertionTo") + 1 :
                                         get(search, "potential") != null)) {
                             cancelled.set(true);
@@ -303,13 +303,16 @@ public final class CountLatticePotentialTest {
             }
             check(found, "Did not reach cancellation boundary: " + duringInsertion);
         }
-        var budget = budget(1_000_000, 32768);
-        try (var search = injected(basis(5, 101), budget)) {
+        var budget = budget(1_000_000, 1L << 20);
+        long held = budget.availableBytes() - 32768;
+        check(budget.tryReserve(held), "Test did not saturate potential workspace");
+        try (var search = injected(basis(6, 101).subList(0, 5), budget)) {
             while ((int) get(search, "phase") != 4) {
-                if (search.paused()) search.resume(37);
-                check(!search.step() || search.paused(), "Optional refusal terminated the owner");
+                check(!search.step(), "Optional refusal terminated the owner");
             }
-            check(!(boolean) get(search, "deep") && get(search, "kernel") != null, "Memory refusal lost the ordinary kernel path");
+            budget.release(held);
+            check(!(boolean) get(search, "deep") && !search.step() && get(search, "kernel") != null,
+                    "Memory refusal lost the ordinary kernel path");
         }
         check(budget.reservedBytes() == 0 && interrupted == 2, "Owner limit coverage failed");
     }

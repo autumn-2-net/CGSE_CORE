@@ -19,7 +19,6 @@ import org.cgse.core.CountAllocationLayout.Group;
 final class CountVectorPartition implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     static final int MAX_ACTIVE_COLUMNS = 384;
-    private static final int FIRST_BIN_ENUMERATION_GROUPS = 32;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
@@ -30,23 +29,15 @@ final class CountVectorPartition implements CountContinuation {
     private int[] order;
     private CountAffineLattice affine;
     private CountAffineLattice alternatives;
-    private record Deferred(CountAffineLattice search, int attempt, boolean next) {}
-    private final Deque<Deferred> deferred = new ArrayDeque<>();
+    private enum Strategy { AFFINE, MATCH, RELAXED, CENTERED }
+    private AnytimeQueue choices;
     private final Set<BigInteger> rejectedResiduals = new HashSet<>();
     private BigInteger residualKey;
-    private boolean deferredActive;
-    private long alternativeRemaining = 32768;
-    private boolean repairing, alternativesPriced;
     private CountMeetInMiddle matching;
-    private CountVectorNeighborhood neighborhood;
-    private boolean neighborhoodTried;
-    private boolean centeredTried, centeredAllocation;
-    private boolean wideCapacity;
+    private CountVectorNeighborhood relaxed, centered;
     private int interiorCompletionDepth;
-    private long neighborhoodAt;
     private List<ExactLinearProgram.Constraint> projected;
     private BigInteger[] binLower, binUpper;
-    private boolean matchingTried, matchingEntered;
     private long memory, work, until, maximumWork, completedProgress;
     private int bin, attempt, verified;
     private boolean complete, paused, verifying;
@@ -76,7 +67,6 @@ final class CountVectorPartition implements CountContinuation {
         groups = layout.groups;
         bins = layout.bins;
         dimensions = layout.dimensions;
-        wideCapacity = layout.wideCapacity;
         prepare(layout);
         work = charges.add(budget, layout.started);
         until = CountContinuation.deadline(work, quantum, budget);
@@ -127,19 +117,8 @@ final class CountVectorPartition implements CountContinuation {
         if (work >= maximumWork) return finish("local_limit");
         if (work >= until) { paused = true; return true; }
         long before = budget.threadTicks();
-        boolean repairVisit = repairing;
         try {
             budget.check();
-            if (repairing && alternativeRemaining <= 0) {
-                // This extra branch has no live ordinary frontier to replace:
-                // the previous residual already failed. Resume its pending
-                // allocation-order retry, without renewing the scout's quota.
-                deferAlternatives();
-                clearChildren();
-                repairing = false;
-                retry();
-                return complete;
-            }
             if (verifying) {
                 var row = rows.get(verified); var total = BigInteger.ZERO;
                 for (var term : row.terms().entrySet()) {
@@ -159,81 +138,64 @@ final class CountVectorPartition implements CountContinuation {
                 for (int g = 0; g < groups.size(); g++) { budget.check(); candidate[target.variables[g]] = lower[target.variables[g]].add(remaining[g]); }
                 verifying = true; return false;
             }
-            if (affine == null) {
-                residualKey = deferredActive && bin > 0 ? residualKey() : null;
+            if (choices == null) {
+                residualKey = bin > 0 ? residualKey() : null;
                 if (residualKey != null && rejectedResiduals.contains(residualKey)) {
                     budget.note("count_vector_residual", "exact_conflict_reused; bin=" + bin);
                     retry(); return complete;
                 }
                 beginBin(); return false;
             }
-            if (neighborhood == null && matching == null && !matchingTried && deferredActive) beginMatching();
-            if (neighborhood == null && matching == null && !matchingEntered && projected != null && affine.boxSearchMissed()) {
-                budget.note("count_vector_matching", "after_box_miss; bin=" + bin);
-                beginMatching();
-            }
-            if (neighborhood == null && !neighborhoodTried && matching == null && work >= neighborhoodAt) {
-                // A successful interior allocation leaves a related residual.
-                // Try that geometry first there, while retaining LP and ordinary
-                // affine/matching fallbacks. Retry resets the preference.
-                if (centeredAllocation && !centeredTried) {
-                    beginCenteredNeighborhood();
+            var ticket = choices.select();
+            if (ticket == null) { closeBin(); retry(); return complete; }
+            var strategy = (Strategy) ticket.key();
+            BigInteger[] found;
+            try (var turn = ticket.begin()) {
+                if (strategy == Strategy.MATCH) {
+                    if (matching == null) matching = new CountMeetInMiddle(projected, binLower, binUpper, budget);
+                    if (!matching.step()) return false;
+                    found = matching.counts();
+                    boolean impossible = matching.infeasible();
+                    if (impossible) {
+                        if (bin == 0) { closeBin(); return finish("unreachable_bin"); }
+                        // Local to the exact remaining capacities, target and
+                        // immutable column weights. Never a proof for other bins.
+                        if (residualKey != null && !rejectedResiduals.contains(residualKey)) {
+                            long bytes = 192L + 4L * groups.size();
+                            if (budget.tryReserveSpare(bytes)) { memory += bytes; rejectedResiduals.add(residualKey); }
+                        }
+                        closeBin(); retry(); return complete;
+                    }
+                } else if (strategy == Strategy.AFFINE) {
+                    if (!affine.step()) return false;
+                    found = affine.counts();
                 } else {
-                    neighborhoodTried = true;
-                    neighborhood = CountVectorNeighborhood.create(projected, binLower, binUpper, budget, 32768);
+                    if (strategy == Strategy.RELAXED && relaxed == null)
+                        relaxed = CountVectorNeighborhood.create(projected, binLower, binUpper, budget);
+                    if (strategy == Strategy.CENTERED && centered == null) {
+                        centered = CountVectorNeighborhood.centered(projected, binLower, binUpper, budget);
+                        if (centered != null) interiorCompletionDepth = Math.max(interiorCompletionDepth, bin);
+                    }
+                    var search = strategy == Strategy.RELAXED ? relaxed : centered;
+                    if (search != null && !search.step()) return false;
+                    found = search == null ? null : search.counts();
                 }
+                ticket.finish();
             }
-            if (!(neighborhood != null ? neighborhood.step() : matching == null ? affine.step() : matching.step())) return false;
-            if (childPaused()) {
-                long available = Math.min(maximumWork, until) - work - charges.pending(budget, before);
-                if (available > 0) resumeChild(Math.min(262144, available));
+            if (found == null) {
+                if (strategy == Strategy.MATCH) { completedProgress += matching.progress(); matching.close(); matching = null; }
+                if (strategy == Strategy.AFFINE) { completedProgress += affine.progress(); affine.close(); affine = null; }
+                if (strategy == Strategy.CENTERED && centered != null) { completedProgress += centered.progress(); centered.close(); centered = null; }
+                if (strategy == Strategy.RELAXED && relaxed != null) { completedProgress += relaxed.progress(); relaxed.close(); relaxed = null; }
                 return false;
             }
-            BigInteger[] found;
-            boolean fromNeighborhood = neighborhood != null;
-            if (neighborhood != null) {
-                found = neighborhood.counts();
-                if (found != null && neighborhood.isCentered()) centeredAllocation = true;
-                completedProgress += neighborhood.progress(); neighborhood.close(); neighborhood = null;
-                if (found == null) {
-                    if (!centeredTried) {
-                        // Preserve existing LP successes. A failed restricted
-                        // vertex search is not a failed full bin: spend one
-                        // finite interior repair inside this parent's old cap.
-                        beginCenteredNeighborhood();
-                    }
-                    return false;
-                }
-            } else if (matching != null) {
-                found = matching.counts();
-                boolean impossible = matching.infeasible();
-                completedProgress += matching.progress(); matching.close(); matching = null;
-                if (impossible && residualKey != null && rejectedResiduals.size() < 512 &&
-                        !rejectedResiduals.contains(residualKey)) {
-                    long bytes = 192L + (wideCapacity ? 8L : 4L) * groups.size();
-                    if (budget.tryReserve(bytes)) { memory += bytes; rejectedResiduals.add(residualKey); }
-                }
-                // Exhaustion refutes only this residual allocation, not the
-                // original problem. Refusal leaves the affine child available.
-                if (found == null && !impossible) return false;
-            } else {
-                found = affine.counts();
-                if (found == null && !matchingTried) {
-                    beginMatching();
-                    if (matching != null) return false;
-                }
-            }
-            if (found != null && bin == 0 && (!fromNeighborhood || affine.counts() != null) &&
-                    (alternativeRemaining > 0 || canDefer())) {
-                // Keep the completed basis while validating the residual. A
-                // local failure can reuse it instead of eliminating again.
+            if (bin == 0 && affine != null) {
+                // Keep a paid-for first-bin basis, even when another peer
+                // proposed this candidate. Resume it if a later bin blocks.
                 alternatives = affine;
-            } else {
-                completedProgress += affine.progress(); affine.close();
+                affine = null;
             }
-            affine = null;
-            projected = null; binLower = binUpper = null;
-            if (found == null) { retry(); return complete; }
+            closeBin();
             var target = currentBin();
             for (int i = 0; i < order.length; i++) {
                 budget.check(); int g = groupAt(i);
@@ -242,21 +204,11 @@ final class CountVectorPartition implements CountContinuation {
             }
             bin++; completedProgress++; return false;
         } finally {
-            long spent = charges.add(budget, before);
-            work += spent;
-            if (repairVisit || repairing) alternativeRemaining -= spent;
+            work += charges.add(budget, before);
         }
     }
 
     private Bin currentBin() { return bins.get((bin + attempt) % bins.size()); }
-    private void beginCenteredNeighborhood() {
-        centeredTried = true;
-        neighborhood = CountVectorNeighborhood.centered(projected, binLower, binUpper, budget, 32768);
-        // A checked prefix followed by a newly admitted residual repair is
-        // distinct from more slices of the same failed first allocation.
-        // Depth is monotone across retries, so reordering cannot renew service.
-        if (neighborhood != null) interiorCompletionDepth = Math.max(interiorCompletionDepth, bin);
-    }
     int interiorCompletionDepth() { return interiorCompletionDepth; }
     long remainingAllowance() { return complete ? 0 : Math.max(0, maximumWork - work); }
     private int groupAt(int i) { return order[(i + attempt / bins.size()) % order.length]; }
@@ -272,10 +224,14 @@ final class CountVectorPartition implements CountContinuation {
             projected.add(new ExactLinearProgram.Constraint(terms, sign > 0 ? target.target[d] : target.target[d].negate()));
         }
         binLower = lo; binUpper = hi;
-        neighborhoodTried = order.length <= 32;
-        centeredTried = false;
-        neighborhoodAt = work + (order.length > 48 ? 0 : 3_145_728);
-        affine = CountAffineLattice.child(projected, lo, hi, budget, remainingAllowance());
+        choices = new AnytimeQueue(budget);
+        int active = 0;
+        for (var end : hi) if (end.signum() > 0) active++;
+        if (CountMeetInMiddle.supports(projected, lo, hi, budget)) choices.add(Strategy.MATCH);
+        if (CountVectorNeighborhood.supports(active, true)) choices.add(Strategy.CENTERED);
+        if (CountVectorNeighborhood.supports(active, false)) choices.add(Strategy.RELAXED);
+        affine = new CountAffineLattice(projected, lo, hi, budget).enumerateBox();
+        choices.add(Strategy.AFFINE);
         // A half-box target can exhaust a shared capacity too early.
         // Prefer an interior split only when every live bin could take
         // a positive share of every group. Bounds remain unchanged.
@@ -289,104 +245,37 @@ final class CountVectorPartition implements CountContinuation {
             }
             if (center != null) affine.interior(center);
         }
-        // Broad first allocations make the sphere tree too expensive. Smaller
-        // first bins and stalled residuals may reuse their reduced basis;
-        // inexpensive matching and the ordinary kernel keep their frontiers.
-        if (bin > 0 || order.length <= FIRST_BIN_ENUMERATION_GROUPS) affine.enumerateBox();
-        matchingTried = bin == 0 || !CountMeetInMiddle.supports(projected, lo, hi, budget);
-        matchingEntered = false;
     }
 
-    private void beginMatching() {
-        matchingTried = matchingEntered = true;
-        matching = new CountMeetInMiddle(projected, binLower, binUpper, budget);
-    }
-
-    private boolean childPaused() { return neighborhood != null ? neighborhood.paused() : matching == null && affine.paused(); }
-    private void resumeChild(long quantum) {
-        if (neighborhood != null) neighborhood.resume(quantum);
-        else affine.resume(quantum);
-    }
     private void retry() {
         if (alternatives != null) {
-            if (!alternativesPriced) {
-                // A cheap failed decomposition must not buy a large extra
-                // search. Charge the whole branch, including residual checks,
-                // against one small request-owned opportunity.
-                alternativeRemaining = Math.min(alternativeRemaining, work / 2);
-                alternativesPriced = true;
-            }
-            if (alternativeRemaining > 0 && alternatives.nextCandidate()) {
+            if (alternatives.counts() == null || alternatives.nextCandidate()) {
                 restart();
-                repairing = true;
-                affine = alternatives; alternatives = null; matchingTried = true;
+                affine = alternatives;
+                alternatives = null;
+                choices = new AnytimeQueue(budget);
+                choices.add(Strategy.AFFINE);
                 return;
             }
-            if (canDefer() && alternatives.nextCandidate()) deferred.addLast(new Deferred(alternatives, attempt, false));
-            else { completedProgress += alternatives.progress(); alternatives.close(); }
-            alternatives = null;
+            completedProgress += alternatives.progress();
+            alternatives.close(); alternatives = null;
         }
-        repairing = false;
-        if (deferredActive) { resumeDeferred(); return; }
-        if (++attempt >= 2 * bins.size()) {
-            if (!deferred.isEmpty() && maximumWork - work >= 32768) {
-                // All ordinary decompositions have failed. Continue the first
-                // interrupted alternative search without rebuilding its basis
-                // or consuming the allowance of an earlier successful path.
-                deferredActive = true;
-                alternativeRemaining = Math.min(1_048_576, maximumWork - work);
-                resumeDeferred();
-                return;
-            }
-            finish("decompositions_unresolved"); return;
-        }
+        if (++attempt >= 2 * bins.size()) { finish("decompositions_unresolved"); return; }
         restart();
     }
-    private boolean canDefer() {
-        // Retained bases already own their reservations. Keep ample headroom
-        // for the ordinary paths and never retain another tail-search branch.
-        return !deferredActive && deferred.size() < 2 * bins.size() &&
-                budget.reservedBytes() <= budget.availableBytes() / 4;
-    }
-    private void deferAlternatives() {
-        if (!canDefer()) return;
-        if (bin == 0 && affine != null) {
-            deferred.addLast(new Deferred(affine, attempt, false)); affine = null;
-        } else if (alternatives != null) {
-            deferred.addLast(new Deferred(alternatives, attempt, true)); alternatives = null;
-        }
-    }
-    private void resumeDeferred() {
-        while (!deferred.isEmpty() && alternativeRemaining > 0) {
-            var pending = deferred.removeFirst();
-            affine = pending.search;
-            affine.widenAlternativeTargets();
-            if (pending.next && !affine.nextCandidate()) {
-                completedProgress += affine.progress(); affine.close(); affine = null;
-                continue;
-            }
-            attempt = pending.attempt;
-            restart(); repairing = true; matchingTried = true;
-            budget.note("count_vector_deferred", "basis_resumed; attempt=" + attempt + "; allowance=" + alternativeRemaining);
-            return;
-        }
-        finish("alternatives_unresolved");
-    }
     private BigInteger residualKey() {
-        // Encode the complete multiplicity. Include the actual destination and
-        // original group coordinates, independent of a retry's column order.
-        // Only exact matching exhaustion inserts keys; a numeric miss cannot.
-        int width = wideCapacity ? 4 : 1;
-        byte[] packed = new byte[width * remaining.length + 1];
-        for (int g = 0; g < remaining.length; g++) {
-            budget.check(); int value = remaining[g].intValueExact();
-            for (int b = 0; b < width; b++) packed[width * g + b] = (byte) (value >>> (8 * b));
+        // Destination and residual capacities are part of the local proof
+        // scope. Encode full-width coordinates in original group order.
+        var buffer = java.nio.ByteBuffer.allocate(Math.multiplyExact(remaining.length + 1, Integer.BYTES));
+        buffer.putInt((bin + attempt) % bins.size());
+        for (var amount : remaining) {
+            budget.check();
+            buffer.putInt(amount.intValueExact());
         }
-        packed[packed.length - 1] = (byte) ((bin + attempt) % bins.size());
-        return new BigInteger(1, packed);
+        return new BigInteger(1, buffer.array());
     }
+
     private void restart() {
-        centeredAllocation = false;
         // Every accepted allocation writes all representatives. Fixed
         // coordinates and their unused aliases stay at the lower bound.
         if (candidate == null) candidate = lower.clone();
@@ -408,35 +297,31 @@ final class CountVectorPartition implements CountContinuation {
     @Override public boolean paused() { return paused; }
     @Override public void resume(long quantum) {
         until = CountContinuation.deadline(work, quantum, budget); paused = false;
-        // Do not spend a one-unit owner visit repeatedly observing a paused
-        // child. Renew its existing frontier before the next charged step.
-        if (affine != null && childPaused()) resumeChild(Math.min(262144, until - work));
     }
     @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }
     @Override public long work() { return work; }
     @Override public long progress() {
         long progress = completedProgress + (matching == null ? 0 : matching.progress()) +
                 (affine == null ? 0 : affine.progress()) + (alternatives == null ? 0 : alternatives.progress());
-        progress += neighborhood == null ? 0 : neighborhood.progress();
-        for (var pending : deferred) progress += pending.search.progress();
+        if (relaxed != null) progress += relaxed.progress();
+        if (centered != null) progress += centered.progress();
         return progress;
     }
     @Override public boolean matches(List<ExactLinearProgram.Constraint> other, BigInteger[] low, BigInteger[] high) {
         return rows.equals(other) && Arrays.equals(lower, low) && Arrays.equals(upper, high);
     }
     @Override public void close() {
-        clearChildren();
-        while (!deferred.isEmpty()) { var child = deferred.removeFirst().search; completedProgress += child.progress(); child.close(); }
+        closeBin();
+        if (alternatives != null) { completedProgress += alternatives.progress(); alternatives.close(); alternatives = null; }
         rejectedResiduals.clear(); residualKey = null;
         budget.release(memory); memory = 0;
     }
-    private void clearChildren() {
-        completedProgress += (matching == null ? 0 : matching.progress()) + (affine == null ? 0 : affine.progress()) +
-                (alternatives == null ? 0 : alternatives.progress());
-        if (matching != null) matching.close(); matching = null;
-        if (affine != null) affine.close(); affine = null;
-        if (alternatives != null) alternatives.close(); alternatives = null;
-        if (neighborhood != null) { completedProgress += neighborhood.progress(); neighborhood.close(); neighborhood = null; }
+    private void closeBin() {
+        choices = null;
+        if (matching != null) { completedProgress += matching.progress(); matching.close(); matching = null; }
+        if (affine != null) { completedProgress += affine.progress(); affine.close(); affine = null; }
+        if (centered != null) { completedProgress += centered.progress(); centered.close(); centered = null; }
+        if (relaxed != null) { completedProgress += relaxed.progress(); relaxed.close(); relaxed = null; }
         projected = null; binLower = binUpper = null;
     }
 }

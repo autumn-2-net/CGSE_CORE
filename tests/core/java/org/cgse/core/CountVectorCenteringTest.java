@@ -61,21 +61,17 @@ public final class CountVectorCenteringTest {
 
     private static Result solve(Model model, long quantum, ExecutorService worker) throws Exception {
         var budget = budget(() -> false); int pauses = 0; BigInteger[] counts;
-        try (var search = CountVectorNeighborhood.centered(model.rows, model.low, model.high, budget, quantum)) {
+        try (var search = CountVectorNeighborhood.centered(model.rows, model.low, model.high, budget)) {
             check(search != null, "Expected centered admission");
-            for (;;) {
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get();
-                if (!done) continue;
-                if (!search.paused()) break;
-                pauses++; search.resume(quantum);
-            }
+            while (!(worker == null ? CountFrontierChecks.visit(budget, quantum, search::step) :
+                    worker.submit(() -> CountFrontierChecks.visit(budget, quantum, search::step)).get())) pauses++;
             counts = search.counts();
             if (counts != null) check(valid(model, counts), "Numeric hint escaped exact validation");
             check(search.work() <= 2_400_000, "Renewed finite repair allowance");
             long spent = budget.nodes(); search.step();
             check(spent == budget.nodes(), "Completed repair repeated work");
             search.close(); search.close();
-            check(search.step() && !search.paused(), "Closed frontier resumed");
+            check(search.step(), "Closed frontier resumed");
         }
         check(budget.reservedBytes() == 0, "Interior or exact repair workspace leaked");
         return new Result(counts, budget.nodes(), pauses);
@@ -94,9 +90,9 @@ public final class CountVectorCenteringTest {
         check(solve(new Model(overflow, base.low, base.high, null), 113, null).counts == null,
                 "Nonfinite projection became a witness");
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
-        try (var search = CountVectorNeighborhood.centered(base.rows, base.low, base.high, budget, 113)) {
+        try (var search = CountVectorNeighborhood.centered(base.rows, base.low, base.high, budget)) {
             check(search != null, "Cancellation admission");
-            for (int i = 0; i < 8; i++) { if (search.step() && search.paused()) search.resume(113); }
+            for (int i = 0; i < 8; i++) check(!search.step(), "No interruptible centered work");
             cancelled.set(true); boolean stopped = false;
             try { search.step(); } catch (CancellationException expected) { stopped = true; }
             check(stopped, "Retained projection ignored cancellation");
@@ -104,11 +100,11 @@ public final class CountVectorCenteringTest {
         check(budget.reservedBytes() == 0, "Cancelled projection retained memory");
         budget = budget(() -> false); long held = budget.availableBytes();
         check(budget.tryReserve(held), "Reserve test memory");
-        check(CountVectorNeighborhood.centered(base.rows, base.low, base.high, budget, 4096) == null,
+        check(CountVectorNeighborhood.centered(base.rows, base.low, base.high, budget) == null,
                 "Interior hint ignored memory admission");
         budget.release(held);
         var high = base.high.clone(); high[0] = null;
-        check(CountVectorNeighborhood.centered(base.rows, base.low, high, budget, 4096) == null,
+        check(CountVectorNeighborhood.centered(base.rows, base.low, high, budget) == null,
                 "Unbounded endpoint invented");
         check(budget.reservedBytes() == 0, "Refusal retained memory");
     }

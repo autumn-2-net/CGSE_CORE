@@ -195,22 +195,12 @@ final class CountDiophantine implements CountContinuation {
         if (!prepared) {
             prepared = true;
             if (freeVariables.size() > 3) {
-                affine = new CountAffineLattice(rows, lower, upper, budget,
-                        retaining ? Math.max(1, allowance - work) : allowance - work);
-                if (retaining) affine.retained();
+                    affine = new CountAffineLattice(rows, lower, upper, budget);
             } else prepareEquation(freeVariables);
             return complete;
         }
         if (affine != null) {
             if (!affine.step()) return false;
-            if (affine.paused()) {
-                // The owner may have yielded before the child reached its old
-                // deadline. Spend only this owner's still-unused grant instead
-                // of reporting an empty paused batch after the next resume.
-                long remaining = allowance - work - charges.pending(budget, started);
-                if (remaining > 0) { affine.resume(remaining); return false; }
-                return paused = true;
-            }
             counts = affine.counts();
             affine.close();
             affine = null;
@@ -407,7 +397,6 @@ final class CountDiophantine implements CountContinuation {
     @Override public void resume(long quantum) {
         if (!retaining || !paused || complete) throw new IllegalStateException("Diophantine search is not paused");
         allowance = CountContinuation.deadline(work, quantum, budget);
-        if (affine != null && affine.paused()) affine.resume(allowance - work);
         if (face != null && face.paused()) face.resume(allowance - work);
         paused = false;
     }

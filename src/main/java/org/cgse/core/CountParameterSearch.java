@@ -119,8 +119,7 @@ final class CountParameterSearch implements AutoCloseable {
                 else if (++cursor == rows.size()) return restore();
             }
             case AFFINE -> {
-                if (affine.paused()) affine.resume(2048);
-                if (!affine.step() || affine.paused()) return false;
+            if (!affine.step()) return false;
                 point = affine.counts();
                 return point == null || restore();
             }
@@ -165,7 +164,7 @@ final class CountParameterSearch implements AutoCloseable {
             phase = Phase.DONE;
             return;
         }
-        affine = new CountAffineLattice(rows, low, high, budget).retained();
+        affine = new CountAffineLattice(rows, low, high, budget);
         // Mixed equalities and inequalities generally have zero margin
         // in count space. Center the free coordinates after elimination.
         if (exact < high.length && (hint != null || 2 * exact < rows.size()))

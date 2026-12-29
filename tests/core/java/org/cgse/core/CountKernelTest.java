@@ -129,7 +129,7 @@ public final class CountKernelTest {
         for (long memory : new long[]{512, 16384, 65536, 131072, 262144, 1048576}) for (int seed = 0; seed < 16; seed++) {
             Model model = model(seed);
             var budget = budget(memory);
-            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, 4096)) {
+            try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
                 while (!search.step()) {}
                 if (search.counts() != null) check(valid(model, search.counts()), "Memory refusal changed witness scope");
             }

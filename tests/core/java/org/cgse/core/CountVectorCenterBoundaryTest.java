@@ -35,7 +35,7 @@ public final class CountVectorCenterBoundaryTest {
     }
 
     private static CountVectorNeighborhood open(PlanningBudget b) {
-        return CountVectorNeighborhood.centered(ROWS, LOW, HIGH, b, CAP);
+        return CountVectorNeighborhood.centered(ROWS, LOW, HIGH, b);
     }
 
     private static void check(boolean condition) {
@@ -45,7 +45,7 @@ public final class CountVectorCenterBoundaryTest {
     private static void interrupted(long bytes, int tail) {
         var b = budget(CAP, bytes);
         try (var p = open(b)) {
-            check(p != null && !p.step() && !p.step() && !p.paused());
+            check(p != null && !p.step() && !p.step());
             if (tail < 0) b.cancel();
             else b.charge(b.remainingWork() - tail);
             long before = b.searchWork();
@@ -61,7 +61,7 @@ public final class CountVectorCenterBoundaryTest {
             }
             check(p.counts() == null);
             p.close();
-            check(b.reservedBytes() == 0 && p.step() && !p.paused());
+            check(b.reservedBytes() == 0 && p.step());
         }
         check(b.reservedBytes() == 0);
     }
@@ -73,13 +73,19 @@ public final class CountVectorCenterBoundaryTest {
             check(p != null);
             held = base.reservedBytes();
             while (!p.step()) {}
-            check(!p.paused() && p.counts() == null && held == base.peakBytes());
+            check(p.counts() == null && base.peakBytes() <= 4L << 20);
         }
         check(base.reservedBytes() == 0);
-        for (var denied : List.of(budget(CAP - 1, held), budget(CAP, held - 1))) {
-            try (var p = open(denied)) {
-                check(p == null && denied.reservedBytes() == 0);
-            }
+        var smaller = budget(CAP - 1, held);
+        try (var p = open(smaller)) {
+            check(p != null);
+            while (!p.step()) {}
+            check(p.counts() == null && smaller.peakBytes() <= held);
+        }
+        check(smaller.reservedBytes() == 0);
+        var denied = budget(CAP, held - 1);
+        try (var p = open(denied)) {
+            check(p == null && denied.reservedBytes() == 0);
         }
         for (int tail : new int[] {-1, 0, 1, 2, N, N + 1, N + 2, 2 * N}) interrupted(held, tail);
     }

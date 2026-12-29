@@ -67,14 +67,12 @@ public final class CountRangedKernelTest {
             }
             if (order != 0) Collections.shuffle(rows,new Random(order));
             var budget = budget(100_000);
-            try (var search = new CountAffineLattice(rows,low,high,budget,Math.max(1024,quantum)).retained()) {
+            try (var search = new CountAffineLattice(rows,low,high,budget)) {
                 int pauses = 0;
-                for (;;) {
-                    while (!search.step()) {}
-                    if (!search.paused()) break;
+                while (!CountFrontierChecks.visit(budget, quantum, search::step)) {
                     long work = budget.searchWork(), bytes = budget.reservedBytes();
-                    check(search.step() && budget.searchWork() == work && budget.reservedBytes() == bytes, "Paused kernel repeated work");
-                    search.resume(quantum);
+                    check(search.counts() == null && budget.searchWork() == work && budget.reservedBytes() == bytes,
+                            "Paused kernel repeated work");
                     check(++pauses < 3000,"No ranged continuation progress");
                 }
                 var values = search.counts();

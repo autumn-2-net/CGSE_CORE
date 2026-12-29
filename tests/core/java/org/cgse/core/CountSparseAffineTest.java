@@ -106,8 +106,9 @@ public final class CountSparseAffineTest {
     private static Result solve(Model model, long first, long quantum, ExecutorService pool) throws Exception {
         var budget = new PlanningBudget(0, 20_000_000, 128L << 20, () -> false, System::nanoTime);
         Result result;
-        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget, first).retained()) {
+        try (var search = new CountAffineLattice(model.rows, model.low, model.high, budget)) {
             int pauses = 0;
+            long next = first;
             while (true) {
                 int phase = PHASE.getInt(search);
                 int equation = EQUATION.getInt(search);
@@ -132,12 +133,13 @@ public final class CountSparseAffineTest {
                     if (moved) swaps++;
                     if ((phase == 2 || phase == 6) && !moved && search.progress() > previousProgress) sizeReductions++;
                 }
-                if (!done) continue;
-                if (!search.paused()) break;
-                pauses++;
-                long work = budget.searchWork(), progress = search.progress();
-                check(search.step() && budget.searchWork() == work && search.progress() == progress, "Paused solver changed state");
-                search.resume(quantum);
+                if (done) break;
+                if (budget.searchWork() >= next) {
+                    pauses++;
+                    next = budget.searchWork() + quantum;
+                    long work = budget.searchWork();
+                    check(search.counts() == null && budget.searchWork() == work, "Paused solver changed state");
+                }
             }
             BigInteger[] counts = search.counts();
             if (counts != null) valid(model, counts);
@@ -167,9 +169,10 @@ public final class CountSparseAffineTest {
         Model m = model(65, 1);
         for (long memory : new long[] {1, 4096, 1L << 20}) {
             var budget = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
-            try (var search = new CountAffineLattice(m.rows, m.low, m.high, budget, 1024).retained()) {
+            try (var search = new CountAffineLattice(m.rows, m.low, m.high, budget)) {
                 while (!search.step()) {}
-                check(search.counts() == null && !search.paused(), "Memory refusal entered a basis");
+                if (search.counts() != null) valid(m, search.counts());
+                check(budget.peakBytes() <= memory, "Low-memory solver crossed its cap");
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
         }
@@ -177,11 +180,8 @@ public final class CountSparseAffineTest {
             var checks = new AtomicInteger();
             var budget = new PlanningBudget(0, 4_000_000, 64L << 20, () -> checks.incrementAndGet() >= stop, System::nanoTime);
             boolean cancelled = false;
-            try (var search = new CountAffineLattice(m.rows, m.low, m.high, budget, 1024).retained()) {
-                do {
-                    if (search.paused()) search.resume(4096);
-                    while (!search.step()) {}
-                } while (search.paused());
+            try (var search = new CountAffineLattice(m.rows, m.low, m.high, budget)) {
+                CountFrontierChecks.finish(budget, 4096, search::step);
             } catch (CancellationException expected) { cancelled = true; }
             check(cancelled && budget.reservedBytes() == 0, "Cancellation or release failed");
         }

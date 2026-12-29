@@ -90,14 +90,12 @@ public final class CountAllocationRowsTest {
         check(satisfiable, "Bad planted rank fixture");
         var budget = budget(2_000_000);
         boolean observed = false;
-        try (var search = new CountAffineLattice(rows, low, high, budget, 1024).retained()) {
+        try (var search = new CountAffineLattice(rows, low, high, budget)) {
             while (true) {
                 boolean done = search.step();
                 observed |= search.hasCoupledElimination();
                 if (!expectedEvidence) check(!observed, "Redundant/fixed/trial rows earned exact-rank preference");
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(17);
+                if (done) break;
             }
             check(observed == expectedEvidence, "Lost real exact elimination");
             if (search.counts() != null) check(valid(rows, low, high, search.counts()), "Invalid lattice witness");

@@ -39,8 +39,8 @@ public final class NumericContinuationTest {
         nested();
         limits();
         parallel();
-        System.out.println("Numeric continuations: 80 models at three grants, two sparse projections; pauses=" + pauses + "; witnesses=" + witnesses +
-                "; 512 nested grant checks, projected kernels, scope, cancellation, memory and request limits passed");
+        System.out.println("Numeric continuations: 80 models at three owner periods, two sparse projections; pauses=" + pauses + "; witnesses=" + witnesses +
+                "; nested turns, projected kernels, scope, cancellation, memory and request limits passed");
     }
 
     private static Result solve(Model m, boolean affine, long first, long quantum) {
@@ -48,11 +48,15 @@ public final class NumericContinuationTest {
         BigInteger[] counts = null;
         int pauses = 0;
         long sliceStart = budget.nodes(), granted = first;
-        try (var lattice = affine ? new CountAffineLattice(m.rows, m.low, m.high, budget, first).retained() : null;
+        try (var lattice = affine ? new CountAffineLattice(m.rows, m.low, m.high, budget) : null;
              var diophantine = affine ? null : new CountDiophantine(m.rows, m.low, m.high, budget, first).retained()) {
             while (true) {
-                while (!(affine ? lattice.step() : diophantine.step())) {}
-                boolean paused = affine ? lattice.paused() : diophantine.paused();
+                boolean paused;
+                if (affine) paused = !CountFrontierChecks.visit(budget, granted, lattice::step);
+                else {
+                    while (!diophantine.step()) {}
+                    paused = diophantine.paused();
+                }
                 counts = affine ? lattice.counts() : diophantine.counts();
                 if (!paused) break;
                 check(counts == null, "Paused incomplete witness escaped");
@@ -61,9 +65,10 @@ public final class NumericContinuationTest {
                         " granted=" + granted + " affine=" + affine);
                 sliceStart = work;
                 granted = quantum;
-                for (int i = 0; i < 3; i++) check(affine ? lattice.step() : diophantine.step(), "Paused solver ran");
+                for (int i = 0; i < 3; i++)
+                    check((affine ? lattice.counts() : diophantine.counts()) == null, "Paused witness escaped");
                 check(work == budget.nodes() && bytes == budget.reservedBytes(), "Paused poll changed work or memory");
-                if (affine) lattice.resume(quantum); else diophantine.resume(quantum);
+                if (!affine) diophantine.resume(quantum);
                 check(++pauses < 50000, "No arithmetic progress");
             }
         }
@@ -125,13 +130,9 @@ public final class NumericContinuationTest {
                 BigInteger.ONE.negate()), BigInteger.valueOf(-5)));
         var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
         int pauses = 0;
-        try (var search = new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget, 2048).retained()) {
-            while (true) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                search.resume(17);
-                check(++pauses < 10000, "Kernel stalled");
-            }
+        try (var search = new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget)) {
+            pauses = CountFrontierChecks.finish(budget, 17, search::step);
+            check(pauses < 10000, "Kernel stalled");
             check(search.counts() != null && valid(new Model(rows, low, high), search.counts()), "Projected witness invalid");
         }
         check(pauses > 2 && budget.reservedBytes() == 0, "Projection was not interrupted or leaked");
@@ -158,17 +159,18 @@ public final class NumericContinuationTest {
         for (boolean affine : new boolean[] {false, true}) {
             var budget = new PlanningBudget(0, 1_000_000, 64L << 20, () -> false, System::nanoTime);
             long granted = 2048;
-            try (var kernel = affine ? null : new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget, granted).retained();
-                 var lattice = affine ? new CountAffineLattice(rows, low, high, budget, granted).retained() : null) {
-                for (int batch = 0; batch < 256; batch++) {
+            try (var kernel = affine ? null : new CountKernelSearch(rows, low, high, low, basis, mu, norms, budget);
+                 var lattice = affine ? new CountAffineLattice(rows, low, high, budget) : null) {
+                int batch = 0;
+                for (;;) {
                     long before = budget.nodes();
-                    while (!(affine ? lattice.step() : kernel.step())) {}
-                    check(affine ? lattice.paused() : kernel.paused(), "Nested search ended without exercising its continuation");
+                    boolean done = CountFrontierChecks.visit(budget, granted, affine ? lattice::step : kernel::step);
                     check((affine ? lattice.counts() : kernel.counts()) == null, "Contradictory nested case produced a witness");
+                    if (done) break;
+                    check(++batch < 100000, "Stalled numeric continuation");
                     check(budget.nodes() - before >= granted, "Premature nested pause: actual=" + (budget.nodes() - before) +
                             " granted=" + granted + " affine=" + affine + " batch=" + batch);
                     granted = 37;
-                    if (affine) lattice.resume(granted); else kernel.resume(granted);
                 }
             }
             check(budget.reservedBytes() == 0, "Nested continuation workspace leaked");
@@ -202,7 +204,7 @@ public final class NumericContinuationTest {
             check(budget.reservedBytes() == 0, "Memory refusal leaked");
         }
         budget = new PlanningBudget(0, 4096, 64L << 20, () -> false, System::nanoTime);
-        try (var attempt = new CountAffineLattice(m.rows, m.low, m.high, budget, 2048).retained()) {
+        try (var attempt = new CountAffineLattice(m.rows, m.low, m.high, budget)) {
             // A tiny request may refuse admission; it must never bypass its cap.
             while (!attempt.step()) {}
         } catch (PlanningBudget.Exhausted expected) {}

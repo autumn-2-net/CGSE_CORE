@@ -13,13 +13,11 @@ import java.util.*;
 final class CountAffineLattice implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
 
-    private static final long ENUMERATION_WORK = 262144;
     private static final ExactRational LOVASZ = new ExactRational(BigInteger.valueOf(3), BigInteger.valueOf(4));
 
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private long allowance;
     private final boolean lowerFirst;
     private BigInteger[] targetHint;
     private boolean interiorKernel;
@@ -41,8 +39,9 @@ final class CountAffineLattice implements AutoCloseable {
     private ExactRational[][] mu;
     private ExactRational[] norms;
     private int equation, phase, pivot = 1, attempt, trialFaces, equationLimit, exactEquations, faceAttempt, exactEliminations;
-    private long work, memory;
-    private boolean complete, retaining, paused;
+    private long work, memory, factorBytes;
+    private int factorRows;
+    private boolean complete;
     private ExactLinearProgram.Constraint intersectRow;
     private BigInteger intersectRhs;
     private BigInteger[] intersectValues;
@@ -54,56 +53,31 @@ final class CountAffineLattice implements AutoCloseable {
     private CountLatticePotential potential;
     private CountLatticePotential.Workspace potentialWorkspace;
     private boolean deep, strengthened;
-    private int alternative, alternativeLimit = 32;
-    private boolean enumerating, boxSearchMissed;
-    private long enumerationAt, enumerationWork;
+    private long alternative;
+    private boolean enumerating;
+    private AnytimeQueue recovery;
     private CountLatticeEnumeration enumeration;
     private int insertionFrom = -1, insertionTo;
 
     CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                        BigInteger[] upper, PlanningBudget budget) {
-        this(rows, lower, upper, budget, 131_072);
+        this(rows, lower, upper, budget, false);
     }
 
     CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                       BigInteger[] upper, PlanningBudget budget, long maximumWork) {
-        this(rows, lower, upper, budget, maximumWork, false);
-    }
-
-    CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                       BigInteger[] upper, PlanningBudget budget, long maximumWork, boolean lowerFirst) {
-        this(rows, lower, upper, budget, maximumWork, lowerFirst, Math.min(131_072, budget.remainingWork() / 32));
-    }
-
-    /** A retained owner's remaining grant already accounts for competition
-     * with other algorithms. Charge its own steps, without taking a second
-     * fraction of the shared request at each residual projection. */
-    static CountAffineLattice child(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                    BigInteger[] upper, PlanningBudget budget, long remaining) {
-        return new CountAffineLattice(rows, lower, upper, budget, CountPortfolioPolicy.MAX_QUANTUM, false,
-                Math.min(remaining, budget.remainingWork())).retained();
-    }
-
-    private CountAffineLattice(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                               PlanningBudget budget, long maximumWork, boolean lowerFirst, long share) {
+                       BigInteger[] upper, PlanningBudget budget, boolean lowerFirst) {
         this.rows = rows;
         this.lower = lower;
         this.upper = upper;
         this.budget = budget;
         this.lowerFirst = lowerFirst;
-        allowance = CountContinuation.firstGrant(share, maximumWork, 1024);
-        if (lower.length > 128 || rows.size() > 512 || allowance <= 0) complete = true;
-        for (int i = 0; i < lower.length; i++)
-            if (upper[i] == null || lower[i].compareTo(upper[i]) > 0) complete = true;
+        complete = lower.length != upper.length;
     }
 
     boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         budget.checkpoint();
-        if (work >= allowance) {
-            if (retaining) return paused = true;
-            return complete = true;
-        }
+        long before = budget.threadTicks();
         try {
             // The projection/enumeration owns its work. Forwarding a
             // child yield must not cost a search step or shift its next
@@ -124,9 +98,6 @@ final class CountAffineLattice implements AutoCloseable {
                     interval();
                     return finish();
                 } else {
-                    // The larger ambient box is useful only when the exact
-                    // intersections actually expose a small integer kernel.
-                    if (lower.length > 48 && basis.size() > 48) return complete = true;
                     beginGram(2);
                 }
             } else if (phase == 2) {
@@ -155,7 +126,7 @@ final class CountAffineLattice implements AutoCloseable {
             } else if (phase == 8) {
                 nearest();
                 alternative++; checkpoints++;
-                if (counts != null || alternative >= alternativeLimit) return complete = true;
+                if (counts != null || !hasAlternative()) return complete = true;
             } else if (phase == 5) {
                 gramStep();
             } else if (phase == 6) {
@@ -164,145 +135,112 @@ final class CountAffineLattice implements AutoCloseable {
                     point = nearestPoint();
                     pivot = 1;
                     reductionColumn = -1;
-                    mu = null;
-                    norms = null;
+                    releaseFactors();
                     phase = 1;
                 }
-            } else {
-                if (enumerating && work >= enumerationAt && enumerationWork < ENUMERATION_WORK) {
-                    long before = budget.threadTicks();
-                    try {
-                        if (enumeration == null) {
-                            enumeration = new CountLatticeEnumeration(rows, lower, upper, repairPoint, basis, mu, norms, budget);
-                            budget.note("count_affine_enum", "start; variables=" + lower.length + "; kernel=" + basis.size());
-                        }
-                        boolean done = enumeration.step();
-                        if (done) {
-                            counts = enumeration.counts();
-                            boxSearchMissed = counts == null;
-                            budget.note("count_affine_enum", "done; witness=" + (counts != null) + "; work=" + enumeration.work() + "; nodes=" + enumeration.progress());
-                            checkpoints += enumeration.progress(); enumeration.close(); enumeration = null;
-                            enumerating = false;
-                            if (counts != null) {
-                                checkpoints += kernel.progress(); kernel.close(); kernel = null;
-                                return finish();
-                            }
-                        }
-                    } finally {
-                        long spent = charges.add(budget, before); work += spent; enumerationWork += spent;
-                    }
-                    return false;
-                }
-                if (enumeration != null) {
-                    boxSearchMissed = true;
-                    budget.note("count_affine_enum", "limit; work=" + enumeration.work() + "; nodes=" + enumeration.progress());
-                    checkpoints += enumeration.progress(); enumeration.close(); enumeration = null;
-                    enumerating = false;
-                }
-                long started = budget.threadTicks();
-                boolean done;
-                try { done = kernel.step(); }
-                finally { work += charges.add(budget, started); }
-                if (done) {
-                    if (kernel.paused()) {
-                        // Renew an older child deadline only inside the current
-                        // owner grant; this does not replenish the request cap.
-                        if (work < allowance) { kernel.resume(allowance - work); return false; }
-                        return paused = true;
-                    }
-                    counts = kernel.counts();
-                    kernel.close();
-                    kernel = null;
-                    return finish();
-                }
-            }
+            } else if (recover()) return finish();
             return complete;
         } catch (LocalLimit | ExactRational.PrecisionLimit limit) {
             // Arithmetic/precision refusal is terminal, never a resumable
             // partially changed factorization or an infeasibility proof.
             return complete = true;
-        }
+        } finally { work += charges.add(budget, before); }
     }
 
+    private Map<Map<Integer, BigInteger>, BigInteger> known;
+    private Set<Map<Integer, BigInteger>> used;
+    private int scanning, scanned, free, weightedEquations;
+    private boolean exactWeighted;
+
+    // Scope is the caller's immutable model. Index a row at a time so a
+    // large sparse instance can yield before we allocate a dense basis.
     private void prepare() {
-        var known = new HashMap<Map<Integer, BigInteger>, BigInteger>();
-        for (var row : rows) {
-            charge();
-            known.merge(row.terms(), row.upper(), BigInteger::min);
+        if (known == null) {
+            long bytes = 256L + 224L * rows.size();
+            if (!budget.tryReserve(bytes)) { complete = true; return; }
+            memory = bytes;
+            known = new HashMap<>();
+            used = new HashSet<>();
         }
-        var used = new HashSet<Map<Integer, BigInteger>>();
-        for (var row : rows) {
-            charge();
-            if (row.terms().isEmpty() || used.contains(row.terms())) continue;
-            var opposite = new TreeMap<Integer, BigInteger>();
-            for (var term : row.terms().entrySet()) {
-                charge();
-                opposite.put(term.getKey(), term.getValue().negate());
+        if (scanning == 0) {
+            if (scanned < lower.length) {
+                int i = scanned++;
+                if (upper[i] == null || lower[i].compareTo(upper[i]) > 0) complete = true;
+                else if (!lower[i].equals(upper[i])) free++;
+                return;
             }
-            if (!row.upper().negate().equals(known.get(opposite))) continue;
-            used.add(row.terms());
-            used.add(opposite);
-            equations.add(row);
+            if (free == 0) { complete = true; return; }
+            scanning++; scanned = 0;
         }
-        exactEquations = equations.size();
-        boolean exactWeighted = equations.stream().filter(row -> weighted(row)).count() >= 2;
-        for (var row : rows) {
-            charge();
-            if (used.contains(row.terms()) || row.terms().size() < 2 || !weighted(row)) continue;
-            var opposite = new TreeMap<Integer, BigInteger>();
-            for (var term : row.terms().entrySet()) {
-                charge();
-                opposite.put(term.getKey(), term.getValue().negate());
-            }
-            var reverse = known.get(opposite);
-            if (reverse == null || row.upper().compareTo(reverse.negate()) <= 0) continue;
-            used.add(row.terms());
-            used.add(opposite);
-            equations.add(row);
-            oppositeFaces.put(row, new ExactLinearProgram.Constraint(opposite, reverse));
-            trialFaces++;
-        }
-        // A tight demand face can reveal balances hidden by joint outputs or
-        // small allowed surplus. This is a proposal restriction, NOT a derived
-        // equality: rejected faces never become bounds or infeasibility claims.
-        for (var row : rows) {
-            charge();
-            if (used.contains(row.terms()) || row.terms().size() < 2 ||
-                    row.terms().values().stream().anyMatch(v -> v.signum() >= 0) ||
-                    row.terms().values().stream().allMatch(v -> v.abs().equals(BigInteger.ONE)))
-                continue;
-            used.add(row.terms());
-            equations.add(row);
-            trialFaces++;
-        }
-        // Unit-sum choice groups already have cheaper dedicated strategies.
-        // This portfolio slot targets coupled weighted balances, whose large
-        // integer coefficients defeat rounding and broad count enumeration.
-        if (equations.stream().filter(row -> weighted(row)).count() < 2) {
-            complete = true;
+        if (scanned < rows.size()) {
+            var row = rows.get(scanned++);
+            if (scanning == 1) known.merge(row.terms(), row.upper(), BigInteger::min);
+            else indexEquation(row);
             return;
         }
-        int free = 0;
-        for (int i = 0; i < lower.length; i++) {
-            charge();
-            if (!lower[i].equals(upper[i])) free++;
+        if (scanning == 2) {
+            exactEquations = equations.size();
+            exactWeighted = weightedEquations >= 2;
         }
-        // Do not send every larger model through dense arithmetic. Equations
-        // are an admission estimate, not a rank proof or an infeasibility test;
-        // the actual kernel size is checked after their exact intersections.
-        if (lower.length > 48 && (!exactWeighted || free - exactEquations > 48)) {
-            complete = true;
-            return;
-        }
-        long bytes = 8192L + 512L * lower.length * free + 1536L * free * free + 256L * rows.size()
-                + (48L + 8L * ((lower.length + 63) / 64)) * free;
-        if (!budget.tryReserve(bytes)) {
-            complete = true;
-            return;
-        }
-        memory = bytes;
+        if (++scanning <= 4) { scanned = 0; return; }
+        known = null; used = null;
+        // This proposal targets coupled non-unit rows. Unit choices are
+        // already represented directly by the grouped-domain engines.
+        if (weightedEquations < 2) { complete = true; return; }
+        long bytes;
+        try {
+            // Each basis coordinate is bounded to 512 bits. Reserve dense
+            // reference and BigInteger storage plus scratch for transforms.
+            // Gram factors are charged separately as rows are projected.
+            long column = 192L * lower.length + 128L + 8L * ((lower.length + 63L) / 64);
+            bytes = Math.addExact(8192L + 2048L * lower.length, Math.multiplyExact(column, free));
+        } catch (ArithmeticException overflow) { complete = true; return; }
+        if (!budget.tryReserve(bytes)) { complete = true; return; }
+        memory += bytes;
         equationLimit = exactWeighted ? exactEquations : equations.size();
         reset();
+    }
+
+    private void indexEquation(ExactLinearProgram.Constraint row) {
+        var terms = row.terms();
+        if (terms.isEmpty()) {
+            if (row.upper().signum() < 0) complete = true;
+            return;
+        }
+        if (used.contains(terms)) return;
+        boolean weighted = weighted(row);
+        if (scanning > 2 && (terms.size() < 2 || !weighted)) return;
+        if (scanning == 4) {
+            for (var value : terms.values()) {
+                charge();
+                if (value.signum() >= 0) return;
+            }
+        } else {
+            long bytes = 128L + 144L * terms.size();
+            if (!budget.tryReserve(bytes)) { complete = true; return; }
+            var opposite = new TreeMap<Integer, BigInteger>();
+            try {
+                for (var term : terms.entrySet()) {
+                    charge();
+                    opposite.put(term.getKey(), term.getValue().negate());
+                }
+                var reverse = known.get(opposite);
+                if (reverse == null) return;
+                int gap = row.upper().compareTo(reverse.negate());
+                if (gap < 0) { complete = true; return; }
+                if (scanning == 2 ? gap != 0 : gap <= 0) return;
+                if (scanning == 3)
+                    oppositeFaces.put(row, new ExactLinearProgram.Constraint(opposite, reverse));
+                used.add(opposite);
+                memory += bytes;
+                bytes = 0;
+            } finally { budget.release(bytes); }
+        }
+        // Ranged and one-sided faces are only proposal restrictions.
+        if (scanning > 2) trialFaces++;
+        if (weighted) weightedEquations++;
+        used.add(terms);
+        equations.add(row);
     }
 
     private static boolean weighted(ExactLinearProgram.Constraint row) {
@@ -310,18 +248,13 @@ final class CountAffineLattice implements AutoCloseable {
     }
 
     private void reset() {
-        if (enumeration != null) {
-            checkpoints += enumeration.progress(); enumeration.close(); enumeration = null;
-        }
-        if (kernel != null) kernel.close();
-        kernel = null;
+        closeRecovery();
         closePotential();
         deep = strengthened = false;
         insertionFrom = -1;
         basis.clear();
         supports.clear();
-        mu = null;
-        norms = null;
+        releaseFactors();
         equation = attempt = exactEliminations = 0;
         intersectRow = null;
         intersectValues = null;
@@ -335,7 +268,7 @@ final class CountAffineLattice implements AutoCloseable {
             Arrays.fill(column, BigInteger.ZERO);
             column[i] = BigInteger.ONE;
             basis.add(column);
-            var support = new long[(lower.length + 63) / 64];
+            var support = new long[(int) ((lower.length + 63L) / 64)];
             support[i >>> 6] = 1L << (i & 63);
             supports.add(support);
         }
@@ -475,9 +408,25 @@ final class CountAffineLattice implements AutoCloseable {
         return new BigInteger[] { r, a.signum() < 0 ? s.negate() : s, b.signum() < 0 ? t.negate() : t };
     }
 
+    private void retainFactors(long bytes) {
+        if (!budget.tryReserve(bytes)) throw new LocalLimit();
+        factorBytes += bytes;
+    }
+
+    private void releaseFactors() {
+        gram = null;
+        mu = null;
+        norms = null;
+        budget.release(factorBytes);
+        factorBytes = 0;
+        factorRows = 0;
+    }
+
     private void beginGram(int continuation) {
-        // Workspace is covered by the lattice reservation before any basis or
-        // factor allocation. Only a fully projected prefix can be reduced.
+        int rank = basis.size();
+        // Array references and support bitsets are allocated together. The
+        // projected rational payload only grows with the completed prefix.
+        retainFactors(128L * rank + 10L * rank * rank);
         gram = new CountGramSchmidt(basis, supports, this::charge);
         mu = gram.mu();
         norms = gram.norms();
@@ -494,6 +443,11 @@ final class CountAffineLattice implements AutoCloseable {
         if (pivot < before) {
             reduce();
             return;
+        }
+        if (before == factorRows) {
+            // A 2048-bit numerator and denominator plus object headers.
+            retainFactors(768L * (before + 1));
+            factorRows++;
         }
         boolean done = gram.step();
         if (gram.dependent()) throw new LocalLimit();
@@ -623,11 +577,7 @@ final class CountAffineLattice implements AutoCloseable {
             }
             return;
         }
-        long started = budget.threadTicks();
-        boolean done;
-        try { done = potential.step(); }
-        finally { work += charges.add(budget, started); }
-        if (!done) return;
+        if (!potential.step()) return;
         boolean declined = potential.declined();
         int target = potential.insertion();
         potential.close();
@@ -645,22 +595,63 @@ final class CountAffineLattice implements AutoCloseable {
         }
     }
 
+    boolean recovering() { return recovery != null; }
+
     private void beginKernel() {
-        long started = budget.threadTicks();
-        try {
-            kernel = new CountKernelSearch(rows, lower, upper, repairPoint, basis, mu, norms, budget,
-                    retaining ? Math.max(1, allowance - work) : allowance - work);
-            if (interiorKernel) kernel.tryInterior();
-            if (retaining) kernel.retained();
-        } finally { work += charges.add(budget, started); }
         phase = 4;
-        enumerationAt = work + 262144;
+        recovery = new AnytimeQueue(budget);
+        if (enumerating) recovery.add(CountLatticeEnumeration.class);
+        recovery.add(CountKernelSearch.class);
     }
 
-    /** A caller may opt a retained difficult residual into one extra search.
-     * Keep the ordinary kernel untouched while the bounded scout runs. */
+    // These two candidate generators share the immutable reduced basis.
+    // Keep their cursors and charge actual service. Neither one's failure
+    // can rule out a point in the other's domain.
+    private boolean recover() {
+        var ticket = recovery.select();
+        if (ticket == null) return true;
+        try (var turn = ticket.begin()) {
+            if (ticket.key() == CountLatticeEnumeration.class) {
+                if (enumeration == null) {
+                    enumeration = new CountLatticeEnumeration(rows, lower, upper, repairPoint, basis, mu, norms, budget);
+                    budget.note("count_affine_enum", "start; variables=" + lower.length + "; kernel=" + basis.size());
+                }
+                if (!enumeration.step()) return false;
+                counts = enumeration.counts();
+                budget.note("count_affine_enum", "done; witness=" + (counts != null) + "; work=" + enumeration.work() +
+                        "; nodes=" + enumeration.progress());
+                checkpoints += enumeration.progress(); enumeration.close(); enumeration = null;
+            } else {
+                if (kernel == null) {
+                    kernel = new CountKernelSearch(rows, lower, upper, repairPoint, basis, mu, norms, budget);
+                    if (interiorKernel) kernel.tryInterior();
+                }
+                if (!kernel.step()) return false;
+                counts = kernel.counts();
+                checkpoints += kernel.progress(); kernel.close(); kernel = null;
+            }
+            ticket.finish();
+            if (counts == null) return false;
+            closeRecovery();
+            return true;
+        }
+    }
+
+    private void closeRecovery() {
+        if (enumeration != null) {
+            checkpoints += enumeration.progress();
+            enumeration.close();
+            enumeration = null;
+        }
+        if (kernel != null) {
+            checkpoints += kernel.progress();
+            kernel.close();
+            kernel = null;
+        }
+        recovery = null;
+    }
+
     CountAffineLattice enumerateBox() {
-        if (!retaining) throw new IllegalStateException("Box enumeration requires a retained owner");
         enumerating = true; return this;
     }
 
@@ -752,20 +743,21 @@ final class CountAffineLattice implements AutoCloseable {
      * this same scope, and exhausting their target points proves nothing.
      */
     boolean nextCandidate() {
-        if (!retaining || counts == null || memory == 0 || basis.size() < 2 || mu == null || norms == null || alternative >= alternativeLimit)
+        if (counts == null || memory == 0 || basis.size() < 2 || mu == null || norms == null || !hasAlternative())
             return false;
         budget.checkpoint();
         counts = null;
-        complete = paused = false;
+        complete = false;
         phase = 8;
         budget.note("count_affine_alternative", "basis_reused; next=" + alternative + "; variables=" + lower.length);
         return true;
     }
 
     /** Extra target points for a caller's separately bounded, deferred retry. */
-    void widenAlternativeTargets() {
-        if (!retaining) throw new IllegalStateException("Alternative targets need an owned basis");
-        alternativeLimit = 256;
+    private boolean hasAlternative() {
+        // Alternative targets sample a sixteenth-grid. One sweep per
+        // independent reduced direction; no request-dependent cut-off.
+        return alternative < 17L * basis.size();
     }
 
     private void interval() {
@@ -838,16 +830,15 @@ final class CountAffineLattice implements AutoCloseable {
 
     private void charge() {
         budget.check();
-        if (++work > allowance && !retaining) throw new LocalLimit();
     }
 
     private boolean finish() {
-        if (counts == null && equationLimit < equations.size() && memory > 0 && (retaining || work < allowance)) {
+        if (counts == null && equationLimit < equations.size() && memory > 0) {
             equationLimit = equations.size();
             reset();
             return false;
         }
-        if (counts == null && trialFaces > 0 && memory > 0 && (retaining || work < allowance) && ++faceAttempt < Math.min(4, trialFaces + 1)) {
+        if (counts == null && trialFaces > 0 && memory > 0 && ++faceAttempt <= trialFaces) {
             reset();
             return false;
         }
@@ -861,35 +852,25 @@ final class CountAffineLattice implements AutoCloseable {
         return counts;
     }
 
-    CountAffineLattice retained() { retaining = true; return this; }
-    /** Scheduling hint only: numeric absence or a local limit is never a proof. */
-    boolean boxSearchMissed() { return boxSearchMissed; }
-    boolean paused() { return paused; }
     /** Scheduling evidence from two actual exact dimension reductions, not row count alone. */
     boolean hasCoupledElimination() {
         return exactEliminations >= 2;
     }
     long progress() { return checkpoints + (kernel == null ? 0 : kernel.progress()) +
             (enumeration == null ? 0 : enumeration.progress()); }
-    void resume(long quantum) {
-        if (!retaining || !paused || complete) throw new IllegalStateException("Affine search is not paused");
-        allowance = CountContinuation.deadline(work, quantum, budget);
-        if (kernel != null && kernel.paused()) kernel.resume(allowance - work);
-        paused = false;
-    }
 
     @Override
     public void close() {
-        if (enumeration != null) enumeration.close();
-        enumeration = null;
-        if (kernel != null) kernel.close();
-        kernel = null;
+        closeRecovery();
+        known = null; used = null;
         closePotential();
-        gram = null;
+        releaseFactors();
+        equations.clear(); oppositeFaces.clear();
+        basis.clear(); supports.clear();
+        point = repairPoint = intersectValues = null;
         budget.release(memory);
         memory = 0;
         complete = true;
-        paused = false;
     }
 
     private static final class LocalLimit extends RuntimeException {}

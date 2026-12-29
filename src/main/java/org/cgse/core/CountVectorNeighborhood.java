@@ -9,83 +9,83 @@ import java.util.*;
 /** Finite LP/interior-guided repairs of a wide allocation bin; failure proves nothing. */
 final class CountVectorNeighborhood implements CountContinuation {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
-    private static final long REPAIR_WORK = 786432;
     private final List<ExactLinearProgram.Constraint> rows;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
     private final boolean centered;
     private final CountLpHint.Session relaxation = new CountLpHint.Session();
-    private final long maximumWork;
-    private CountAffineLattice repair;
-    private double[] point;
-    private BigInteger[] seed, counts;
-    private int[] free;
-    private long memory, work, until, trialStarted, completedProgress;
+    private record Repair(BigInteger[] seed, int[] free, CountAffineLattice search) {}
+    private final List<Repair> repairs = new ArrayList<>();
+    private AnytimeQueue queue;
+    private long deniedAt = -1;
+    private boolean offer = true;
+    private double[] point, previous;
+    private BigInteger[] counts;
+    private long memory, work, completedProgress;
     private int attempt, centerSweep, centerRow;
-    // Use the projected-repair workspace only before that repair exists.
-    // Twenty rows at most, two primitive arrays and 12 bytes per term.
     private record Plane(int[] column, double[] weight, double rhs, double norm) {}
     private Plane[] planes;
     private boolean centerReady;
-    private boolean complete, paused;
+    private boolean complete;
 
     static CountVectorNeighborhood create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                          BigInteger[] upper, PlanningBudget budget, long quantum) {
-        return create(rows, lower, upper, budget, quantum, false);
+                                          BigInteger[] upper, PlanningBudget budget) {
+        return create(rows, lower, upper, budget, false);
     }
 
     static CountVectorNeighborhood centered(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                            BigInteger[] upper, PlanningBudget budget, long quantum) {
-        return create(rows, lower, upper, budget, quantum, true);
+                                            BigInteger[] upper, PlanningBudget budget) {
+        return create(rows, lower, upper, budget, true);
     }
 
     private static CountVectorNeighborhood create(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                                  BigInteger[] upper, PlanningBudget budget, long quantum,
-                                                  boolean centered) {
-        if (lower.length <= 32 || lower.length > 128 || upper.length != lower.length || rows.size() > 20 || quantum <= 0 ||
-                budget.remainingWork() < 32768) return null;
+                                                  BigInteger[] upper, PlanningBudget budget, boolean centered) {
+        if (upper.length != lower.length || rows.isEmpty()) return null;
         long terms = 0;
         for (var row : rows) { budget.check(); terms += row.terms().size(); }
-        if (terms > 2560) return null;
+        int free = 0;
         for (int i = 0; i < lower.length; i++) {
             budget.check();
             if (upper[i] == null || lower[i].signum() < 0 || lower[i].bitLength() > 30 || upper[i].bitLength() > 30 ||
                     lower[i].compareTo(upper[i]) > 0) return null;
+            if (!lower[i].equals(upper[i])) free++;
         }
-        long bytes = 8192L + 384L * lower.length + 384L * terms;
+        if (!supports(free, centered) || terms > Long.MAX_VALUE / 384 - 1) return null;
+        long bytes = 8192L + 384L * lower.length + 128L * rows.size() + 384L * terms;
+        if (bytes <= 0) return null;
         if (!budget.tryReserve(bytes)) return null;
-        try { return new CountVectorNeighborhood(rows, lower, upper, budget, quantum, bytes, centered); }
+        try { return new CountVectorNeighborhood(rows, lower, upper, budget, bytes, centered); }
         catch (RuntimeException | Error failure) { budget.release(bytes); throw failure; }
     }
 
+    // A neighborhood must freeze at least one active coordinate.
+    static boolean supports(int active, boolean centered) {
+        return active > (centered ? 28 : 24);
+    }
     private CountVectorNeighborhood(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                    BigInteger[] upper, PlanningBudget budget, long quantum, long bytes, boolean centered) {
+                                    BigInteger[] upper, PlanningBudget budget, long bytes, boolean centered) {
         this.rows = rows; this.lower = lower; this.upper = upper; this.budget = budget;
         this.centered = centered;
         memory = bytes;
-        maximumWork = Math.min(3 * REPAIR_WORK, budget.remainingWork() / 8);
-        until = CountContinuation.deadline(0, quantum, budget);
+        queue = new AnytimeQueue(budget);
     }
 
     @Override public boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         budget.checkpoint();
-        if (work >= maximumWork) return finish("local_limit");
-        if (work >= until) return paused = true;
         long before = budget.threadTicks();
         try {
-            budget.check();
+            if (!relaxation.pending()) budget.check();
             if (centered && !centerReady) return center();
             if (point == null) {
-                long started = budget.threadTicks();
                 try (var result = relaxation.pending() ? relaxation.resume() :
                         relaxation.start(rows, lower, upper, budget)) {
                     if (result == null) {
-                        if (!relaxation.pending() || budget.threadTicks() == started) return finish("no_relaxation");
+                        if (!relaxation.pending()) return finish("no_relaxation");
                         return false;
                     }
                     point = result.point.clone();
-                    seed = new BigInteger[point.length];
+                    var seed = new BigInteger[point.length];
                     for (int i = 0; i < point.length; i++) {
                         budget.check();
                         if (!Double.isFinite(point[i]) || point[i] < lower[i].doubleValue() - 1e-5 ||
@@ -97,21 +97,47 @@ final class CountVectorNeighborhood implements CountContinuation {
                     return false;
                 }
             }
-            if (repair == null && !beginRepair()) return finish("unsupported_core");
-            if (counts != null) return finish("rounded_candidate");
-            boolean done = repair.step();
-            if (done && repair.paused()) {
-                long grant = Math.min(32768, Math.min(maximumWork - work,
-                        REPAIR_WORK - (work - trialStarted))) - charges.pending(budget, before);
-                if (grant > 0) { repair.resume(grant); return false; }
-            } else if (done && repair.counts() != null) {
-                var local = repair.counts();
-                for (int i = 0; i < free.length; i++) { budget.check(); seed[free[i]] = local[i]; }
-                if (valid(seed)) { counts = seed.clone(); return finish("verified_candidate"); }
+            if (offer && attempt < (centered ? 2 : 3) &&
+                    (repairs.isEmpty() || deniedAt < 0 || budget.availableBytes() > deniedAt)) {
+                offer = false;
+                if (repairs.isEmpty() || budget.tryReserveSpare(memory)) {
+                    deniedAt = -1;
+                    int previous = repairs.size();
+                    try { beginRepair(); }
+                    finally {
+                        if (previous > 0 && previous == repairs.size()) budget.release(memory);
+                    }
+                    attempt++;
+                    if (counts != null) return finish("rounded_candidate");
+                    if (previous == repairs.size()) offer = true;
+                    return false;
+                }
+                deniedAt = budget.availableBytes();
             }
-            if (done || work + charges.pending(budget, before) - trialStarted >= REPAIR_WORK) {
-                completedProgress += repair.progress(); repair.close(); repair = null;
-                if (++attempt == (centered ? 2 : 3)) return finish("cores_unresolved");
+            var ticket = queue.select();
+            if (ticket == null) return finish("cores_unresolved");
+            var repair = (Repair) ticket.key();
+            try (var turn = ticket.begin()) {
+                if (!repair.search.step()) {
+                    // The retained basis is now in a secondary search. Admit
+                    // the next independent projection without dropping it.
+                    if (repair.search.recovering()) offer = true;
+                    return false;
+                }
+                var local = repair.search.counts();
+                if (local != null) {
+                    for (int i = 0; i < repair.free.length; i++) {
+                        budget.check();
+                        repair.seed[repair.free[i]] = local[i];
+                    }
+                    if (valid(repair.seed)) { counts = repair.seed.clone(); return finish("verified_candidate"); }
+                }
+                ticket.finish();
+                completedProgress += repair.search.progress();
+                repair.search.close();
+                repairs.remove(repair);
+                if (!repairs.isEmpty()) budget.release(memory);
+                offer = true;
             }
             return false;
         } finally { work += charges.add(budget, before); }
@@ -129,10 +155,16 @@ final class CountVectorNeighborhood implements CountContinuation {
                 budget.check(); point[i] = (lower[i].doubleValue() + upper[i].doubleValue()) / 2;
             }
         }
-        if (centerSweep == 64 || rows.isEmpty()) {
+        if (centerRow == 0 && (Arrays.equals(point, previous) || centerSweep == 64)) {
+            previous = null;
             planes = null;
             centerReady = true; completedProgress++;
             return false;
+        }
+        if (centerRow == 0) {
+            if (previous == null) previous = new double[point.length];
+            chargeRow(point.length);
+            System.arraycopy(point, 0, previous, 0, point.length);
         }
         var plane = planes[centerRow];
         double activity = 0;
@@ -176,9 +208,9 @@ final class CountVectorNeighborhood implements CountContinuation {
         budget.charge(room >= size ? size : room + 1);
     }
 
-    private boolean beginRepair() {
+    private void beginRepair() {
         var ranked = new ArrayList<Integer>();
-        seed = new BigInteger[lower.length];
+        var seed = new BigInteger[lower.length];
         var rounding = centered ? new Random(172937L) : null;
         for (int i = 0; i < lower.length; i++) {
             budget.check();
@@ -186,7 +218,7 @@ final class CountVectorNeighborhood implements CountContinuation {
             seed[i] = BigInteger.valueOf(rounded).max(lower[i]).min(upper[i]);
             if (!lower[i].equals(upper[i])) ranked.add(i);
         }
-        if (centered && valid(seed)) { counts = seed.clone(); return true; }
+        if (centered && valid(seed)) { counts = seed.clone(); return; }
         // LP repairs keep fractional coordinates free. Interior points are
         // usually fractional throughout: first try unbiased rounding, then a
         // smaller nearest-rounding core. Every fixing is a candidate restriction,
@@ -203,8 +235,9 @@ final class CountVectorNeighborhood implements CountContinuation {
         long fractional = 0;
         for (int i : ranked) { budget.check(); if (!centered && fractional(i)) fractional++; }
         int width = centered ? (attempt == 0 ? 32 : 28) : attempt == 2 ? 28 : 24;
-        if (ranked.size() < 2 || fractional > width) return false;
-        free = ranked.stream().limit(width).sorted().mapToInt(Integer::intValue).toArray();
+        if (ranked.size() < 2 || fractional > width) return;
+        width = Math.min(width, ranked.size() - 1);
+        var free = ranked.stream().limit(width).sorted().mapToInt(Integer::intValue).toArray();
         int[] map = new int[lower.length]; Arrays.fill(map, -1);
         var lo = new BigInteger[free.length]; var hi = new BigInteger[free.length];
         for (int i = 0; i < free.length; i++) {
@@ -223,10 +256,10 @@ final class CountVectorNeighborhood implements CountContinuation {
             }
             projected.add(new ExactLinearProgram.Constraint(terms, rhs));
         }
-        trialStarted = work;
-        repair = new CountAffineLattice(projected, lo, hi, budget, 32768).retained().enumerateBox();
+        var repair = new Repair(seed, free, new CountAffineLattice(projected, lo, hi, budget).enumerateBox());
+        repairs.add(repair);
+        queue.add(repair);
         budget.note("count_vector_neighborhood", "attempt=" + attempt + "; variables=" + lower.length + "; free=" + free.length + "; centered=" + centered);
-        return true;
     }
 
     private boolean fractional(int i) { return Math.abs(point[i] - Math.rint(point[i])) > 1e-6; }
@@ -247,25 +280,33 @@ final class CountVectorNeighborhood implements CountContinuation {
     }
     private boolean finish(String reason) {
         planes = null;
-        complete = true; paused = false;
+        complete = true;
         budget.note("count_vector_neighborhood", reason + "; work=" + work + "; attempts=" +
-                Math.min(attempt + 1, centered ? 2 : 3) + "; centered=" + centered);
+                attempt + "; centered=" + centered);
         return true;
     }
-    @Override public boolean paused() { return paused; }
-    boolean isCentered() { return centered; }
-    @Override public void resume(long quantum) { until = CountContinuation.deadline(work, quantum, budget); paused = false; }
     @Override public BigInteger[] counts() { return counts == null ? null : counts.clone(); }
     @Override public long work() { return work; }
-    @Override public long progress() { return completedProgress + (repair == null ? 0 : repair.progress()); }
+    @Override public long progress() {
+        long total = completedProgress;
+        for (var repair : repairs) total += repair.search.progress();
+        return total;
+    }
     @Override public boolean matches(List<ExactLinearProgram.Constraint> other, BigInteger[] low, BigInteger[] high) {
         return rows.equals(other) && Arrays.equals(lower, low) && Arrays.equals(upper, high);
     }
     @Override public void close() {
         planes = null;
         relaxation.close();
-        if (repair != null) { completedProgress += repair.progress(); repair.close(); repair = null; }
-        budget.release(memory); memory = 0;
-        complete = true; paused = false;
+        for (var repair : repairs) {
+            completedProgress += repair.search.progress();
+            repair.search.close();
+        }
+        budget.release(memory * Math.max(1, repairs.size()));
+        repairs.clear();
+        queue = null;
+        point = previous = null;
+        memory = 0;
+        complete = true;
     }
 }

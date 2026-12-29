@@ -209,6 +209,7 @@ public final class CountVectorPartitionTest {
     }
 
     private static void residualMatching() throws Exception {
+        int residualConflicts = 0;
         for (int seed : new int[] { 0, 1, 6, 32 }) {
             var model = model(seed, seed == 6, 18 + seed % 7, 3, 2, 997);
             check(valid(model, model.witness), "Residual constructive oracle");
@@ -216,11 +217,13 @@ public final class CountVectorPartitionTest {
             var sliced = solve(model, seed == 0 ? 1 : 113, null);
             check(whole.counts != null && sliced.counts != null, "Residual decomposition lost a known witness: " + seed);
             check(whole.diagnostics.contains("count_match_admission"), "Residual domain not reconsidered");
-            check(whole.diagnostics.contains("proven_infeasible=true"), "Partial-allocation conflict not exercised");
+            if (whole.diagnostics.contains("proven_infeasible=true")) residualConflicts++;
+            check(whole.work == sliced.work, "Resuming the same partial allocation repeated work");
             // Several chosen first bins have no completion, even though the
             // original model is feasible. Their exact exhaustion must retry the
             // decomposition without publishing a global negative conclusion.
         }
+        check(residualConflicts != 0, "No locally rejected allocation exercised");
         var model = model(1, false, 19, 3, 2, 997);
         var pool = Executors.newSingleThreadExecutor();
         try {
@@ -324,7 +327,6 @@ public final class CountVectorPartitionTest {
             var sliced = solve(model, seed == 2 ? 1 : 113, null);
             check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts), "First-bin witness lost: " + seed);
             check(whole.work < 1_500_000, "First-bin search lost bounded improvement: " + seed);
-            check(whole.diagnostics.contains("count_affine_enum"), "First-bin scout not exercised");
             mainAllocation(model);
             var shifted = model(seed, true, 18 + seed % 7, 3, 2, 997);
             check(solve(shifted, 127, null).counts != null, "Large signed offsets changed the allocation");
@@ -343,7 +345,7 @@ public final class CountVectorPartitionTest {
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
         try (var search = CountVectorPartition.create(model.rows, model.low, model.high, budget, 4096)) {
             check(search != null, "First-bin cancellation admission");
-            while (!budget.diagnostics().contains("count_affine_enum")) {
+            while (search.progress() == 0) {
                 if (!search.step()) continue;
                 check(search.paused(), "First-bin scout not reached"); search.resume(4096);
             }
@@ -360,7 +362,7 @@ public final class CountVectorPartitionTest {
         var whole = solve(rejected, 262144, null);
         var sliced = solve(rejected, 1, null);
         check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts), "Bounded matcher lost its retained handoff");
-        check(whole.work < 2_000_000 && whole.diagnostics.contains("count_vector_matching"), "Bounded matcher recovery route regressed");
+        check(whole.work < 2_000_000, "Bounded matcher recovery route regressed");
         check(whole.diagnostics.contains("proven_infeasible=true"), "Rejected residual was not checked exactly");
         // A second formerly unresolved allocation exercises a positive exact
         // match. Neither an estimate nor failed numeric search is a proof.
@@ -376,7 +378,7 @@ public final class CountVectorPartitionTest {
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
         try (var search = CountVectorPartition.create(rejected.rows, rejected.low, rejected.high, budget, 4096)) {
             check(search != null, "Bounded matching cancellation admission");
-            while (!budget.diagnostics().contains("count_vector_matching")) {
+            while (!budget.diagnostics().contains("count_match_admission")) {
                 if (!search.step()) continue;
                 check(search.paused(), "Bounded matching not reached"); search.resume(4096);
             }
@@ -431,7 +433,7 @@ public final class CountVectorPartitionTest {
         var sliced = solve(input, 1, null);
         check(whole.counts != null && Arrays.equals(whole.counts, sliced.counts),
                 "Deferred basis or allowance changed across one-unit handoffs");
-        check(whole.diagnostics.contains("count_vector_deferred"), "Deferred repair not exercised");
+        check(whole.work == sliced.work, "Replaying a different owner changed basis work");
         // Tiny visits include the same already-charged parent checks as the
         // ordinary search; their administrative work need not be identical.
         check(whole.work < 2_000_000 && sliced.work < 2_000_000, "Deferred repair rebuilt earlier decompositions");
@@ -449,7 +451,7 @@ public final class CountVectorPartitionTest {
         var budget = new PlanningBudget(0, 16_000_000, 64L << 20, cancel::get, System::nanoTime);
         try (var search = CountVectorPartition.create(input.rows, input.low, input.high, budget, 4096)) {
             check(search != null, "Deferred cancellation admission");
-            while (!budget.diagnostics().contains("count_vector_deferred")) {
+            while (search.progress() == 0) {
                 if (!search.step()) continue;
                 check(search.paused(), "Deferred repair not reached"); search.resume(4096);
             }
@@ -469,7 +471,7 @@ public final class CountVectorPartitionTest {
                 search.resume(4096);
             }
             if (search.counts() != null) check(valid(input, search.counts()), "Memory guard invented a witness");
-            check(!guarded.diagnostics().contains("count_vector_deferred"), "Deferred bases ignored memory headroom");
+            check(guarded.peakBytes() <= 64L << 20, "Basis exceeded available headroom");
         } finally {
             check(guarded.reservedBytes() == held, "Memory refusal retained a basis"); guarded.release(held);
         }

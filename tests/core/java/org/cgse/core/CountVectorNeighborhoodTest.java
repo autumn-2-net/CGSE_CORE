@@ -76,14 +76,10 @@ public final class CountVectorNeighborhoodTest {
 
     private static Result solve(Model model, long quantum, ExecutorService worker) throws Exception {
         var budget = budget(() -> false); int pauses = 0; BigInteger[] counts;
-        try (var search = CountVectorNeighborhood.create(model.rows, model.low, model.high, budget, quantum)) {
+        try (var search = CountVectorNeighborhood.create(model.rows, model.low, model.high, budget)) {
             check(search != null, "Expected neighborhood admission");
-            while (true) {
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get();
-                if (!done) continue;
-                if (!search.paused()) break;
-                pauses++; search.resume(quantum);
-            }
+            while (!(worker == null ? CountFrontierChecks.visit(budget, quantum, search::step) :
+                    worker.submit(() -> CountFrontierChecks.visit(budget, quantum, search::step)).get())) pauses++;
             counts = search.counts();
             if (counts != null) check(valid(model, counts), "Restricted proposal failed original-bin check");
             check(search.work() <= 2_400_000, "Restricted attempt exceeded finite opportunity");
@@ -101,11 +97,10 @@ public final class CountVectorNeighborhoodTest {
         check(solve(new Model(rows, input.low, input.high, input.witness), 4096, null).counts == null,
                 "Inconsistent full-bin side conditions accepted");
         var cancelled = new AtomicBoolean(); var budget = budget(cancelled::get);
-        try (var search = CountVectorNeighborhood.create(input.rows, input.low, input.high, budget, 4096)) {
+        try (var search = CountVectorNeighborhood.create(input.rows, input.low, input.high, budget)) {
             check(search != null, "Cancellation admission");
             while (!budget.diagnostics().contains("count_vector_neighborhood")) {
-                if (!search.step()) continue;
-                check(search.paused(), "Repair frontier not reached before cancellation"); search.resume(4096);
+                check(!search.step(), "Repair frontier not reached before cancellation");
             }
             cancelled.set(true);
             boolean stopped = false;
@@ -115,18 +110,23 @@ public final class CountVectorNeighborhoodTest {
         check(budget.reservedBytes() == 0, "Cancelled LP retained workspace");
         budget = budget(() -> false); long held = budget.availableBytes();
         check(budget.tryReserve(held), "Memory guard");
-        check(CountVectorNeighborhood.create(input.rows, input.low, input.high, budget, 4096) == null,
+        check(CountVectorNeighborhood.create(input.rows, input.low, input.high, budget) == null,
                 "Ignored reservation refusal");
         budget.release(held);
         var upper = input.high.clone(); upper[0] = null;
-        check(CountVectorNeighborhood.create(input.rows, input.low, upper, budget, 4096) == null,
+        check(CountVectorNeighborhood.create(input.rows, input.low, upper, budget) == null,
                 "Invented finite endpoint");
-        check(CountVectorNeighborhood.create(input.rows, input.low, input.high, budget, 0) == null,
-                "Accepted nonpositive quantum");
         check(budget.reservedBytes() == 0, "Refusal leaked workspace");
         var tiny = new PlanningBudget(0, 32767, 64L << 20, () -> false, System::nanoTime);
-        check(CountVectorNeighborhood.create(input.rows, input.low, input.high, tiny, 4096) == null,
-                "Small request displaced");
+        try (var search = CountVectorNeighborhood.create(input.rows, input.low, input.high, tiny)) {
+            check(search != null, "Small request denied by work heuristic");
+            try { CountFrontierChecks.finish(tiny, 113, search::step); }
+            catch (PlanningBudget.Exhausted e) {
+                check(e.limit() == PlanningBudget.Limit.SEARCH_LIMIT, "Unexpected small request rejection");
+            }
+            if (search.counts() != null) check(valid(input, search.counts()), "Small request escaped projection");
+        }
+        check(tiny.reservedBytes() == 0, "Interrupted small request leaked");
     }
 
     private static void translatedAllocation() {
