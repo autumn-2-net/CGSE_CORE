@@ -17,8 +17,6 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     private final Map<K, Long> stock;
     private final Set<K> external;
     private final PlanningBudget budget;
-    private final long allowance;
-    private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private final SummaryComputation<K> computation;
     private record StateUse<K>(int entry, int slot, StateFamily<K> family) {}
     private final boolean stateFamilies;
@@ -82,8 +80,6 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
         this.entries = entries; this.producers = producers; this.plan = plan;
         this.stock = stock; this.external = external; this.budget = budget;
         this.stateFamilies = stateFamilies;
-        // Keep room for another trial if this word cannot start.
-        allowance = budget.remainingWork() / 2;
         computation = SummaryComputation.borrowed(plan.steps(), plan.recipes(), budget);
         if (stateFamilies) { stockKeys = stock.keySet().iterator(); wordRecipes = plan.recipes().values().iterator(); phase = -2; }
         if (!plan.preserveSeeds()) { accepted = done = true; reason = "ordinary_order"; }
@@ -92,11 +88,9 @@ final class CapturedStartupVerification<K> implements AutoCloseable {
     boolean step() {
         if (done) return true;
         budget.checkpoint();
-        // The local allowance was taken from remaining search work.
-        // Domain scans consume the independently bounded compilation grant,
-        // regardless of whether the word needs a conditional invoice.
-        if (service.search() >= allowance) return decline("local_work_limit");
-        try (var measured = service.enter(budget)) {
+        // This guard is a prerequisite for publication. Charge discovery
+        // and replay to their respective request clocks as they run.
+        try {
             if (phase == 7) {
                 budget.compilationScan();
                 inspectFixedSource();

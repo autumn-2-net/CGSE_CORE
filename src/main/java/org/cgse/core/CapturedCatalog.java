@@ -1002,7 +1002,7 @@ public final class CapturedCatalog<K> {
             }
 
             private boolean canSupply() {
-                return previews && !supplying && savedPreview == null && budget.remainingWork() > 0;
+                return previews && !supplying && savedPreview == null;
             }
 
             private void startSupply() {
@@ -1438,10 +1438,8 @@ public final class CapturedCatalog<K> {
                 // Physical funding and forbidden-key checks are mandatory for
                 // every debt. Source labels are optional and scoped to this
                 // support, so never pass through the trial's labels on refusal.
-                // A partial invoice cannot be handed off. Decline that
-                // optional pass before exhausting the stock proof's owner.
                 int debts = plan.missingExact().size();
-                if (debts == 0 || budget.remainingCompilationWork() < debts) return null;
+                if (debts == 0) return null;
                 long bytes = 128L * debts;
                 boolean explain = budget.tryReserve(bytes);
                 var sources = new LinkedHashMap<K, GraphPlan.MissingSource>();
@@ -1477,7 +1475,6 @@ public final class CapturedCatalog<K> {
                 var alternatives = new ArrayList<GraphPlan<K>>();
                 try {
                     for (var option : plan.alternatives()) {
-                        if (budget.remainingCompilationWork() == 0) break;
                         budget.compilationCheck();
                         var local = option.withAlternatives(List.of());
                         if (!local.feasible()) local = checkedBill(local);
@@ -1657,8 +1654,7 @@ public final class CapturedCatalog<K> {
             }
             if (plan.feasible()) deliverFeasible(plan);
             else if (stateFamilies && graphMode == GraphMode.FULL && conditionalPreviews &&
-                    reason == GraphPlan.Result.INCOMPLETE_MODEL && !plan.missingExact().isEmpty() &&
-                    (symbolic != null || budget.remainingWork() >= 4096)) beginRecovery(plan);
+                    reason == GraphPlan.Result.INCOMPLETE_MODEL && !plan.missingExact().isEmpty()) beginRecovery(plan);
             else finish(plan, reason);
         }
 
@@ -1759,7 +1755,7 @@ public final class CapturedCatalog<K> {
                 var receipt = restrict(plan, reason);
                 var bill = CapturedProof.refillBill(receipt.missingExact(), target);
                 publishBound(receipt, publication.facts().funded(bill));
-                if (limitedHandoff || bill.isEmpty() || budget.remainingWork() == 0) {
+                if (limitedHandoff || bill.isEmpty()) {
                     settlePublication();
                 } else {
                     certification = symbolic.stockCheck;
@@ -1770,7 +1766,6 @@ public final class CapturedCatalog<K> {
                 return;
             }
             if (limitedHandoff || graphMode != GraphMode.FULL || !captureComplete || stateFamilies ||
-                    budget.remainingWork() == 0 ||
                     plan.feasible() && (!preserve || plan.seeds().isEmpty()) ||
                     !PlanRetention.usable(plan) && reason != GraphPlan.Result.UNKNOWN && reason != GraphPlan.Result.INFEASIBLE) {
                 finishUnchecked(plan, reason);

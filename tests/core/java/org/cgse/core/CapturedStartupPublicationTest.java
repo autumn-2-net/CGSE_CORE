@@ -55,8 +55,8 @@ public final class CapturedStartupPublicationTest {
         eq(0L, budget.reservedBytes(), "guard leaked workspace");
         return accepted;
     }
-    /** A completed candidate uses a search allowance. Retaining half of
-     * the search budget must not also debit producer compilation to it. */
+    /** The measured search work must be sufficient for the same word.
+     * Producer compilation has a separate clock. */
     private static void stockVerificationMeter() {
         var plan = proposal(true, 0);
         for (int n : new int[]{3, 11}) {
@@ -67,18 +67,21 @@ public final class CapturedStartupPublicationTest {
                     entry("grow", options, "A", 2));
             var sources = producers(entries);
             long spent = 0;
-            for (int pass = 0; pass < 2; pass++) {
-                long cap = pass == 0 ? 1_000_000 : 2 * (spent + 1);
+            for (int pass = 0; pass < 3; pass++) {
+                long cap = pass == 0 ? 1_000_000 : pass == 1 ? spent : spent - 1;
                 var b = new PlanningBudget(0, cap, 1_000_000L, 0L, 8L << 20, () -> false, System::nanoTime);
                 try (var gate = new CapturedStartupVerification<>(entries, sources, plan, plan.initial(), Set.of(), b, false)) {
                     while (!gate.step()) {}
+                    if (pass == 2) throw new AssertionError("Unpaid startup reported as a completed check");
                     eq(true, gate.accepted(), "funded word rejected by " + gate.reason());
+                } catch (PlanningBudget.Exhausted stop) {
+                    if (pass != 2 || stop.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw stop;
                 }
                 eq(0L, b.reservedBytes(), "metered guard leaked workspace");
                 if (pass == 0) {
                     spent = b.searchWork();
                     eq(true, b.compilationWork() > 1, "source scan did not consume its compilation account");
-                } else eq(spent, b.searchWork(), "allowance altered producer verification");
+                } else if (pass == 1) eq(spent, b.searchWork(), "allowance altered producer verification");
             }
         }
     }
