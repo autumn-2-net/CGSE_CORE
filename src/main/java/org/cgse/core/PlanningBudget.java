@@ -632,6 +632,12 @@ public final class PlanningBudget {
         return turn != null && turn.yielded();
     }
 
+    /** A standalone step has no owner to schedule its next operation. */
+    boolean continueTurn() {
+        var turn = workerWork().turn;
+        return turn != null && !turn.yielded();
+    }
+
     /** Cumulative display units. Do not subtract two rounded readings. */
     long threadWork() {
         WorkerWork counter = measuredWorker();

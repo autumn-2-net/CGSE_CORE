@@ -244,6 +244,24 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     void run(long quantum, List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
              PlanPreference<K> incumbent, CountPortfolioPolicy.Mode goal, BooleanSupplier stopped) {
+        // Explicit single-branch driver. Production workers already have a
+        // turn and call the resumable overload below.
+        var queue = new AnytimeQueue(budget);
+        queue.add(this, Math.min(Long.MAX_VALUE / PlanningBudget.WORK_SCALE, Math.max(1, quantum)) *
+                PlanningBudget.WORK_SCALE, 0);
+        try (var turn = queue.select().begin()) {
+            run(materials, support, choices, incumbent, goal, stopped);
+        }
+    }
+
+    void run(List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
+             PlanPreference<K> incumbent, BooleanSupplier stopped) {
+        run(materials, support, choices, incumbent, incumbent == null ? CountPortfolioPolicy.Mode.FIRST_WITNESS :
+                CountPortfolioPolicy.Mode.IMPROVEMENT, stopped);
+    }
+
+    void run(List<ExactLinearProgram.Constraint> materials, List<CountGuard> support, List<CountConflict> choices,
+             PlanPreference<K> incumbent, CountPortfolioPolicy.Mode goal, BooleanSupplier stopped) {
         Objects.requireNonNull(goal);
         if (goal == CountPortfolioPolicy.Mode.IMPROVEMENT && incumbent == null)
             throw new IllegalArgumentException("Plan improvement requires an executable incumbent");
@@ -325,11 +343,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     String strategy = activeStrategy();
                     long start = System.nanoTime();
                     try {
-                        advance(before, turn, quantum, stopped);
+                        advance(stopped);
                     } finally {
                         budget.strategyTicks(strategy, budget.threadTicks() - scheduleBefore, System.nanoTime() - start);
                     }
-                } else advance(before, turn, quantum, stopped);
+                } else advance(stopped);
                 if (inSchedule) schedulingWork += scheduleCharges.add(budget, scheduleBefore);
                 // The speculation threshold pays for alternative order search.
                 // Never move a productive first scan into the optional continuation
@@ -345,7 +363,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                         return;
                     }
                 }
-            } while (state == State.OPEN && budget.serviceSince(turn) < quantum);
+            } while (state == State.OPEN && budget.continueTurn());
         } catch (ExactRational.PrecisionLimit precision) {
             if (state == State.OPEN) state = State.UNRESOLVED;
         } catch (PlanningBudget.Exhausted exhausted) {
@@ -388,7 +406,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         learnedChoices.add(new CountConflict(current));
     }
 
-    private void advance(long runStart, long turn, long quantum, BooleanSupplier stopped) {
+    private void advance(BooleanSupplier stopped) {
         if (upper != null) while (checkedChoices < knownChoices.size()) {
             var conflict = knownChoices.get(checkedChoices++);
             if (conflict.impliedBy(lower, upper, budget)) {
@@ -1051,10 +1069,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             // Keep the current worker slice inside the same owned LCG. Its
             // atomic steps retain their work/cancellation checks; only repeated
             // outer dispatch, incumbent checks and timing samples are avoided.
-            // Yield at the original worker quantum and auxiliary allowance.
-            long allowance = auxiliaryMode == 0 ? quantum : Math.min(quantum, auxiliaryUntil - auxiliaryWork);
             while (!auxiliaryLcg.step()) {
-                if (stopped.getAsBoolean() || budget.workSince(runStart) >= allowance) return;
+                if (stopped.getAsBoolean() || !budget.continueTurn()) return;
             }
             counts = reduction.expand(auxiliaryLcg.counts());
             boolean impossible = auxiliaryLcg.infeasible();
@@ -1243,11 +1259,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
             return;
         }
-        // Offer the remaining service in this visit, preserving at least one
-        // operation when dispatch overhead alone filled a one-unit quantum.
-        long lpVisit = quantum - budget.serviceSince(turn);
-        if (auxiliaryMode != 0) lpVisit = Math.min(lpVisit, auxiliaryUntil - auxiliaryWork - charges.pending(budget, runStart));
-        if (!linear.visit(lpVisit)) return;
+        if (!linear.step()) return;
         var status = linear.result();
         if (sampling) {
             sampling = false;

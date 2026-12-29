@@ -40,25 +40,28 @@ public final class HistoricalBatchQuantumTest {
             var execution=new CountExecution<>(model,budget);
             var branch=prepared(model,execution,stock,pigeon(7,6),budget,2)){
             var solver=branch.auxiliaryLcg;
-            if(room>=0)branch.auxiliaryUntil=branch.auxiliaryWork+room;
+            var parent = new AnytimeQueue(budget);
+            if(room>=0)parent.add("ancestor", room * PlanningBudget.WORK_SCALE, 0);
             AtomicInteger polls=new AtomicInteger();var boundaries=new ArrayList<Long>();var stoppedAt=new AtomicLong(-1);
             budget.operations(PlanningBudget.Operation.SCAN,0,warm);
             long before=budget.threadTicks();boundaries.add(before);
-            branch.run(quantum,List.of(),List.of(),List.of(),null,()->{
-                long now=budget.threadTicks();boundaries.add(now);
-                boolean stopped=polls.incrementAndGet()>=stopAfter;
-                if(stopped)stoppedAt.compareAndSet(-1,now);
-                return stopped;
-            });
+            try (var outer = room < 0 ? null : parent.select().begin()) {
+                    branch.run(quantum,List.of(),List.of(),List.of(),null,()->{
+                    long now=budget.threadTicks();boundaries.add(now);
+                    boolean stopped=polls.incrementAndGet()>=stopAfter;
+                    if(stopped)stoppedAt.compareAndSet(-1,now);
+                    return stopped;
+                });
+            }
             long after=budget.threadTicks();boundaries.add(after);
             if(stopAfter==1)check(after==before,"stopped branch still charged work");
             else{
                 check(after>before,"active branch made no progress");
-                long allowance=Math.min(quantum,room<0?262144:room);
+                long allowance=room<0?quantum:Math.min(quantum,room);
                 for(int i=1;i<boundaries.size();i++)if(boundaries.get(i)>boundaries.get(i-1))
-                    check(PlanningBudget.units(boundaries.get(i-1)-before)<allowance,"new atomic work started beyond local grant");
+                    check(PlanningBudget.units(boundaries.get(i-1)-before)<allowance,"new atomic work after the owner yielded");
                 if(stoppedAt.get()>=0)check(stoppedAt.get()==after,"charged after stop callback");
-                if(room>=0)check(branch.auxiliaryLcg==solver,"auxiliary allowance discarded continuation");
+                if(room>=0)check(branch.auxiliaryLcg==solver,"parent handoff discarded continuation");
             }
             check(branch.limit==null&&!solver.infeasible(),"local boundary became global failure/proof");
             long cost=(after-before+PlanningBudget.WORK_SCALE-1)/PlanningBudget.WORK_SCALE;
