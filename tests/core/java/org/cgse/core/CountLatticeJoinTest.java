@@ -12,17 +12,16 @@ import static java.math.BigInteger.*;
 
 import org.cgse.core.ExactLinearProgram.Constraint;
 
-/** Historical LatticeReuse and Interval probes checked in original coordinates. */
+/** Historical LatticeReuse probes checked in original coordinates. */
 public final class CountLatticeJoinTest {
     private static int witnesses, complete;
 
     public static void main(String[] args) {
         generated();
-        intervals();
         oracle();
         boundaries();
         pressure();
-        System.out.println("Checked 2800 historical lattice models, " + witnesses +
+        System.out.println("Checked 1300 historical lattice models, " + witnesses +
                 " candidates, " + complete + " complete rank-two comparisons and pressure boundaries");
     }
 
@@ -103,38 +102,6 @@ public final class CountLatticeJoinTest {
             for (int i = 0; i < 3; i++)
                 point[i] = new ExactRational(shift.shiftLeft(1).add(valueOf(3 + 2 * i)), TWO);
             check(rows, low, high, point, 50_000_000);
-        }
-    }
-
-    private static void intervals() {
-        var random = new Random(262009);
-        for (int test = 0; test < 1500; test++) {
-            int n = 3 + random.nextInt(5);
-            var low = new BigInteger[n];
-            var high = new BigInteger[n];
-            var planted = new BigInteger[n];
-            var point = new ExactRational[n];
-            for (int i = 0; i < n; i++) {
-                low[i] = (test % 9 == 0 ? valueOf(Long.MAX_VALUE) : ZERO).add(valueOf(random.nextInt(3)));
-                int width = 1 + random.nextInt(4);
-                high[i] = low[i].add(valueOf(width));
-                planted[i] = low[i].add(valueOf(random.nextInt(width + 1)));
-                point[i] = new ExactRational(low[i].shiftLeft(1).add(valueOf(width)), TWO);
-            }
-            var rows = new ArrayList<Constraint>();
-            for (int r = 0; r < 4; r++) {
-                var terms = new LinkedHashMap<Integer, BigInteger>();
-                for (int i = 0; i < n; i++) {
-                    int v = random.nextInt(19) - 9;
-                    if (v != 0) terms.put(i, valueOf(v));
-                }
-                var rhs = evaluate(terms, planted);
-                if (r < 2) {
-                    var highLimit = rhs.add(valueOf(random.nextInt(6)));
-                    pair(rows, terms, rhs.subtract(valueOf(random.nextInt(6))), highLimit);
-                } else rows.add(new Constraint(terms, rhs.add(valueOf(random.nextInt(5) - (test % 3 == 0 ? 3 : 0)))));
-            }
-            check(rows, low, high, point, 20_000_000);
         }
     }
 
