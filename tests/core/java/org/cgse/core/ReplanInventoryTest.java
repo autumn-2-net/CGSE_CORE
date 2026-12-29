@@ -85,7 +85,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var replacement = plan(cp, "X", 1, unit, capture, true);
         check(replacement.feasible() && replacement.patternTimes().equals(Map.of("fresh#0", 1L)), replacement.result());
         var offer = job.quoteSuffix(cp.epoch(), replacement, Map.of());
-        check(offer.minimum().isEmpty() && offer.wanted().equals(flight || held ? Map.of() : unit), offer.wanted());
+        check(offer.minimumExact().isEmpty() && offer.wanted().equals(flight || held ? Map.of() : unit), offer.wanted());
         if (state.equals("arrival")) {
             check(job.accept("X", 1, false) == 1, "receipt");
             check(!job.replaceSuffix(offer, unit), "stale quote");
@@ -117,7 +117,7 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var epoch = other.beginReplan().epoch();
         check(!other.replaceSuffix(job.quoteSuffix(cp.epoch(), old(false), Map.of()), Map.of()), "foreign quote");
         var unpaid = other.quoteSuffix(epoch, old(false), Map.of());
-        check(unpaid.minimum().equals(one) && !other.replaceSuffix(unpaid, Map.of()), "lost emitter");
+        check(unpaid.minimumExact().equals(ExactAmounts.copy(one)) && !other.replaceSuffix(unpaid, Map.of()), "lost emitter");
         var live = other.quoteSuffix(epoch, old(false), Map.of("X", BigInteger.ONE));
         check(live.wanted().isEmpty() && other.replaceSuffix(live, Map.of()), "live emitter");
         check(other.beginReplan().inventory().consent().isEmpty(), "emitter became player debt");
@@ -130,6 +130,9 @@ public final class ReplanInventoryTest implements GraphJobRuntime.Adapter<String
         var batch = new PlanStep.Batch(recipe.id(), 1);
         var plan = new GraphPlan<>("T", 2, false, new PlanStep.Sequence(List.of(batch, batch)),
                 Map.of(recipe.id(), recipe), huge, Map.of(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
+        var strict = new GraphJobRuntime<>(plan, Map.of(), Map.of("W", Long.MAX_VALUE), Map.of("W", max), backend, Map.of());
+        var quote = strict.quoteSuffix(strict.beginReplan().epoch(), plan, Map.of());
+        check(quote.minimumExact().equals(huge) && quote.wanted().equals(Map.of("W", Long.MAX_VALUE)), "saturated quote");
         job = new GraphJobRuntime<>(plan, Map.of(), Map.of("W", Long.MAX_VALUE), Map.of("W", max), backend);
         var cp = job.beginReplan();
         check(cp.inventory().external().equals(huge) && job.replaceSuffix(cp.epoch(), plan, Map.of(), Map.of()), "old API");

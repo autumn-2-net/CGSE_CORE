@@ -1745,6 +1745,10 @@ public final class GraphJobRuntime<K> {
         return obligations.external(key);
     }
 
+    /** Hosts may poll existing stock for these inputs. The current external
+     * window remains authoritative for how much can actually be received. */
+    public Set<K> supplyKeys() { return remainingConsent().keySet(); }
+
     public Map<K, BigInteger> externalWaitingExact() {
         Map<K, BigInteger> total = new LinkedHashMap<>(deferredExternal);
         obligations.external().forEach((key, count) -> total.merge(key, BigInteger.valueOf(count), BigInteger::add));

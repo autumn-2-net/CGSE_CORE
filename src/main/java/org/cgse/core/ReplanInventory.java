@@ -42,7 +42,7 @@ public record ReplanInventory<K>(Map<K, Long> held, Map<K, Long> inFlight,
     /** Freeze the one-transfer physical window after checking live emitters. */
     Quote<K> quote(Object owner, long epoch, long revision, GraphPlan<K> plan, Map<K, BigInteger> liveEmissions) {
         var wanted = new LinkedHashMap<K, Long>();
-        var minimum = new LinkedHashMap<K, Long>();
+        var minimum = new LinkedHashMap<K, BigInteger>();
         var unpaid = new LinkedHashMap<K, BigInteger>();
         var physical = new LinkedHashMap<K, BigInteger>();
         for (var entry : plan.initialExact().entrySet()) {
@@ -58,7 +58,7 @@ public record ReplanInventory<K>(Map<K, Long> held, Map<K, Long> inFlight,
             long pull = Math.min(space, ExactAmounts.capped(need));
             if (pull > 0) wanted.put(key, pull);
             var bound = need.subtract(consent.getOrDefault(key, BigInteger.ZERO));
-            if (space > 0 && bound.signum() > 0) minimum.put(key, Math.min(space, ExactAmounts.capped(bound)));
+            if (bound.signum() > 0) minimum.put(key, bound);
         }
         return new Quote<>(owner, epoch, revision, plan, wanted, minimum, unpaid, physical, consent);
     }
@@ -71,11 +71,11 @@ public record ReplanInventory<K>(Map<K, Long> held, Map<K, Long> inFlight,
         final Object owner;
         final long epoch, revision;
         final GraphPlan<K> replacement;
-        private final Map<K, Long> wanted, minimum;
-        private final Map<K, BigInteger> unpaid, physical, permitted;
+        private final Map<K, Long> wanted;
+        private final Map<K, BigInteger> minimum, unpaid, physical, permitted;
 
         private Quote(Object owner, long epoch, long revision, GraphPlan<K> replacement, Map<K, Long> wanted,
-                      Map<K, Long> minimum, Map<K, BigInteger> unpaid, Map<K, BigInteger> physical,
+                      Map<K, BigInteger> minimum, Map<K, BigInteger> unpaid, Map<K, BigInteger> physical,
                       Map<K, BigInteger> permitted) {
             this.owner = owner;
             this.epoch = epoch;
@@ -89,13 +89,15 @@ public record ReplanInventory<K>(Map<K, Long> held, Map<K, Long> inFlight,
         }
 
         public Map<K, Long> wanted() { return wanted; }
-        public Map<K, Long> minimum() { return minimum; }
+        /** Exact commitment including later windows, for storage simulation. */
+        public Map<K, BigInteger> minimumExact() { return minimum; }
 
         boolean accepts(Map<K, Long> taken) {
             for (var e : taken.entrySet())
                 if (e.getValue() < 0 || e.getValue() > wanted.getOrDefault(e.getKey(), 0L)) return false;
             for (var e : minimum.entrySet())
-                if (taken.getOrDefault(e.getKey(), 0L) < e.getValue()) return false;
+                if (taken.getOrDefault(e.getKey(), 0L) <
+                        Math.min(wanted.getOrDefault(e.getKey(), 0L), ExactAmounts.capped(e.getValue()))) return false;
             return true;
         }
 
