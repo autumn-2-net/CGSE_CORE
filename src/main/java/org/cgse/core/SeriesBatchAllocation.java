@@ -72,7 +72,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
     private List<Lot<K>> options;
     private BigInteger need;
     private InputLotCover<K> cover;
-    private boolean split;
+    private boolean split, pricedIntermediate, projectedCurrencies;
     private AllocationSearch.Candidate<K> assembly;
     private GraphPlan<K> result;
     private long memory;
@@ -216,12 +216,14 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
                 if (at < options.size()) {
                     budget.check();
                     var option = options.get(at++);
+                    if (!nodes.get(option.input()).sources.isEmpty()) pricedIntermediate = true;
                     if (!cover.add(option.input(), option.output(), option.cost())) return done = true;
                     return false;
                 }
                 if (!cover.step()) return false;
                 if (!cover.complete()) return done = true;
                 split |= cover.multiple();
+                projectedCurrencies |= pricedIntermediate && cover.multiple();
                 at = 0;
                 phase = Phase.EMIT;
             }
@@ -619,6 +621,7 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
             phase = Phase.BLEND;
         } else {
             options = new ArrayList<>(current.sources.size());
+            pricedIntermediate = false;
             at = 0;
             phase = Phase.PRICE;
         }
@@ -626,8 +629,13 @@ final class SeriesBatchAllocation<K> implements AutoCloseable {
 
     private void verify() {
         Collections.reverse(batches);
+        // A private chain which cannot be contracted leaves an intermediate
+        // unit. Unlike a raw feed it may compete with the other feeds further
+        // upstream. Try the physical word on stock, never price one of those
+        // currencies in isolation. A single common input keeps its exact floor.
+        boolean allowPurchases = split ? preview && !projectedCurrencies : routed ? preview : shipment == null;
         assembly = new AllocationSearch.Candidate<>(new PlanStep.Sequence(batches), bindings, target, amount,
-                stock, seeds, external, preserve, force, routed ? preview : shipment == null, budget, start, compiler.mode())
+                stock, seeds, external, preserve, force, allowPurchases, budget, start, compiler.mode())
                 .startupCatalog(compiler.mode() == GraphMode.FULL ? compiler.verificationCatalog() :
                         compiler.catalog(), Set.of());
         phase = Phase.VERIFY;

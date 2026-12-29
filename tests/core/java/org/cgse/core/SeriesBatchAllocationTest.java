@@ -51,7 +51,7 @@ public final class SeriesBatchAllocationTest {
         return dp[n];
     }
 
-    private static void oracle() {
+    private static void oracle(boolean preview) {
         var rng = new Random(20261218);
         int checked = 0;
         for (int trial = 0; trial < 512; trial++) {
@@ -73,6 +73,7 @@ public final class SeriesBatchAllocationTest {
             var b = budget(16L << 20);
             try (var search = new SeriesBatchAllocation<>(compiler, "T", n, stock, Map.of(), Set.of(),
                     true, false, b, System.nanoTime())) {
+                if (preview) search.allowBill();
                 while (!search.step()) {}
                 var plan = search.result();
                 if (plan == null) {
@@ -145,7 +146,8 @@ public final class SeriesBatchAllocationTest {
     }
 
     public static void main(String[] args) {
-        oracle();
+        oracle(false);
+        oracle(true);
         guards();
         System.out.println("SeriesBatchAllocationTest PASS");
     }
