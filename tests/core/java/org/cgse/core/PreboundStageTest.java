@@ -14,7 +14,7 @@ public final class PreboundStageTest {
         boolean cancel = mode.endsWith("Active") || mode.endsWith("Root");
         var memory = new PlanningMemory(32L << 20);
         var root = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 32L << 20,
-                () -> false, System::nanoTime, true).memory(memory);
+                () -> false, System::nanoTime).memory(memory);
         var make = new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>("raw",1)),Map.of("T",1L));
         var request = new RequestPlanningWork<>(new GraphCompiler<>(List.of(make)), "T",1,Map.of(),Set.of(),null,
                 false,false,"REPORT_MISSING_ITEMS",CatalystPolicy.MINIMAL,true,false,root,()->false,ignored -> {});

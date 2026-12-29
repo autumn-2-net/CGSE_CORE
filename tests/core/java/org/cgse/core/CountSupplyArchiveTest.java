@@ -84,7 +84,7 @@ public final class CountSupplyArchiveTest {
         var compiler = ring(length, common, shuffle);
         boolean[] expire = {false};
         var b = new PlanningBudget(1000, 1_800_000, 1_800_000, 8192, 64L << 20,
-                () -> false, () -> expire[0] ? 2_000_000_000L : 0L, true);
+                () -> false, () -> expire[0] ? 2_000_000_000L : 0L);
         boolean interrupted = false;
         var graph = new GraphPlanningWork<>(compiler, "goal", 7, STOCK, true, true, b)
                 .catalysts(CatalystPolicy.MINIMAL);

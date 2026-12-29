@@ -11,7 +11,7 @@ import static java.math.BigInteger.*;
 /** Previously used worker fractions must not round a nested visit up or down. */
 public final class IntegerWorkTicksTest {
     private static PlanningBudget start(int offset) {
-        var b = new PlanningBudget(0, 65536, 65536, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 65536, 65536, 8192, 64L << 20, () -> false, System::nanoTime);
         b.threadWork();
         for (int i = 0; i < offset; i++) b.operation(PlanningBudget.Operation.SCAN, 0);
         return b;

@@ -39,7 +39,7 @@ public final class AttemptStopHandoffTest {
         var clock = new AtomicLong();
         var pool = new PlanningMemory(32L << 20);
         var b = new PlanningBudget(1, 1_000_000, 1_000_000, 8192, 32L << 20,
-                () -> false, clock::get, true).memory(pool);
+                () -> false, clock::get).memory(pool);
         var recipe = new GraphRecipe<>("make", "make", List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("target", 1L));
         var compiler = new GraphCompiler<>(List.of(recipe));
         var request = new RequestPlanningWork<>(compiler, "target", 1, bill ? Map.of() : Map.of("raw", 1L),

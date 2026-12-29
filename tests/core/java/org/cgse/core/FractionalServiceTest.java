@@ -13,7 +13,7 @@ import static org.cgse.core.HistoricalCompilerFusionTest.*;
 /** A request can have partly used a work unit when another frontier is resumed. */
 public final class FractionalServiceTest {
     private final PlanningBudget budget = new PlanningBudget(0, 65_536, 65_536, 8192, 64L << 20,
-            () -> false, System::nanoTime, true);
+            () -> false, System::nanoTime);
     private final PlanningBudget.Meter reference = new PlanningBudget.Meter();
     private final ExecutorService worker;
     private final boolean migrate;

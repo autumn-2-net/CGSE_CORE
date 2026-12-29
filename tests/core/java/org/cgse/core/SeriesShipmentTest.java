@@ -27,7 +27,7 @@ public final class SeriesShipmentTest {
             Map<String, Long> opening, Map<String, Long> seeds, Set<String> external, long amount,
             boolean force, long spare, int stop) {
         var budget = new PlanningBudget(0, 250_000, 250_000, 8192, 32L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         long occupied = budget.availableBytes() - spare;
         if (!budget.tryReserve(occupied)) throw new AssertionError();
         var compiler = new GraphCompiler<>(rules, mode, rules);

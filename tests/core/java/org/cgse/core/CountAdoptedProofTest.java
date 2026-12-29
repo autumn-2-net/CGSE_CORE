@@ -35,7 +35,7 @@ public final class CountAdoptedProofTest {
             high[i] = BigInteger.ONE;
         }
         rows.add(new ExactLinearProgram.Constraint(sum, BigInteger.valueOf(-need)));
-        var b = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 8_000_000, 8_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var reduction = new CountReduction(rows, low, high, b);
              var models = CountModelViews.create(rows, low, high, b);
              var views = new CountViewSearch(models, b)) {

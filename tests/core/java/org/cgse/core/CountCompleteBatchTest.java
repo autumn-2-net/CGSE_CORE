@@ -51,7 +51,7 @@ public final class CountCompleteBatchTest {
 
     private static void exercise(List<GraphRecipe<String>> recipes, Map<GraphRecipe<String>, BigInteger> counts,
                                  Map<String, Long> stock, long amount) {
-        var budget = new PlanningBudget(0, 300_000, 300_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 300_000, 300_000, 8192, 64L << 20, () -> false, System::nanoTime);
         var quantities = recipes.stream().map(counts::get).toArray(BigInteger[]::new);
         var catalog = new LinkedHashMap<String, GraphRecipe<String>>();
         var expected = new LinkedHashMap<String, BigInteger>();

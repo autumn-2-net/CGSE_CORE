@@ -60,7 +60,7 @@ public final class CountStructurePaidCloseTest {
         return new Input(rows, lo, hi);
     }
     private static long measure(Input f, String mode, long cutoff, boolean expectProof) {
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var search = CountStructureSearch.full(f.rows, f.lo, f.hi, b)) {
             if (cutoff > 0) b.charge(b.remainingWork() - cutoff);
             long initial = b.searchWork();

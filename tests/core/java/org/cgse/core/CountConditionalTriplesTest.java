@@ -90,7 +90,7 @@ public final class CountConditionalTriplesTest {
     }
 
     private static boolean search(Model model) {
-        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 8L << 20, () -> false, () -> 0L, true);
+        var budget = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 8L << 20, () -> false, () -> 0L);
         try (var search = new CountCardinalitySearch(model.rows, model.low, model.high, budget)) {
             while (!search.step()) {
                 check(!search.infeasible() && search.counts() == null, "unfinished search published a result");

@@ -38,7 +38,7 @@ public final class RefillPeriodsTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphPlan<String> request(List<GraphRecipe<String>> rules, long amount,

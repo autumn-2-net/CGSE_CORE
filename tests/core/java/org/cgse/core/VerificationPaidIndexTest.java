@@ -11,7 +11,7 @@ public final class VerificationPaidIndexTest {
     private static final int N = 512;
     private static final BigInteger B = BigInteger.valueOf(N);
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0,work,2_000_000,8192,64L<<20,() -> false,System::nanoTime,true);
+        return new PlanningBudget(0,work,2_000_000,8192,64L<<20,() -> false,System::nanoTime);
     }
     private static PlanStep word(int runs,boolean reverse) {
         var steps = new ArrayList<PlanStep>();

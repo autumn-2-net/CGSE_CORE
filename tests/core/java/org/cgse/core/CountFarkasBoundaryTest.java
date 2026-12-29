@@ -11,7 +11,7 @@ import static java.math.BigInteger.*;
 public final class CountFarkasBoundaryTest {
     static final int N = 16;
     static PlanningBudget make(long amount) {
-        var b = new PlanningBudget(0,amount,amount,0,16L<<20, () -> false, System::nanoTime,true);
+        var b = new PlanningBudget(0,amount,amount,0,16L<<20, () -> false, System::nanoTime);
         b.proofJournal(new CountProof.Journal(1L<<20));
         return b;
     }

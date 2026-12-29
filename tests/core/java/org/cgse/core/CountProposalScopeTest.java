@@ -7,7 +7,8 @@ import java.util.concurrent.FutureTask;
 /** A private purchase is not an original-stock success or a source of global cuts. */
 public final class CountProposalScopeTest {
     public static void main(String[] args) throws Exception {
-        var b = new PlanningBudget(0, 2000, 2000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2000, 2000, 8192, 1L << 20, () -> false, System::nanoTime);
+        b.enableMetrics();
         var j = new CountProof.Journal(128L << 10);
         b.proofJournal(j);
         b.reserve(1L << 20);

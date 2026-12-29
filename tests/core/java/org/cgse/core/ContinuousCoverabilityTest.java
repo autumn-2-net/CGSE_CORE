@@ -10,7 +10,7 @@ import java.util.Set;
 /** Stop during admission, construction and pivoting, including before assignment to the caller. */
 public final class ContinuousCoverabilityTest {
     private static PlanningBudget budget(long limit) {
-        return new PlanningBudget(0, limit, limit, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, limit, limit, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static void check(Map<String, Long> stock, ContinuousCoverability.Result expected) {

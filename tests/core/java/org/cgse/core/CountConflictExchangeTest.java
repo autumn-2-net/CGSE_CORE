@@ -27,7 +27,7 @@ public final class CountConflictExchangeTest {
     }
 
     private static void exchange(boolean publishing) {
-        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
         try (var shared = new OrderProofs<>(model(b, "T"), b);
              var local = model(b, "T"); var pool = new CountConflictPool(b);
              var foreign = model(b, "U")) {

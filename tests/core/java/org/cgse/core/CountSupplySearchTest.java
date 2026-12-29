@@ -74,7 +74,7 @@ public final class CountSupplySearchTest {
                 var stock = Map.of("tool0", 2L, "tool1", 2L, "ore0", 8L, "ore1", 8L, "a", 7L, "b", b);
                 Collections.shuffle(recipes, new Random(121 + b));
                 var compiler = new GraphCompiler<>(recipes);
-                var budget = new PlanningBudget(0, 450000, 450000, 450000, MEMORY, () -> false, System::nanoTime, true);
+                var budget = new PlanningBudget(0, 450000, 450000, 450000, MEMORY, () -> false, System::nanoTime);
                 budget.enableMetrics();
                 var request = new RequestPlanningWork<>(compiler, "G", 8, stock, Set.of(), null, true, false,
                         "REPORT_MISSING_ITEMS", new CatalystPolicy(16, 10), false, false,
@@ -242,7 +242,7 @@ public final class CountSupplySearchTest {
     }
 
     private static PlanningBudget budget(long bytes, AtomicBoolean cancel) {
-        return new PlanningBudget(0, WORK, WORK, WORK, bytes, cancel::get, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, WORK, bytes, cancel::get, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, Map<String, Long> in, Map<String, Long> out) {

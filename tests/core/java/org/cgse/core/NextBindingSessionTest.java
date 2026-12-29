@@ -20,7 +20,7 @@ import static org.cgse.core.CapturedRecipeDomainTest.check;
 public final class NextBindingSessionTest {
     private static final long WORK = 60_000_000, MEMORY = 128L << 20;
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
     }
 
     private static Input<String> row(long count, String... keys) {

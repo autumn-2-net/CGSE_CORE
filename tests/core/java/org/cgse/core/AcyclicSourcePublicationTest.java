@@ -17,7 +17,7 @@ public final class AcyclicSourcePublicationTest {
     private final Cut cut;
     private final Throwable signal;
     private final PlanningBudget budget = new PlanningBudget(0, 2_000_000, 2_000_000, 8192,
-            64L << 20, () -> false, System::nanoTime, true);
+            64L << 20, () -> false, System::nanoTime);
     private final Key raw = new Key();
     private int lookups;
 

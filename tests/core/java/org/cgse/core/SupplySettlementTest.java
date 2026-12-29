@@ -36,7 +36,7 @@ public final class SupplySettlementTest {
     private static long run(int length, int cap, boolean two, boolean migrate, Stop stop) throws Exception {
         var stock = Map.of("r", 8L, "s", 17L, "power", 9L, "0", 1L);
         var memory = new PlanningMemory(16L << 20);
-        var budget = new PlanningBudget(0, cap, cap, 8192, 16L << 20, () -> false, System::nanoTime, true).memory(memory);
+        var budget = new PlanningBudget(0, cap, cap, 8192, 16L << 20, () -> false, System::nanoTime).memory(memory);
         var compiler = new GraphCompiler<>(graph(length, two));
         try (var arm = new CountSupplySearch<>(compiler, "G", 9, stock, Set.of(), true, budget, 0)) {
             for (int turn = 1; ; turn++) {

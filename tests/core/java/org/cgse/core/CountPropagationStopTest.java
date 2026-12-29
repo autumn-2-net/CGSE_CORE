@@ -31,7 +31,7 @@ public final class CountPropagationStopTest {
         boolean funded = name.equals("funded"), memory = name.equals("memory");
         Map<String, Long> stock = funded || memory || name.equals("guard") || name.equals("refused") ? Map.of("raw", 1L) : Map.of();
         var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, memory ? 1L << 20 : 64L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         if (name.equals("guard")) {
             // Count x is forced to 1. Only the guarded child x <= 0 is contradictory.
             var noRun = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);

@@ -18,7 +18,7 @@ public final class SeparatorArchiveTest {
     // There are (d*d-1) unsupported first separator tuples and (d-1) second tuples.
     // Each rejected tuple emits d failed assignments plus one projected conflict.
     private static Stats run(int d, long archive, boolean persist) throws IOException {
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, () -> 1L, true);
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 8192, 64L << 20, () -> false, () -> 1L);
         var j = archive == 0 ? null : new CountProof.Journal(archive);
         b.proofJournal(j);
         var lo = new BigInteger[]{ZERO, ZERO, ZERO};

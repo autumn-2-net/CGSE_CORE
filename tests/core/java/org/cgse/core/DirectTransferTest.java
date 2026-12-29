@@ -20,7 +20,7 @@ public final class DirectTransferTest {
     private static final long WORK = 1_000_000;
 
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0, work, WORK, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, WORK, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphPlan<String> bill(GraphRecipe<String> recipe, Map<String, Long> stock) {

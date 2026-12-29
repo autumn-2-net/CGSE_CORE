@@ -20,7 +20,7 @@ public final class NextReachableProgressTest {
         long limit = 80_000;
         long required = 0;
         for (int pass = 0; pass < 3; pass++) {
-            var b = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime, true);
+            var b = new PlanningBudget(0, limit, limit, 8192, 128L << 20, () -> false, System::nanoTime);
             try (var trial = new CapturedReachableWitness<>(List.of(recipe), Map.of("T", List.of(0), "A", List.of(0)),
                     "T", 17, Map.of("A", 1L), Set.of(), Map.of("A", 1L), true, true, b)) {
                 if (trial.step() || trial.result() != null) throw new AssertionError("Partial forward publication");
@@ -118,7 +118,7 @@ public final class NextReachableProgressTest {
             for (var slot : r.inputs()) for (var c : slot.candidates())
                 if (c.remaining() != null) producers.computeIfAbsent(c.remaining(), k -> new ArrayList<>()).add(i);
         }
-        var b = new PlanningBudget(0, workLimit, workLimit, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, workLimit, workLimit, 8192, 128L << 20, () -> false, System::nanoTime);
         try (var trial = new CapturedReachableWitness<>(recipes, producers, "T", target, stock, Set.of(), seeds,
                 false, true, b)) {
             while (!trial.step()) {}

@@ -9,7 +9,7 @@ import static java.math.BigInteger.*;
 public final class CountLotBasisTest {
     private static boolean check(long[][] equations, long[] values) {
         int n = equations[0].length;
-        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 16L << 20, () -> false, System::nanoTime);
         try (var basis = CountLotBasis.create(n, (long) n * equations.length, budget)) {
             if (basis == null) throw new AssertionError();
             for (int i = 0; i < equations.length; i++) {

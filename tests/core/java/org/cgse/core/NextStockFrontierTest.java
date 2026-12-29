@@ -51,7 +51,7 @@ public final class NextStockFrontierTest {
             var catalog = new CapturedCatalog<>(rules(scale, descriptions));
             var stock = amounts(held, scale);
             for (boolean preview : new boolean[]{true, false}) {
-                var budget = new PlanningBudget(0, 300_000, 300_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+                var budget = new PlanningBudget(0, 300_000, 300_000, 8192, 64L << 20, () -> false, System::nanoTime);
                 try (var work = catalog.begin("T", 2, stock, false, true, budget)
                         .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
                     while (!work.step()) {}
@@ -84,7 +84,7 @@ public final class NextStockFrontierTest {
         for (int i = 0; i < 5; i++) {
             var cancel = new AtomicBoolean();
             var budget = new PlanningBudget(0, 300_000, 300_000, 8192, i == 0 ? 512 : 1L << 20,
-                    cancel::get, System::nanoTime, true);
+                    cancel::get, System::nanoTime);
             var stock = i == 1 ? Map.of("A", 1L) : Map.of("A", 3L, "B", 1L, "T", 1L);
             var seeds = i == 3 ? Map.of("B", 1L) : Map.<String, Long>of();
             try (var walk = CapturedStockFrontier.begin(rules, rules.size(), x -> x, Set.of("A", "B", "T"),

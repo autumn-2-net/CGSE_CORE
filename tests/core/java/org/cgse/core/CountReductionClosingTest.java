@@ -50,7 +50,7 @@ public final class CountReductionClosingTest {
         }
         recipes.add(new GraphRecipe<>("finish", "finish", consume, Map.of("goal", 1L)));
         var compiler = new GraphCompiler<>(recipes);
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(16L << 20);
         b.proofJournal(journal);
         int visits;

@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** Independent production and restart oracles for closed gain paths. */
 public final class ClosedGainTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> make(String name, String out, long count, Object... inputs) {

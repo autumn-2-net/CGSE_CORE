@@ -18,7 +18,7 @@ public final class NextPoolBoundsTest {
     }
 
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0, work, work, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static Input<String> slot(String... keys) {
@@ -271,7 +271,7 @@ public final class NextPoolBoundsTest {
         var rules = branches();
         for (int mode = 0; mode < 4; mode++) {
             var b = new PlanningBudget(0, 100_000, mode == 0 ? 6 : 100_000, 0, mode == 1 ? 512 : 1L << 20,
-                    cancelled::get, System::nanoTime, true);
+                    cancelled::get, System::nanoTime);
             var rows = new ArrayList<ExactLinearProgram.Constraint>();
             try (var bounds = new CapturedPoolBounds<>(rules.size(), i -> rules.get(i).recipe(), i -> i,
                     "target", k -> ONE, mode == 2 ? Set.of("target") : Set.of(), Map.of(), Map.of(), b)) {

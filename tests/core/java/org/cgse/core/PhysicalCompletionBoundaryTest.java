@@ -18,7 +18,7 @@ public final class PhysicalCompletionBoundaryTest {
     }
     private static void run(String test, boolean dependent) {
         var clock = new Clock();
-        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 8192, 64L<<20, () -> false, clock, true);
+        var b = new PlanningBudget(1, 1_000_000, 1_000_000, 8192, 64L<<20, () -> false, clock);
         var recipes = new LinkedHashMap<String,GraphRecipe<String>>();
         var steps = new ArrayList<PlanStep>();
         for (int i=1; i<=32; i++) {

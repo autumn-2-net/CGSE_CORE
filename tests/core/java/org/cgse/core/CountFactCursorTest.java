@@ -118,7 +118,7 @@ public final class CountFactCursorTest {
 
     private static void run(String mode) {
         boolean cuts = mode.equals("cuts");
-        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 60_000_000, 60_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(32L << 20);
         budget.proofJournal(journal);
         var rows = new ArrayList<ExactLinearProgram.Constraint>();

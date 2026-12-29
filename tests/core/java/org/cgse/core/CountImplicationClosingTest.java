@@ -36,7 +36,7 @@ public final class CountImplicationClosingTest {
             if (x <= 2*y + (sound ? 1 : 0) && y <= 2*x && 2*x+y >= 1 && x+2*y <= 2) possible++;
         if (possible != (sound ? 1 : 0)) throw new AssertionError("bad oracle");
         var compiler = new GraphCompiler<>(recipes);
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(16L << 20);
         b.proofJournal(journal);
         int visits;

@@ -13,7 +13,7 @@ public final class PotentialReceiptTest {
         return new GraphRecipe<>(id,id,List.of(new GraphRecipe.Slot<>("X",n==1 ? 2 : 1)),Map.of("T",1L));
     }
     private static PlanningBudget budget(long limit) {
-        return new PlanningBudget(0,limit,4_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        return new PlanningBudget(0,limit,4_000_000,0,64L<<20,()->false,System::nanoTime);
     }
     private static void wide() {
         for (int last=0;last<=1;last++) {

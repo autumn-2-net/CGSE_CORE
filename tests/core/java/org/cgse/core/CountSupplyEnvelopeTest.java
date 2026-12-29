@@ -27,7 +27,7 @@ public final class CountSupplyEnvelopeTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 300_000, 300_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 300_000, 300_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     // (5,4) lies above the chord from (10,0) to (0,6), yet is

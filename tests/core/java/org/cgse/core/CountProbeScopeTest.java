@@ -92,7 +92,7 @@ public final class CountProbeScopeTest {
             if (ok) witnesses++;
         }
         if ((witnesses == 0) != base) throw new AssertionError("broken oracle");
-        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 4_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var history = new CountBranchHistory(n, b);
              var probe = new CountBranchProbe(rows, lower, upper, point, 0, b)) {
             if (mode.equals("history")) {

@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** Check last-debit separation in physical units, including nonzero ending balances. */
 public final class CountLastDebitTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, Map<String, Long> in, Map<String, Long> out) {

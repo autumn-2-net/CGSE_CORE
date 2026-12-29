@@ -58,7 +58,7 @@ public final class NextWearRefillTest {
                                Map<String, Long> missing, long work) throws Exception {
         var inventory = new LinkedHashMap<>(stock);
         inventory.putIfAbsent("hull", count);
-        var budget = new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime);
         var request = new RequestPlanningWork<>(null, catalog, "T", count, inventory, Set.of(), null, true, false,
                 "REPORT_MISSING_ITEMS", new CatalystPolicy(4096, 1024), true, true, budget, () -> false,
                 report -> { throw new AssertionError("Unexpected fallback " + report); });
@@ -96,7 +96,7 @@ public final class NextWearRefillTest {
             entries.add(new CapturedCatalog.Entry<>("repair", "repair", new CapturedRecipe<>(
                     List.of(product), List.of(new Amount<>(WORN, 1)), false, false)));
         }
-        var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 4_000_000, 4_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
         Map<String, Long> seeds = reserve ? Map.of(WORN, 1L) : Map.of();
         try (var work = new CapturedStatePlanning<>(entries, "T", 123, Map.of(NEW, 1L, WORN, 1L, "hull", 123L),
                 Set.of(), seeds, true, true, budget)) {

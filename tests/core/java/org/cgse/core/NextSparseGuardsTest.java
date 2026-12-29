@@ -22,7 +22,7 @@ public final class NextSparseGuardsTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 4L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 4L << 20, () -> false, System::nanoTime);
     }
 
     private static Candidate<String> candidate(String key) {

@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** The final return can be counted in a net balance but may be too late to use. */
 public final class CountReturnReceiptTest {
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static List<GraphRecipe.Slot<String>> slots(Object... materials) {

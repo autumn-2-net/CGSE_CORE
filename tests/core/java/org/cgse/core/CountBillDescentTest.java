@@ -160,7 +160,7 @@ public final class CountBillDescentTest {
     }
 
     private static PlanningBudget budget(long bytes, AtomicBoolean stop) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, bytes, stop::get, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, bytes, stop::get, System::nanoTime);
     }
 
     private static void checkReleased(PlanningBudget budget) {

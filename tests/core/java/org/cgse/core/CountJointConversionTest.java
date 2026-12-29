@@ -68,7 +68,7 @@ public final class CountJointConversionTest {
 
     static PlanningBudget budget(long cap) {
         return new PlanningBudget(0, 2_000_000, 2_000_000, 8192, cap,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     private static void interrupted(boolean reverse) {

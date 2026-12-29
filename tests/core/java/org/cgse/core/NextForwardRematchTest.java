@@ -47,7 +47,7 @@ public final class NextForwardRematchTest {
         for (int i = 1; i < keys.length; i++) inputs.add(slot(keys));
         inputs.add(slot(keys[0]));
         var recipe = rule("P", inputs, "T").recipe();
-        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 1L << 20, () -> false, System::nanoTime);
         try (var domain = recipe.domain(b)) {
             var id = domain.payable(k -> BigInteger.ONE);
             if (id == null || domain.coveredPrefix().signum() != 0) throw new AssertionError("Repeated inputs");
@@ -64,7 +64,7 @@ public final class NextForwardRematchTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static Input<String> input(long n, InputMode mode, String... keys) {
@@ -173,7 +173,7 @@ public final class NextForwardRematchTest {
         var recipe = rule("P", List.of(slot("A", "external"), slot("A")), "T").recipe();
         var cancelled = new AtomicBoolean();
         var b = new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 128L << 20,
-                cancelled::get, System::nanoTime, true);
+                cancelled::get, System::nanoTime);
         try (var domain = recipe.domain(b)) {
             var id = domain.payable(k -> k.equals("external") ? null : BigInteger.ONE);
             if (!BigInteger.ONE.equals(id)) throw new AssertionError("External rematch");

@@ -13,7 +13,7 @@ public final class AcyclicSlotProjectionTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) throws Exception {

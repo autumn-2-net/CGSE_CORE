@@ -20,7 +20,7 @@ public final class CountBoundsReceiptTest {
     }
 
     private static long run(long limit, boolean child, boolean partial) {
-        var budget = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var stock = Map.of("ore", child ? 1L : 0L);
         var bake = new GraphRecipe<>("bake", "bake", List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L));
         var restriction = new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.ZERO);

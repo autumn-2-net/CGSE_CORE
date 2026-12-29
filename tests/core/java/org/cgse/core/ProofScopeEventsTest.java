@@ -14,7 +14,7 @@ public final class ProofScopeEventsTest {
     private static final GraphRecipe<String> MAKE = new GraphRecipe<>("make", "make",
             List.of(new GraphRecipe.Slot<>("raw", 1)), Map.of("part", 1L));
     private static PlanningBudget budget(long compilation) {
-        return new PlanningBudget(0, 1_000_000, compilation, 0, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, compilation, 0, 64L << 20, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) throws Exception {

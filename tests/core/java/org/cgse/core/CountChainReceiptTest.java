@@ -35,7 +35,7 @@ public final class CountChainReceiptTest {
                     new GraphRecipe.Slot<>("coal", 1)), Map.of("plate", 1L)));
         }
         if (reverse) Collections.reverse(lines);
-        var b = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var counts = new BigInteger[lines.size()];
         Arrays.fill(counts, BigInteger.valueOf(LOT));
         try (var model = CountScheduleInput.fixed(lines, Map.of("plate", BigInteger.valueOf(ORDER)), stock, Set.of(), b)) {

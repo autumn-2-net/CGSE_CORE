@@ -9,7 +9,7 @@ import java.math.BigInteger;
 /** A two-recipe terminal bill is no less physical than a one-recipe bill. */
 public final class TerminalSequenceReceiptTest {
     private static PlanningBudget fresh() {
-        return new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime,false);
+        return new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime);
     }
     private static void verify(GraphPlan<String> p,List<GraphRecipe<String>> rules,
                                Map<String,Long> stock,Map<String,Long> mandatory,boolean force, boolean partial) {

@@ -165,7 +165,7 @@ public final class CountEquationPeelTest {
 
     private static PlanningBudget budget(long bytes) {
         return new PlanningBudget(0, WORK, WORK, PlanningBudget.CACHE_PREPARATION_WORK, bytes,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     private static void check(boolean condition, String message) {

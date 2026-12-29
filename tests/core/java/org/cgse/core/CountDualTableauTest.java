@@ -12,7 +12,7 @@ import static java.math.BigInteger.*;
 /** Enumerate the original integral domain, independent of pivots or cuts. */
 public final class CountDualTableauTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 8L << 20, () -> false, System::nanoTime);
     }
 
     private static int cost(int[] x, int[] a, int n) {

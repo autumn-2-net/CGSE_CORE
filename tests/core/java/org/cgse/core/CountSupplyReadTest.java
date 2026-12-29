@@ -49,7 +49,7 @@ public final class CountSupplyReadTest {
         if (reverse) Collections.reverse(copy);
         var compiler = new GraphCompiler<>(copy);
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         try (var search = new CountSupplySearch<>(compiler, "G", AMOUNT, stock,
                 Set.of(), false, budget, System.nanoTime())) {
             while (!search.step()) {}

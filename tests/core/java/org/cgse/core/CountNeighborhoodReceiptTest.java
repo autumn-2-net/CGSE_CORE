@@ -30,7 +30,7 @@ public final class CountNeighborhoodReceiptTest {
         // Busy integral columns consume all eight release positions before z.
         for(int i=0;i<extras;i++) for(int j=i+1;j<extras;j++) for(int k=j+1;k<extras;k++)
             rows.add(new ExactLinearProgram.Constraint(Map.of(i,ONE,j,ONE,k,ONE),ONE));
-        var budget = new PlanningBudget(0, cap, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, cap, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var arm = new CountNeighborhood(rows, low, high, point, budget).incumbent(incumbent, cost)) {
             try {
                 while (!arm.step()) {}

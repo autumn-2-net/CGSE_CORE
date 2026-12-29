@@ -56,7 +56,7 @@ public final class CountConflictHandoffTest {
     static Prefix run(String mode,Prefix cut) {
         boolean parts=mode.equals("component"), group=mode.equals("groups"), narrow=mode.equals("binary");
         var f=new Model(narrow?1:2,group);
-        var b=new PlanningBudget(0,group ? 32_000 : 16_000,2_000_000,0,128L<<10,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,group ? 32_000 : 16_000,2_000_000,0,128L<<10,()->false,System::nanoTime);
         var journal = new CountProof.Journal(1L << 20);
         b.proofJournal(journal);
         try (var q = !parts&&!group ? new CountQuickSolve(f.rows,f.lo,f.hi,b,false,!narrow) : null;

@@ -45,7 +45,7 @@ public final class TerminalBlendTest {
         stock.put("gas", count - (cut > 0 ? 1 : 0));
         stock.put("dust", 2 * count - (cut > 1 ? 1 : 0));
         stock.put("heat", 480L);
-        var b = new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime);
         GraphPlan<String> plan;
         if (captured) {
             var domain = new CapturedCatalog<>(rules.stream().map(TerminalBlendTest::capture).toList());

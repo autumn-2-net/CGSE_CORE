@@ -102,7 +102,7 @@ public final class CountPairLotsTest {
             Collections.rotate(rules, 1);
             for (int gap : new int[] { 0, 1, 7 }) {
                 var stock = Map.of("A", 85L, "B", 7L, "R", 580L - gap);
-                var b = new PlanningBudget(0, 32_000, 32_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+                var b = new PlanningBudget(0, 32_000, 32_000, 8192, 16L << 20, () -> false, System::nanoTime);
                 try (var trial = new BalanceTrial<>(new GraphCompiler<>(rules), "T", 32, stock, Set.of(), false,
                         true, b, System.nanoTime())) {
                     while (!trial.step()) {}
@@ -145,7 +145,7 @@ public final class CountPairLotsTest {
     }
 
     private static boolean proved(List<BalancedFlow.Material<String>> rows, int amount) {
-        var b = new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime);
         var counts = new BigInteger[] { valueOf(4), valueOf(5), ZERO };
         boolean proved;
         try (var p = CountCreditProof.withInventory(rows, 1, Map.of("R", 1L, "A", 1L, "B", 1L),

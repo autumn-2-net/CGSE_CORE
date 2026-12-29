@@ -32,7 +32,7 @@ public final class NextTerminalBalanceTest {
 
     private static long solve(List<CapturedCatalog.Entry<String>> rules, long count, Map<String, Long> stock,
                               long expected, boolean preview) {
-        var b = new PlanningBudget(0, 240_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 240_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime);
         try (var work = new CapturedCatalog<>(rules).begin("T", count, stock, false, true, b)
                 .graphMode(GraphMode.FULL).conditionalPreviews(preview)) {
             while (!work.step()) {}
@@ -136,7 +136,7 @@ public final class NextTerminalBalanceTest {
     private static void cancellation() {
         var cancel = new AtomicBoolean();
         var rules = menu(new long[]{12, 11, 23, 7});
-        var b = new PlanningBudget(0, 240_000, 200_000, 8192, 16L << 20, cancel::get, System::nanoTime, true);
+        var b = new PlanningBudget(0, 240_000, 200_000, 8192, 16L << 20, cancel::get, System::nanoTime);
         try (var work = new CapturedCatalog<>(rules).begin("T", 500, Map.of("w", 16365L), false, true, b)) {
             while (b.searchWork() < 250 && !work.step()) {}
             cancel.set(true);

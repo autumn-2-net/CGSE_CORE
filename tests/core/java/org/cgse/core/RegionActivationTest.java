@@ -8,7 +8,7 @@ import java.util.*;
 /** Full-support activation is a necessary condition only. No order or ratio is assumed. */
 public final class RegionActivationTest {
     private static boolean blocked(List<GraphRecipe<Integer>> recipes, Map<Integer, Long> stock, Set<Integer> external) {
-        var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 1L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 50_000, 50_000, 8192, 1L << 20, () -> false, System::nanoTime);
         var order = new RegionOrder<>(recipes, Set.of(0, 1, 2, 3), stock, external, budget);
         try {
             while (!order.step()) {}

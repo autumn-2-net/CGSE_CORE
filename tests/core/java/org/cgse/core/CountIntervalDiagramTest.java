@@ -13,7 +13,7 @@ import static org.cgse.core.ExactLinearProgram.Constraint;
 /** Test exact interval projection without calling CountReduction or other searches. */
 public final class CountIntervalDiagramTest {
     static PlanningBudget budget() {
-        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 2_000_000, 2_000_000, 0, 64L << 20, () -> false, System::nanoTime);
     }
 
     record Model(List<Constraint> rows, BigInteger[] low, BigInteger[] high) {}

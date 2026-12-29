@@ -12,7 +12,7 @@ public final class JoinedFormPhysicalTest {
         return new GraphRecipe<>(id, id, List.of(inputs), outputs);
     }
     static PlanningBudget account() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L<<20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L<<20, () -> false, System::nanoTime);
     }
 
     static void check(String mode, boolean reverse, boolean ready) {

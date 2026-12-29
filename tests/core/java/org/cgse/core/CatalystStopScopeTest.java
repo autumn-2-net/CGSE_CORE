@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 public final class CatalystStopScopeTest {
     private static final class Cut implements PlanningScheduler.Work<GraphPlan<String>> {
         final PlanningBudget b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         final RequestPlanningWork<String> owner;
         boolean cut;
 

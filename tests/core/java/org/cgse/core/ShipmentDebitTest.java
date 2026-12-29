@@ -28,7 +28,7 @@ public final class ShipmentDebitTest {
         recipes.put("finish", make("finish", sink, parts("T", 1)));
         var compiler = new GraphCompiler<>(List.copyOf(recipes.values()));
         var budget = new PlanningBudget(0, 130000, 130000, 8192, 8L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         boolean forced;
         GraphPlan<String> plan;
         try (var series = new SeriesBatchAllocation<>(compiler, "T", 1, stock, Map.of(), Set.of(),

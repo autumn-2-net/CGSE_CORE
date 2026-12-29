@@ -19,7 +19,7 @@ public final class CountProofTransferTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static void linear(boolean guarded) {

@@ -24,7 +24,7 @@ public final class NextRefillBatchCountsTest {
     }
 
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0, work, work, 8192, 64L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 64L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, long input, long output) {

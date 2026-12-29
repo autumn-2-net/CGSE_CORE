@@ -59,7 +59,7 @@ public final class StartupForkTest {
         var action = new CapturedProof.Instruction(CapturedProof.Kind.BATCH,make.id(),List.of(),1L);
         var witness = new CapturedProof.Witness(Map.of(make.id(),make),List.of(action),Map.of(A,BigInteger.ONE),Map.of());
         var answer = CapturedProof.verify(new CapturedProof.Certificate(snapshot,request,coverage,witness),1_000_000,8L<<20);
-        var b = new PlanningBudget(0,1_000_000,1_000_000,8192,32L<<20,()->false,System::nanoTime,true);
+        var b = new PlanningBudget(0,1_000_000,1_000_000,8192,32L<<20,()->false,System::nanoTime);
         var fold = SequenceSummary.recipe(make);
         var compiler = new GraphCompiler<>(recipes);
         try (var guard = new SeedStartupGuard<>(compiler.verificationCatalog(),fold,stock,Map.of(),Set.of(),T,1L,b)) {

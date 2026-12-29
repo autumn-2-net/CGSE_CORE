@@ -20,7 +20,7 @@ public final class ReturnIdentityTest {
         var stock=Map.of("A",1L,"B",1L);
         var a=recipe("A"); var b=recipe("B");
         var compiler=new GraphCompiler<>(List.of(a,b));
-        var budget=new PlanningBudget(0,100_000,100_000,8192,8L<<20,()->false,System::nanoTime,false);
+        var budget=new PlanningBudget(0,100_000,100_000,8192,8L<<20,()->false,System::nanoTime);
         var first=word(a,"A"); var second=word(b,"B");
         if (mode.startsWith("paid")) try(var search=new SeedPortfolio<>(compiler,first,stock,Map.of(),Set.of(),Set.of(),
                 true,budget)) {

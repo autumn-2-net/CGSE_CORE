@@ -27,7 +27,7 @@ public final class CountLotReceiptTest {
     }
 
     private static long run(List<ExactLinearProgram.Constraint> rows, long limit, boolean partial) {
-        var budget = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, limit, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var bounds = new CountBounds(3, rows, budget, rows.size())) {
             bounds.enableCandidates();
             long prior = -1;

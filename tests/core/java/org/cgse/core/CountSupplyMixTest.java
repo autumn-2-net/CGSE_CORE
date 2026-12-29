@@ -215,7 +215,7 @@ public final class CountSupplyMixTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean stop) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, MEMORY, stop::get, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, MEMORY, stop::get, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String name, String output, int n, Object... inputs) {

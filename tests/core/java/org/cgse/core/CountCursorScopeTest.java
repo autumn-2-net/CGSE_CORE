@@ -59,7 +59,7 @@ public final class CountCursorScopeTest {
     private static void run(String stream) {
         var pressure = new Pressure();
         var budget = pressure.budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 8L << 20,
-                pressure, System::nanoTime, true);
+                pressure, System::nanoTime);
         var journal = new CountProof.Journal(4L << 20);
         budget.proofJournal(journal);
         var low = new BigInteger[]{ZERO};

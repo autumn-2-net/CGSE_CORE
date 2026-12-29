@@ -12,7 +12,7 @@ public final class TerminalPriceProofTest {
                                  boolean cancel, long memory) {
         var request = new GraphPlan<>("T", amount, false, new PlanStep.Sequence(List.of()),
                 Map.of(), Map.of(), Map.of(), Map.of("R", bill), GraphPlan.Result.MISSING_INPUT, 0, 0);
-        var budget = new PlanningBudget(0, 50000, 50000, 8192, memory, () -> cancel, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 50000, 50000, 8192, memory, () -> cancel, System::nanoTime);
         try (var bound = new TerminalPriceProof<>(new GraphCompiler<>(all), request, stock,
                 Map.of("R", (long) reserve), free, budget)) {
             while (!bound.step()) {}

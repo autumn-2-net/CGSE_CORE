@@ -18,7 +18,7 @@ public final class CountSupplyPropagationTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 8L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 8L << 20, () -> false, System::nanoTime);
     }
 
     private static void supply(int n, int goal, boolean reversed) {

@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AcyclicOrientationTest {
     static PlanningBudget budget() {
         return new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 128L << 20,
-                () -> false, System::nanoTime, true).acyclicUnitFlow(false);
+                () -> false, System::nanoTime).acyclicUnitFlow(false);
     }
 
     static GraphRecipe<String> recipe(String id, Map<String, Long> inputs, Map<String, Long> outputs) {
@@ -115,7 +115,7 @@ public final class AcyclicOrientationTest {
         var chain = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 100; i++) chain.add(transfer("m" + i, "m" + (i + 1)));
         var compiler = new GraphCompiler<>(chain);
-        var b = new PlanningBudget(0, 2000, 1350, 0, 64L << 10, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 2000, 1350, 0, 64L << 10, () -> false, System::nanoTime);
         try (var task = compiler.beginDomain("m100", 1, Map.of(), Set.of(), Map.of(), true, GraphMode.ACYCLIC, b)) {
             while (!task.step()) {}
             check(task.result().catalog().size() == 100, "Lost ordinary chain");
@@ -126,7 +126,7 @@ public final class AcyclicOrientationTest {
 
     private static void lifetime() {
         var cancel = new AtomicBoolean();
-        var b = new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 128L << 20, cancel::get, System::nanoTime, true);
+        var b = new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 128L << 20, cancel::get, System::nanoTime);
         var rules = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 1000; i++) rules.add(transfer("k" + i, "k" + ((i + 1) % 1000)));
         var compiler = new GraphCompiler<>(rules);
@@ -141,7 +141,7 @@ public final class AcyclicOrientationTest {
             catch (CancellationException expected) { check(b.reservedBytes() == 0, "Cancellation leak"); }
         }
         var limited = new PlanningBudget(0, 6_000_000, 6_000_000, 8192, 480_000,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         try (var task = compiler.beginDomain("k0", 1, Map.of(), Set.of(), Map.of(), true, GraphMode.ACYCLIC, limited)) {
             while (!task.step()) {}
             throw new AssertionError("No memory limit");

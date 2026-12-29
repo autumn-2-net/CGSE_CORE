@@ -16,7 +16,7 @@ public final class NextRefillSearchTest {
     }
 
     private static PlanningBudget budget(long work, AtomicBoolean stop) {
-        return new PlanningBudget(0, work, work, 0, 64L << 20, stop::get, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 0, 64L << 20, stop::get, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, Map<String, Long> in, Map<String, Long> out) {

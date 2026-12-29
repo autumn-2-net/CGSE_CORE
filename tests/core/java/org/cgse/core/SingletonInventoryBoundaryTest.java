@@ -36,7 +36,7 @@ public final class SingletonInventoryBoundaryTest {
         var rule = new CapturedRecipe<>(List.of(input), List.of(new CapturedRecipe.Amount<>("T", 1)), false, false);
         var table = new CapturedCatalog<>(List.of(new CapturedCatalog.Entry<>("t", "t", rule)));
         for (var stock : List.of(BEFORE, AFTER, new Stock(AFTER))) {
-            var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime, true);
+            var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, System::nanoTime);
             var plan = table.plan("T", 1, stock, false, true, budget).plan();
             System.out.println("result=" + plan.result() + " stock=" + plan.initialExact() + " missing=" + plan.missingExact());
             if (!plan.feasible() || !plan.missingExact().isEmpty())

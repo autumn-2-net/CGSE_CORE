@@ -44,7 +44,7 @@ public final class CountBillSettlementTest {
         recipes.add(new GraphRecipe<>("finish", "finish", inputs, Map.of("T", 1L)));
         Collections.shuffle(recipes, random);
 
-        var b = new PlanningBudget(0, work, work, 8192L, 32L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, work, work, 8192L, 32L << 20, () -> false, System::nanoTime);
         try (var search = new CountSupplySearch<>(new GraphCompiler<>(recipes), "T", 1, stock, Set.of(),
                 false, b, System.nanoTime())) {
             GraphPlan<String> retained = null;

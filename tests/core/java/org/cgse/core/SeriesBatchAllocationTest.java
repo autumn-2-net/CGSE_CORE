@@ -13,7 +13,7 @@ public final class SeriesBatchAllocationTest {
     }
 
     private static PlanningBudget budget(long bytes) {
-        return new PlanningBudget(0, 250_000, 250_000, 8192, bytes, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 250_000, 250_000, 8192, bytes, () -> false, System::nanoTime);
     }
 
     private static int batches(int amount, int yield) {

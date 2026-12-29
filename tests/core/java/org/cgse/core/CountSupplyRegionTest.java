@@ -47,7 +47,7 @@ public final class CountSupplyRegionTest {
         solution.add("finish");
         if (permutation >= 0) Collections.shuffle(rules, new Random(permutation));
 
-        var budget = new PlanningBudget(0, 500_000, 500_000, 0, 16L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 500_000, 500_000, 0, 16L << 20, () -> false, System::nanoTime);
         try (var model = CountScheduleInput.fixed(rules, Map.of("goal", ONE), Map.of(), Set.of("feed"), budget)) {
             var original = new BigInteger[rules.size()];
             var repaired = new BigInteger[rules.size()];

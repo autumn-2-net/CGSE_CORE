@@ -65,7 +65,7 @@ public final class NextCatalystShortageTest {
     }
 
     private static void check(CapturedCatalog<String> catalog, int r, int s) {
-        var budget = new PlanningBudget(0, 30_000, 30_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 30_000, 30_000, 8192, 32L << 20, () -> false, System::nanoTime);
         var stock = Map.of("R", (long) r, "S", (long) s, "X", 1L);
         var expected = new HashMap<String, BigInteger>();
         if (r < 7) expected.put("R", BigInteger.valueOf(7 - r));

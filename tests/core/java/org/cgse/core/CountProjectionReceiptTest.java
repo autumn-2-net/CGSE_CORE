@@ -28,7 +28,7 @@ public final class CountProjectionReceiptTest {
         var rows = List.of(new ExactLinearProgram.Constraint(ore, BigInteger.valueOf(5)),
                 new ExactLinearProgram.Constraint(flux, BigInteger.ONE));
         long allowance = mode.contains("wide") ? 1_000_000 : 32_768;
-        var b = new PlanningBudget(0, allowance, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, allowance, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         try (var pump = new CountFeasibilityPump(rows, low, high, start, b)) {
             while (!pump.step()) {}
             System.out.println("press=" + press + " spent=" + b.searchWork() + " " + b.diagnostics());

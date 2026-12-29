@@ -54,7 +54,7 @@ public final class NextFixedToolTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 650_000, 650_000, 8192, 128L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 650_000, 650_000, 8192, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }

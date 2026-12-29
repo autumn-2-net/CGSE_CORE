@@ -28,7 +28,7 @@ public final class CountLinkedLotsTest {
     private static BigInteger[] solve(List<BalancedFlow.Material<String>> rows, int columns, long requested,
                                       Map<String, Long> stock, boolean preview, long bytes, boolean cancel) {
         var stop = new AtomicBoolean();
-        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, stop::get, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, bytes, stop::get, System::nanoTime);
         int credits = 0;
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);

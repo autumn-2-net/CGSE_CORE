@@ -125,7 +125,7 @@ public final class CountSeedFloorTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 1_000_000, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 1_000_000, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> r(String id, Map<String, Long> in, Map<String, Long> out) {

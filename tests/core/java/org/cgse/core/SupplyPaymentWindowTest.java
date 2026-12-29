@@ -29,7 +29,7 @@ public final class SupplyPaymentWindowTest {
     private static long check(int seed, ExecutorService worker, Stop stop) throws Exception {
         int cap = 280_000;
         var memory = new PlanningMemory(32L << 20);
-        var budget = new PlanningBudget(0, cap, cap, 8192, 32L << 20, () -> false, System::nanoTime, true).memory(memory);
+        var budget = new PlanningBudget(0, cap, cap, 8192, 32L << 20, () -> false, System::nanoTime).memory(memory);
         var stock = Map.of("raw", 8L, "power", 9L);
         var compiler = new GraphCompiler<>(graph(160, seed));
         try (var arm = new CountSupplySearch<>(compiler, "G", 9, stock, Set.of(), true, budget, 0)) {

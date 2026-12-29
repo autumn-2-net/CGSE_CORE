@@ -15,7 +15,7 @@ public final class AcyclicUnitFlowTest {
     private static final String TARGET = "P";
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true)
+        return new PlanningBudget(0, WORK, WORK, 8192, 128L << 20, () -> false, System::nanoTime)
                 .acyclicUnitFlow(true);
     }
 
@@ -236,7 +236,7 @@ public final class AcyclicUnitFlowTest {
             var stock = Map.of("k0", (long) n);
             var hint = propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, b);
             if (n == 64) {
-                var limited = new PlanningBudget(0, 65_536, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true)
+                var limited = new PlanningBudget(0, 65_536, WORK, 8192, 128L << 20, () -> false, System::nanoTime)
                         .acyclicUnitFlow(true);
                 var paid = propose(rs, stock, Set.of(), Map.of(), TARGET, 1, true, limited);
                 replay(rs, stock, paid, 0, 1);
@@ -270,7 +270,7 @@ public final class AcyclicUnitFlowTest {
         }
         check(propose(rs, stock, Set.of("k0"), Map.of(), TARGET, 1, true, budget()) == null, "emission");
         check(propose(rs, stock, Set.of(), Map.of("k0", ONE), TARGET, 1, true, budget()) == null, "seed");
-        var small = new PlanningBudget(0, 60_000, WORK, 8192, 128L << 20, () -> false, System::nanoTime, true)
+        var small = new PlanningBudget(0, 60_000, WORK, 8192, 128L << 20, () -> false, System::nanoTime)
                 .acyclicUnitFlow(false);
         var ordinary = new GraphPlanningWork<>(new GraphCompiler<>(rs), TARGET, 1, stock,
                 Set.of(), Map.of(), false, true, small, GraphMode.ACYCLIC);

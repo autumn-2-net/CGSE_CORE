@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** Empty MDD layer and equality of certified cost bounds both survive a global cutoff. */
 public final class CountClosedFrontierTest {
     static PlanningBudget budget() {
-        return new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        return new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime);
     }
     private static long diagram(long limit, boolean partial) {
         BigInteger[] lo = {ZERO}, hi = {ONE};

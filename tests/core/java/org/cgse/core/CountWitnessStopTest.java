@@ -27,7 +27,7 @@ public final class CountWitnessStopTest {
         int firstVerified = -1, firstFound = -1, earlierStops = 0;
         for (int grant = 0; grant <= 256; grant++) {
             var compiler = new GraphCompiler<>(List.of(make));
-            var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+            var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
             try (var model = RecipeCountModel.create(compiler, "part", amount, stock, Map.of(), free, Set.of(), true, b);
                  var execution = CountExecution.deferred(model, b);
                  var branch = new IntegerCountBranch<>(model, execution, "part", amount, stock, Map.of(), free,

@@ -17,7 +17,7 @@ public final class NextRefillDirectCoverTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, WORK, WORK, 8192, MEMORY, () -> false, System::nanoTime);
     }
     private static GraphRecipe<String> recipe(String id, String input, long price, long output) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(input, price)), Map.of("G", output));

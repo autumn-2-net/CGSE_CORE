@@ -33,7 +33,7 @@ public final class ProofJournalAccountingTest {
         if (!condition) throw new AssertionError(detail);
     }
     private static PlanningBudget budget(CountProof.Journal j) {
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, () -> 1L, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20, () -> false, () -> 1L);
         b.start();
         b.serviceTicks();
         b.proofJournal(j);

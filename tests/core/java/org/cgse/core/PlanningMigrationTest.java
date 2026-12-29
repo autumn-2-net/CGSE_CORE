@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 /** Scheduling a child under a single dispatch, and accounting after actual worker handoffs. */
 public final class PlanningMigrationTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 32L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static void singleDispatch(int workers) throws Exception {

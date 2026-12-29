@@ -11,7 +11,7 @@ import static java.math.BigInteger.*;
 /** Exact two-source costs, an infeasible equation and a per-turn retry. */
 public final class BatchCoverSearchTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 4096, 4096, 4096, 4L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 4096, 4096, 4096, 4L << 20, () -> false, System::nanoTime);
     }
 
     private static void pair(BigInteger a, BigInteger c, BigInteger b, BigInteger d, BigInteger amount) {
@@ -143,7 +143,7 @@ public final class BatchCoverSearchTest {
         var b = a.add(TWO);
         var c = a.add(ONE.shiftLeft(39)).add(ONE);
         var goal = a.add(b).add(c.multiply(valueOf(3)));
-        var budget = new PlanningBudget(0, 4096, 4096, 4096, 16L << 10, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 4096, 4096, 4096, 16L << 10, () -> false, System::nanoTime);
         try (var search = new BatchCoverSearch(goal, budget)) {
             search.add(a, a);
             search.add(b, b);

@@ -169,7 +169,7 @@ public final class CountSupplyTransportTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean cancelled, long memory) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, memory, cancelled::get, System::nanoTime, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, memory, cancelled::get, System::nanoTime);
     }
 
     private static void check(boolean condition, String why) {

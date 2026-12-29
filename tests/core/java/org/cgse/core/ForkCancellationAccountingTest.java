@@ -15,7 +15,7 @@ public final class ForkCancellationAccountingTest {
     private enum Mode { OK, FAILED, CANCEL, STEAL, QUEUED, SHUTDOWN }
 
     private static PlanningBudget budget(PlanningMemory memory) {
-        return new PlanningBudget(0, 4096, 4096, 0, CAP, () -> false, System::nanoTime, true).memory(memory);
+        return new PlanningBudget(0, 4096, 4096, 0, CAP, () -> false, System::nanoTime).memory(memory);
     }
 
     private static void check(boolean ok, String message) {

@@ -34,7 +34,7 @@ public final class ReturnedBatchPoolTest {
     }
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 250000, 250000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 250000, 250000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static void enumerate() {

@@ -10,7 +10,7 @@ import static java.math.BigInteger.*;
 /** Physical words and integer cuts for routes with unequal gross debits. */
 public final class CountReturnCurveTest {
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 100_000, 100_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> recipe(String id, Map<String, Long> in, Map<String, Long> out) {

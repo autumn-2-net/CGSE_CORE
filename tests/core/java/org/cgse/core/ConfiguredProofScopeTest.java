@@ -43,7 +43,7 @@ public final class ConfiguredProofScopeTest {
             push(MAKE, amount, witness);
             if (witness.get("part") != amount) throw new AssertionError("Invalid physical witness");
         }
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var work = new GraphPlanningWork<>(new GraphCompiler<>(sources), "part", amount, stock, Set.of(), Map.of(),
                 false, true, b, GraphMode.FULL).missingPreview(preview);
         try {

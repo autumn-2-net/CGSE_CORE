@@ -14,7 +14,7 @@ public final class CountPaidMixTest {
 
     private static PlanningBudget budget() {
         return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, 32L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
     }
 
     private static void check(boolean reverse, boolean consumed, boolean conversion, int length) {

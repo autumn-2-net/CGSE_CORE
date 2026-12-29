@@ -35,7 +35,7 @@ public final class CountPaidPairTest {
         stock.put("r1", 4L);
         stock.put("r2", 4L);
         var budget = new PlanningBudget(0, 1_048_576, 1_048_576, 8192L, 32L << 20,
-                () -> false, System::nanoTime, true);
+                () -> false, System::nanoTime);
         try (var search = new CountSupplySearch<>(new GraphCompiler<>(recipes), "T", 1, stock, Set.of(),
                 false, budget, System.nanoTime())) {
             while (!search.step()) { }

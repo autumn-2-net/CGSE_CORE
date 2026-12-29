@@ -29,7 +29,7 @@ public final class CountSweepRepairTest {
     }
 
     private static void run(List<GraphRecipe<String>> recipes, BigInteger[] counts, long seed, boolean retry) {
-        var budget = new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 200_000, 200_000, 8192, 16L << 20, () -> false, System::nanoTime);
         try (var model = RecipeCountModel.forShell(recipes, Map.of("z", ONE), Map.of("a", seed), Set.of(), budget);
              var schedule = new CountSchedule<>(model, counts, budget).retainWitnessForAssembly()) {
             while (!schedule.step()) {}

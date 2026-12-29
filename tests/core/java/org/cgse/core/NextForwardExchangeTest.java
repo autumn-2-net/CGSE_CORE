@@ -29,7 +29,7 @@ public final class NextForwardExchangeTest {
     }
 
     private static PlanningBudget budget(long bytes, AtomicBoolean cancel) {
-        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, bytes, cancel::get, System::nanoTime, true);
+        return new PlanningBudget(0, 60_000_000, 60_000_000, 8192, bytes, cancel::get, System::nanoTime);
     }
 
     private static void verify(GraphPlan<String> plan, Map<String, Long> stock) {

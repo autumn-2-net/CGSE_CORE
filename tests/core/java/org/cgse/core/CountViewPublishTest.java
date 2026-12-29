@@ -29,7 +29,7 @@ public final class CountViewPublishTest {
             rows.add(new ExactLinearProgram.Constraint(row,ONE));
         }
         long check=n+rows.stream().mapToLong(v->v.terms().size()).sum();
-        var b=new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime);
         try (var models=CountModelViews.create(rows,low,high,b);var s=new CountViewSearch(models,b)) {
             s.resume();
             int turns=0;

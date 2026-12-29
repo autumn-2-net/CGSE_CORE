@@ -10,7 +10,7 @@ import java.util.Set;
 /** Returned inputs in a replacement word have their own startup contract. */
 public final class RefillLoanTest {
     private static PlanningBudget budget(long work) {
-        return new PlanningBudget(0, work, work, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, work, work, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     private static GraphRecipe<String> row(String id, String input, Map<String, Long> output) {

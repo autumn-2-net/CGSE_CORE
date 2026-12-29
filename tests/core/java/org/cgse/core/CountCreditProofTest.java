@@ -34,7 +34,7 @@ public final class CountCreditProofTest {
     }
 
     private static PlanningBudget budget(long memory, AtomicBoolean stopped) {
-        return new PlanningBudget(0, 300_000, 300_000, 8192, memory, stopped::get, System::nanoTime, true);
+        return new PlanningBudget(0, 300_000, 300_000, 8192, memory, stopped::get, System::nanoTime);
     }
 
     private static boolean certify(List<BalancedFlow.Material<String>> rows, Map<String, Long> stock,

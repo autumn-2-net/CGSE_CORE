@@ -15,13 +15,13 @@ public final class CountLotExchangeTest {
     private static int checked;
 
     private static PlanningBudget budget() {
-        return new PlanningBudget(0, 300_000, 300_000, 8192, 16L << 20, () -> false, System::nanoTime, true);
+        return new PlanningBudget(0, 300_000, 300_000, 8192, 16L << 20, () -> false, System::nanoTime);
     }
 
     // Three slots: X/Y, Y/Z, X/Y. The first two direct payments
     // exhaust X and Y. The middle slot must be redirected to Z.
     private static void residualFlow(boolean interrupt) {
-        var b = new PlanningBudget(0, 8_192, 8_192, 8192, 2L << 20, () -> false, System::nanoTime, true);
+        var b = new PlanningBudget(0, 8_192, 8_192, 8192, 2L << 20, () -> false, System::nanoTime);
         try (var mix = CountLotMix.create(6, 9, 18, b)) {
             check(mix != null, "flow admission");
             mix.preferActive(0);

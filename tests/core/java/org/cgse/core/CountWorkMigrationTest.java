@@ -11,7 +11,7 @@ import java.util.concurrent.Executors;
  * a different worker. The coordinator rounds branch and feedback work once. */
 public final class CountWorkMigrationTest {
     public static void main(String[] args) throws Exception {
-        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L, true);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, () -> 0L);
         var recipes = new ArrayList<GraphRecipe<String>>();
         var stock = new LinkedHashMap<String, Long>();
         for (int i = 0; i < 64; i++) {

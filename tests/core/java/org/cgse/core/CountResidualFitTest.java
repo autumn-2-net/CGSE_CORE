@@ -73,7 +73,7 @@ public final class CountResidualFitTest {
     }
 
     private static PlanningBudget budget(AtomicBoolean stop) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 8L << 20, stop::get, () -> 0L, true);
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 8L << 20, stop::get, () -> 0L);
     }
 
     private static void check(boolean ok, String message) {

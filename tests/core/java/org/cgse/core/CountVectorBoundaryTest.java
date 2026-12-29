@@ -85,7 +85,7 @@ public final class CountVectorBoundaryTest {
     private record Cut(int step,long cost) {}
     private static Cut replay(String method, Cut cut, boolean shortOne) throws Exception {
         var f=model(method);
-        var b=new PlanningBudget(0,8_000_000,8_000_000,8192,64L<<20,()->false,System::nanoTime,true);
+        var b=new PlanningBudget(0,8_000_000,8_000_000,8192,64L<<20,()->false,System::nanoTime);
         var s=f.search(method,b);
         try(var owner=s.owner()) {
             long previous=0;

@@ -21,7 +21,7 @@ public final class SeedTerminalChainReceiptTest {
                 List.of(new GraphRecipe.Slot<>("S",8),new GraphRecipe.Slot<>("R",1)),Map.of("M",1L,"S",8L));
         var finish = new GraphRecipe<>("finish","finish",List.of(new GraphRecipe.Slot<>("M",1)),Map.of("T",1L));
         var compiler = new GraphCompiler<>(List.of(recipe,finish));
-        var b = new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime,false);
+        var b = new PlanningBudget(0,2_000_000,2_000_000,8192,64L<<20,()->false,System::nanoTime);
         var work = new GraphPlanningWork<>(compiler,"T",1,Map.of("S",8L),true,force,b)
                 .catalysts(CatalystPolicy.MINIMAL);
         try {

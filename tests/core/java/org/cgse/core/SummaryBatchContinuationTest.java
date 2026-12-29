@@ -162,7 +162,7 @@ public final class SummaryBatchContinuationTest {
             }
             var n = BigInteger.valueOf(adjacent ? 7 : 2).pow(26);
             for (long memory : new long[]{4096, 16384, 1L << 20}) {
-                var b = new PlanningBudget(0, 12000, 12000, 8192, memory, () -> false, System::nanoTime, true);
+                var b = new PlanningBudget(0, 12000, 12000, 8192, memory, () -> false, System::nanoTime);
                 var q = compute(word, recipes, b);
                 check(q.required("A").equals(n.shiftLeft(1)) && q.delta("A").equals(n.shiftLeft(1).negate()), "Raw cost");
                 check(q.delta("T").equals(n) && q.peak("T").equals(n), "Lost product");
