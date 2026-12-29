@@ -11,6 +11,10 @@ import static java.math.BigInteger.*;
 /** A numerical projection must preserve every coefficient and reapply changed lower-bound offsets. */
 public final class CountLpProjectionRowsTest {
     public static void main(String[] args) {
+        for (boolean fixed : new boolean[] {false, true}) {
+            long work = wide(fixed, false, 1_000_000);
+            if (wide(fixed, true, work) != work) throw new AssertionError("projection restarted");
+        }
         int calls = 0;
         for (int n = 3; n <= 9; n++) {
             for (int offset = 0; offset < 2; offset++) {
@@ -59,5 +63,41 @@ public final class CountLpProjectionRowsTest {
             }
         }
         System.out.println("Projected rows: " + calls + " independent point checks across shifts and fixed columns");
+    }
+    // The same original dimensions can leave either two free columns or
+    // a large sparse model. Both must recover offsets under the same cap.
+    private static long wide(boolean fixed, boolean sliced, long cap) {
+        int n = 640;
+        var low = new BigInteger[n];
+        var high = new BigInteger[n];
+        var expected = new double[n];
+        var rows = new ArrayList<ExactLinearProgram.Constraint>();
+        var total = new LinkedHashMap<Integer, BigInteger>();
+        BigInteger sum = ZERO;
+        for (int i = 0; i < n; i++) {
+            var required = i % 37 == 0 ? valueOf(3) : TWO;
+            boolean lock = fixed && i != 0 && i != n - 1;
+            low[i] = lock ? required : TWO;
+            high[i] = lock ? required : valueOf(3);
+            expected[i] = required.doubleValue();
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE.negate()), required.negate()));
+            rows.add(new ExactLinearProgram.Constraint(Map.of(i, ONE), valueOf(3)));
+            sum = sum.add(required);
+            total.put(i, ONE);
+        }
+        rows.add(new ExactLinearProgram.Constraint(total, sum));
+        var budget = new PlanningBudget(0, cap, cap, 0, 3L << 20, () -> false, () -> 1L);
+        try (var hints = new CountLpHint.Session()) {
+            var point = sliced ? LpTurns.visit(budget, () -> hints.start(rows, low, high, budget)) :
+                    hints.start(rows, low, high, budget);
+            while (point == null && hints.pending()) point = sliced ? LpTurns.visit(budget, hints::resume) : hints.resume();
+            try (var result = point) {
+                if (result == null || !Arrays.equals(result.point, expected))
+                    throw new AssertionError("wide projection fixed=" + fixed + " sliced=" + sliced);
+            }
+            return budget.searchWork();
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("wide projection leaked");
+        }
     }
 }

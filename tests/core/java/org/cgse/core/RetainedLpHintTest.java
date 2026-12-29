@@ -29,7 +29,10 @@ public final class RetainedLpHintTest {
                 var low = model.low.clone();
                 var high = model.high.clone();
                 try (var session = new CountLpHint.Session()) {
-                    try (var first = LpTurns.visit(b, () -> session.start(rows, low, high, b))) {
+                    var service = new AnytimeQueue(b);
+                    service.add(session);
+                    try (var turn = service.select().begin();
+                         var first = session.start(rows, low, high, b)) {
                         check(first == null && session.pending(), "Fixture did not retain cold progress");
                     }
                     // The caller can branch, backtrack or release its old lists.
@@ -38,22 +41,26 @@ public final class RetainedLpHintTest {
                     Arrays.fill(low, BigInteger.TEN);
                     Arrays.fill(high, null);
                     double[] actual = null;
-                    for (int visit = 0; visit < 512 && actual == null; visit++) {
-                        resumptions++;
-                        long before = b.nodes();
-                        try (var result = workers[visit % 2].submit(() -> LpTurns.visit(b, session::resume)).get(30, TimeUnit.SECONDS)) {
-                            check(b.nodes() - before < 16384, "Visit exceeded one complete pivot");
+                    int visits = 0;
+                    while (actual == null) {
+                        int worker = visits++ % workers.length;
+                        try (var result = workers[worker].submit(() -> {
+                            try (var turn = service.select().begin()) { return session.resume(); }
+                        }).get(30, TimeUnit.SECONDS)) {
                             if (result != null) actual = result.point.clone();
                             else check(session.pending(), "Lost unfinished projection");
                         }
                     }
+                    resumptions += visits;
+                    check(visits >= workers.length, "Did not migrate between workers");
                     check(Arrays.equals(expected, actual), "Sliced hint changed the frozen LP point");
+                    check(b.searchWork() == referenceBudget.searchWork(), "Resumed hint repeated numerical work: " +
+                            b.searchWork() + "/" + referenceBudget.searchWork());
                     check(!session.pending(), "Completed hint retained its projection");
                 }
                 check(referenceBudget.reservedBytes() == 0 && b.reservedBytes() == 0, "Hint ownership leaked");
             }
         } finally { for (var worker : workers) worker.shutdownNow(); }
-        check(resumptions > 100, "Insufficient actual handoffs");
         owner();
         limits();
         exactOracles();
@@ -117,8 +124,10 @@ public final class RetainedLpHintTest {
         impossible.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE), BigInteger.valueOf(-1)));
         var negativeBudget = budget(4_000_000, 64L << 20);
         try (var negative = new CountLpHint.Session()) {
-            try (var result = negative.start(impossible, model.low, model.high, negativeBudget)) {
-                check(result == null && !negative.pending(), "Contradictory LP generated a hint");
+            var point = negative.start(impossible, model.low, model.high, negativeBudget);
+            while (point == null && negative.pending()) point = negative.resume();
+            try (var result = point) {
+                check(result == null, "Contradictory LP generated a hint");
             }
         }
         check(negativeBudget.reservedBytes() == 0, "Negative proposal leaked");

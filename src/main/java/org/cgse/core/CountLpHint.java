@@ -44,15 +44,17 @@ final class CountLpHint {
                      PlanningBudget budget) {
             if (pending()) throw new IllegalStateException("Hint already started");
             budget.checkpoint();
-            if (low.length < 2 || low.length > 512 || high.length != low.length || rows.size() > 1024) return null;
+            if (low.length < 2 || high.length != low.length) return null;
             long terms = 0;
             for (var row : rows) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);
                 terms += row.terms().size();
             }
             // This projection owns the immutable operands across scheduler turns.
-            long bytes = 4096L + 256L * low.length + 384L * rows.size() + 320L * terms;
-            if (!budget.tryReserve(bytes)) return null;
+            long base = 4096L + 256L * low.length + 384L * rows.size();
+            if (terms > (Long.MAX_VALUE - base) / 320L) return null;
+            long bytes = base + 320L * terms;
+            if (!budget.tryReserveSpare(bytes)) return null;
             this.budget = budget;
             memory = bytes;
             try {
@@ -74,7 +76,7 @@ final class CountLpHint {
             try {
                 budget.checkpoint();
                 if (ready == null) {
-                    ready = numerical.solveDense(projection.rows, projection.cost);
+                    ready = numerical.solve(projection.rows, projection.cost, projection.entries);
                     if (ready == null) {
                         if (!numerical.pending()) close();
                         return null;
@@ -110,7 +112,7 @@ final class CountLpHint {
     }
 
     private record Projection(int[] map, BigInteger[] low, List<ExactLinearProgram.Constraint> rows,
-                              BigInteger[] cost) {}
+                              BigInteger[] cost, long entries) {}
 
     private static final class Stop extends RuntimeException {
         Stop() { super(null, null, false, false); }
@@ -125,18 +127,19 @@ final class CountLpHint {
         int[] map = new int[variables];
         Arrays.fill(map, -1);
         List<Integer> free = new ArrayList<>();
-        boolean unfixed = false;
         for (int i = 0; i < variables; i++) {
             check();
             if (low[i] == null || high[i] == null || low[i].signum() < 0 || high[i].bitLength() > 31 || low[i].compareTo(high[i]) > 0)
                 return null;
-            unfixed |= !low[i].equals(high[i]);
             if (!low[i].equals(high[i])) {
                 map[i] = free.size();
                 free.add(i);
             }
         }
-        if (!unfixed) return null;
+        if (free.isEmpty()) return null;
+        // Each free column contributes one upper bound. Fixed columns and
+        // implied rows take no place in the dense or sparse numerical model.
+        long entries = free.size();
         List<ExactLinearProgram.Constraint> reduced = new ArrayList<>();
         int objective = -1;
         for (int r = 0; r < rows.size(); r++) {
@@ -168,6 +171,7 @@ final class CountLpHint {
             if (bound.compareTo(maximum) >= 0) continue;
             if (terms != null) reduced.add(terms.build(bound));
             else reduced.add(bound.equals(row.upper()) ? row : new ExactLinearProgram.Constraint(row.terms(), bound));
+            entries += reduced.get(reduced.size() - 1).terms().size();
         }
         for (int i = 0; i < free.size(); i++) {
             check();
@@ -180,7 +184,7 @@ final class CountLpHint {
             check();
             if (map[term.getKey()] >= 0) cost[map[term.getKey()]] = term.getValue().negate();
         }
-        return new Projection(map, low.clone(), List.copyOf(reduced), cost);
+        return new Projection(map, low.clone(), List.copyOf(reduced), cost, entries);
     }
 
     private BigInteger multiply(BigInteger a, BigInteger b) {
