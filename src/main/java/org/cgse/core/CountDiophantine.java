@@ -67,7 +67,7 @@ final class CountDiophantine implements CountContinuation {
     }
 
     boolean enumerating() {
-        return faceChoices != null || slices != null;
+        return faceChoices != null || slices != null || affine != null && affine.enumerating();
     }
 
     private void prepareEquation(List<Integer> free) {

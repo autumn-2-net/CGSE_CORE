@@ -84,8 +84,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     boolean rowBalanceAttempted;
     ExactRational[] coverPoint, coverFallback;
     final List<ExactLinearProgram.Constraint> relaxationCuts = new ArrayList<>();
-    CountQuickSolve sourceFace;
-    int sourceFaceAttempt;
+    CountQuickSolve.SourceFaces sourceFace;
     boolean compileRecovery = true;
     CountMeetInMiddle matching;
     boolean matchingTried;
@@ -589,33 +588,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             else dispatchCompiledStrategies();
             return;
         }
-        if (sourceFace != null) {
-            if (!sourceFace.step()) return;
-            counts = reduction.expand(sourceFace.counts());
-            sourceFace.close();
-            sourceFace = null;
-            // A trial face cannot export its negative conclusions or conflicts.
-            if (counts != null) beginScheduling();
-            else {
-                if (sourceFaceAttempt++ == 1) {
-                    sourceFace = CountQuickSolve.sourceFace(reduction.rows(), reduction.lower(), reduction.upper(), budget, true);
-                }
-                if (sourceFace == null) packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
-            }
-            return;
-        }
-        if (packing != null) {
-            if (!packing.step()) return;
-            counts = reduction.expand(packing.counts());
-            packing.close();
-            packing = null;
-            if (counts != null) beginScheduling();
-            else {
-                startJump();
-                afterJump();
-            }
-            return;
-        }
         if (covering != null) {
             if (!covering.step()) return;
             var cuts = covering.cuts();
@@ -1045,8 +1017,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (rescue) return "count_assemble";
         if (viewStage != AfterView.NONE) return "count_views";
         if (congruence != null) return "count_congruence";
-        if (sourceFace != null) return "count_source_face";
-        if (packing != null) return "count_dp";
         if (rowBalance != null) return "count_row_balance";
         if (covering != null || cliques != null || rounding != null || zeroHalf != null) return "count_cuts";
         if (neighborhood != null) return "count_heuristics";
@@ -1326,9 +1296,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void afterStructure() {
-        sourceFace = CountQuickSolve.sourceFace(reduction.rows(), reduction.lower(), reduction.upper(), budget, false);
-        sourceFaceAttempt = 1;
-        if (sourceFace == null) packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        if (peers == null) peers = new BranchServices();
+        sourceFace = new CountQuickSolve.SourceFaces(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
+        startJump();
+        afterJump();
     }
 
     private void dispatchCompiledStrategies() {
@@ -1920,7 +1892,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private boolean hasCompanions() {
         return failureNeighborhood != null || binary != null || partition != null || components != null || separator != null ||
                 repair != null || diophantine != null || matching != null || structural != null ||
-                lpSearch != null || scaling != null || jumping != null ||
+                lpSearch != null || scaling != null || jumping != null || sourceFace != null || packing != null ||
                 viewSearch != null && viewSearch.resumable();
     }
 
@@ -1930,6 +1902,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (failureNeighborhood != null) failureNeighborhood.close();
         failureNeighborhood = null;
         failureCandidate = failureNeighborhoodTried = false;
+        if (sourceFace != null) sourceFace.close();
+        sourceFace = null;
+        if (packing != null) packing.close();
+        packing = null;
         if (binary != null) binary.close();
         binary = null;
         if (partition != null) partition.close();
@@ -1979,13 +1955,15 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         final AnytimeQueue.Ticket sums = queue.add("count_dp");
         final AnytimeQueue.Ticket parts = queue.add("count_decompose");
         final AnytimeQueue.Ticket tables = queue.add("count_separator");
+        final AnytimeQueue.Ticket restricted = queue.add("count_source_face");
+        final AnytimeQueue.Ticket ordered = queue.add("count_dp");
         AnytimeQueue.Ticket failure;
 
         void advance(BooleanSupplier stopped) {
             boolean hasViews = viewSearch != null && viewSearch.resumable();
-            // Delay the second, restricted face while the original equations
-            // are still producing a direct point. Once enumeration starts,
-            // or if no other peer can run, both domains get independent turns.
+            // Give direct equations a chance to produce a point before
+            // compiling their restricted duplicates. Once enumeration starts,
+            // or when no peer can run, serve both independently.
             boolean deferFace = equationPending && diophantine != null && !diophantine.enumerating()
                     && (hasViews || lpSearch != null || structural != null || matching != null);
             primary.ready(!companionsOnly && !deferFace);
@@ -2001,6 +1979,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             sums.ready(partition != null);
             parts.ready(components != null);
             tables.ready(separator != null);
+            restricted.ready(sourceFace != null);
+            ordered.ready(packing != null);
             if (failure != null) failure.ready(!failureCandidate);
             var choice = queue.select();
             if (choice == null) { state = State.UNRESOLVED; return; }
@@ -2051,6 +2031,16 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                     impossible = separator.infeasible();
                     separator.close();
                     separator = null;
+                } else if (choice == restricted) {
+                    if (!sourceFace.step()) return;
+                    counts = reduction.expand(sourceFace.counts());
+                    sourceFace.close();
+                    sourceFace = null;
+                } else if (choice == ordered) {
+                    if (!packing.step()) return;
+                    counts = reduction.expand(packing.counts());
+                    packing.close();
+                    packing = null;
                 } else if (choice == parts) {
                     if (!components.step()) return;
                     counts = reduction.expand(components.counts());
@@ -2176,7 +2166,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         if (startup != null) startup.close();
         startup = null;
         if (recovery != null) recovery.close();
-        if (packing != null) packing.close();
         if (probing != null) probing.close();
         probing = null;
         if (covering != null) covering.close();
@@ -2197,7 +2186,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         branchProbePoint = neighborhoodPoint = null;
         coverPoint = coverFallback = null;
         if (congruence != null) congruence.close();
-        if (sourceFace != null) sourceFace.close();
         if (scheduling != null) scheduling.close();
         if (witnessSchedule != null) witnessSchedule.close();
         if (supportSearch != null) supportSearch.close();

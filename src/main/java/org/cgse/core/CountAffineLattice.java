@@ -856,6 +856,7 @@ final class CountAffineLattice implements AutoCloseable {
     boolean hasCoupledElimination() {
         return exactEliminations >= 2;
     }
+    boolean enumerating() { return enumeration != null || kernel != null; }
     long progress() { return checkpoints + (kernel == null ? 0 : kernel.progress()) +
             (enumeration == null ? 0 : enumeration.progress()); }
 

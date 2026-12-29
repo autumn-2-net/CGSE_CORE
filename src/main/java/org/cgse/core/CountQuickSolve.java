@@ -42,35 +42,114 @@ final class CountQuickSolve implements AutoCloseable {
     private long memory;
     private final List<CountConflict> learned = new ArrayList<>();
 
-    /** Optional exact-demand faces; extra raw stock need not be spent. */
-    static CountQuickSolve sourceFace(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
-                                      BigInteger[] upper, PlanningBudget budget, boolean upperFace) {
-        if (lower.length > 512 || rows.size() > 1024) return null;
-        Map<Map<Integer, BigInteger>, BigInteger> known = new HashMap<>();
-        for (var row : rows) known.merge(row.terms(), row.upper(), BigInteger::min);
-        List<ExactLinearProgram.Constraint> candidate = new ArrayList<>(rows);
-        BitSet used = new BitSet();
-        for (var row : rows) {
-            budget.check();
-            if (row.terms().size() < 2 || row.terms().size() > 8 || row.upper().signum() >= 0 ||
-                    row.terms().entrySet().stream().anyMatch(e -> !e.getValue().equals(BigInteger.ONE.negate()) || used.get(e.getKey())) ||
-                    row.terms().keySet().stream().noneMatch(id -> upper[id] != null && upper[id].subtract(lower[id]).compareTo(BigInteger.ONE) > 0))
-                continue;
-            Map<Integer, BigInteger> reverse = new LinkedHashMap<>();
-            row.terms().keySet().forEach(id -> reverse.put(id, BigInteger.ONE));
-            BigInteger existing = known.get(reverse), bound = row.upper().negate();
-            if (existing != null && existing.compareTo(bound) <= 0) continue;
-            if (upperFace) {
-                if (existing == null) continue;
-                candidate.add(new ExactLinearProgram.Constraint(row.terms(), existing.negate()));
-            } else candidate.add(new ExactLinearProgram.Constraint(reverse, bound));
-            row.terms().keySet().forEach(used::set);
+    /**
+     * Restricted exact-demand trials. Share one row index, and never expose
+     * their conflicts or negative conclusions outside the selected face.
+     */
+    static final class SourceFaces implements AutoCloseable {
+        private final PlanningBudget budget;
+        private final List<ExactLinearProgram.Constraint> rows;
+        private final BigInteger[] lower, upper;
+        private final Map<Set<Integer>, BigInteger> known = new HashMap<>();
+        private final BitSet used = new BitSet();
+        private final List<ExactLinearProgram.Constraint> extra = new ArrayList<>();
+        private int row;
+        private boolean indexed, upperFace;
+        private long memory;
+        private CountQuickSolve solving;
+
+        SourceFaces(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                    BigInteger[] upper, PlanningBudget budget) {
+            this.rows = rows;
+            this.lower = lower;
+            this.upper = upper;
+            this.budget = budget;
         }
-        if (candidate.size() == rows.size()) return null;
-        var solving = new CountQuickSolve(candidate, lower, upper, budget, false, true);
-        solving.trial = true;
-        budget.note("count_source_face", "candidate_equalities=" + (candidate.size() - rows.size()) + "; upper=" + upperFace + "; original_domain_retained");
-        return solving;
+
+        boolean step() {
+            if (solving != null) {
+                if (!solving.step()) return false;
+                if (solving.counts() != null || upperFace) return true;
+                solving.close();
+                solving = null;
+                upperFace = true;
+                used.clear();
+                row = 0;
+                return false;
+            }
+            if (memory == 0) {
+                long bytes = 1024L + 112L * rows.size() + 144L * lower.length;
+                if (!budget.tryReserveSpare(bytes)) return true;
+                memory = bytes;
+                boolean eligible = false;
+                for (int j = 0; j < upper.length; j++) {
+                    budget.wordOperations(0, 1);
+                    if (wide(j)) { eligible = true; break; }
+                }
+                if (!eligible) return true;
+            }
+            if (row < rows.size()) {
+                var next = rows.get(row++);
+                if (next.terms().size() < 2) return false;
+                if (indexed) restrict(next);
+                else {
+                    for (var v : next.terms().values()) {
+                        budget.wordOperations(0, 1);
+                        if (!v.equals(BigInteger.ONE)) return false;
+                    }
+                    known.merge(next.terms().keySet(), next.upper(), BigInteger::min);
+                }
+                return false;
+            }
+            if (!indexed) {
+                indexed = true;
+                row = 0;
+                return false;
+            }
+            if (extra.isEmpty()) return true;
+            var candidate = new ArrayList<>(rows);
+            candidate.addAll(extra);
+            extra.clear();
+            solving = new CountQuickSolve(candidate, lower, upper, budget);
+            solving.trial = true;
+            return false;
+        }
+
+        private boolean wide(int id) {
+            return upper[id] == null || upper[id].subtract(lower[id]).compareTo(BigInteger.ONE) > 0;
+        }
+
+        private void restrict(ExactLinearProgram.Constraint source) {
+            if (source.upper().signum() >= 0) return;
+            boolean wide = false;
+            for (var e : source.terms().entrySet()) {
+                budget.wordOperations(0, 1);
+                if (!e.getValue().equals(BigInteger.ONE.negate()) || used.get(e.getKey())) return;
+                wide |= wide(e.getKey());
+            }
+            if (!wide) return;
+            var keys = source.terms().keySet();
+            BigInteger existing = known.get(keys), bound = source.upper().negate();
+            if (existing != null && existing.compareTo(bound) <= 0) return;
+            if (upperFace) {
+                if (existing == null) return;
+                extra.add(new ExactLinearProgram.Constraint(source.terms(), existing.negate()));
+            } else {
+                Map<Integer, BigInteger> reverse = new LinkedHashMap<>();
+                keys.forEach(id -> reverse.put(id, BigInteger.ONE));
+                extra.add(new ExactLinearProgram.Constraint(reverse, bound));
+            }
+            keys.forEach(used::set);
+        }
+
+        BigInteger[] counts() { return solving == null ? null : solving.counts(); }
+
+        @Override public void close() {
+            if (solving != null) solving.close();
+            solving = null;
+            budget.release(memory);
+            memory = 0;
+        }
     }
 
     CountQuickSolve(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
@@ -85,13 +164,14 @@ final class CountQuickSolve implements AutoCloseable {
         this.factor = factor;
         this.budget = budget;
         variables = lower.length;
-        this.rows = new ArrayList<>(rows);
         long bytes = 1024 + 384L * variables + 16L * rows.size();
         if (!CountBounds.supports(lower) || !budget.tryReserve(bytes)) {
+            this.rows = List.of();
             complete = true;
             return;
         }
         memory = bytes;
+        this.rows = new ArrayList<>(rows);
         initialLower = lower.clone();
         initialUpper = upper.clone();
         for (int i = 0; i < variables; i++) {
@@ -107,7 +187,7 @@ final class CountQuickSolve implements AutoCloseable {
     }
 
     static boolean unitCapacity(ExactLinearProgram.Constraint row, BigInteger[] lower, BigInteger[] upper) {
-        if (!row.upper().equals(BigInteger.ONE) || row.terms().size() < 2 || row.terms().size() > 8) return false;
+        if (!row.upper().equals(BigInteger.ONE) || row.terms().size() < 2) return false;
         for (var e : row.terms().entrySet()) {
             int j = e.getKey();
             if (!e.getValue().equals(BigInteger.ONE) || lower[j].signum() != 0 || !BigInteger.ONE.equals(upper[j]))
@@ -135,7 +215,7 @@ final class CountQuickSolve implements AutoCloseable {
         var negative = BigInteger.ONE.negate();
         for (var row : source) {
             budget.wordOperations(0, 1);
-            if (row.upper().signum() >= 0 || row.terms().size() < 2 || row.terms().size() > 8) continue;
+            if (row.upper().signum() >= 0 || row.terms().size() < 2) continue;
             budget.wordOperations(0, row.terms().size());
             if (row.terms().values().stream().allMatch(negative::equals))
                 missing.remove(row.terms().keySet());
