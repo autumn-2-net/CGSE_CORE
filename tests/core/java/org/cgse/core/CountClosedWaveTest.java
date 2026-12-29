@@ -20,26 +20,27 @@ public final class CountClosedWaveTest {
         boolean control = mode.equals("control");
         boolean retire = mode.equals("retire");
         boolean funded = mode.equals("funded");
-        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime, true);
+        var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, System::nanoTime);
         var catalog = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 17; i++) catalog.add(new GraphRecipe<>("r" + i, "r" + i,
                 List.of(new GraphRecipe.Slot<>("ore", 1)), Map.of("plate", 1L)));
-        var search = new IntegerCountSearch<>(new GraphCompiler<>(catalog), "plate", 1,
-                funded ? Map.of("ore", 1L) : Map.of(), Map.of(), Set.of(), Set.of(), false, true, budget, 0, null, false);
+        var compiler = new GraphCompiler<>(catalog);
+        var search = funded ? new IntegerCountSearch<>(compiler, "plate", 1,
+                Map.of("ore", 1L), Map.of(), Set.of(), Set.of(), false, true, budget, 0, null, false) : CountAnytimeTest.press(budget, false, 0);
         var owner = new PlanChannel<String>(1);
         search.forward(owner, PlanChannel.Scope.EXACT);
         var release = new CountDownLatch(1);
         var occupied = new CountDownLatch(1);
-        var arrange = IntegerCountSearch.class.getDeclaredMethod("enqueuePortfolio");
-        arrange.setAccessible(true);
-        arrange.invoke(search);
+        var proposals = new CountAnytimeParallelTest.Wave<>(search);
+        if (funded) for (var recipe : catalog.subList(0, 2))
+            proposals.proposals.add(CountAnytimeTest.proposal(search, compiler, "plate", budget, recipe.id()));
         var work = new PlanningScheduler.Work<Boolean>() {
             CompletableFuture<?> wave;
             long before, after;
             public boolean advance(PlanningScheduler.Slice slice) {
                 if (wave != null) {
                     after = budget.searchWork();
-                    return true;
+                    return !control || search.step(slice);
                 }
                 // The coordinator uses one worker. The test gate holds the other until close.
                 slice.fork(List.of(() -> {
@@ -49,7 +50,10 @@ public final class CountClosedWaveTest {
                 }));
                 try {
                     await(occupied);
-                    check(!search.step(slice), "Expected pending wave");
+                    // An unfunded press must split its physical alternatives first.
+                    if (funded) check(!proposals.advance(slice), "Expected pending verification");
+                    else while (search.waitingFor() == null)
+                        check(!search.step(slice), "Expected pending proof partitions");
                     wave = search.waitingFor();
                     check(wave != null && !wave.isDone(), "Expected queued workers");
                     check(owner.latest().revision() == 0, "Proof already existed before cutoff");
@@ -59,9 +63,9 @@ public final class CountClosedWaveTest {
                     return false;
                 } finally { release.countDown(); }
             }
-            public CompletableFuture<?> waitingFor() { return wave; }
+            public CompletableFuture<?> waitingFor() { return control ? search.waitingFor() : wave; }
             public Boolean result() { return owner.latest().originalInfeasible(); }
-            public void close() { search.close(); }
+            public void close() { proposals.close(); }
         };
         boolean proof;
         try (var scheduler = new PlanningScheduler(2, 1, 4096, 10_000_000)) {
@@ -73,6 +77,7 @@ public final class CountClosedWaveTest {
         check(budget.reservedBytes() == 0, "Leaked " + budget.reservedBytes());
         System.out.println(mode + " ownerProof=" + proof + " childProof=" + search.infeasible() +
                 " workAfterClose=" + (work.after - work.before));
+        check(owner.latest().plan() == null && search.result() == null, "Closed producer published a plan");
         check(proof == control, "A child first proved its contradiction after it had been closed");
         if (!control) check(!search.infeasible() && work.after == work.before,
                 "Queued work ran after stop, even though the producer had paid for no proof");

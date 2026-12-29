@@ -26,22 +26,11 @@ public final class CountBranchWorkspaceTest {
         var recipe = new GraphRecipe<>("a", "a", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("p", 1L));
         try (var s = new IntegerCountSearch<>(new GraphCompiler<>(List.of(recipe)), "p", 1,
                 funded ? Map.of("x", 1L) : Map.of(), Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
-            for (int i = 0; i < 64 && !s.step(); i++) {}
+            while (!s.step()) b.check();
             check(s.infeasible() != funded && (s.result() != null) == funded, "small original order");
             if (funded) PlanVerifier.verify(s.result());
         }
         check(b.reservedBytes() == 0, "small order retained memory");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static IntegerCountBranch<String> probe(IntegerCountSearch<String> search) throws Exception {
-        var field = IntegerCountSearch.class.getDeclaredField("pending");
-        field.setAccessible(true);
-        var root = ((Deque<IntegerCountBranch<String>>) field.get(search)).getFirst();
-        var branch = new IntegerCountBranch<>(root.model, root.execution, root.target, root.amount, root.stock,
-                root.seeds, root.external, root.preserve, root.force, root.budget, root.started, List.of());
-        branch.publisher = search;
-        return branch;
     }
 
     private static PlanStep word(String shape, int pairs) {
@@ -69,17 +58,16 @@ public final class CountBranchWorkspaceTest {
                 Map.of(), Set.of(), Set.of(), false, true, b, 0)) {
             long initial = b.reservedBytes();
             long active;
-            try (var branch = probe(s)) {
+            var n = BigInteger.valueOf(pairs);
+            try (var branch = s.proposal(new BigInteger[]{n, n}, word(shape, pairs))) {
                 worker.submit(() -> {
                     try (var paid = b.work(PlanningBudget.Phase.SOLVE)) {
-                        var n = BigInteger.valueOf(pairs);
-                        branch.compiledCandidate(new BigInteger[]{n, n}, word(shape, pairs));
                         long opening = branch.workspace;
                         check(opening > 0, "unowned lifted word before first turn");
                         long held = refuse ? b.availableBytes() : 0;
                         b.reserve(held);
                         try {
-                            for (int i = 0; i < 256 && branch.state == IntegerCountBranch.State.OPEN; i++)
+                            while (branch.state == IntegerCountBranch.State.OPEN)
                                 BranchTurns.drive(branch);
                         } finally {
                             b.release(held);
@@ -103,10 +91,8 @@ public final class CountBranchWorkspaceTest {
                 long held = b.availableBytes();
                 b.reserve(held);
                 try {
-                    var retain = IntegerCountSearch.class.getDeclaredMethod("retain", IntegerCountBranch.class);
-                    retain.setAccessible(true);
-                    retain.invoke(s, branch);
-                    retain.invoke(s, branch);
+                    s.collectSettled(List.of(branch));
+                    s.collectSettled(List.of(branch));
                     check(branch.workspace == 0 && b.availableBytes() == 0, "unpaid or duplicate transfer");
                     check(s.confirmedPlan() == branch.plan, "lost a published plan");
                 } finally {
