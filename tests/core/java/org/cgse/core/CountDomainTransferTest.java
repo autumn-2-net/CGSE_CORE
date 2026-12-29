@@ -41,7 +41,7 @@ public final class CountDomainTransferTest {
     private static Paid run(Case f, String mode, Paid reference) {
         var b = new PlanningBudget(0,2_000_000,2_000_000,0,64L<<20,()->false,System::nanoTime,true);
         long pinned=0;
-        try (var s = new CountDomainSearch(f.rows,f.lo,f.hi,b,65536).retained()) {
+        try (var s = new CountDomainSearch(f.rows,f.lo,f.hi,b)) {
             int step=0;
             boolean done=false, exhausted=false;
             while(!done) {
@@ -69,7 +69,7 @@ public final class CountDomainTransferTest {
             if (!m.find() || Integer.parseInt(m.group(2))<f.copies)
                 throw new AssertionError("missing forced conflict or child witness "+b.diagnostics());
             var out = new Paid(Long.parseLong(m.group(1)),b.searchWork(),step);
-            if(s.infeasible() || s.paused()) throw new AssertionError("positive child status mismatch");
+            if(s.infeasible()) throw new AssertionError("positive child status mismatch");
             if(mode.equals("decode") || mode.equals("verify")){
                 if(!exhausted || done || s.counts()!=null) throw new AssertionError("unverified decoded counts exposed");
             } else {

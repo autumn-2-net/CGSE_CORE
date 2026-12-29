@@ -37,14 +37,17 @@ public final class CountDomainEncodingTest {
         var b = new PlanningBudget(0, 4_000_000, 128L << 20, () -> false, System::nanoTime);
         var journal = new CountProof.Journal(24L << 20);
         b.proofJournal(journal);
-        try (var search = new CountDomainSearch(rows, low, high, b, 1024).retained()) {
-            for (;;) {
-                while (!search.step()) {}
-                if (!search.paused()) break;
-                long before = b.searchWork();
-                if (!search.step() || b.searchWork() != before) throw new AssertionError("Paused poll used work");
-                search.resume(1024);
-            }
+        try (var search = new CountDomainSearch(rows, low, high, b)) {
+            var queue = new AnytimeQueue(b);
+            queue.add(search);
+            boolean done;
+            do {
+                try (var turn = queue.select().begin()) {
+                    do { done = search.step(); } while (!done && !turn.yielded());
+                    if (!done && (search.infeasible() || search.counts() != null))
+                        throw new AssertionError("Unfinished domain exposed a conclusion");
+                }
+            } while (!done);
             if (search.infeasible() != impossible || search.work() != b.searchWork())
                 throw new AssertionError("Lost conclusion or billed initialization incorrectly");
             var x = search.counts();
@@ -79,7 +82,7 @@ public final class CountDomainEncodingTest {
         var b = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
         try (var search = new CountDomainSearch(rows, low, high, b)) {
             while (!search.step()) {}
-            if (search.paused() || search.infeasible() != impossible || search.work() != b.searchWork())
+            if (search.infeasible() != impossible || search.work() != b.searchWork())
                 throw new AssertionError("Wrong shifted-domain status or charge");
             if (impossible ? search.counts() != null : !Arrays.equals(search.counts(), high))
                 throw new AssertionError("Lost endpoint in shifted domain");
@@ -87,7 +90,37 @@ public final class CountDomainEncodingTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Retained shifted domain");
     }
 
+    private static void symmetricBox(boolean impossible) {
+        // A symmetric four-variable exact cardinality. The domain is still fully
+        // bounded even when no integral point reaches half an odd requested sum.
+        var low = new BigInteger[4];
+        var high = new BigInteger[4];
+        Arrays.fill(low, ZERO);
+        Arrays.fill(high, ONE);
+        BigInteger demand = impossible ? valueOf(3) : TWO;
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, TWO, 1, TWO, 2, TWO, 3, TWO), demand),
+                new ExactLinearProgram.Constraint(Map.of(0, TWO.negate(), 1, TWO.negate(),
+                        2, TWO.negate(), 3, TWO.negate()), demand.negate()));
+        var b = new PlanningBudget(0, 20_000, 1L << 20, () -> false, System::nanoTime);
+        var journal = new CountProof.Journal(1L << 20);
+        b.proofJournal(journal);
+        try (var search = new CountSymmetry(rows, low, high, b)) {
+            while (!search.step()) {}
+            if (search.infeasible() != impossible || (search.counts() == null) != impossible)
+                throw new AssertionError("Lost symmetry conclusion");
+            if (!impossible && !Arrays.stream(search.counts()).reduce(ZERO, BigInteger::add).equals(ONE))
+                throw new AssertionError("Changed original cardinality");
+        }
+        if (b.reservedBytes() != 0 || journal.symmetries().isEmpty())
+            throw new AssertionError("Unretained certificate or leaked symmetry workspace");
+        for (var proof : journal.symmetries())
+            if (CountProof.verify(proof, 20_000) != CountProof.Verdict.VERIFIED)
+                throw new AssertionError("Invalid automorphism");
+    }
+
     public static void main(String[] args) {
+        symmetricBox(false);
+        symmetricBox(true);
         for (boolean rows : List.of(true, false)) for (boolean impossible : List.of(true, false)) solve(rows, impossible);
         for (var width : List.of(valueOf(33), valueOf(129), ONE.shiftLeft(80)))
             for (boolean impossible : List.of(true, false)) shifted(width, impossible);

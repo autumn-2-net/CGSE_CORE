@@ -71,7 +71,7 @@ public final class CountProofTransferTest {
         for (int grant = 0; grant <= 1024 && firstDelivered < 0; grant++) {
             var b = budget();
             try (var arm = new CountDomainSearch(rows, new BigInteger[]{BigInteger.ZERO, BigInteger.ZERO},
-                    new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, b, 131072)) {
+                    new BigInteger[]{BigInteger.ONE, BigInteger.ONE}, b)) {
                 b.charge(b.remainingWork() - grant);
                 try {
                     while (!arm.step()) {}

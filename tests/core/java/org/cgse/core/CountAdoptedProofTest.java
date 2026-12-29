@@ -4,23 +4,16 @@
 package org.cgse.core;
 
 import java.math.BigInteger;
-import java.lang.reflect.Field;
 import java.util.*;
 
 /** A finite exact search is still exact when resumed by CountViewSearch. */
 public final class CountAdoptedProofTest {
-    private static Field field(Object owner, String name) throws Exception {
-        Field f = owner.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
-    }
-
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         for (String mode : args.length == 0 ? new String[]{"closed", "witness", "domain"} : args)
             run(mode);
     }
 
-    private static void run(String mode) throws Exception {
+    private static void run(String mode) {
         boolean proof = !mode.equals("witness");
         boolean encoded = mode.equals("domain");
         // Disjoint chordless odd cycles. At most floor(width/2) vertices
@@ -47,30 +40,20 @@ public final class CountAdoptedProofTest {
              var models = CountModelViews.create(rows, low, high, b);
              var views = new CountViewSearch(models, b)) {
             while (!reduction.step()) {}
-            CountContinuation exact = encoded
-                    ? new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), b, 1024).retained()
-                    : new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), b, 2048).retained();
-            try {
-                while (!exact.step()) {}
-                if (!exact.paused() || views.infeasible() || exact.counts() != null)
-                    throw new AssertionError("Fixture must reach a genuine pause before finishing: " + b.diagnostics());
-                if (!views.retain(reduction, exact)) throw new AssertionError("Adoption declined");
-                var arm = ((List<?>) field(views, "searches").get(views)).get(0);
-                var active = field(views, "active");
-                var done = field(arm, "done");
-                views.resume(262144);
-                // Inject only the dispatch order. A different solver finishing
-                // this tiny instance first would mask a dropped handoff.
-                while (!done.getBoolean(arm)) {
-                    if (active.get(views) == null) active.set(views, arm);
+            CountContinuation.WithProof exact = encoded
+                    ? new CountDomainSearch(reduction.rows(), reduction.lower(), reduction.upper(), b)
+                    : new CountDecisionDiagram(reduction.rows(), reduction.lower(), reduction.upper(), b);
+            try (exact) {
+                if (exact.step() || exact.infeasible() || exact.counts() != null)
+                    throw new AssertionError("Fixture must enter a genuinely unfinished search");
+                if (!views.adopt(reduction, exact)) throw new AssertionError("Adoption declined");
+                while (!views.infeasible() && views.counts() == null) {
                     boolean handoff = views.step();
-                    if (views.infeasible() && !done.getBoolean(arm))
+                    if (views.infeasible() && !exact.infeasible())
                         throw new AssertionError("A mere handoff discharged the proof");
-                    if (handoff && !done.getBoolean(arm)) views.resume(262144);
+                    if (handoff && !views.resumable()) break;
                 }
-                boolean closed = encoded ? ((CountDomainSearch) exact).infeasible() : ((CountDecisionDiagram) exact).infeasible();
-                System.out.println(mode + " work=" + exact.work() + " specialist_proved=" + closed +
-                        " portfolio_proved=" + views.infeasible() + " counts=" + Arrays.toString(views.counts()));
+                boolean closed = exact.infeasible();
                 if (closed != proof) throw new AssertionError("Fixture did not reach the expected specialist result");
                 if (views.infeasible() != proof || (views.counts() == null) != proof)
                     throw new AssertionError("Complete specialist result lost on adoption");
@@ -84,8 +67,6 @@ public final class CountAdoptedProofTest {
                         if (lhs.compareTo(row.upper()) > 0) throw new AssertionError("Invalid restored counts");
                     }
                 }
-            } finally {
-                exact.close();
             }
         }
         if (b.reservedBytes() != 0) throw new AssertionError("Leaked " + b.reservedBytes());

@@ -26,7 +26,6 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     private boolean symmetryAttempted;
     private BigInteger[] counts;
     private long memory, work;
-    private boolean retaining, paused;
     private boolean complete, infeasible;
 
     CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
@@ -36,21 +35,6 @@ final class CountDomainSearch implements CountContinuation.WithProof {
 
     CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                       PlanningBudget budget, CountCdcl.Branching branching) {
-        this(rows, lower, upper, budget, branching, null);
-    }
-
-    CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                      PlanningBudget budget, long allowance) {
-        this(rows, lower, upper, budget, allowance, CountCdcl.Branching.ACTIVITY);
-    }
-
-    CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                      PlanningBudget budget, long allowance, CountCdcl.Branching branching) {
-        this(rows, lower, upper, budget, branching, allowance);
-    }
-
-    private CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
-                              PlanningBudget budget, CountCdcl.Branching branching, Long allowance) {
         original = rows;
         this.lower = lower;
         this.upper = upper;
@@ -87,7 +71,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
                 }
                 if (span == null || span.bitLength() > 31 || span.intValue() > Integer.MAX_VALUE - variables ||
                         !CountCdcl.supportsShape(variables + span.intValue(), rows.size(), 0)) {
-                    compact(allowance);
+                    compact();
                     return;
                 }
                 width[i] = span.intValueExact();
@@ -102,7 +86,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             // Size and price the matrix actually handed to the PB solver.
             int encodedRows = rows.size() + links;
             if (!CountCdcl.supportsShape(variables, encodedRows, 0)) {
-                compact(allowance);
+                compact();
                 return;
             }
             long terms = 2L * links;
@@ -110,7 +94,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
                 if (projected) budget.operation(PlanningBudget.Operation.SCAN, 0);
                 terms += width[id];
                 if (!CountCdcl.supportsShape(variables, encodedRows, terms)) {
-                    compact(allowance);
+                    compact();
                     return;
                 }
             }
@@ -145,8 +129,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             BigInteger[] low = new BigInteger[variables], high = new BigInteger[variables];
             Arrays.fill(low, BigInteger.ZERO);
             Arrays.fill(high, BigInteger.ONE);
-            search = allowance == null ? new CountCdcl(encoded, low, high, budget, branching) :
-                    new CountCdcl(encoded, low, high, budget, allowance, branching);
+            search = new CountCdcl(encoded, low, high, budget, branching);
             symmetryAttempted = branching != CountCdcl.Branching.ACTIVITY;
         } catch (RuntimeException | Error failure) {
             close();
@@ -154,16 +137,15 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         } finally { work += charges.addSearch(budget, before); }
     }
 
-    private void compact(Long allowance) {
+    private void compact() {
         // A newly admitted fixed-column projection is only an encoding
         // opportunity. Do not restart the large original LCG model here.
         if (!CountCdcl.supportsShape(lower.length, original.size(), 0)) complete = true;
-        else lazy = allowance == null ? new CountLcg(original, lower, upper, budget) :
-                new CountLcg(original, lower, upper, budget, allowance);
+        else lazy = new CountLcg(original, lower, upper, budget);
     }
 
     public boolean step() {
-        if (complete || paused) return true;
+        if (complete) return true;
         long before = budget.threadSearchTicks();
         try { return advance(); }
         finally { work += charges.addSearch(budget, before); }
@@ -183,7 +165,6 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         }
         if (lazy != null) {
             if (!lazy.step()) return false;
-            if (retaining && lazy.paused()) return paused = true;
             counts = lazy.counts();
             infeasible = lazy.infeasible();
             if (counts == null && !infeasible) memory += CountMapping.retain(learned, lazy.learnedConflicts(), budget);
@@ -193,7 +174,6 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             return true;
         }
         if (!search.step()) return false;
-        if (retaining && search.paused()) return paused = true;
         var binary = search.counts();
         infeasible = search.infeasible();
         if (binary != null) {
@@ -236,11 +216,11 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             memory += bytes;
             learned.add(new CountConflict(assumptions));
         }
-        if (counts == null && !infeasible && !symmetryAttempted && owner.size() == lower.length && owner.size() >= 8) {
+        if (counts == null && !infeasible && !symmetryAttempted && owner.size() == lower.length) {
             symmetryAttempted = true;
             search.close();
             search = null;
-            symmetry = new CountSymmetry(original, lower, upper, budget, 262144);
+            symmetry = new CountSymmetry(original, lower, upper, budget);
             return false;
         }
         complete = true;
@@ -261,29 +241,14 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         return List.copyOf(learned);
     }
 
-    CountDomainSearch retained() {
-        retaining = true;
-        if (search != null) search.retained();
-        return this;
-    }
-    public boolean paused() { return paused; }
     public long work() { return work; }
     public long progress() { return lazy != null ? lazy.progress() : search != null ? search.progress() : 0; }
     public boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
         return original.equals(rows) && Arrays.equals(lower, low) && Arrays.equals(upper, high);
     }
-    public void resume(long quantum) {
-        if (!paused || complete) throw new IllegalStateException("Domain search is not paused");
-        CountContinuation.deadline(work, quantum, budget);
-        if (lazy != null) lazy.resume(quantum);
-        else search.resume(quantum);
-        paused = false;
-    }
-
     @Override
     public void close() {
         complete = true;
-        paused = false;
         if (symmetry != null) symmetry.close();
         symmetry = null;
         if (search != null) search.close();

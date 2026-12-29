@@ -146,6 +146,31 @@ final class CountMeetInMiddle implements CountContinuation.WithProof {
     }
 
     /** Expected work for a bounded, weighted scalar-domain scout. */
+    // Scalar search can only index a bounded box. Group compression happens once,
+    // during initialization: a large product of raw widths cannot rule it out.
+    static boolean supports(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
+                            BigInteger[] upper, PlanningBudget budget) {
+        for (BigInteger end : upper) {
+            budget.check();
+            if (end == null) return false;
+        }
+        // A weighted live row distinguishes the matching scout from unit flow.
+        // This is a choice of peer, never an infeasibility test.
+        for (var row : rows) {
+            boolean weighted = false;
+            BigInteger maximum = BigInteger.ZERO;
+            for (var term : row.terms().entrySet()) {
+                budget.check();
+                int id = term.getKey();
+                BigInteger value = term.getValue();
+                maximum = maximum.add(value.multiply(value.signum() > 0 ? upper[id] : lower[id]));
+                weighted |= value.abs().bitLength() > 1 && !lower[id].equals(upper[id]);
+            }
+            if (weighted && maximum.compareTo(row.upper()) > 0) return true;
+        }
+        return false;
+    }
+
     static long scoutWork(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower,
                           BigInteger[] upper, PlanningBudget budget) {
         if (lower.length > 128 || rows.size() > 256) return 0;

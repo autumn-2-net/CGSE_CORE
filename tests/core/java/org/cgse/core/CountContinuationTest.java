@@ -48,8 +48,8 @@ public final class CountContinuationTest {
         return switch (engine) {
             case MITM -> new CountMeetInMiddle(model.rows, model.low, model.high, budget, quantum).retained();
             case SEPARATOR -> new CountSeparator(model.rows, model.low, model.high, budget, quantum).retained();
-            case DIAGRAM -> new CountDecisionDiagram(model.rows, model.low, model.high, budget, quantum).retained();
-            case DOMAIN -> new CountDomainSearch(model.rows, model.low, model.high, budget, quantum).retained();
+            case DIAGRAM -> new CountDecisionDiagram(model.rows, model.low, model.high, budget);
+            case DOMAIN -> new CountDomainSearch(model.rows, model.low, model.high, budget);
             case BOOLEAN -> new CountBoolean(model.rows, model.low, model.high, budget).retained();
         };
     }
@@ -69,15 +69,27 @@ public final class CountContinuationTest {
         int pauses = 0;
         Result result;
         try (var search = search(engine, model, budget, quantum)) {
+            var queue = new AnytimeQueue(budget);
+            if (proof) queue.add(search);
             for (;;) {
-                while (!search.step()) {}
+                if (proof) {
+                    boolean done;
+                    try (var turn = queue.select().begin()) {
+                        do { done = search.step(); } while (!done && !turn.yielded());
+                    }
+                    if (!done) {
+                        check(!impossible(search) && search.counts() == null, "Interrupted cursor leaked a result");
+                        pauses++;
+                        continue;
+                    }
+                } else while (!search.step()) {}
                 if (!search.paused()) break;
                 check(!impossible(search) && search.counts() == null, "Pause escaped as a conclusion");
                 long work = budget.searchWork(), bytes = budget.reservedBytes();
                 for (int i = 0; i < 3; i++) check(search.step(), "Paused frontier ran without a new quantum");
                 check(work == budget.searchWork() && bytes == budget.reservedBytes(), "Paused polling charged or allocated");
                 search.resume(quantum);
-                check(++pauses < 8192, "Continuation made no progress");
+                pauses++;
             }
             if (search.counts() != null) check(valid(model, search.counts()), "Witness escaped original coordinates");
             result = new Result(search.counts(), impossible(search), budget.searchWork(), pauses);

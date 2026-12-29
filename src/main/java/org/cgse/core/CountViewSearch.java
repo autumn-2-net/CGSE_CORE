@@ -410,6 +410,7 @@ final class CountViewSearch implements AutoCloseable {
         if (frontier == null) return false;
         var search = new Search(view, policy.add(shape.cost(), engine), engine);
         search.specialist = frontier;
+        ownerTurn = true;
         searches.add(search);
         policy.selected(search.scheduling);
         search.batchPending = true;
@@ -742,6 +743,7 @@ final class CountViewSearch implements AutoCloseable {
         for (Search search : searches) if (search.view == view && search.engine == engine) return false;
         Search search = new Search(view, policy.add(view.shape().cost(), engine), engine);
         search.specialist = frontier;
+        ownerTurn = true;
         // matches() established identical rows and intervals. The continuation
         // still decides whether it completed an exact proof or only a trial.
         search.covering = true;
@@ -900,6 +902,7 @@ final class CountViewSearch implements AutoCloseable {
                             var search = new Search(active.view, policy.add(active.view.shape().cost(), Engine.POPULATION),
                                     Engine.POPULATION);
                             search.specialist = frontier;
+        ownerTurn = true;
                             // Identity coordinates only. We reprice against the original rows.
                             if (active.view.inverse() == null) paymentSource = search;
                             // A paid frontier can pass on its service preference

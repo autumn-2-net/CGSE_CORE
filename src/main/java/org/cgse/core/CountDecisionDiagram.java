@@ -40,7 +40,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     private Node other;
     private final BigInteger[] lower, upper;
     private final PlanningBudget budget;
-    private long allowance, stepStart;
+    private long stepStart;
     private int[] order, widths;
     private BigInteger[][] minimum, maximum, coefficients;
     private List<Node> frontier = new ArrayList<>();
@@ -50,11 +50,6 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     private long memory, work;
     private BigInteger[] counts;
     private boolean complete, infeasible;
-
-    CountDecisionDiagram(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget, long maximumWork) {
-        this(rows, lower, upper, budget);
-        allowance = maximumWork;
-    }
 
     CountDecisionDiagram(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper, PlanningBudget budget) {
         this.source = rows;
@@ -99,14 +94,14 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         for (; cursor < source.size(); cursor++) {
             var row = source.get(cursor);
             if (!marking) {
-                if (terms == null && !charge()) return paused;
-                if (!readRow(row, null)) return paused;
+                if (terms == null && !charge()) return false;
+                if (!readRow(row, null)) return false;
                 if (sum.compareTo(row.upper()) <= 0) continue;
                 marking = true;
                 terms = row.terms().entrySet().iterator();
             }
             while (terms.hasNext()) {
-                if (!charge()) return paused;
+                if (!charge()) return false;
                 int id = terms.next().getKey();
                 if (support.get(id) || lower[id].equals(upper[id])) continue;
                 if (upper[id] == null) return complete = true;
@@ -124,7 +119,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         // Lift missing coordinates to their lower endpoint. Even an unused
         // column must have a nonempty domain for that lift to be legal.
         while (cursor - source.size() < lower.length) {
-            if (!charge()) return paused;
+            if (!charge()) return false;
             int i = cursor++ - source.size();
             if (upper[i] != null && upper[i].compareTo(lower[i]) < 0) return complete = true;
         }
@@ -146,14 +141,14 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         int n = active, m = rows.size();
         if (order == null) {
             if (degrees == null) {
-                if (!charge()) return paused;
+                if (!charge()) return false;
                 degrees = new int[lower.length];
                 residual = new ArrayList<>(m);
             }
             // Compute the ordering and the residuals in the same walk.
             while (residual.size() < m) {
                 var row = rows.get(residual.size());
-                if (!readRow(row, lower)) return paused;
+                if (!readRow(row, lower)) return false;
                 residual.add(row.upper().subtract(sum));
             }
             var ids = new ArrayList<Integer>();
@@ -168,7 +163,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
             Arrays.fill(maximum[n], BigInteger.ZERO);
         }
         while (cursor < n * m) {
-            if (!charge()) return paused;
+            if (!charge()) return false;
             int at = n - 1 - cursor / m, r = cursor++ % m;
             BigInteger a = rows.get(r).terms().getOrDefault(order[at], BigInteger.ZERO);
             coefficients[at][r] = a;
@@ -187,22 +182,21 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
 
     public boolean step() {
         stepStart = work;
-        if (complete || paused) return true;
+        if (complete) return true;
         try {
             budget.checkpoint();
-            if (allowance > 0 && retaining && work >= allowance) return paused = true;
             if (projecting) return project();
             if (!prepared) return prepare();
             if (layer == order.length) return verify();
             // Opening a group of transitions costs one unit only once,
             // even when the caller resumes with one unit at a time.
             if (edgesLeft == 0) {
-                if (!charge()) return paused;
+                if (!charge()) return false;
                 edgesLeft = 32;
             }
             while (edgesLeft > 0 && parent < frontier.size()) {
                 Node previous = frontier.get(parent);
-                if (!bounded && !bound(previous)) return paused;
+                if (!bounded && !bound(previous)) return false;
                 if (value > upperValue) {
                     parent++;
                     value = 0;
@@ -212,7 +206,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                 }
                 if (residual == null) residual = new ArrayList<>();
                 while (residual.size() < rows.size()) {
-                    if (!charge()) return paused;
+                    if (!charge()) return false;
                     int r = residual.size();
                     BigInteger b = previous.residual.get(r).subtract(coefficients[layer][r].multiply(BigInteger.valueOf(value)));
                     if (b.compareTo(minimum[layer + 1][r]) < 0) {
@@ -221,7 +215,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
                     }
                     residual.add(b.min(maximum[layer + 1][r]));
                 }
-                if (residual != null && !insert(previous)) return paused;
+                if (residual != null && !insert(previous)) return false;
                 residual = null;
                 edgesLeft--;
                 if (value == upperValue) {
@@ -321,7 +315,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
 
     private boolean verify() {
         if (witness == null) {
-            if (!charge()) return paused;
+            if (!charge()) return false;
             for (Node node : frontier) {
                 if (node.residual.stream().anyMatch(v -> v.signum() < 0)) continue;
                 witness = lower.clone();
@@ -338,7 +332,7 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         }
         while (cursor < source.size()) {
             var row = source.get(cursor);
-            if (!readRow(row, witness)) return paused;
+            if (!readRow(row, witness)) return false;
             if (sum.compareTo(row.upper()) > 0) throw new IllegalStateException("Decision diagram witness violates original constraint");
             cursor++;
         }
@@ -376,11 +370,6 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
 
     private boolean charge() {
         if (work > stepStart && budget.yieldRequested()) return false;
-        if (allowance > 0 && work >= allowance) {
-            if (!retaining) throw new Stop();
-            paused = true;
-            return false;
-        }
         budget.check();
         work++;
         return true;
@@ -400,10 +389,6 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
         return infeasible;
     }
 
-    private boolean retaining, paused;
-
-    CountDecisionDiagram retained() { retaining = true; return this; }
-    public boolean paused() { return paused; }
     public long work() { return work; }
     // Growing a frontier is paid work, not evidence that a witness is nearer.
     // Reward completed layers rather than exponential state accumulation.
@@ -411,16 +396,9 @@ final class CountDecisionDiagram implements CountContinuation.WithProof {
     public boolean matches(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high) {
         return source.equals(rows) && Arrays.equals(lower, low) && Arrays.equals(upper, high);
     }
-    public void resume(long quantum) {
-        if (!paused || complete) throw new IllegalStateException("CountDecisionDiagram is not paused");
-        allowance = CountContinuation.deadline(work, quantum, budget);
-        paused = false;
-    }
-
     @Override
     public void close() {
         complete = true;
-        paused = false;
         terms = null;
         pending = null;
         other = null;

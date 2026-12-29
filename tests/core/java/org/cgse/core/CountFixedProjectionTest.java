@@ -18,7 +18,7 @@ public final class CountFixedProjectionTest {
         var rhs = low[0].multiply(TWO).subtract(valueOf(impossible ? 3 : 2));
         var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, TWO, 1024, ONE.negate()), rhs));
         var budget = new PlanningBudget(0, 262144, bytes, () -> false, System::nanoTime);
-        try (var search = new CountDomainSearch(rows, low, high, budget, 32768)) {
+        try (var search = new CountDomainSearch(rows, low, high, budget)) {
             while (!search.step()) {}
             if (bytes == 1) {
                 if (search.counts() != null || search.infeasible()) throw new AssertionError("Refusal became a result");
@@ -58,12 +58,12 @@ public final class CountFixedProjectionTest {
         high[7] = high[7].add(ONE);
         var b = new PlanningBudget(0, 1_000_000, 128L << 20, () -> false, System::nanoTime);
         try (var views = CountModelViews.create(rows, low, high, b); var search = new CountViewSearch(views, b)) {
-            search.resume(32768);
+            search.resume();
             if (!search.hasGroupedPartition()) throw new AssertionError("Lost active capacity groups");
             search.mode(CountPortfolioPolicy.Mode.PROOF);
             if (search.hasGroupedPartition()) throw new AssertionError("Candidate leaked into a proof turn");
             search.mode(CountPortfolioPolicy.Mode.FIRST_WITNESS);
-            while (!search.step()) {}
+            while (!search.step() || search.counts() == null && search.resumable()) {}
             var x = search.counts();
             if (x == null || search.infeasible() || x.length != n) throw new AssertionError("Lost feasible allocation");
             for (int i = 0; i < n; i++) if (x[i].compareTo(low[i]) < 0 || x[i].compareTo(high[i]) > 0)
