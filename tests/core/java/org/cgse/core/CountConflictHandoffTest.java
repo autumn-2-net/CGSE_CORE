@@ -60,7 +60,7 @@ public final class CountConflictHandoffTest {
         var f=new Model(narrow?1:2,group);
         // Keeping the normal admission quota excludes the large optional 131072-byte clique table.
         var b=new PlanningBudget(0,group ? 32_000 : 16_000,2_000_000,0,128L<<10,()->false,System::nanoTime,true);
-        try (var q = !parts&&!group ? new CountQuickSolve(f.rows,f.lo,f.hi,b,false,!narrow,narrow?64:262144) : null;
+        try (var q = !parts&&!group ? new CountQuickSolve(f.rows,f.lo,f.hi,b,false,!narrow) : null;
              var c = parts ? new CountComponents(f.rows,f.lo,f.hi,b) : null;
              var g = group ? new CountGroups(f.rows,f.lo,f.hi,b) : null) {
             boolean done=false, exhausted=false;

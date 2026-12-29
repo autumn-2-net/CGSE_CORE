@@ -16,7 +16,7 @@ Files.createDirectories(Path.of("build/test-artifacts/algorithm-review"));
   var names=List.of("A","B","Q");var initial=List.of(O,Z,Z);var goal=List.of(Z,Z,O);
   CountInduction.Proof saved;
   var b=budget();var j=new CountProof.Journal(32L<<20);b.proofJournal(j);
-  try(var p=new CountInduction<>(recipes,names,initial,goal,b,1000000)){while(!p.step()){}check(p.result()==BackwardCoverability.Result.CLOSED,"induction did not close");saved=p.proof();}
+  try(var p=new CountInduction<>(recipes,names,initial,goal,b)){while(!p.step()){}check(p.result()==BackwardCoverability.Result.CLOSED,"induction did not close");saved=p.proof();}
   check(b.reservedBytes()==0,"proof memory");check(j.inductions().size()==1,"missing combined proof");
   var path=Path.of("build/test-artifacts/algorithm-review/induction.cgp");j.write(path);var read=CountProof.read(path);
   check(read.inductions().equals(j.inductions()),"archive round trip");CountProof.main(new String[]{path.toString()});
@@ -29,16 +29,16 @@ Files.createDirectories(Path.of("build/test-artifacts/algorithm-review"));
   for(int cutoff=1;cutoff<=384;cutoff++){
    var ticks=new AtomicInteger();int limit=cutoff;
    var cut=new PlanningBudget(0,20000000,256L<<20,()->ticks.incrementAndGet()>=limit,System::nanoTime);
-   try(var p=new CountInduction<>(recipes,names,initial,goal,cut,1000000)){while(!p.step()){}}catch(CancellationException expected){}
+   try(var p=new CountInduction<>(recipes,names,initial,goal,cut)){while(!p.step()){}}catch(CancellationException expected){}
    check(cut.reservedBytes()==0,"induction cancel leak "+cutoff);
   }
   for(long memory:new long[]{1,4096,1L<<20,2L<<20,3L<<20}){
    var small=new PlanningBudget(0,20000000,memory,()->false,System::nanoTime);
-   try(var p=new CountInduction<>(recipes,names,initial,goal,small,1000000)){while(!p.step()){}check(p.result()!=BackwardCoverability.Result.WITNESS,"false low memory witness");}
+   try(var p=new CountInduction<>(recipes,names,initial,goal,small)){while(!p.step()){}check(p.result()!=BackwardCoverability.Result.WITNESS,"false low memory witness");}
    check(small.reservedBytes()==0,"induction memory threshold");
   }
   var huge=O.shiftLeft(120);b=budget();
-  try(var p=new CountInduction<>(recipes,names,List.of(huge,Z,Z),List.of(Z,Z,huge),b,1000000)){while(!p.step()){}check(p.result()==BackwardCoverability.Result.CLOSED,"big integer induction");check(CountInduction.verify(p.proof(),2000000,u->{})==CountProof.Verdict.VERIFIED,"big proof");}
+  try(var p=new CountInduction<>(recipes,names,List.of(huge,Z,Z),List.of(Z,Z,huge),b)){while(!p.step()){}check(p.result()==BackwardCoverability.Result.CLOSED,"big integer induction");check(CountInduction.verify(p.proof(),2000000,u->{})==CountProof.Verdict.VERIFIED,"big proof");}
   check(b.reservedBytes()==0,"large induction leak");
   var soft=new ArrayList<CountSoftSearch.Soft>();
   for(int i=0;i<10;i++)soft.add(new CountSoftSearch.Soft(new ExactLinearProgram.Constraint(Map.of(0,i<5?O:O.negate()),i<5?Z:BigInteger.TWO.negate()),O.shiftLeft(100).multiply(BigInteger.valueOf(i+1))));
