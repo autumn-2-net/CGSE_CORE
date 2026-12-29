@@ -19,6 +19,10 @@ final class StockBackchain<K> implements AutoCloseable {
         final K key;
         final long have;
         long amount;
+        // First consumer and a later co-product credit on the tentative
+        // word. They guide admission only, never change a physical debit.
+        Debt consumer, returnFrom;
+        long returned;
         int expanded;
         boolean queued;
         Debt(K key) {
@@ -30,6 +34,7 @@ final class StockBackchain<K> implements AutoCloseable {
     private final GraphCompiler<K> compiler;
     private final Map<K, Long> stock;
     private final K target;
+    private final int width;
     private final PlanningBudget budget;
     private final Map<K, Debt> need = new HashMap<>();
     private Deque<Debt> pending = new ArrayDeque<>(), deferred = new ArrayDeque<>();
@@ -41,16 +46,18 @@ final class StockBackchain<K> implements AutoCloseable {
 
     // One cursor per active scan. Even a single very wide recipe or family
     // must leave opportunities for cancellation and worker migration.
-    private Debt current;
+    private Debt current, ancestor, refund;
     private Iterator<GraphRecipe<K>> sources;
     private Iterator<Map.Entry<K, Long>> pricing, inputs, outputs;
     private GraphRecipe<K> source, chosen, upstream;
     private long deficit, gain, count, paid, runs, best, requested;
 
-    StockBackchain(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, PlanningBudget budget) {
+    StockBackchain(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock,
+                   CatalystPolicy policy, PlanningBudget budget) {
         this.compiler = compiler;
         this.stock = stock;
         this.target = target;
+        width = policy.parallelism();
         this.budget = budget;
         var root = new Debt(target);
         need.put(target, root);
@@ -94,7 +101,13 @@ final class StockBackchain<K> implements AutoCloseable {
     }
 
     private boolean advance() {
-        if (current == null) {
+        if (ancestor != null) {
+            // A co-product in a sibling dependency is ordinary supply. A
+            // later refund along this very demand path can instead finance
+            // repeated firings. Let the period solver price the opening.
+            if (ancestor == refund) return false;
+            ancestor = ancestor.consumer;
+        } else if (current == null) {
             Debt next = pending.removeFirst();
             next.queued = false;
             deficit = next.amount - next.have;
@@ -110,7 +123,7 @@ final class StockBackchain<K> implements AutoCloseable {
         } else if (outputs != null) {
             var out = outputs.next();
             K k = out.getKey();
-            if (need.containsKey(k) && !chosen.inputs().containsKey(k) && !prepend(k, 0, out.getValue())) return false;
+            if (!chosen.inputs().containsKey(k) && !prepend(k, 0, out.getValue())) return false;
             if (!outputs.hasNext()) {
                 outputs = null;
                 selected.put(chosen.id(), chosen);
@@ -174,7 +187,14 @@ final class StockBackchain<K> implements AutoCloseable {
             need.put(key, debt = new Debt(key));
         }
         long value = debt.amount;
+        // Follow first demands only: every link points strictly backwards
+        // in discovery order, even after the same key has been paid again.
+        if (debit > 0 && debt.consumer == null) debt.consumer = current;
         if (credit >= debit) {
+            if (debit == 0 && value == 0 && debt != current) {
+                debt.returnFrom = current;
+                debt.returned = credit > Long.MAX_VALUE / runs ? Long.MAX_VALUE : credit * runs;
+            }
             long increase = credit - debit;
             value = Math.max(debit, increase > value / runs ? 0 : value - runs * increase);
         } else {
@@ -182,6 +202,11 @@ final class StockBackchain<K> implements AutoCloseable {
             long loss = debit - credit;
             if (loss > (Long.MAX_VALUE - value) / runs) return false;
             value += loss * runs;
+            if (value > debit && value <= debt.returned &&
+                    (value > debt.have || (value - 1) / debit >= width)) {
+                ancestor = current;
+                refund = debt.returnFrom;
+            }
         }
         debt.amount = value;
         if (value > debt.have && !debt.queued) {

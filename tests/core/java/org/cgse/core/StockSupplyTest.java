@@ -137,7 +137,7 @@ public final class StockSupplyTest {
     private static void backchain(List<GraphRecipe<String>> recipes, Map<String, Long> stock, long amount,
                                   long work, boolean expect) {
         var b = budget(work, 1 << 20);
-        try (var walk = new StockBackchain<>(new GraphCompiler<>(recipes), "T", amount, stock, b)) {
+        try (var walk = new StockBackchain<>(new GraphCompiler<>(recipes), "T", amount, stock, CatalystPolicy.STOCK, b)) {
             while (!walk.step()) {}
             check(expect == walk.funded());
             if (expect) replay(walk.steps(), recipes, stock, amount);
@@ -165,7 +165,33 @@ public final class StockSupplyTest {
         backchain(List.of(rule("grow", Map.of("T", 2L), "T")), Map.of("T", 1L), 1, 1000, false);
     }
 
+    private static void workingCapital() {
+        var recipes = List.of(rule("fill", Map.of("I", 1L), "borrow", "raw"),
+                rule("transfer", Map.of("J", 1L), "I"),
+                rule("settle", Map.of("T", 1L, "borrow", 1L), "J"),
+                rule("mint", Map.of("borrow", 1L), "metal"));
+        long demand = 18;
+        for (int width : new int[] {2, 3, 6}) {
+            var b = budget(1_000_000, 16L << 20);
+            var stock = Map.of("borrow", demand, "raw", demand, "metal", demand);
+            var w = new GraphPlanningWork<>(new GraphCompiler<>(recipes), "T", demand, stock, true, true, b)
+                    .catalysts(new CatalystPolicy(width, 0));
+            var plan = PlanRetention.solve(w, b);
+            check(plan.feasible() && !plan.initial().containsKey("metal"));
+            check(plan.initial().get("borrow") == width);
+            replay(plan.steps(), recipes, stock, demand);
+            check(b.reservedBytes() == 0);
+        }
+        // A credit on an unrelated sibling does not turn this chain into
+        // a loan. The consumer can be paid entirely out of raw material.
+        backchain(List.of(rule("ship", Map.of("T", 1L), "A", "B"),
+                rule("credit", Map.of("A", 1L, "I", 1L), "raw"),
+                rule("use", Map.of("B", 1L), "I"), rule("buy", Map.of("I", 1L), "spare")),
+                Map.of("raw", demand, "spare", demand), demand, 5000, true);
+    }
+
     public static void main(String[] args) throws Exception {
+        workingCapital();
         prefixes();
         smallCovers();
         interruption();

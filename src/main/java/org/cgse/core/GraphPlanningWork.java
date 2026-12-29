@@ -676,7 +676,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             if (graph.recipes().size() == 1)
                 disjoint = DisjointSupply.begin(compiler.producers(target), target, amount, stock, budget);
             else if (!stock.isEmpty() && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic))
-                backchain = new StockBackchain<>(compiler, target, amount, stock, budget);
+                backchain = new StockBackchain<>(compiler, target, amount, stock, catalystPolicy, budget);
             if (disjoint != null || backchain != null) {
                 phase = 36;
                 return false;

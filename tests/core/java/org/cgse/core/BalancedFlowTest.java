@@ -299,7 +299,30 @@ public final class BalancedFlowTest {
         }
     }
 
+    private static void optionalSupplier() {
+        // The prefix can borrow one stocked carrier and every repetition
+        // gives it back. The independent startup source must stay optional.
+        var rows = new ArrayList<>(List.of(
+                rule("supply", Map.of("feed", 1L), Map.of("C", 1L)),
+                rule("use", Map.of("C", 1L, "raw", 1L), Map.of("part", 1L)),
+                rule("return", Map.of("part", 1L), Map.of("T", 1L, "C", 1L))));
+        var stock = Map.of("C", 1L, "raw", 35L, "feed", 35L);
+        for (int i = 0; i < rows.size(); i++) {
+            Collections.rotate(rows, 1);
+            var b = budget();
+            try (var packet = new BalancedPacket<>(rows.iterator(), stock, "T", 1, 35, b)) {
+                while (!packet.step()) {}
+                if (packet.proposal == null) throw new AssertionError("No stocked packet");
+                var need = PlanVerifier.initialExact(packet.proposal, packet.bindings, "T", 35, Map.of());
+                if (!need.equals(Map.of("raw", valueOf(35), "C", ONE)))
+                    throw new AssertionError("Paid for optional replenishment " + need);
+            }
+            if (b.reservedBytes() != 0) throw new AssertionError("Leaked optional packet");
+        }
+    }
+
     public static void main(String[] args) {
+        optionalSupplier();
         repeatedJoins();
         paymentHandoff();
         stockedPorts();

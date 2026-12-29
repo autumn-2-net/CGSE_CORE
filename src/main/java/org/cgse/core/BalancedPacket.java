@@ -22,7 +22,9 @@ final class BalancedPacket<K> implements AutoCloseable {
         final List<Action> waiting = new ArrayList<>();
         boolean queued, produces;
         // low/high bound the residual with every free term independently 0/1.
-        long opening, available, unit, low, high, max;
+        long opening, available, unit, low, high, max, balance;
+
+        boolean satisfied() { return balance == 0 || opening != 0 && balance > 0; }
     }
 
     private static final class Action {
@@ -49,7 +51,7 @@ final class BalancedPacket<K> implements AutoCloseable {
     private final List<Action> delayed = new ArrayList<>();
     private final List<Action> actions = new ArrayList<>();
     private final List<PlanStep> order = new ArrayList<>();
-    private int pending, scored, best, score = -1;
+    private int pending, scored, best, score = -1, unsatisfied;
     private boolean reverse, scheduling;
     private long memory;
     PlanStep proposal;
@@ -71,7 +73,8 @@ final class BalancedPacket<K> implements AutoCloseable {
         if (row == null) {
             row = new Row();
             row.opening = row.available = stock.getOrDefault(key, 0L);
-            row.low = row.high = target.equals(key) ? -output : row.opening / repeats;
+            row.balance = row.low = row.high = target.equals(key) ? -output : row.opening / repeats;
+            if (!row.satisfied()) unsatisfied++;
             materials.put(key, row);
             wake(row);
         }
@@ -108,6 +111,11 @@ final class BalancedPacket<K> implements AutoCloseable {
         for (var edge : action.terms) {
             Row row = edge.row;
             int fixed = value == -1 ? old : value;
+            if (fixed == 1) {
+                boolean before = row.satisfied();
+                row.balance += value == -1 ? -edge.amount : edge.amount;
+                if (before != row.satisfied()) unsatisfied += before ? 1 : -1;
+            }
             long change = fixed == 1 ? edge.amount : -edge.amount;
             if (change > 0) row.low += value == -1 ? -change : change;
             else row.high += value == -1 ? -change : change;
@@ -161,6 +169,10 @@ final class BalancedPacket<K> implements AutoCloseable {
             propagate(work.removeFirst());
             return false;
         }
+        // With free columns set to zero the selected rows may already
+        // balance. Schedule that packet before adding optional suppliers.
+        // A stocked carrier can otherwise be manufactured once per repeat.
+        if (unsatisfied == 0) return beginSchedule();
         Action branch = null;
         budget.operations(SCAN, 0, actions.size());
         for (var a : actions) if (a.value == -1) {
@@ -170,12 +182,15 @@ final class BalancedPacket<K> implements AutoCloseable {
             }
             if (branch == null || branch.priority < a.priority) branch = a;
         }
-        if (branch != null) {
-            marks.push(trail.size());
-            set(branch, 1);
-            return false;
-        }
+        if (branch == null) return true;
+        marks.push(trail.size());
+        set(branch, 1);
+        return false;
+    }
+
+    private boolean beginSchedule() {
         scheduling = true;
+        budget.operations(SCAN, 0, actions.size());
         for (var a : actions) if (a.value == 1) {
             pending++;
             ready.addLast(a);
