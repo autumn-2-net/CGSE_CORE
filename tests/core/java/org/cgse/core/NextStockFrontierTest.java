@@ -121,10 +121,16 @@ public final class NextStockFrontierTest {
                 for (long shortage : new long[] { 0, 1, unit }) {
                     var stock = Map.of("R", 4 * unit - shortage, "A", 2 * unit);
                     var b = new PlanningBudget(0, 120_000, 120_000, 8192, 64L << 20,
-                            () -> false, System::nanoTime, true);
+                            () -> false, System::nanoTime);
                     try (var work = catalog.begin("T", 7, stock, false, true, b)
                             .graphMode(GraphMode.FULL).conditionalPreviews(true)) {
-                        while (!work.step()) {}
+                        boolean closed = false;
+                        while (!work.step()) {
+                            var live = work.latest();
+                            if (closed) check(live.originalInfeasible() && live.plan() != null &&
+                                    !live.plan().conditionalPreview(), "exact stock judgment lost");
+                            closed |= live.originalInfeasible() && live.plan() != null && !live.plan().conditionalPreview();
+                        }
                         var plan = work.result().plan();
                         check(plan != null && plan.feasible() == (shortage == 0), b.diagnostics());
                         check(plan.missingExact().equals(shortage == 0 ? Map.of()

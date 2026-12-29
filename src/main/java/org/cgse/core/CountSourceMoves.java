@@ -18,7 +18,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
         final K key;
         final List<GraphRecipe<K>> choices = new ArrayList<>(), joint = new ArrayList<>();
         int raw, other, funded;
-        boolean indirect;
+        boolean indirect, independent, endpoints;
 
         Group(K key) { this.key = key; }
 
@@ -35,16 +35,43 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 else {
                     other++;
                     var input = producer.inputs().entrySet().iterator().next();
-                    if (PlanningInventory.exactAmount(stock, input.getKey()).compareTo(BigInteger.valueOf(input.getValue())) >= 0)
-                        funded++;
+                    var available = PlanningInventory.exactAmount(stock, input.getKey());
+                    if (displacing) {
+                        var producers = compiler.producers(input.getKey());
+                        independent |= available.signum() > 0 ||
+                                producers.size() != 1 ||
+                                !producers.get(0).inputs().containsKey(key);
+                    }
+                    if (available.compareTo(BigInteger.valueOf(input.getValue())) >= 0) funded++;
                 }
             }
+        }
+
+        boolean covered(GraphRecipe<K> choice) {
+            var pinned = preferences.get(key);
+            if (!endpoints) return choice == pinned;
+            // A mixed witness can end on a source without ever trying
+            // that source alone. Rebuild even the pinned endpoint to
+            // recover stock left over after rounding complete lots.
+            return pinned != null && choice != pinned && choice.inputs().keySet().equals(pinned.inputs().keySet()) &&
+                    pinned.outputs().get(key) >= choice.outputs().get(key) &&
+                    pinned.inputs().values().iterator().next() <= choice.inputs().values().iterator().next();
         }
 
         void ready() {
             if (choices.size() < 2) return;
             multiple = true;
-            if (exchange && raw > 0 && other > 0) substitutions.add(this);
+            if (exchange && raw > 0 && other > 0) {
+                substitutions.add(this);
+                // For an unsupplied return edge the only way to open
+                // this coordinate from outside its own output is to
+                // change the payment. A second source or any stock
+                // keeps the independent producer trial live.
+                if (displacing && order.singleInput() && raw == 1) {
+                    if (!independent) return;
+                    endpoints = key.equals(original.target());
+                }
+            }
             boolean split = raw > 1 && other > 0 || raw == 1 && funded > 1;
             stockChoice |= split;
             if (joint.size() >= 2) pairs.add(this);
@@ -78,7 +105,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private GraphRecipe<K> current;
     private PlanStep tail;
     private Group group;
-    private boolean exchange;
+    private boolean exchange, displacing;
     private final List<Group> substitutions = new ArrayList<>();
     private final Set<K> priced = new HashSet<>();
     // A candidate is offered before any local comparison. Only the
@@ -119,10 +146,14 @@ final class CountSourceMoves<K> implements AutoCloseable {
         recipes = original.recipes().values().iterator();
     }
 
-    /** A tight unit bound closes quantity improvement, not the set of
-     * currencies. Reprice each active raw input once, using the same lot
-     * cover and physical prefix as ordinary mixed-source substitution. */
-    void exchangeUnits() { exchange = true; }
+    // A scalar bound settles neither the currency nor the opening
+    // stock. Price the other inputs once each. On a single terminal
+    // face also test replacing that payment, even for a non-unit lot.
+    void exchangePayments() {
+        displacing = borrowed && order.onlyTerminal(payment);
+        exchange = displacing || PlanRetention.unitBill(original);
+    }
+
     void exploreAllocations() { splits = new CountSplitTrail(budget); }
 
     boolean step() {
@@ -257,9 +288,23 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 case TRIAL -> {
                     if (result.feasible()) return done();
                     if (exchange) {
+                        if (displacing && !anchored) {
+                            anchored = true;
+                            tail = original.steps();
+                            stage = Stage.ANCHOR;
+                            break;
+                        }
                         if (atGroup == substitutions.size()) {
                             atGroup = at = 0;
                             exchange = false;
+                            if (displacing) {
+                                preferences.clear();
+                                anchored = false;
+                                // A single independent decision is already
+                                // swept in full, including its pinned endpoint.
+                                normalize = substitutions.isEmpty() || !(moves.isEmpty() ||
+                                        moves.size() == 1 && moves.get(0).endpoints);
+                            }
                             break;
                         }
                         var g = substitutions.get(atGroup);
@@ -272,6 +317,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         priced.add(key);
                         build();
                         attempt.refillInput(key);
+                        if (displacing) attempt.displace(payment);
                     } else if (normalize) {
                         normalize = false;
                         build();
@@ -301,7 +347,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         var g = moves.get(atGroup);
                         if (at == g.choices.size()) { atGroup++; at = 0; break; }
                         var preferred = g.choices.get(at++);
-                        if (preferred == preferences.get(g.key)) break;
+                        if (g.covered(preferred)) break;
                         changed = g.key;
                         prior = preferences.put(changed, preferred);
                         build();
@@ -324,8 +370,10 @@ final class CountSourceMoves<K> implements AutoCloseable {
     }
 
     private void build() {
+        var pins = exchange && substitutions.get(atGroup).key.equals(original.target()) ?
+                Map.<K, GraphRecipe<K>>of() : preferences;
         attempt = pair == null ? CountPrefix.sourceAlternative(compiler, boundary, stock, external, excluded,
-                force, ignoreTargetStock, budget, order, credit, preferences) :
+                force, ignoreTargetStock, budget, order, credit, pins) :
                 CountPrefix.jointAlternative(compiler, boundary, stock, external, excluded,
                         force, ignoreTargetStock, budget, order, credit, pair);
     }

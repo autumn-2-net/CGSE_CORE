@@ -390,7 +390,7 @@ final class CountPayments<K> implements AutoCloseable {
                             if (sources == null) {
                         sources = new CountSourceMoves<>(compiler, base, stock, external, excluded, force, ignoreTarget,
                                 budget, order != null && order.get(request.target()) != null ? order : null);
-                        if (atPriceBound && PlanRetention.unitBill(base)) sources.exchangeUnits();
+                        if (atPriceBound) sources.exchangePayments();
                         if (exploreAllocations) sources.exploreAllocations();
                     }
                     done = sources.step();

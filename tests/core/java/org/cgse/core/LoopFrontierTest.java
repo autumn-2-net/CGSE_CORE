@@ -70,7 +70,44 @@ public final class LoopFrontierTest {
         if (b.reservedBytes() != 0) throw new AssertionError("Storage leaked");
     }
 
+    private static GraphRecipe<String> exchange(String from, long cost, String to, long yield) {
+        String name = from + "-" + to;
+        return new GraphRecipe<>(name, name, List.of(new GraphRecipe.Slot<>(from, cost)), Map.of(to, yield));
+    }
+
+    // Exchanging X and Y preserves the token total. With one raw in
+    // stock neither lot can open. A second raw enables three tokens,
+    // so a plan needing all three stocked X to deliver five is not
+    // minimal even though its single-unit bill is already optimal.
+    private static void roundedOpening(int permutation) {
+        var rows = new ArrayList<>(List.of(exchange("ore", 2, "X", 3), exchange("X", 1, "Y", 1),
+                exchange("Y", 1, "X", 1), exchange("X", 1, "goal", 1), exchange("ore", 3, "goal", 3)));
+        if (permutation == 1) Collections.reverse(rows);
+        if (permutation > 1) Collections.shuffle(rows, new Random(permutation));
+        var stock = Map.of("X", 3L, "ore", 1L);
+        var budget = new PlanningBudget(0, 180_000, 32L << 20, () -> false, System::nanoTime);
+        var work = new GraphPlanningWork<>(new GraphCompiler<>(rows), "goal", 5, stock, false, true, budget)
+                .catalysts(CatalystPolicy.MINIMAL);
+        try {
+            while (!work.step()) {}
+            var answer = work.result();
+            var openings = new HashSet<Map<String, Long>>();
+            var bills = new HashSet<Map<String, Long>>();
+            for (var offer : OpeningLifecycle.options(answer)) {
+                RefillWordPruningTest.literalVerify(offer, stock, Set.of());
+                openings.add(offer.initial());
+                bills.add(offer.missing());
+            }
+            var optimum = Map.of("ore", 1L);
+            if (!optimum.equals(answer.missing()) || !openings.contains(Map.of("X", 2L, "ore", 2L)) ||
+                    !bills.containsAll(List.of(optimum, Map.of("X", 2L), Map.of("Y", 2L))))
+                throw new AssertionError(permutation + " wrong opening " + openings + " for " + bills);
+        } finally { work.close(); }
+        if (budget.reservedBytes() != 0) throw new AssertionError("Stock workspace leaked");
+    }
+
     public static void main(String[] args) {
+        for (int i = 0; i < 8; i++) roundedOpening(i);
         for (int n : new int[]{2, 5, 8}) for (int held = 0; held <= n; held++)
             for (var reverse : List.of(false, true)) for (var force : List.of(true, false))
                 for (var explore : List.of(false, true)) run(n, held, reverse, force, explore);

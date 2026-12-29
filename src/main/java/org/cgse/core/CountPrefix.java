@@ -54,7 +54,7 @@ final class CountPrefix<K> implements AutoCloseable {
     private boolean pairTried, repair;
     private RefillPairCounts.Choice<K> jointChoice;
     private RefillCover<K> pair;
-    private K refillInput;
+    private K refillInput, displaced;
     private CountSplitTrail splits;
     void distribute(CountSplitTrail trail) { splits = trail; }
     private void bind(GraphRecipe<K> recipe) {
@@ -101,6 +101,11 @@ final class CountPrefix<K> implements AutoCloseable {
             else { result = original; phase = Phase.DONE; }
         }
     }
+
+    // In a price move, a new payment is a boundary of this trial. It may
+    // be reduced by an already funded producer, never opened recursively
+    // against fresh debt or shifted back to the coordinate being displaced.
+    void displace(K previous) { displaced = previous; }
 
     CountPrefix<K> refillInput(K key) { refillInput = key; return this; }
     CountPrefix<K> requestedSeeds(Map<K, Long> seeds) { requestedSeeds = seeds; return this; }
@@ -239,7 +244,7 @@ final class CountPrefix<K> implements AutoCloseable {
                     .compareTo(deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta)) >= 0) {
                 pair.close(); pair = null; phase = Phase.SOURCE; return false;
             }
-            if (splits != null && pair instanceof RefillBatchMixture<?>) sources = Collections.emptyIterator();
+            if ((splits != null || displaced != null) && pair instanceof RefillBatchMixture<?>) sources = Collections.emptyIterator();
             proposal = new Proposal(pair, delta); pair = null;
             keys = summary.delta().keySet().iterator(); outputSupport = true; phase = Phase.SUPPORT;
             return false;
@@ -680,6 +685,7 @@ final class CountPrefix<K> implements AutoCloseable {
             return false;
         var recipe = node.sources.get(0).recipe;
         if (recipe.hasInputReturns() || recipe.batchSensitiveInputs() || recipe.inputs().containsKey(original.target())) return false;
+        if (displaced != null && (expanding.equals(refillInput) || recipe.inputs().containsKey(displaced))) return false;
         var existing = recipes.get(recipe.id());
         if (existing != null && !existing.equals(recipe)) return false;
         directRuns = CheckedAmounts.ceilDiv(deficit(expanding, required.getOrDefault(expanding, BigInteger.ZERO), targetDelta),
@@ -745,6 +751,10 @@ final class CountPrefix<K> implements AutoCloseable {
             BigInteger next = deficit(input, need, proposal.delta);
             if (next.compareTo(previous) > 0) {
                 proposal.funded = false;
+                if (displaced != null && (input.equals(displaced) || expanding.equals(refillInput))) {
+                    finishComparison(false);
+                    return;
+                }
                 if (proposal.partialRuns != null && proposal.partialRuns.signum() > 0)
                     proposal.partialRuns = limitFunding(input, proposal.partialRuns, previous);
                 // First-ready ranks can hide a deeper, cheaper derivation.
@@ -752,7 +762,8 @@ final class CountPrefix<K> implements AutoCloseable {
                 // After applying it, every later expansion of that key again
                 // obeys the old rank guard. Finite preferences cannot turn a
                 // cyclic choice into an endlessly renewable rank exception.
-                if (order.rank(input) >= order.rank(expanding) && !preferred(expanding, proposal.recipe) && !restoringProduction()) {
+                if (!(displaced != null && input.equals(refillInput)) && order.rank(input) >= order.rank(expanding) &&
+                        !preferred(expanding, proposal.recipe) && !restoringProduction()) {
                     var from = order.get(expanding); var to = order.get(input);
                     // A goal word may enter a cycle once along its selected
                     // producer, stopping at a genuine feedback boundary rather

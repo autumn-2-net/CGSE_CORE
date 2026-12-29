@@ -67,7 +67,8 @@ final class RefillProducerOrder<K> implements AutoCloseable {
             Comparator.comparingInt(Source::nextOrdinal));
     private final Deque<Vertex> dfs = new ArrayDeque<>(), component = new ArrayDeque<>();
     private int phase, next, serial, outputSerial;
-    private boolean cyclic;
+    private boolean cyclic, joint, several;
+    private K terminal;
     private long memory;
 
     private Node building, propagating;
@@ -112,6 +113,8 @@ final class RefillProducerOrder<K> implements AutoCloseable {
         var node = indexed.get(key);
         return node != null && !node.sources.isEmpty();
     }
+    boolean singleInput() { return !joint; }
+    boolean onlyTerminal(K key) { return terminal != null && !several && terminal.equals(key); }
     boolean hasCycles() { return cyclic; }
     int rank(K key) { Node node = get(key); return node == null ? 0 : node.rank; }
 
@@ -132,7 +135,13 @@ final class RefillProducerOrder<K> implements AutoCloseable {
             if (next == nodes.size()) { next = 0; phase = 3; }
             else {
                 Node node = nodes.get(next++);
-                if (node.sources.isEmpty()) node.assign(0);
+                if (node.sources.isEmpty()) {
+                    if (!external.contains(node.key)) {
+                        several |= terminal != null;
+                        terminal = node.key;
+                    }
+                    node.assign(0);
+                }
                 else if (node.free) node.assign(1);
             }
         } else if (phase == 3 || phase == 5) {
@@ -161,6 +170,7 @@ final class RefillProducerOrder<K> implements AutoCloseable {
                     recipe.inputs().getOrDefault(building.key, 0L)) return;
             Source source = shared.get(recipe);
             if (source == null) {
+                joint |= !RefillBatchCounts.ordinary(recipe, building.key);
                 reserve(192); source = new Source(recipe); shared.put(recipe, source);
                 if (source.remaining != 0) { linking = source; inputs = recipe.inputs().keySet().iterator(); }
             }
