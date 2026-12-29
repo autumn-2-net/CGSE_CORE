@@ -20,17 +20,12 @@ final class CountBranchWorkspace {
     static long model(RecipeCountModel<?> model, int guards) {
         long n = model.recipes.size(), keys = model.keys.size();
         long rows = model.constraints.size() + (long) guards;
-        // Only the general search builds the lexicographic partition. It
-        // can hold two sibling lists per column and two bounds per prefix.
-        long siblings = n <= 64 && keys <= 96 ? 24L * n * (n + guards) : 0;
         // Allow half the fixed space for small words. The remainder covers
         // branch state, snapshots and scratch. Count vectors, material maps,
         // row references and physical ports scale with the original model.
         long bytes = (128L << 10) + 1536L * n + 768L * keys + 192L * rows +
-                64L * (model.incidences + n + keys) + siblings;
-        // Keep the previous admission ceiling for large sparse preprocessing.
-        // Word growth and the independent solver reservations are not capped.
-        return Math.min(PREPROCESSING_LIMIT, pages(bytes));
+                64L * (model.incidences + n + keys);
+        return pages(bytes);
     }
 
     // Lifted words can outlive their source before the first worker turn.

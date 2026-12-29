@@ -306,11 +306,6 @@ final class CountQuickSolve implements AutoCloseable {
                 binary = null;
                 if (value != null || impossible) return finish(value, impossible);
             }
-            if ((reduction.variables() > 48 || reduction.rows().size() > 192) &&
-                    !ExactRevisedProgram.extendsDenseAdmission(reduction.variables(), reduction.rows())) {
-                phase = 7;
-                return false;
-            }
             BigInteger[] objective = new BigInteger[reduction.variables()];
             Arrays.fill(objective, BigInteger.ONE.negate());
             linear = new ExactLinearProgram(objective.length, reduction.rows(), objective, budget);

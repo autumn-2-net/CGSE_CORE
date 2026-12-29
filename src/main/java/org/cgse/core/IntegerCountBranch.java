@@ -28,7 +28,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     final Map<K, Long> stock, seeds;
     final Set<K> external;
     final boolean preserve, force;
-    boolean preprocessingOnly;
+    private long partitionMemory;
+    private boolean linearCoordinates, finiteLinear;
     private boolean sampled, sampling;
     // Park only an exact fractional result. The numerical matrix has
     // already been released or transferred into an optional hint.
@@ -211,7 +212,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         this.external = external;
         this.preserve = preserve;
         this.force = force;
-        preprocessingOnly = model.recipes.size() > 64 || model.keys.size() > 96;
         this.budget = budget;
         scheduleContinuations = new CountScheduleContinuations<>(model, budget);
         this.started = started;
@@ -525,7 +525,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             } else {
                 partitionCounts();
                 closeRejectedCursor();
-                state = preprocessingOnly ? State.UNRESOLVED : State.DEAD;
+                // A declined partition leaves unexplored count vectors.
+                state = owesCoverage() ? State.UNRESOLVED : State.DEAD;
             }
             supportSearch.close();
             supportSearch = null;
@@ -761,7 +762,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             groups.close();
             groups = null;
             if (counts != null) {
-                if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
+                if (refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
                 learnContradiction();
@@ -777,7 +778,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             components.close();
             components = null;
             if (counts != null) {
-                if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
+                if (refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
                 learnContradiction();
@@ -827,7 +828,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             conditioning = null;
             if (impossible) learnContradiction();
             else if (counts != null) {
-                if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
+                if (refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else partition = new CountPartition(reduction.rows(), reduction.lower(), reduction.upper(), budget);
             return;
@@ -838,7 +839,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             partition.close();
             partition = null;
             if (counts != null) {
-                if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
+                if (refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else {
                 startMatching();
@@ -854,7 +855,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (viewSearch == null || !viewSearch.retain(reduction, binary)) binary.close();
             binary = null;
             if (counts != null) {
-                if (!preprocessingOnly && refineSupport()) state = State.SPLIT;
+                if (refineSupport()) state = State.SPLIT;
                 else beginScheduling();
             } else if (impossible) {
                 learnContradiction();
@@ -992,8 +993,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
             compiled = true;
-            preprocessingOnly = (reduction.variables() > 64 || reduction.rows().size() > 512) &&
-                    !ExactRevisedProgram.extendsDenseAdmission(reduction.variables(), reduction.rows()) && !mediumBooleanLp();
             if (!proofTask) lowerCost = PlanPreference.compiledLowerBound(model, reduction, lower, seeds, budget);
             if (proofTask) {
                 modelViews = CountModelViews.create(linearConstraints, lower, upper, budget);
@@ -1058,9 +1057,9 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 return;
             }
         }
-        if (linear.probing() && status == ExactLinearProgram.Result.UNKNOWN && !preprocessingOnly) {
+        if (linear.probing() && status == ExactLinearProgram.Result.UNKNOWN) {
             linear.close();
-            ordinaryLinear(true);
+                ordinaryLinear();
             return;
         }
         ExactRational[] point = reducedLinear ? reduction.expand(linear.point()) : linear.point();
@@ -1171,10 +1170,10 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void acceptCuts(List<ExactLinearProgram.Constraint> cuts) {
-        // Small finite or strongly eliminated allocation domains benefit from early tableau cuts.
+        // Separate finite allocations early and defer open domains until after repair.
         // Keep the original LP point as a separate, resumable repair view.
         if (cuts.isEmpty() && sharedBasis != null && current.isEmpty() && !repairExhausted &&
-                earlyCutDomain()) {
+                finiteLinear) {
             ExactRational[] local = reducedLinear ? Arrays.stream(reduction.representatives()).mapToObj(i -> coverPoint[i]).toArray(ExactRational[]::new) : coverPoint;
             cuts = CountGomory.separate(sharedBasis, local, budget);
             if (!cuts.isEmpty()) {
@@ -1201,17 +1200,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             inheritHint(this);
             beginLinear();
         }
-    }
-
-    private boolean earlyCutDomain() {
-        if (mediumBooleanLp()) return true;
-        if (reduction.variables() > 64) return false;
-        BigInteger[] low = reduction.lower(), high = reduction.upper();
-        boolean eliminated = 2 * reduction.variables() <= model.recipes.size();
-        for (int i = 0; i < low.length; i++) if (high[i] == null ||
-                !eliminated && high[i].subtract(low[i]).compareTo(BigInteger.valueOf(8)) > 0)
-            return false;
-        return true;
     }
 
     private void afterBoolean() {
@@ -1385,7 +1373,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             sampled = true;
             // Before the large portfolio, try an integral vertex or a
             // separator. Fractional solutions feed the regular LP turn.
-            if (reuseLinear() && startProbe()) {
+            if (startProbe()) {
                 sampling = true;
                 return;
             }
@@ -1536,13 +1524,27 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             PlanRetention.optional(budget, "lp_inherit", () -> inheritedHint = parent.sharedHint.retain());
     }
 
-    private boolean reuseLinear() {
-        // The tiny LP path has no tableau caching cost and stable tie breaking.
-        return (model.recipes.size() + 2L) * (model.constraints.size() + 2L) > 256;
+    private void selectLinearCoordinates() {
+        if (linearCoordinates) return;
+        // Keep Boolean allocation columns stable across sibling bound changes.
+        // A retained point, its cuts and every retry share the same coordinates.
+        BigInteger[] low = reduction.lower(), high = reduction.upper();
+        boolean binary = true, finite = true;
+        for (int i = 0; i < low.length; i++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            if (high[i] == null) {
+                binary = finite = false;
+                break;
+            }
+            if (low[i].signum() < 0 || high[i].compareTo(BigInteger.ONE) > 0) binary = false;
+        }
+        finiteLinear = finite;
+        reducedLinear = !binary && reduction.variables() != model.recipes.size();
+        linearCoordinates = true;
     }
 
     private boolean startProbe() {
-        reducedLinear = !mediumBooleanLp() && reduction.variables() != model.recipes.size();
+        selectLinearCoordinates();
         try {
             linear = ExactLinearProgram.probe(relaxationRows(),
                     reducedLinear ? reduction.objective(model.objective(true)) : model.objective(true),
@@ -1560,23 +1562,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             deferred = null;
             return;
         }
-        boolean reuse = reuseLinear();
         // A row extension has its own replay. Never repeat a failed
         // numerical visit on exactly the same root and bounds.
-        if ((!sampled || !relaxationCuts.isEmpty()) && inheritedBasis == null &&
-                (preprocessingOnly || reuse) && startProbe()) return;
-        if (preprocessingOnly) finishCountSearch();
-        else ordinaryLinear(reuse);
+        if ((!sampled || !relaxationCuts.isEmpty()) && inheritedBasis == null && startProbe()) return;
+        ordinaryLinear();
     }
 
-    private void ordinaryLinear(boolean reuse) {
-        // Leave columns in place when a small Boolean change would
-        // otherwise renumber an ancestor's exact basis.
-        reducedLinear = reuse && !mediumBooleanLp() && reduction.variables() != model.recipes.size();
+    private void ordinaryLinear() {
+        selectLinearCoordinates();
+        boolean same = reducedLinear ? !inheritedBasisOriginal && reduction.coordinates().equals(inheritedCoordinates) :
+                inheritedBasisOriginal;
         linear = new ExactLinearProgram(reducedLinear ? reduction.variables() : model.recipes.size(),
                 relaxationRows(),
                 reducedLinear ? reduction.objective(model.objective(true)) : model.objective(true), budget,
-                reuse && (reducedLinear ? !inheritedBasisOriginal && reduction.coordinates().equals(inheritedCoordinates) : inheritedBasisOriginal) ? inheritedBasis : null, reuse);
+                same ? inheritedBasis : null, true);
         if (inheritedBasis != null) {
             inheritedBasis.close();
             inheritedBasis = null;
@@ -1722,16 +1721,6 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
         }
         viewSearch.feedback(origin, outcome, Math.max(0, measuredWork() - candidateStarted), improved);
-    }
-
-    private boolean mediumBooleanLp() {
-        if (model.recipes.size() < 64 || model.recipes.size() > 128 || reduction.rows().size() > 512) return false;
-        BigInteger[] low = reduction.lower(), high = reduction.upper();
-        for (int i = 0; i < low.length; i++) {
-            budget.check();
-            if (low[i].signum() < 0 || high[i] == null || high[i].compareTo(BigInteger.ONE) > 0) return false;
-        }
-        return true;
     }
 
     private List<ExactLinearProgram.Constraint> relaxationRows() {
@@ -2262,23 +2251,61 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     private void partitionCounts() {
         if (partitioned) return;
         partitioned = true;
-        // Large models get optional arithmetic preprocessing, not an enlarged
-        // general branch tree. An undecided candidate remains UNKNOWN.
-        if (preprocessingOnly) return;
-        // Disjoint lexicographic siblings cover every OTHER integer vector.
-        // An undecided fixed vector stays owned by this retained branch.
-        var prefix = new ArrayList<>(current);
-        int[] coordinates = ratioCoordinates != null ? ratioCoordinates : compiled ? reduction.representatives() : java.util.stream.IntStream.range(0, counts.length).toArray();
-        for (int i : coordinates) {
-            if (counts[i].compareTo(lower[i]) > 0) enqueue(prefix, bound(i, counts[i].subtract(BigInteger.ONE), false));
-            if (upper[i] == null || counts[i].compareTo(upper[i]) < 0) enqueue(prefix, bound(i, counts[i].add(BigInteger.ONE), true));
-            prefix.add(bound(i, counts[i], false));
-            prefix.add(bound(i, counts[i], true));
+        // Price the actual siblings and their exact prefix guards.
+        // A fixed coordinate can still guard a later free one.
+        int[] coordinates = ratioCoordinates != null ? ratioCoordinates : compiled ? reduction.representatives() : null;
+        int n = coordinates == null ? counts.length : coordinates.length;
+        long bytes = 0;
+        int last = 0;
+        for (int j = 0; j < n; j++) {
+            budget.operation(PlanningBudget.Operation.SCAN, 0);
+            int i = coordinates == null ? j : coordinates[j];
+            int siblings = (counts[i].compareTo(lower[i]) > 0 ? 1 : 0) +
+                    (upper[i] == null || counts[i].compareTo(upper[i]) < 0 ? 1 : 0);
+            if (siblings == 0) continue;
+            // Two shared prefix bounds, one bound and an immutable
+            // reference array per sibling plus its construction scratch.
+            long prefixSize = current.size() + 2L * j;
+            if (prefixSize + 1 > Integer.MAX_VALUE - 8L) return;
+            long added = 896L * (j - last) + siblings * (512L + 16L * (prefixSize + 1));
+            if (added > Long.MAX_VALUE - bytes) return;
+            bytes += added;
+            last = j;
         }
-        // Set only after a genuine partition of the count domain. The
-        // partitioned flag also names auxiliary and preprocessing-only work.
+        if (bytes != 0) {
+            if (!budget.tryReserveSpare(bytes)) return;
+            int previous = children.size();
+            try {
+                var prefix = new ArrayList<>(current);
+                for (int j = 0; j <= last; j++) {
+                    budget.operation(PlanningBudget.Operation.SCAN, 0);
+                    int i = coordinates == null ? j : coordinates[j];
+                    boolean below = counts[i].compareTo(lower[i]) > 0;
+                    boolean above = upper[i] == null || counts[i].compareTo(upper[i]) < 0;
+                    if (below) enqueue(prefix, bound(i, counts[i].subtract(BigInteger.ONE), false));
+                    if (above) enqueue(prefix, bound(i, counts[i].add(BigInteger.ONE), true));
+                    if (j == last) break;
+                    prefix.add(bound(i, counts[i], false));
+                    prefix.add(bound(i, counts[i], true));
+                }
+                partitionMemory = bytes;
+            } finally {
+                if (partitionMemory == 0) {
+                    children.subList(previous, children.size()).clear();
+                    budget.release(bytes);
+                }
+            }
+        }
+        // Disjoint siblings cover every OTHER vector only after the
+        // entire partition exists. The retained cursor owns this vector.
         if (owesCoverage() && !speculativeCandidate() && (scheduling != null || counts == rejectedCounts))
             partitionCursor = counts;
+    }
+
+    void clearChildren() {
+        children.clear();
+        budget.release(partitionMemory);
+        partitionMemory = 0;
     }
 
     private void closeRejectedCursor() {
@@ -2362,6 +2389,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     }
 
     private void enqueue(List<ExactLinearProgram.Constraint> prefix, ExactLinearProgram.Constraint constraint) {
+        budget.wordOperations(0, prefix.size());
         var next = new ArrayList<>(prefix);
         next.add(constraint);
         children.add(List.copyOf(next));
@@ -2395,6 +2423,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        clearChildren();
         releaseExecutionConflicts();
         candidateFeedback(CountViewSearch.CandidateOutcome.UNRESOLVED);
         if (auxiliaryLcg != null) auxiliaryLcg.close();

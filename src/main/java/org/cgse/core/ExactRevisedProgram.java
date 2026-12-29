@@ -40,16 +40,12 @@ final class ExactRevisedProgram implements AutoCloseable {
     private ExactLinearProgram.Result result;
     private boolean hot;
 
-    static boolean suitable(int variables, List<ExactLinearProgram.Constraint> rows) {
-        if (variables > 1024 || rows.size() > 1024) return false;
-        long terms = rows.stream().mapToLong(row -> row.terms().size()).sum();
-        return terms <= 32768 && terms * 5 < (long) variables * rows.size();
-    }
-
-    /** Do not turn an optional sparse fallback into a larger dense branch search. */
-    static boolean extendsDenseAdmission(int variables, List<ExactLinearProgram.Constraint> rows) {
-        return (variables > 384 || rows.size() > 512 || (variables + 2L) * (rows.size() + 2L) > 65536) &&
-                suitable(variables, rows);
+    static long workspace(int n, int m, long entries) {
+        // Structural, slack and phase-I artificial columns share one index space.
+        if (n < 0 || m < 0 || entries < 0 || n + 2L * m > Integer.MAX_VALUE - 8L)
+            return Long.MAX_VALUE;
+        long base = 4096L + 1024L * (n + 3L * m);
+        return entries > (Long.MAX_VALUE - base) / 384L ? Long.MAX_VALUE : base + 384L * entries;
     }
 
     ExactRevisedProgram(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] objective, PlanningBudget budget) {
@@ -62,14 +58,18 @@ final class ExactRevisedProgram implements AutoCloseable {
 
     ExactRevisedProgram(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] objective,
                         PlanningBudget budget, ExactLinearProgram.Basis ancestor, Match match) {
+        this(variables, rows, objective, budget, ancestor, match, ExactLinearProgram.matrix(rows, budget, false).entries());
+    }
+
+    ExactRevisedProgram(int variables, List<ExactLinearProgram.Constraint> rows, BigInteger[] objective,
+                        PlanningBudget budget, ExactLinearProgram.Basis ancestor, Match match, long entries) {
         n = variables;
         m = rows.size();
         this.rows = rows;
         this.objective = objective;
         this.budget = budget;
-        long entries = rows.stream().mapToLong(row -> row.terms().size()).sum();
-        long bytes = 4096L + 1024L * (n + 3L * m) + 384L * entries;
-        if (n > 1024 || m > 1024 || entries > 32768 || !budget.tryReserve(bytes)) {
+        long bytes = workspace(n, m, entries);
+        if (bytes == Long.MAX_VALUE || !budget.tryReserve(bytes)) {
             result = ExactLinearProgram.Result.UNKNOWN;
             return;
         }
@@ -119,7 +119,7 @@ final class ExactRevisedProgram implements AutoCloseable {
                 entering = -1;
             }
             int total = phase == 0 ? n + 2 * m : n + m;
-            for (int end = Math.min(total, pricing + 64); pricing < end; pricing++) {
+            for (int end = pricing + Math.min(64, total - pricing); pricing < end; pricing++) {
                 charge();
                 if (occupied.get(pricing)) continue;
                 ExactRational reduced = cost(pricing).subtract(dotColumn(pricing, dual));

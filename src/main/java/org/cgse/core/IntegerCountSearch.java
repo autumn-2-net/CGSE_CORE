@@ -721,7 +721,7 @@ final class IntegerCountSearch<K> implements AutoCloseable {
                 }
             }
             if (handedOff) for (var child : branch.children) enqueue(child, branch);
-            branch.children.clear();
+            branch.clearChildren();
             if (handedOff && (branch.state == IntegerCountBranch.State.SPLIT || branch.cursorClosed))
                 closePartition(branch);
             if (duplicateAuxiliary(branch)) {

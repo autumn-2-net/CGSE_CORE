@@ -141,7 +141,8 @@ final class ExactLinearProgram implements AutoCloseable {
     private final int rows, variables;
     private ExactRational[][] table;
     private int[] basic, nonbasic;
-    private int phase, pivotRow = -1, pivotColumn, cell;
+    private int phase, pivotRow = -1, pivotColumn;
+    private long entries, cell;
     private ExactRational divisor;
     private ExactRational.ProductQuotient rowFactor;
     private int factorRow = -1;
@@ -183,9 +184,7 @@ final class ExactLinearProgram implements AutoCloseable {
             entries += degree;
             if (row.upper() == null) return null;
         }
-        long replay = 2L * n + m + entries;
-        if (coupled == 0 || replay + CountSparseRelaxation.setupWork(n, m, entries)
-                >= (coupled + 2L) * (n + 2L)) return null;
+        if (!numericalCandidate(n, m, entries, coupled)) return null;
         long bytes = 2048L + 768L * ((long) n + m);
         long available = budget.availableBytes() - bytes;
         if (ancestor != null && !ancestor.fitsProjection(n, m, entries, available, budget)) ancestor = null;
@@ -320,42 +319,62 @@ final class ExactLinearProgram implements AutoCloseable {
     ExactLinearProgram(int variables, List<Constraint> constraints, BigInteger[] objective, PlanningBudget budget, Basis ancestor, boolean keepBasis, boolean allowPricing) {
         this.allowPricing = allowPricing;
         this.variables = variables;
-        var requestedRows = constraints;
-        constraints = distinctRows(variables, constraints, budget);
-        if (ancestor != null && (ancestor.variables != variables || !Arrays.equals(ancestor.objective, objective))) ancestor = null;
-        // The exact revised snapshot stores only a basis index vector.
-        // A changed RHS does not alter dual feasibility for fixed A and c.
-        // Preserve the CURRENT b, including a loosening in a sibling.
-        var match = ExactRevisedProgram.match(ancestor, constraints, budget);
-        boolean rhs = match != null;
-        if (ancestor != null && !rhs && !retainsConstraints(constraints, ancestor.constraints, budget)) ancestor = null;
-        List<Constraint> combined = constraints;
-        if (ancestor != null && !rhs) {
-            var union = new ArrayList<>(ancestor.constraints);
-            var known = new HashSet<>(ancestor.constraints);
-            for (var row : constraints) if (known.add(row)) union.add(row);
-            combined = List.copyOf(union);
-            if (ancestor.revised == null && (combined.size() > 512 || (combined.size() + 2L) * (variables + 2L) > 65_536) || combined.size() > 1024) {
-                ancestor = null;
-                combined = constraints;
-            }
-        }
-        this.constraints = rhs ? match.rows : List.copyOf(combined);
-        inputRows = this.constraints.equals(requestedRows) ? null : List.copyOf(requestedRows);
-        this.objective = objective.clone();
         this.budget = budget;
         this.keepBasis = keepBasis;
+        this.objective = objective.clone();
+        if (ancestor != null && (ancestor.variables != variables || !Arrays.equals(ancestor.objective, objective))) ancestor = null;
+        // Only a revised index vector can survive a change to the RHS.
+        // Keep the current b, including a loosening in a sibling.
+        var match = ExactRevisedProgram.match(ancestor, constraints, budget);
+        Matrix model = null;
+        if (match != null) {
+            model = matrix(match.rows, budget, false);
+            budget.note("count_revised_matrix", "reuse_indices_only; rows=" + model.rows.size());
+        } else if (ancestor != null) {
+            model = extension(ancestor, constraints, budget);
+            if (model == null) ancestor = null;
+        }
+        if (model == null) model = matrix(constraints, budget, true);
+        this.constraints = List.copyOf(model.rows);
         rows = this.constraints.size();
-        if (ancestor == null && variables >= 64 && variables <= 128 && rows <= 256) {
+        entries = model.entries;
+        inputRows = this.constraints.equals(constraints) ? null : List.copyOf(constraints);
+        long revised = ExactRevisedProgram.workspace(variables, rows, entries);
+        if (ancestor == null && revised <= budget.availableBytes() &&
+                numericalCandidate(variables, rows, entries, model.coupled) &&
+                !CountSparseRelaxation.economical(variables, rows, entries) &&
+                CountNumericRelaxation.workspaceBytes(variables, rows) <= budget.availableBytes()) {
             propose(true);
             return;
         }
-        if (ancestor != null && ancestor.revised != null) {
-            if (rhs) budget.note("count_revised_matrix", "reuse_indices_only; rows=" + rows);
-            sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget, ancestor, match);
-            return;
+        startTable(ancestor, match);
+    }
+
+    private static boolean numericalCandidate(int n, int m, long entries, int coupled) {
+        if (coupled == 0 || n <= 0 || entries >= Integer.MAX_VALUE) return false;
+        long replay = 2L * n + m + entries;
+        return replay + CountSparseRelaxation.setupWork(n, m, entries) < (coupled + 2L) * (n + 2L);
+    }
+
+    private static Matrix extension(Basis ancestor, List<Constraint> rows, PlanningBudget budget) {
+        long count = rows.size() + (long) ancestor.constraints.size();
+        long scratch = 256L + 192L * count;
+        if (count > Integer.MAX_VALUE - 8L || !budget.tryReserveSpare(scratch)) return null;
+        try {
+            if (!retainsConstraints(rows, ancestor.constraints, budget)) return null;
+            var union = new ArrayList<>(ancestor.constraints);
+            var known = new HashSet<>(ancestor.constraints);
+            for (var row : rows) {
+                budget.wordOperations(0, row.terms().size());
+                if (known.add(row)) union.add(row);
+            }
+            var model = matrix(union, budget, false);
+            long bytes = ancestor.revised == null ? denseBytes(ancestor.variables, model.rows.size()) :
+                    ExactRevisedProgram.workspace(ancestor.variables, model.rows.size(), model.entries);
+            return bytes != Long.MAX_VALUE && bytes - scratch <= budget.availableBytes() ? model : null;
+        } finally {
+            budget.release(scratch);
         }
-        startTable(ancestor);
     }
 
     private void propose(boolean cold) {
@@ -372,13 +391,13 @@ final class ExactLinearProgram implements AutoCloseable {
         proposal = null;
         budget.note("count_numeric_proposal", "basis=" + (basis != null) + "; exact_reconstruction_required");
         if (basis != null) {
-            sparse = new ExactRevisedProgram(variables, constraints, objective, budget);
+            sparse = new ExactRevisedProgram(variables, constraints, objective, budget, null, null, entries);
             if (sparse.reconstruct(basis)) return false;
             sparse.close();
             sparse = null;
         }
         if (!coldProposal) return finish(Result.UNKNOWN);
-        startTable(null);
+        startTable(null, null);
         return result != null;
     }
 
@@ -391,23 +410,36 @@ final class ExactLinearProgram implements AutoCloseable {
         return cells > (Long.MAX_VALUE - index) / 768L ? Long.MAX_VALUE : cells * 768L + index;
     }
 
-    private void startTable(Basis ancestor) {
-        long cells = (rows + 2L) * (variables + 2L);
+    private boolean startRevised(Basis ancestor, ExactRevisedProgram.Match match) {
+        sparse = new ExactRevisedProgram(variables, constraints, objective, budget, ancestor, match, entries);
+        if (sparse.result() == null) return true;
+        sparse.close();
+        sparse = null;
+        return false;
+    }
+
+    private void startTable(Basis ancestor, ExactRevisedProgram.Match match) {
         long bytes = denseBytes(variables, rows);
-        if (variables > 384 || rows > 512 || cells > 65_536 || !budget.tryReserve(bytes)) {
-            if (ExactRevisedProgram.suitable(variables, this.constraints))
-                sparse = new ExactRevisedProgram(variables, this.constraints, this.objective, budget);
-            else if (allowPricing && variables >= 64) {
-                priced = new ExactColumnProgram(variables, this.constraints, objective, budget);
-                pricingTried = true;
-            } else result = Result.UNKNOWN;
-            budget.note("count_lp_admission", "dense_cells=" + cells + "; dense_bytes=" + bytes + "; sparse=" + (sparse != null));
+        long revised = ExactRevisedProgram.workspace(variables, rows, entries);
+        boolean sparseFirst = ancestor != null ? ancestor.revised != null :
+                revised < bytes && CountSparseRelaxation.economical(variables, rows, entries);
+        if (sparseFirst) {
+            if (startRevised(ancestor, match)) return;
+            ancestor = null;
+        }
+        if (bytes == Long.MAX_VALUE || !budget.tryReserve(bytes)) {
+            if (!sparseFirst && revised != Long.MAX_VALUE && startRevised(null, null)) return;
+            if (!startPricing()) result = Result.UNKNOWN;
+            budget.note("count_lp_admission", "dense_bytes=" + bytes + "; revised_bytes=" + revised + "; pricing=" + (priced != null));
             return;
         }
         memory = bytes;
         try {
             table = new ExactRational[rows + 2][variables + 2];
-            for (ExactRational[] row : table) Arrays.fill(row, ExactRational.ZERO);
+            for (ExactRational[] row : table) {
+                budget.wordOperations(0, row.length);
+                Arrays.fill(row, ExactRational.ZERO);
+            }
             basic = new int[rows];
             nonbasic = new int[variables + 1];
             if (ancestor != null) {
@@ -441,22 +473,30 @@ final class ExactLinearProgram implements AutoCloseable {
         }
     }
 
-    private static List<Constraint> distinctRows(int variables, List<Constraint> rows, PlanningBudget budget) {
-        // Propagation often repeats the original unary upper bounds. Retain
-        // the first occurrence so these equal rows do not double the basis.
-        if (variables < 64 || variables > 128 || rows.size() > 1024) return rows;
+    record Matrix(List<Constraint> rows, long entries, int coupled) {}
+
+    // One scan prices all representations. A cold start may fold repeated
+    // propagation rows. Keep the caller's order for restoring dual weights.
+    static Matrix matrix(List<Constraint> rows, PlanningBudget budget, boolean distinct) {
         long bytes = 128L + 96L * rows.size();
-        if (!budget.tryReserve(bytes)) return rows;
+        boolean index = distinct && rows.size() > 1 && budget.tryReserveSpare(bytes);
         try {
-            Set<Constraint> distinct = new LinkedHashSet<>();
+            Set<Constraint> unique = index ? new LinkedHashSet<>() : null;
+            long terms = 0;
+            int coupled = 0;
             for (var row : rows) {
-                budget.check();
-                budget.charge(row.terms().size());
-                distinct.add(row);
+                budget.operation(PlanningBudget.Operation.SCAN, 0);
+                int degree = row.terms().size();
+                if (unique != null) {
+                    budget.wordOperations(0, degree);
+                    if (!unique.add(row)) continue;
+                }
+                if (degree > 1) coupled++;
+                terms += degree;
             }
-            return distinct.size() == rows.size() ? rows : List.copyOf(distinct);
+            return new Matrix(unique == null || unique.size() == rows.size() ? rows : List.copyOf(unique), terms, coupled);
         } finally {
-            budget.release(bytes);
+            if (index) budget.release(bytes);
         }
     }
 
@@ -528,7 +568,7 @@ final class ExactLinearProgram implements AutoCloseable {
                 sparse.close();
                 sparse = null;
                 if (!coldProposal) return finish(Result.UNKNOWN);
-                startTable(null);
+                startTable(null, null);
                 return result != null;
             }
             result = sparse.result();
@@ -674,9 +714,12 @@ final class ExactLinearProgram implements AutoCloseable {
             // Declining optional scratch must not change LP admission.
             if (budget.tryReserve(768)) factorMemory = 768;
         }
-        int columns = variables + 2, cells = (rows + 2) * columns;
-        for (int part = 0; part < 256 && cell < cells; part++, cell++) {
-            int i = cell / columns, j = cell % columns;
+        int columns = variables + 2;
+        long end = (rows + 2L) * columns;
+        long until = Math.min(end, cell + 256);
+        budget.wordOperations(0, (int) (until - cell));
+        for (; cell < until; cell++) {
+            int i = (int) (cell / columns), j = (int) (cell % columns);
             if (i == pivotRow || j == pivotColumn || table[i][pivotColumn].signum() == 0 || table[pivotRow][j].signum() == 0) continue;
             chargePivot(table[i][j], table[pivotRow][j], table[i][pivotColumn], divisor);
             if (factorMemory != 0 && factorRow != i) {
@@ -690,7 +733,7 @@ final class ExactLinearProgram implements AutoCloseable {
                     table[pivotRow][j].multiply(table[i][pivotColumn]).divide(divisor);
             table[i][j] = table[i][j].subtract(change);
         }
-        if (cell < cells) return;
+        if (cell < end) return;
         // The column entries are about to be replaced; do not retain an old
         // multiplier alongside the next pivot's optional fraction.
         rowFactor = null;
@@ -738,14 +781,14 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private boolean startPricing() {
-        // Pricing is a fallback for large sparse models, not an extra toll on
-        // every small LP. Every master still checks the full original catalog.
-        if (!allowPricing || pricingTried || variables < 128) return false;
+        // Restricted masters cannot start another generator. No column
+        // can improve an empty catalog.
+        if (!allowPricing || pricingTried || variables == 0) return false;
         pricingTried = true;
         releaseTable();
         point = certificate = optimumDual = null;
         result = null;
-        priced = new ExactColumnProgram(variables, constraints, objective, budget);
+        priced = new ExactColumnProgram(constraints, objective, entries, budget);
         return true;
     }
 
@@ -799,7 +842,8 @@ final class ExactLinearProgram implements AutoCloseable {
     }
 
     private boolean finish(Result value) {
-        if (value == Result.UNKNOWN && !numericalTried && variables >= 16 && table != null) {
+        if (value == Result.UNKNOWN && !numericalTried && variables > 0 && table != null &&
+                ExactRevisedProgram.workspace(variables, rows, entries) - memory <= budget.availableBytes()) {
             releaseTable();
             propose(false);
             return false;
