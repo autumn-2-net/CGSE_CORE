@@ -420,7 +420,7 @@ final class CountViewSearch implements AutoCloseable {
     // An advertised completion must fit the same grant that resume() can
     // actually open. Otherwise the owner can requeue an unchanged view
     // forever with the last few work units still unspent.
-    private long continuationGrant(long allowance) {
+    long continuationGrant(long allowance) {
         return Math.min(allowance, budget.remainingWork() / 4);
     }
 

@@ -89,6 +89,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     int coverRounds;
     CountQuickSolve sourceFace;
     int sourceFaceAttempt;
+    private long faceAllowance = -1, faceCheckpoint;
     boolean compileRecovery = true;
     CountMeetInMiddle matching;
     boolean matchingScout, matchingScouted;
@@ -108,7 +109,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
     // Rejection returns to exactly the same caller as a view yielding no point.
     enum AfterView {
         NONE, PREPARE, REDUCE, CONGRUENCE, DIAGRAM, YIELD, PORTFOLIO, GROUPS,
-        BOOLEAN, RESUME_LP, PACKING, MATCH, LINEAR
+        BOOLEAN, RESUME_LP, PACKING, MATCH, LINEAR, SOURCE_FACE
     }
     AfterView viewStage = AfterView.NONE, viewCandidateStage = AfterView.NONE;
     CountLcg auxiliaryLcg;
@@ -586,9 +587,11 @@ final class IntegerCountBranch<K> implements AutoCloseable {
         }
         if (viewStage != AfterView.NONE) {
             long before = viewSearch.packingService();
+            long mark = viewStage == AfterView.SOURCE_FACE ? budget.threadTicks() : 0;
             boolean done;
             try { done = viewSearch.step(); }
             finally {
+                if (viewStage == AfterView.SOURCE_FACE) recordFaceView(mark);
                 if (viewStage == AfterView.PACKING)
                     packingServiceCredit += Math.min(viewSearch.packingService() - before, Long.MAX_VALUE - packingServiceCredit);
             }
@@ -607,12 +610,13 @@ final class IntegerCountBranch<K> implements AutoCloseable {
                 long completion = viewSearch.roundingCompletionQuantum();
                 if (completion == 0 && continuation == AfterView.CONGRUENCE) completion = viewSearch.allocationCompletionQuantum();
                 if (completion == 0) completion = viewSearch.messageCompletionQuantum();
+                if (continuation == AfterView.SOURCE_FACE)
+                    completion = Math.min(completion, faceAllowance - PlanningBudget.units(faceTicks));
                 if (completion > 0) {
                     // Finish the owned candidate completion window, then
                     // return to the same parked continuation. All work still
                     // spends its captured local and shared request ceilings.
-                    viewSearch.resume(completion);
-                    viewStage = continuation;
+                    resumeView(continuation, completion);
                 } else afterViewSearch(continuation);
             }
             return;
@@ -674,14 +678,28 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             return;
         }
         if (sourceFace != null) {
+            // A restricted face can only propose a witness. If an original-domain
+            // frontier is still live, share one fixed continuation window with it.
+            if (faceAllowance < 0) {
+                faceAllowance = viewSearch != null && viewSearch.retained() ?
+                        viewSearch.continuationGrant(262_144) : 262_144;
+            }
             long before = budget.threadTicks();
             boolean complete;
             try {
-                complete = PlanningBudget.units(faceTicks) >= 262_144 || sourceFace.step();
+                complete = PlanningBudget.units(faceTicks) >= faceAllowance || sourceFace.step();
             } finally {
                 faceTicks += budget.threadTicks() - before;
             }
-            if (!complete) return;
+            if (!complete) {
+                if (PlanningBudget.units(faceTicks - faceCheckpoint) >= CountPortfolioPolicy.MAX_QUANTUM) {
+                    faceCheckpoint = faceTicks;
+                    long grant = Math.min(CountPortfolioPolicy.MAX_QUANTUM, faceAllowance - PlanningBudget.units(faceTicks));
+                    if (grant > 0 && viewSearch != null && viewSearch.resumable(grant))
+                        resumeView(AfterView.SOURCE_FACE, grant);
+                }
+                return;
+            }
             counts = reduction.expand(sourceFace.counts());
             sourceFace.close();
             sourceFace = null;
@@ -689,7 +707,8 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             if (counts != null) beginScheduling();
             else {
                 if (sourceFaceAttempt++ == 1) {
-                    faceTicks = 0;
+                    faceTicks = faceCheckpoint = 0;
+                    faceAllowance = -1;
                     sourceFace = CountQuickSolve.sourceFace(reduction.rows(), reduction.lower(), reduction.upper(), budget, true);
                 }
                 if (sourceFace == null) packing = new CountPacking(reduction.rows(), reduction.lower(), reduction.upper(), budget);
@@ -1617,6 +1636,20 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             }
         }
         congruence = new CountCongruence(reduction.rows(), reduction.variables(), budget);
+    }
+
+    private void resumeView(AfterView continuation, long grant) {
+        long mark = continuation == AfterView.SOURCE_FACE ? budget.threadTicks() : 0;
+        try { viewSearch.resume(grant); }
+        finally { if (continuation == AfterView.SOURCE_FACE) recordFaceView(mark); }
+        viewStage = continuation;
+    }
+
+    // Include admission and continuation costs in the local window. Only
+    // deltas survive a handoff: another worker has its own thread clock.
+    private void recordFaceView(long mark) {
+        faceTicks += budget.threadTicks() - mark;
+        faceCheckpoint = faceTicks;
     }
 
     private void afterStructure() {
@@ -2621,7 +2654,7 @@ final class IntegerCountBranch<K> implements AutoCloseable {
             case MATCH -> beginMatchingScout();
             case LINEAR -> beginLinear();
             case PREPARE -> prepareDirect();
-            case REDUCE, PACKING -> { } // The owning stack is still on the branch.
+            case REDUCE, PACKING, SOURCE_FACE -> { } // The owning stack is still on the branch.
         }
     }
 
