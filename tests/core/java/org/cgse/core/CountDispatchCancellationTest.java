@@ -44,11 +44,8 @@ public final class CountDispatchCancellationTest {
             var compiler = new GraphCompiler<>(recipes);
             try (var search = new IntegerCountSearch<>(compiler, "goal", 1, stock, Map.of(), Set.of(), Set.of(), false, true,
                     budget, 0, null, false)) {
-                while (true) {
-                    if (!search.step()) continue;
-                    if (!search.paused()) throw new AssertionError("Handoff cutoff not reached");
-                    search.resume();
-                }
+                while (!search.step()) {}
+                throw new AssertionError("Handoff cutoff not reached");
             } catch (CancellationException expected) {
                 if (timeout) throw expected;
             } catch (PlanningBudget.Exhausted expected) {

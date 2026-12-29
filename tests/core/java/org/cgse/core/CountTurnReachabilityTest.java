@@ -44,14 +44,15 @@ public final class CountTurnReachabilityTest {
         budget.proofJournal(journal);
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "P7", 1,
                 stock, Map.of(), Set.of(), Set.of(), false, true, budget, 0)) {
-            if (slice != 0) search.scout(32768);
-            int turns = 0;
-            while (true) {
-                if (!search.step()) continue;
-                if (!search.paused()) break;
-                check(++turns < 200, "stalled count search");
-                if (slice != 0 && turns <= 3) search.resumeBounded(slice);
-                else search.resume();
+            if (slice == 0) {
+                while (!search.step()) {}
+            } else {
+                var queue = new AnytimeQueue(budget);
+                queue.add(search, (long) slice * PlanningBudget.WORK_SCALE, 0);
+                boolean done = false;
+                while (!done) try (var visit = queue.select().begin()) {
+                    do { done = search.step(); } while (!done && !visit.yielded());
+                }
             }
             if (working == 2) {
                 check(search.infeasible() && search.result() == null, "lost two-token contradiction");

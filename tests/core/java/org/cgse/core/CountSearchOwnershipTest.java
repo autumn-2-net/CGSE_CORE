@@ -41,9 +41,7 @@ public final class CountSearchOwnershipTest {
                                                      PlanningBudget budget) {
         var search = new IntegerCountSearch<>(compiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
                 false, true, budget, STARTED);
-        search.scout(1);
-        while (!search.step()) {}
-        check(search.paused(), "Fixture did not retain a live frontier");
+        check(!search.step(), "Fixture did not retain a live frontier");
         return search;
     }
 
@@ -75,10 +73,10 @@ public final class CountSearchOwnershipTest {
             check(proofs.forModel(model).contains(localClause), "Local clause lost its recipe-coordinate translation");
             check(((CountConflictPool) get(search, "choiceConflicts")).snapshot().contains(requiredTransition(model, 8)),
                     "Incoming order clause was not translated into the retained columns");
-            long ceiling = number(search, "allowance");
+            long paid = budget.searchWork();
             check(search.joinFullSearch(full, "G", 1, stock, Map.of(), Set.of(), Set.of(), false, true,
-                    budget, STARTED, proofs) == IntegerCountSearch.Handoff.DECLINED && number(search, "allowance") == ceiling,
-                    "Repeated handoff renewed a granted turn");
+                    budget, STARTED, proofs) == IntegerCountSearch.Handoff.DECLINED && budget.searchWork() == paid,
+                    "Repeated handoff repeated work");
             finish(search, recipes, stock, fuel >= 9);
         }
         check(budget.reservedBytes() == 0, "Joined search leaked a model or branch");
@@ -127,7 +125,7 @@ public final class CountSearchOwnershipTest {
             budget.reserve(held);
             try { check(join(search, full, stock, budget, proofs) == IntegerCountSearch.Handoff.DECLINED, "Memory admission bypassed"); }
             finally { budget.release(held); }
-            check(get(search, "proofs") == null && search.paused(), "Declined memory mutated live ownership");
+            check(get(search, "proofs") == null && !(boolean) get(search, "complete"), "Declined memory mutated live ownership");
             // An unrelated recipe outside the full goal closure changes no premise.
             var unrelated = new ArrayList<>(recipes);
             unrelated.add(new GraphRecipe<>("irrelevant", "irrelevant", List.of(new GraphRecipe.Slot<>("U", 1)), Map.of("V", 1L)));
@@ -180,10 +178,7 @@ public final class CountSearchOwnershipTest {
 
     private static void finish(IntegerCountSearch<String> search, List<GraphRecipe<String>> recipes,
                                Map<String, Long> stock, boolean expected) {
-        do {
-            if (search.paused()) search.resume();
-            while (!search.step()) {}
-        } while (search.paused());
+        while (!search.step()) {}
         var plan = search.result();
         check(expected ? plan != null : plan == null && search.infeasible(), "Changed conclusion after handoff");
         if (plan != null) {

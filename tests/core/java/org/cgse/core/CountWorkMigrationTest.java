@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Test only the coordinator's 1:3 decision. Each supplier pays a fixed number of real SCANs. */
+/** Raw paid service, not the number of slices, determines the next lane. Each supplier pays a fixed number of real SCANs. */
 public final class CountWorkMigrationTest {
     static Object field(Object owner, String name) throws Exception {
         var f = owner.getClass().getDeclaredField(name);
@@ -20,7 +20,7 @@ public final class CountWorkMigrationTest {
     static long inject(IntegerCountBranch<String> branch, int scans) {
         var b = branch.budget;
         var mark = b.threadTicks();
-        branch.run(4096, List.of(), List.of(), List.of(), null, () -> {
+        branch.run(List.of(), List.of(), List.of(), null, () -> {
             b.operations(PlanningBudget.Operation.SCAN, 0, scans);
             return true;
         });
@@ -59,7 +59,7 @@ public final class CountWorkMigrationTest {
             var take = IntegerCountSearch.class.getDeclaredMethod("take", int.class, int.class);
             take.setAccessible(true);
             var chosen = ((List<IntegerCountBranch<String>>) take.invoke(owner, 1, 4)).get(0);
-            boolean expected = deferred <= normal / 3;
+            boolean expected = deferred <= normal;
             match = chosen.deferredVisit == expected;
             System.out.printf("normal=%d/%d branches deferred=%d/%d branches total=%d expectedDelayed=%s actualDelayed=%s%n",
                     normal, regular.length, deferred, delayed.length, total, expected, chosen.deferredVisit);
@@ -71,10 +71,12 @@ public final class CountWorkMigrationTest {
 
     public static void main(String[] args) throws Exception {
         int mismatch = 0;
+        if (!sample(new int[]{2}, new int[]{8})) mismatch++;
+        if (!sample(new int[]{2}, new int[]{2, 2, 2, 2})) mismatch++;
         if (!sample(new int[]{15}, new int[]{8})) mismatch++;
         if (!sample(new int[]{5, 5, 5}, new int[]{8})) mismatch++;
         if (!sample(new int[]{24}, new int[]{8})) mismatch++;
         if (!sample(new int[]{24}, new int[]{2, 2, 2, 2})) mismatch++;
-        if (mismatch != 0) throw new AssertionError("continuation service mismatch " + mismatch + "/4");
+        if (mismatch != 0) throw new AssertionError("continuation service mismatch " + mismatch + "/6");
     }
 }

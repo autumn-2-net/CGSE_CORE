@@ -191,11 +191,7 @@ public final class CountRatioForestTest {
             var b = budget(500_000);
             try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1, stock,
                     Map.of(), Set.of(), Set.of(), false, true, b, System.nanoTime())) {
-                do {
-                    while (!search.step()) {}
-                    if (!search.paused()) break;
-                    search.resume();
-                } while (true);
+                while (!search.step()) {}
                 var plan = search.result();
                 check(plan != null && plan.feasible() && !search.infeasible(), "Lost alternate startup");
                 check(b.diagnostics().contains("count_ratio_point"), "Did not attempt ratio point");

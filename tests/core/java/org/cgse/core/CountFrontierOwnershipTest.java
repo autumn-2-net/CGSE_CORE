@@ -5,7 +5,7 @@ package org.cgse.core;
 import java.math.BigInteger;
 import java.util.*;
 
-/** Directed scheduling boundary probes. Only the transfer mode mounts an interrupted parent. */
+/** A live frontier consumes changed proof revisions without paying twice for validation. */
 public final class CountFrontierOwnershipTest {
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
@@ -17,61 +17,8 @@ public final class CountFrontierOwnershipTest {
         return field.get(owner);
     }
 
-    private static void set(Object owner, String key, Object value) throws ReflectiveOperationException {
-        var field = owner.getClass().getDeclaredField(key);
-        field.setAccessible(true);
-        field.set(owner, value);
-    }
-
     private static GraphRecipe<String> one(String id, String in, String out) {
         return new GraphRecipe<>(id, id, List.of(new GraphRecipe.Slot<>(in, 1)), Map.of(out, 1L));
-    }
-
-    private static void transfer(boolean next) throws Exception {
-        var b = new PlanningBudget(0, 40_000_000, 40_000_000, 8192, 256L << 20, () -> false, System::nanoTime, next);
-        var recipes = List.of(one("a", "A", "T"), one("b", "B", "T"));
-        var full = new GraphCompiler<>(recipes);
-        var stock = Map.of("A", 1L, "B", 1L);
-        var w = new GraphPlanningWork<>(full, "T", 2, stock, false, true, b).catalysts(CatalystPolicy.MINIMAL);
-        long started = (long) read(w, "started");
-        try (var views = new GraphStockViewPortfolio<>(full, "T", 2, stock, Set.of(), Map.of(), Set.of(),
-                false, true, CatalystPolicy.MINIMAL, b, started);
-             var counts = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "T", 2, stock, Map.of(),
-                     Set.of(), Set.of(), false, true, b, started)) {
-            var q = new QuantityAnalysis<>(full, "T", 2, stock, Set.of(), Map.of(), Set.of(), b, true);
-            set(w, "quantities", q);
-            while (!q.readyForHeavyAnalysis()) check(!q.step(), "fixture ended before heavy quantity handoff");
-            check(!q.hasBinaryChoices() && q.scoutCountsBeforeHeavyAnalysis(), "fixture did not admit late scout");
-            counts.scout(1);
-            while (!counts.step()) {}
-            long paid = (long) read(counts, "work");
-            check(counts.paused() && paid > 0, "fixture did not retain paid frontier");
-            set(read(views, "neighborhood"), "search", counts);
-            set(views, "paused", true);
-            set(w, "stockView", views);
-            set(w, "stockViewTried", true);
-            set(w, "stockPausedAt", b.searchWork());
-            set(w, "initialSourcesChecked", true);
-            set(w, "quantityDeferred", true);
-            set(w, "quickSearchStarted", b.searchWork());
-            set(w, "quickSearchAllowance", q.quickSearchAllowance());
-            b.charge(q.quickSearchAllowance());
-            System.out.println("transfer retained_work=" + paid + " next=" + next);
-            w.step();
-            check(read(w, "countSearch") == counts, "missed transfer or substituted a fresh count search");
-            check(read(read(views, "neighborhood"), "search") == null, "old owner retained a second reference");
-            long ceiling = (long) read(counts, "allowance");
-            check(ceiling > paid && ceiling - paid <= 524288, "transferred scout exceeded first grant " + ceiling);
-            while (!w.step()) {}
-            var plan = w.result();
-            check(plan.feasible() && plan.initial().equals(stock) && plan.patternTimesExact().size() == 2,
-                    "expected one A and one B to fund T twice");
-            PlanVerifier.verify(plan);
-            PlanVerifier.verifyRuntimeInventory(plan);
-        } finally {
-            w.close();
-            check(b.reservedBytes() == 0, "handoff leak " + b.reservedBytes());
-        }
     }
 
     private static CountConflict floor(int recipes, int boost) {
@@ -107,30 +54,18 @@ public final class CountFrontierOwnershipTest {
                 check(counts.admitted(), "missing primary model");
                 CountConflictPool pool = (CountConflictPool) read(counts, "choiceConflicts");
                 check(pool.snapshot().size() == 16, "first read did not import the comparison facts");
-                counts.scout(1);
-                while (!counts.step()) {}
-                check(counts.paused(), "fixture ended before transfer");
+                var exchange = (OrderProofs<?>.Exchange) read(counts, "exchange");
                 long previous = pool.revision();
                 long first = b.searchWork();
-                counts.resumeBounded(1);
-                long imported = b.searchWork() - first;
-                check(pool.revision() == previous, "fixture changed the destination pool before observation");
-                while (!counts.step()) {}
-                check(counts.paused(), "fixture ended before second transfer");
-                previous = pool.revision();
-                first = b.searchWork();
-                counts.resumeBounded(1);
-                long repeated = b.searchWork() - first;
-                System.out.println("exchange next=" + next + " first=" + imported + " repeated=" + repeated
-                        + " grant=1 revision=" + previous);
-                check(pool.revision() == previous, "fixture imported changed facts on second observation");
-                while (!counts.step()) {}
-                check(counts.paused(), "fixture ended before new fact");
+                exchange.receive();
+                exchange.receive();
+                check(pool.revision() == previous && b.searchWork() == first,
+                        "Same ordered proof payload translated twice without a change");
+                check(!counts.step(), "Fixture ended before new fact");
                 previous = pool.revision();
                 proofs.publish(proofs.model, List.of(floor(18, 16)));
-                counts.resumeBounded(1);
-                check(pool.revision() > previous, "changed revision never reached the retained consumer");
-                check(repeated == 0 && imported == 0, "same ordered proof payload was translated again without a change");
+                exchange.receive();
+                check(pool.revision() > previous, "Changed revision never reached the retained consumer");
             }
         }
         check(b.reservedBytes() == 0, "exchange leak " + b.reservedBytes());
@@ -173,7 +108,6 @@ public final class CountFrontierOwnershipTest {
 
     public static void main(String[] args) throws Exception {
         for (boolean next : new boolean[]{false, true}) {
-            transfer(next);
             exchange(next);
             validation(next);
         }

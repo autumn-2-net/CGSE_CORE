@@ -37,9 +37,7 @@ public final class CountStartupTransferTest {
         long started=System.nanoTime();
         try(var search=new IntegerCountSearch<>(local,"T",2,stock,Map.of(),Set.of(),Set.of(),preserve,true,b,started);
             var proofs=new OrderProofs<String>(null,b)) {
-            search.scout(1);
-            while(!search.step()) {}
-            if (!search.paused()) throw new AssertionError("no resumable state");
+            if (search.step()) throw new AssertionError("no resumable state");
             var disposition=search.joinFullSearch(dest,"T",2,stock,seeds,Set.of(),excluded,preserve,true,b,started,proofs);
             boolean transferred=disposition==IntegerCountSearch.Handoff.TRANSFERRED;
             if (transferred) while (!search.step()) {}

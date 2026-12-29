@@ -21,7 +21,6 @@ public final class ConflictComparisonWorkTest {
         boolean match;
         try (var owner = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "T", 1, stock,
                 Map.of(), Set.of(), Set.of(), false, true, b, 0L, null, false)) {
-            owner.scout(256);
             var pending = (Deque<IntegerCountBranch<String>>) CountWorkMigrationTest.field(owner, "pending");
             var branch = pending.removeFirst();
             if (branch.model.recipes.size() != 64) throw new AssertionError("unexpected model size");
@@ -36,10 +35,10 @@ public final class ConflictComparisonWorkTest {
             long recorded = (long) CountWorkMigrationTest.field(owner, "work");
             long expected = 4L * (2L * n + (long) n * (n - 1));
             if (ticks != expected) throw new AssertionError("unexpected conflict cost " + ticks + "/" + expected);
-            boolean done = owner.step();
-            System.out.printf("conflicts=%d mergeTicks=%d expectedLocal=%d observedLocal=%d nextStepDone=%s paused=%s%n",
-                    n, ticks, PlanningBudget.units(ticks), recorded, done, owner.paused());
-            match = recorded == PlanningBudget.units(ticks) && (recorded < 256 || done && owner.paused());
+            long global = b.searchWork();
+            System.out.printf("conflicts=%d mergeTicks=%d expectedLocal=%d observedLocal=%d global=%d%n",
+                    n, ticks, PlanningBudget.units(ticks), recorded, global);
+            match = recorded == PlanningBudget.units(ticks) && global >= recorded;
         }
         if (b.reservedBytes() != 0) throw new AssertionError("lifetime");
         return match;
@@ -48,6 +47,6 @@ public final class ConflictComparisonWorkTest {
     public static void main(String[] args) throws Exception {
         boolean ok = sample(0);
         ok &= sample(64);
-        if (!ok) throw new AssertionError("charged conflict checks missing from local scout allowance");
+        if (!ok) throw new AssertionError("charged conflict checks missing from owner accounting");
     }
 }
