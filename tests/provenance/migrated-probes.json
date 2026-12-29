@@ -1002,6 +1002,24 @@
       "migration": "Restore the exact 1699-column sparse combination, import into the destination solver and apply the affine coordinate change with a +3 bound. Verify the source derivation and retained workspace independently.",
       "source_artifact_sha256": "3af3935d5d22b1323a5c2f056c3a0a00e49e5f6ce98b95b64d67356add2ba62e",
       "original_sha256_lf": "af3ac807bc7045221bc1764e0d55ffa3806a2789d838ae9f6d988e9b562edb6d"
+    },
+    {
+      "id": "LpProposalSafety-29664a8d90f0",
+      "original_path": "probes/java/solver-next-20261004/LpProposalSafety-29664a8d90f0/LpProposalSafety.java",
+      "replacement": "core/java/org/cgse/core/HistoricalNumericalSafetyTest.java",
+      "class": "org.cgse.core.HistoricalNumericalSafetyTest",
+      "migration": "Replay 1200 scaled endpoint boxes, checking exact coordinates in integer thirds, and reject a floating-point endpoint separated by only 2^-100. Restore numerical handoffs, cancellation and request limits.",
+      "source_artifact_sha256": "29664a8d90f0cd6c5fd704a0a46cf468ecee6f40b097bc468cdec6cd5cf70319",
+      "original_sha256_lf": "beae5899aec3e297069acebe3def380a97c187ffbb2a18eeaecd31514fa504dd"
+    },
+    {
+      "id": "NumericSafetyProbe-1d7fb07fede4",
+      "original_path": "probes/java/solver-adaptive-20261003/NumericSafetyProbe-1d7fb07fede4/NumericSafetyProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalNumericalSafetyTest.java",
+      "class": "org.cgse.core.HistoricalNumericalSafetyTest",
+      "migration": "Reconstruct nonnegative integer multipliers from numerical hints in 5000 scaled Boolean models. Validate each exact contradiction by exhaustive assignments and exercise refusal, resource stops and cancellation.",
+      "source_artifact_sha256": "1d7fb07fede4cef046a27af6d4556693f93aff347dc10e5638ad2b3c07ee7359",
+      "original_sha256_lf": "215375820f96ec6a82d8a4cf9785fab8a5b3499db19b544c894e0e06533cd157"
     }
   ]
 }
