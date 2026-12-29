@@ -60,6 +60,7 @@ final class AllocationSearch<K> {
     private boolean lastWasWalk;
     private DemandExpansion<K> expansion;
     private LinearMacroCompilation<K> macros;
+    private boolean linearChain;
     private GraphPlan<K> result;
     private final List<GraphCompiler.QuantityCertificate<K>> certificates;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
@@ -158,7 +159,8 @@ final class AllocationSearch<K> {
                 BigInteger targetGoal = BigInteger.valueOf(amount).add(force ? reserve.max(PlanningInventory.exactAmount(stock, target)) : reserve);
                 required.put(target, targetGoal);
                 requiredSeeds.forEach((key, count) -> required.merge(key, BigInteger.valueOf(count), BigInteger::max));
-                expansion = new DemandExpansion<>(relevant, held, required, external, budget);
+                expansion = new DemandExpansion<>(macros == null ? relevant : macros.recipes(),
+                        held, required, external, budget);
                 phase = 4;
                 if (compiler.mode() == GraphMode.FULL)
                     walk = CapturedStockFrontier.fixed(recipes, items.keySet(), key -> Math.max(1L, items.get(key).unit),
@@ -168,9 +170,13 @@ final class AllocationSearch<K> {
         }
         if (phase == 5) {
             if (!macros.step()) return false;
-            relevant.clear();
-            relevant.putAll(macros.recipes());
-            recipes.addAll(relevant.values());
+            // The physical verifier keeps the original catalog. Synthetic
+            // actions are only visible to the prefix and allocation searches.
+            if (!macros.hasMacros()) {
+                macros.close();
+                macros = null;
+            }
+            recipes.addAll(macros == null ? relevant.values() : macros.recipes().values());
             phase = 1;
             return false;
         }
@@ -267,7 +273,17 @@ final class AllocationSearch<K> {
             }
             GraphRecipe<K> recipe = discovering.next();
             if (excluded.contains(recipe.id())) return;
-            relevant.putIfAbsent(recipe.id(), recipe);
+            if (relevant.putIfAbsent(recipe.id(), recipe) == null && !linearChain &&
+                    LinearMacroCompilation.linear(recipe)) {
+                // Such a handoff requires a linear producer and consumer.
+                // Exclusions can turn multiple producers into a single source.
+                K input = recipe.inputs().keySet().iterator().next();
+                if (!target.equals(input) && !requiredSeeds.containsKey(input)) {
+                    var upstream = compiler.producers(input);
+                    linearChain = upstream.size() == 1 ? LinearMacroCompilation.linear(upstream.get(0))
+                            : !upstream.isEmpty() && !excluded.isEmpty();
+                }
+            }
             BigInteger count = CheckedAmounts.ceilDiv(goals.get(discoveringKey), BigInteger.valueOf(recipe.outputs().get(discoveringKey)));
             for (var input : recipe.inputs().entrySet()) {
                 budget.check();
@@ -277,7 +293,7 @@ final class AllocationSearch<K> {
             return;
         }
         if (pending.isEmpty()) {
-            if (relevant.size() >= 32) {
+            if (linearChain) {
                 macros = new LinearMacroCompilation<>(relevant, target, requiredSeeds.keySet(), budget);
                 phase = 5;
             } else {

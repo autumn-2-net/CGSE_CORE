@@ -28,13 +28,15 @@ public final class AllocationWorkTest {
         long own = 0, other = 0;
         boolean cancelled = false;
         try {
+            // A rounded display counter carries fractional ticks across calls.
+            // Charge only this actor's raw deltas, then round its total once.
             for (int step = 0; ; step++) {
-                long before = budget.threadSearchWork();
+                long before = budget.threadSearchTicks();
                 boolean done;
                 try { done = search.step(); }
                 finally {
-                    own += budget.threadSearchWork() - before;
-                    if (search.searchWork() != own) throw new AssertionError("Lost allocation work");
+                    own += budget.threadSearchTicks() - before;
+                    if (search.searchWork() != PlanningBudget.units(own)) throw new AssertionError("Lost allocation work");
                 }
                 if (done) {
                     if (interrupt || search.result() == null || !search.result().feasible())
@@ -44,10 +46,10 @@ public final class AllocationWorkTest {
                     break;
                 }
                 if (step < 3) {
-                    long shared = budget.searchWork();
+                    long shared = budget.searchTicks();
                     budget.operation(PlanningBudget.Operation.SCAN, 4096);
-                    other += budget.searchWork() - shared;
-                    if (search.searchWork() != own) throw new AssertionError("Paused turn consumed another strategy's work");
+                    other += budget.searchTicks() - shared;
+                    if (search.searchWork() != PlanningBudget.units(own)) throw new AssertionError("Paused turn consumed another strategy's work");
                     if (interrupt && step == 2) cancel.set(true);
                 }
             }
@@ -57,7 +59,8 @@ public final class AllocationWorkTest {
         } finally {
             search.discard();
         }
-        if (cancelled != interrupt || other == 0 || budget.searchWork() != own + other)
+        if (cancelled != interrupt || other != 3L * PlanningBudget.Operation.SCAN.ticks ||
+                budget.searchTicks() != own + other || budget.searchWork() != PlanningBudget.units(own + other))
             throw new AssertionError("Shared request accounting changed");
         if (budget.reservedBytes() != 0) throw new AssertionError("Allocation workspace leaked");
     }
