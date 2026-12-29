@@ -103,7 +103,9 @@ public final class RefillOpeningTest {
                 }
                 var result = search.publication();
                 require(result.result() == GraphPlan.Result.MISSING_INPUT);
-                if (limit == 1 << 12) require(result.missingExact().equals(reference.missingExact()));
+                // A constrained run may publish an improved, independently checked bill.
+                if (limit == 1 << 12) reference.missingExact().forEach((k, n) ->
+                        require(result.missingExact().getOrDefault(k, BigInteger.ZERO).compareTo(n) <= 0));
                 verify(result);
                 for (var option : result.alternatives()) verify(option);
                 if (!shared && limit > 1 << 18) {
@@ -128,8 +130,8 @@ public final class RefillOpeningTest {
     private static void noDoubleCredit() {
         var reference = original();
         var budget = new PlanningBudget(0, 1 << 18, () -> false);
-        try (var attempt = new RefillOpening<>(graph(true), reference, PUSH, STOCK,
-                Set.of(), Map.of(), Set.of(), true, budget, false)) {
+        try (var attempt = CountFunding.entry(graph(true), reference, PUSH, STOCK,
+                Set.of(), Map.of(), Set.of(), true, budget)) {
             // Both producers can individually spend the single C. Their combined payment is impossible.
             while (!attempt.step()) { }
             require(attempt.result() == null);
@@ -146,12 +148,9 @@ public final class RefillOpeningTest {
                 Map.of("A", 6, "B", 15), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = new PlanningBudget(0, 1 << 16, () -> false);
         var skip = excluded ? Set.of("A") : Set.<String>of();
-        try (var attempt = new RefillOpening<>(graph(shared), original, PUSH, STOCK,
-                Set.of(), Map.of(), skip, true, budget, true)) {
-            // End the search turn after the quote. Only its exact assembly
-            // may finish. No new stock search may start in this interval.
-            boolean done = attempt.step();
-            while (!done) done = attempt.step(false);
+        try (var attempt = CountFunding.entry(graph(shared), original, PUSH, STOCK,
+                Set.of(), Map.of(), skip, true, budget)) {
+            while (!attempt.step()) {}
             if (shared || excluded) require(attempt.result() == null);
             else {
                 require(attempt.result() != null);

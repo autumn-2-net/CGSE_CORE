@@ -22,9 +22,8 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private RefillPreviewSelection<K> canonicalSelection;
     private RefillRescheduling<K> rescheduling;
     private RefillPublication<K> replacement;
-    private RefillOpening<K> opening;
-    private long openingLimit;
-    private boolean tightened, competingSources, compareOpening;
+    private CountFunding<K> opening;
+    private boolean tightened, compareOpening;
 
     RefillPlanningSearch<K> retainTrades(boolean enabled) { retainTrades = enabled; return this; }
     private final GraphCompiler<K> compiler;
@@ -67,7 +66,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     private GraphSourceRanking<K> prefixRanking;
     private long prefixStarted, prefixAllowance;
     private boolean prefixProposal;
-    private RefillTerminalSearch<K> terminalSearch;
+    private CountFunding<K> terminalSearch;
     private boolean terminalTried;
     private Map<K, Long> requestedSeeds;
 
@@ -125,7 +124,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 if (next == null) { terminalSearch.close(); terminalSearch = null; return finish(); }
                 // The restored and fully charged terminal plan is the new
                 // primary even if there is no grant left to rank the old bill.
-                memory += terminalSearch.takeResultCharge();
+                memory += terminalSearch.takeCharge();
                 if (next.feasible()) result = next;
                 else merge(result, next, next);
                 terminalSearch.close(); terminalSearch = null;
@@ -133,9 +132,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                 return false;
             }
             if (opening != null) {
-                // A paid word may complete its independent replay under
-                // the owner budget even when speculative search must stop.
-                if (!opening.step(service.work() < openingLimit)) return false;
+                if (!opening.step()) return false;
                 var next = opening.result();
                 if (next != null) {
                     memory += opening.takeCharge();
@@ -251,12 +248,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                         if (outputs != null && outputs.hasNext()) {
                             var entry = outputs.next();
                             if (entry.getValue() > producing.inputs().getOrDefault(entry.getKey(), 0L)) {
-                                if (produced.contains(entry.getKey())) {
-                                    // Only competing sources reachable from this order justify
-                                    // a full allocation search in place of fixed-cycle recovery.
-                                    var node = order == null ? null : order.get(entry.getKey());
-                                    if (node != null && node.sources.size() > 1) competingSources = true;
-                                } else { reserve(64); produced.add(entry.getKey()); }
+                        if (produced.add(entry.getKey())) reserve(64);
                             }
                         } else if (recipes.hasNext()) {
                             producing = recipes.next(); outputs = producing.outputs().entrySet().iterator();
@@ -449,7 +441,6 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
     }
 
     private boolean startOpening() {
-        // Attempt one finite entry payment inside the existing view allowance.
         // Never project an assumed startup quantity into a proof or a cache.
         if (!retainTrades || components.isEmpty() ||
                 boundaryKeys.size() != original.missingExact().size() || compiler.mode() != GraphMode.FULL ||
@@ -459,9 +450,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         var entry = options.get(0);
         if (boundaryKeys.size() > entry.inputs().size() || excluded.contains(entry.id())) return false;
         compareOpening = entry.executionOutputs().getOrDefault(original.target(), 0L) >= original.amount();
-        openingLimit = service.work() + (allowance - service.work()) / 4;
-        opening = new RefillOpening<>(compiler, original, entry, trialStock, external, requestedSeeds, excluded,
-                force, budget, competingSources);
+        opening = CountFunding.entry(compiler, original, entry, trialStock, external, requestedSeeds, excluded, force, budget);
         return true;
     }
 
@@ -657,14 +646,13 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
         if (canonicalDeficits != null) { canonicalDeficits.close(); canonicalDeficits = null; }
         canonicalSelection = null; closeReplacement();
         budget.failureDetail(failure);
-        if (!terminalTried && phase >= 2 && compiler.catalog().size() > 512 && !terminal.isEmpty() &&
-                result.missingExact().keySet().stream().anyMatch(key -> !external.contains(key) && !terminal.contains(key)) &&
-                budget.claimTerminalProjection()) {
+        if (!terminalTried && phase >= 2 && !terminal.isEmpty() && !result.feasible() &&
+                result.missingExact().keySet().stream().anyMatch(key -> !external.contains(key) && !terminal.contains(key))) {
             terminalTried = true;
             if (restoring != null) { restoring.close(); restoring = null; }
             if (supplyView != null) { supplyView.close(); supplyView = null; }
-            terminalSearch = new RefillTerminalSearch<>(compiler, result, trialStock, external, terminal, excluded, force, budget)
-                    .requestedSeeds(requestedSeeds);
+            terminalSearch = CountFunding.terminals(compiler, result, trialStock, requestedSeeds, external,
+                    terminal, excluded, force, budget);
             return false;
         }
         done = true;

@@ -258,7 +258,8 @@ final class CountDemandSearch<K> implements AutoCloseable {
     }
 
     private boolean prepare() {
-        model = parent != null ? parent.terminalView(external) :
+        model = sharedRows != null ? sharedRows.terminalView(external) :
+                parent != null ? parent.terminalView(external) :
                 physicalSupply != null ? RecipeCountModel.terminalProposal(compiler, target, amount, stock,
                         seeds, external, excluded, force, budget) :
                 RecipeCountModel.create(compiler, target, amount, stock, seeds, external, excluded, force, budget);
@@ -527,7 +528,9 @@ final class CountDemandSearch<K> implements AutoCloseable {
         return false;
     }
 
-    private RecipeCountModel<K> parent;
+    private RecipeCountModel<K> parent, sharedRows;
+
+    void shareRows(RecipeCountModel<K> rows) { sharedRows = rows; }
     private boolean keepCorner;
 
     void borrow(RecipeCountModel<K> proof) { parent = proof; }
@@ -644,7 +647,7 @@ final class CountDemandSearch<K> implements AutoCloseable {
         if (reverse != null) reverse.close(); reverse = null;
         if (topology != null) topology.close(); topology = null;
         if (model != null) model.close(); model = null;
-        parent = null;
+        parent = sharedRows = null;
         budget.release(memory); memory = 0;
     }
 }

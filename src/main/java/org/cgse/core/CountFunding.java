@@ -6,10 +6,10 @@ import java.math.BigInteger;
 import java.util.*;
 
 /**
- * One finite box of purchases 0 <= p <= cap. Eliminating p from a
- * feasibility question is exact for consumable terminals: every prefix
- * must be funded from stock + cap. A view involving startup requirements
- * is a proposal only. In either case the charged vector is recomputed on
+ * The material bounds are either zero, finite or open. A finite cap
+ * can be eliminated by using stock + cap. An open raw material can be
+ * eliminated by dropping its balance row from count selection.
+ * A purchase is a proposal only. The charged vector is recomputed on
  * original stock, after recovering an order. This class owns no search
  * algorithm, continuation budget, proof journal or global bound.
  */
@@ -23,7 +23,13 @@ final class CountFunding<K> implements AutoCloseable {
     private final boolean preserve, force;
     private final PlanningBudget budget;
     private final Map<K, BigInteger> caps;
-    private final Iterator<Map.Entry<K, BigInteger>> credit;
+    private final Set<K> terminals;
+    private Set<K> supplied;
+    private Iterator<K> imports, prices;
+    private Iterator<Map.Entry<K, BigInteger>> credit;
+    private CountProposals<K> demand;
+    private AnytimeQueue queue;
+    private AnytimeQueue.Ticket proposalLane;
     private PlanningInventory.TopUp<K> inputs;
     private IntegerCountSearch<K> counts;
     private RefillWitnessCheck<K> check;
@@ -33,10 +39,51 @@ final class CountFunding<K> implements AutoCloseable {
     private long memory, retained;
     private boolean complete;
     private int attained;
+    private Map<K, Long> paid;
+    private AllocationSearch.Candidate<K> hint;
+    private Entry estimate;
 
     CountFunding(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Map<K, Long> seeds,
                  Set<K> external, Set<String> excluded, boolean preserve, boolean force,
                  Map<K, BigInteger> caps, PlanningBudget budget, long started) {
+        this(compiler, target, amount, stock, seeds, external, excluded, preserve, force, caps, Set.of(), budget, started);
+        if (caps.isEmpty()) { complete = true; return; }
+        long bytes = 512L + 192L * stock.size() + 384L * caps.size();
+        if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
+        memory = bytes;
+        credit = caps.entrySet().iterator();
+        inputs = new PlanningInventory.TopUp<>(stock);
+    }
+
+    /** The same quantity rows and physical replay also handle unbounded
+     * purchases. They disappear only from the proposal's flow constraints,
+     * never from the recipe bindings or the inventory used for validation. */
+    static <K> CountFunding<K> terminals(GraphCompiler<K> compiler, GraphPlan<K> prior, Map<K, Long> stock,
+                                          Map<K, Long> mandatory, Set<K> external, Set<K> purchasable,
+                                          Set<String> excluded, boolean force, PlanningBudget budget) {
+        var job = new CountFunding<>(compiler, prior.target(), prior.amount(), stock, mandatory, external, excluded,
+                prior.preserveSeeds(), force, Map.of(), purchasable, budget, System.nanoTime());
+        job.beginTerminals();
+        return job;
+    }
+
+    private void beginTerminals() {
+        if (terminals.isEmpty()) { complete = true; return; }
+        if (external.isEmpty() && !terminals.contains(target)) {
+            supplied = terminals;
+        } else {
+            long bytes = 256L + 96L * (external.size() + (long) terminals.size());
+            if (!budget.tryReserveSpare(bytes)) { complete = true; return; }
+            memory = bytes;
+            supplied = new LinkedHashSet<>();
+            imports = external.iterator();
+            prices = terminals.iterator();
+        }
+    }
+
+    private CountFunding(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Map<K, Long> seeds,
+                         Set<K> external, Set<String> excluded, boolean preserve, boolean force, Map<K, BigInteger> caps,
+                         Set<K> terminals, PlanningBudget budget, long started) {
         this.compiler = compiler;
         this.target = target;
         this.amount = amount;
@@ -47,14 +94,150 @@ final class CountFunding<K> implements AutoCloseable {
         this.preserve = preserve;
         this.force = force;
         this.caps = caps;
+        this.terminals = terminals;
         this.budget = budget;
         this.started = started;
-        credit = caps.entrySet().iterator();
-        long bytes = 512L + 192L * stock.size() + 384L * caps.size();
-        if (caps.isEmpty() || !budget.tryReserveSpare(bytes)) complete = true;
-        else {
-            memory = bytes;
-            inputs = new PlanningInventory.TopUp<>(stock);
+    }
+
+    /**
+     * Price a first mandatory firing against the current bill. Independent
+     * estimates can spend the same unit twice, so these caps and the short
+     * producer prefix are proposals only. Joint counts own the search.
+     */
+    static <K> CountFunding<K> entry(GraphCompiler<K> compiler, GraphPlan<K> prior, GraphRecipe<K> firing,
+                                     Map<K, Long> stock, Set<K> external, Map<K, Long> mandatory,
+                                     Set<String> excluded, boolean force, PlanningBudget budget) {
+        var job = new CountFunding<>(compiler, prior.target(), prior.amount(), stock, mandatory, external,
+                excluded, prior.preserveSeeds(), force, new LinkedHashMap<>(), Set.of(), budget, System.nanoTime());
+        long bytes = 2048L + 864L * prior.missingExact().size() + 192L * stock.size();
+        if (excluded.contains(firing.id()) || !budget.tryReserveSpare(bytes)) { job.complete = true; return job; }
+        job.memory = bytes;
+        job.estimate = job.new Entry(prior, firing);
+        return job;
+    }
+
+    private final class Entry {
+        final GraphRecipe<K> firing;
+        final Iterator<Map.Entry<K, BigInteger>> debts;
+        final Map<String, GraphRecipe<K>> bindings = new LinkedHashMap<>();
+        final List<PlanStep> prefix = new ArrayList<>();
+        Map.Entry<K, BigInteger> debt;
+        Iterator<GraphRecipe<K>> producers;
+        Iterator<Map.Entry<K, Long>> ports;
+        GraphRecipe<K> selected, producer;
+        long need, gap, times, units, unit;
+        boolean improving;
+
+        Entry(GraphPlan<K> prior, GraphRecipe<K> firing) {
+            this.firing = firing;
+            debts = prior.missingExact().entrySet().iterator();
+        }
+
+        boolean step() {
+            do {
+                budget.check();
+                if (ports != null) {
+                    if (times > 0 && ports.hasNext()) {
+                        var port = ports.next();
+                        K key = port.getKey();
+                        if (external.contains(key)) continue;
+                        long first = port.getValue();
+                        long debit = first - producer.outputs().getOrDefault(key, 0L);
+                        var held = PlanningInventory.exactAmount(stock, key)
+                                .subtract(BigInteger.valueOf(firing.inputs().getOrDefault(key, 0L)));
+                        var surplus = held.subtract(BigInteger.valueOf(first));
+                        if (surplus.signum() < 0) times = 0;
+                        else if (debit > 0) times = surplus.divide(BigInteger.valueOf(debit)).add(BigInteger.ONE)
+                                .min(BigInteger.valueOf(times)).longValueExact();
+                    } else {
+                        long after = times > (need - 1) / unit ? 0 : need - times * unit;
+                        if (after < gap) {
+                            gap = after;
+                            units = times;
+                            selected = producer;
+                        }
+                        ports = null;
+                    }
+                } else if (producers != null) {
+                    K key = debt.getKey();
+                    if (gap > 0 && producers.hasNext()) {
+                        producer = producers.next();
+                        if (excluded.contains(producer.id()) || producer.inputs().containsKey(key)) continue;
+                        unit = producer.outputs().getOrDefault(key, 0L);
+                        if (unit <= 0) continue;
+                        times = 1 + (need - 1) / unit;
+                        ports = producer.inputs().entrySet().iterator();
+                    } else {
+                        if (selected != null) {
+                            prefix.add(new PlanStep.Batch(selected.id(), units));
+                            bindings.put(selected.id(), selected);
+                            selected = null;
+                        }
+                        int cmp = BigInteger.valueOf(gap).compareTo(debt.getValue());
+                        if (cmp > 0) return true;
+                        if (gap > 0) caps.put(key, BigInteger.valueOf(gap));
+                        improving |= cmp < 0;
+                        producers = null;
+                    }
+                } else if (debts.hasNext()) {
+                    debt = debts.next();
+                    K key = debt.getKey();
+                    if (target.equals(key) || external.contains(key)) return true;
+                    var held = PlanningInventory.exactAmount(stock, key);
+                    if (!firing.inputs().containsKey(key) && held.signum() == 0) return true;
+                    gap = need = BigInteger.valueOf(firing.inputs().getOrDefault(key, 0L))
+                            .subtract(held).max(BigInteger.ZERO).longValueExact();
+                    producers = compiler.producers(key).iterator();
+                } else {
+                    if (!improving) return true;
+                    inputs = new PlanningInventory.TopUp<>(stock);
+                    credit = caps.entrySet().iterator();
+                    return false;
+                }
+            } while (budget.continueTurn());
+            return false;
+        }
+
+        void begin(Map<K, Long> paid) {
+            if (!prefix.isEmpty() && firing.executionOutputs().getOrDefault(target, 0L) >= amount) {
+                prefix.add(new PlanStep.Batch(firing.id(), 1));
+                bindings.put(firing.id(), firing);
+                hint = new AllocationSearch.Candidate<>(new PlanStep.Sequence(prefix), bindings, target, amount,
+                        paid, seeds, external, preserve, force, false, budget, started)
+                        .countContract(compiler, excluded, seeds, external);
+            } else startCounts();
+        }
+    }
+
+    private void startCounts() {
+        queue = new AnytimeQueue(budget);
+        proposalLane = queue.add("material projection");
+        queue.add("integer tree");
+    }
+
+    private boolean solveBox() {
+        var lane = queue.select();
+        if (lane == null) return true;
+        try (var turn = lane.begin()) {
+            budget.dispatch();
+            if (lane == proposalLane) {
+                if (demand == null)
+                    demand = new CountProposals<>(compiler, target, amount, paid, external, null,
+                            seeds, excluded, preserve, force, true, budget, started);
+                if (!demand.step()) return false;
+                word = demand.result();
+                if (word == null) { demand.close(); demand = null; }
+            } else {
+                if (counts == null)
+                    counts = new IntegerCountSearch<>(compiler, target, amount, paid, seeds,
+                            external, excluded, preserve, force, budget, started);
+                boolean done = counts.step();
+                word = counts.confirmedPlan();
+                if (word == null && !done) return false;
+                if (word == null) { counts.close(); counts = null; }
+            }
+            lane.finish();
+            return word != null;
         }
     }
 
@@ -74,6 +257,50 @@ final class CountFunding<K> implements AutoCloseable {
     }
 
     private boolean advance() {
+        if (supplied != null) {
+            if (imports != null) {
+                do {
+                    budget.check();
+                    if (imports.hasNext()) supplied.add(imports.next());
+                    else if (prices.hasNext()) {
+                        K key = prices.next();
+                        if (!target.equals(key)) supplied.add(key);
+                    } else {
+                        imports = prices = null;
+                        break;
+                    }
+                } while (budget.continueTurn());
+                return false;
+            }
+            demand = new CountProposals<>(compiler, target, amount, stock, supplied, external,
+                    seeds, excluded, preserve, force, true, budget, started);
+            supplied = null;
+            return false;
+        }
+        if (demand != null && queue == null) {
+            if (!demand.step()) return false;
+            proposal = demand.result();
+            if (proposal == null) return true;
+            long bytes = demand.assembly().witnessBytes();
+            if (!budget.tryReserveSpare(bytes)) return true;
+            retained = bytes;
+            check = new RefillWitnessCheck<>(compiler, stock, external, seeds, excluded, force, budget);
+            check.fromAssembly(demand.assembly());
+            demand.close();
+            demand = null;
+            opening = proposal.missingExact().entrySet().iterator();
+            return false;
+        }
+        if (check != null && opening != null) {
+            do {
+                if (!opening.hasNext()) { opening = null; break; }
+                budget.check();
+                var key = opening.next().getKey();
+                if (target.equals(key) || !terminals.contains(key)) return true;
+            } while (budget.continueTurn());
+            return false;
+        }
+        if (estimate != null && inputs == null) return estimate.step();
         if (inputs != null) {
             do {
                 budget.compilationScan();
@@ -83,26 +310,40 @@ final class CountFunding<K> implements AutoCloseable {
                     if (item.getValue().signum() <= 0 || external.contains(item.getKey())) return true;
                     inputs.add(item.getKey(), item.getValue());
                 } else {
-                    counts = new IntegerCountSearch<>(compiler, target, amount, inputs.finish(), seeds,
-                            external, excluded, preserve, force, budget, started);
+                    paid = inputs.finish();
                     inputs = null;
+                    if (estimate == null) startCounts();
+                    else { estimate.begin(paid); estimate = null; }
                     return false;
                 }
             } while (budget.continueTurn());
             return false;
         }
-        if (counts != null) {
-            boolean done = counts.step();
-            var candidate = counts.confirmedPlan();
-            if (candidate == null && !done) return false;
-            if (candidate == null || !candidate.feasible()) return true;
+        if (queue != null || hint != null) {
+            GraphPlan<K> candidate;
+            if (hint != null) {
+                if (!hint.step()) return false;
+                candidate = hint.plan;
+                if (candidate == null || !candidate.feasible()) {
+                    hint.close();
+                    hint = null;
+                    startCounts();
+                    return false;
+                }
+            } else {
+                if (!solveBox()) return false;
+                candidate = word;
+                queue = null;
+                if (candidate == null || !candidate.feasible()) return true;
+            }
             long bytes = 1024L + 512L * candidate.recipes().size() +
                     320L * (candidate.initialExact().size() + candidate.seeds().size() + caps.size());
             if (!budget.tryReserveSpare(bytes)) return true;
             retained = bytes;
             word = candidate;
-            counts.close();
-            counts = null;
+            if (demand != null) { demand.close(); demand = null; }
+            if (counts != null) { counts.close(); counts = null; }
+            if (hint != null) { hint.close(); hint = null; }
             opening = word.initialExact().entrySet().iterator();
             return false;
         }
@@ -130,13 +371,16 @@ final class CountFunding<K> implements AutoCloseable {
             return false;
         }
         if (!check.reprice(proposal)) return false;
-        if (check.accepted()) result = proposal;
+        if (check.accepted()) {
+            result = proposal;
+            if (check.netProduction(result)) result.markNetProductionVerified();
+        }
         return true;
     }
 
     GraphPlan<K> result() { return result; }
 
-    boolean atCap() { return result != null && attained == caps.size(); }
+    boolean atCap() { return result != null && !caps.isEmpty() && attained == caps.size(); }
 
     long takeCharge() {
         if (result == null) throw new IllegalStateException();
@@ -146,6 +390,8 @@ final class CountFunding<K> implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (hint != null) { hint.close(); hint = null; }
+        if (demand != null) { demand.close(); demand = null; }
         if (counts != null) {
             try (var scope = budget.projection()) { counts.close(); }
             counts = null;

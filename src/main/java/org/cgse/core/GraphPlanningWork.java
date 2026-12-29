@@ -31,12 +31,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private PlanningBudget.CandidateObservation flowObservation;
     private boolean sharedCountsTried, sharedCountsShared;
     private int sharedCountsResume;
-    private long sharedCountsMemory, sharedCountsModelBytes, sharedCountsRemaining;
+    private long sharedCountsMemory, sharedCountsModelBytes;
     private GraphPlan<K> sharedCountsBase, sharedCountsProposal;
     private Iterator<GraphRecipe<K>> sharedCountsRecipes;
     private Iterator<K> sharedCountsPorts, sharedCountsInitial;
     private final Set<K> sharedCountsOutputs = new HashSet<>(), sharedCountsTerminals = new LinkedHashSet<>();
-    private RefillTerminalSearch<K> sharedCounts;
+    private CountFunding<K> sharedCounts;
     private RefillFrontier.Comparison<K> sharedCountsComparison;
     private final K target;
     private final PlanChannel<K> outcomes;
@@ -172,9 +172,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private RefillPreviewSelection<K> previewSelection;
     private int phase;
     private int sourceAttempts;
-    private CountDemandSearch<K> countDemand;
-    private CountCyclicStockSearch<K> cyclicStockCounts;
-    private boolean countDemandTried, cyclicStockPending, cyclicStockTried;
+    private CountProposals<K> countDemand;
+    private boolean countDemandTried, cyclicStockTried;
     private CatalystPolicy catalystPolicy = CatalystPolicy.STOCK;
     private boolean requestTrial, independentSupply;
     private PlanReuseVerification<K> reuseVerification;
@@ -488,7 +487,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return stepSource(slice, costs);
         boolean funding = supplySearch != null && (phase == 31 || phase == 32);
         boolean waitingStock = stockViewDelayed || stockView != null && phase != 19;
-        if (countSearch == null && allocating == null && !waitingStock && !quantityDeferred && sourceScout == null && !funding)
+        if (countSearch == null && countDemand == null && allocating == null && !waitingStock &&
+                !quantityDeferred && sourceScout == null && !funding)
             return stepSource(slice, costs);
         if (dispatch == null) dispatch = new SearchDispatch();
         return dispatch.next(slice, costs, waitingStock, funding);
@@ -506,6 +506,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         private final AnytimeQueue.Ticket source = queue.add("source");
         private final AnytimeQueue.Ticket scout = queue.add("source assignments");
         private final AnytimeQueue.Ticket integer = queue.add("counts");
+        private final AnytimeQueue.Ticket projection = queue.add("count proposals");
         private final AnytimeQueue.Ticket allocation = queue.add("allocation");
         private final AnytimeQueue.Ticket views = queue.add("stock");
         private final AnytimeQueue.Ticket quantity = queue.add("quantity");
@@ -520,6 +521,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             scout.ready(sourceScout != null);
             funding.ready(paying);
             integer.ready(countSearch != null);
+            projection.ready(countDemand != null);
             allocation.ready(allocating != null);
             views.ready(phase == 19 || waitingStock);
             quantity.ready(quantityDeferred);
@@ -533,6 +535,12 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     return result != null && finishResult();
                 }
                 if (chosen == integer) return counts(slice, costs);
+                if (chosen == projection) {
+                    if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.INTEGER_COUNTS : null,
+                            PlanningCostTrace.Stage.SEARCH);
+                    stepCountDemand();
+                    return false;
+                }
                 if (chosen == scout) {
                     if (costs != null) costs.select(nesting == 0 ? PlanningCostTrace.Origin.SOURCE_GRAPH : null,
                             PlanningCostTrace.Stage.SEARCH);
@@ -1444,8 +1452,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 20 -> { if (!stepOutputView()) return false; }
             case 21 -> { if (!stepMissingExpansion()) return false; }
             case 22 -> selectMissingPreview();
-            case 23 -> stepCountDemand();
-            case 24 -> stepCyclicStockCounts();
             case 26 -> stepSharedCounts();
             case 27 -> stepPositiveRefill();
             case 28 -> stepFlowReplay();
@@ -2170,15 +2176,13 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     /** Shared coproducts need joint counts; the graph remains the ordinary DAG. */
     private boolean startSharedCounts(GraphPlan<K> plan, int resume) {
-        if (sharedCountsTried || graph == null || graph.recipes().size() < 2 || graph.recipes().size() > 8192 ||
-                budget.remainingWork() < 98_304 || !productionApproved(plan) ||
+        if (sharedCountsTried || graph == null || graph.recipes().size() < 2 || !productionApproved(plan) ||
                 graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) return false;
         if (!plan.feasible()) publishImprovement(plan);
         sharedCountsTried = true;
         sharedCountsResume = resume; sharedCountsBase = plan;
         sharedCountsRecipes = graph.recipes().values().iterator();
         sharedCountsModelBytes = 4096L + 256L * graph.recipes().size();
-        sharedCountsRemaining = Math.min(8192, budget.remainingWork() / 8);
         phase = 26;
         return true;
     }
@@ -2204,7 +2208,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (sharedCounts != null) {
             if (!sharedCounts.step()) return;
             sharedCountsProposal = sharedCounts.result();
-            refillDeficitMemory += sharedCounts.takeResultCharge();
+            if (sharedCountsProposal != null) refillDeficitMemory += sharedCounts.takeCharge();
             sharedCounts.close(); sharedCounts = null;
             if (sharedCountsProposal == null) { finishSharedCounts(); return; }
             // An original, fully funded witness beats every projected bill.
@@ -2214,10 +2218,9 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             sharedCountsComparison = new RefillFrontier.Comparison<>(sharedCountsProposal, sharedCountsBase, budget);
             return;
         }
-        // This bounded discovery only reads selected DAG outputs and terminal
-        // inputs. It does not inspect original cycles or infer startup reserves.
-        for (int operation = 0; operation < 32; operation++) {
-            if (sharedCountsRemaining-- <= 0) { finishSharedCounts(); return; }
+        // Only selected DAG outputs and terminal inputs. The projection
+        // cannot import a cycle or infer startup reserves in ACYCLIC.
+        do {
             budget.check();
             if (sharedCountsInitial == null) {
                 if (sharedCountsPorts != null && sharedCountsPorts.hasNext()) {
@@ -2247,12 +2250,11 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 if (!budget.tryReserve(sharedCountsModelBytes)) { finishSharedCounts(); return; }
                 sharedCountsMemory += sharedCountsModelBytes;
                 var selected = new GraphCompiler<>(List.copyOf(graph.recipes().values()), compiler.mode(), compiler.verificationCatalog());
-                sharedCounts = new RefillTerminalSearch<>(selected, sharedCountsBase, stock, external,
-                        Set.copyOf(sharedCountsTerminals), excluded, forceCraft, budget,
-                        Math.min(65_536, budget.remainingWork() / 3)).requestedSeeds(requiredSeeds);
+                sharedCounts = CountFunding.terminals(selected, sharedCountsBase, stock, requiredSeeds, external,
+                        Set.copyOf(sharedCountsTerminals), excluded, forceCraft, budget);
                 return;
             }
-        }
+        } while (budget.continueTurn());
     }
 
     private void finishSharedCounts() {
@@ -2517,7 +2519,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             case 3 -> bootstrap == null ? PlanningCostTrace.Origin.SOURCE_GRAPH : PlanningCostTrace.Origin.BOOTSTRAP;
             case 4 -> PlanningCostTrace.Origin.valueOf(candidateOrigin.name());
             case 13, 29, 31, 32, 33, 34, 36 -> PlanningCostTrace.Origin.ALLOCATION;
-            case 23 -> PlanningCostTrace.Origin.INTEGER_COUNTS;
             case 17 -> PlanningCostTrace.Origin.SEED_OPTIMIZATION;
             case 19 -> PlanningCostTrace.Origin.STOCK_VIEW;
             default -> PlanningCostTrace.Origin.COORDINATOR;
@@ -2916,30 +2917,16 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                 budget.failureDetail(positiveRefillFailure);
             }
         }
-        if (!candidate.feasible() && !countDemandTried && graph != null &&
-                graph.regions().stream().anyMatch(region -> region.cyclic() && region.recipes().size() > 192)) {
+        if (!candidate.feasible() && !countDemandTried && graph != null && !inventoryBlocked() &&
+                graphMode == GraphMode.FULL && graph.regions().stream().anyMatch(GraphCompiler.Region::cyclic)) {
             countDemandTried = true;
-            countDemand = new CountDemandSearch<>(compiler, target, amount, stock, external, requiredSeeds, excluded,
-                    preserve, forceCraft, budget, started);
-            phase = 23;
-            return;
+            countDemand = new CountProposals<>(compiler, target, amount, stock, external, null, requiredSeeds,
+                    excluded, preserve, forceCraft, !stock.isEmpty() && !cyclicStockTried, budget, started);
         }
         if (!candidate.feasible() && quantityBlocked == null && quantities == null) {
             quantities = new QuantityAnalysis<>(compiler, target, amount, stock, external, requiredSeeds, excluded, budget, forceCraft);
             phase = 12;
             return;
-        }
-        if (cyclicStockPending && graphMode == GraphMode.FULL) {
-            cyclicStockPending = false;
-            // Let the existing cheap supply bounds reject genuinely unfunded
-            // requests before projecting another cyclic candidate. An
-            // inconclusive/deferred analysis still leaves this proposal a turn.
-            if (!candidate.feasible() && !Boolean.TRUE.equals(quantityBlocked) && !Boolean.TRUE.equals(stockBlocked)) {
-                cyclicStockCounts = new CountCyclicStockSearch<>(compiler, target, amount, stock, external,
-                        requiredSeeds, excluded, preserve, forceCraft, budget, started);
-                phase = 24;
-                return;
-            }
         }
         if (!candidate.feasible() && !candidate.missingExact().isEmpty()) {
             if (Boolean.TRUE.equals(quantityBlocked)) {
@@ -3064,22 +3051,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (proposal != null) {
             beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
             phase = 4;
-        } else {
-            // Preservation changes the accepted seed contract, not which
-            // funded count strategies an ordinary crafting request can use.
-            cyclicStockPending = !stock.isEmpty() && !cyclicStockTried;
-            afterSolve();
         }
-    }
-
-    private void stepCyclicStockCounts() {
-        if (!cyclicStockCounts.step()) return;
-        GraphPlan<K> proposal = cyclicStockCounts.result();
-        cyclicStockCounts.close(); cyclicStockCounts = null;
-        if (proposal != null) {
-            beginVerifiedProposal(proposal, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
-            phase = 4;
-        } else afterSolve();
     }
 
     private static final int COUNT_VIEW_LIMIT = 8192;
@@ -3404,7 +3376,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (allocating != null && (answer = allocating.verifiedResult()) != null) return answer;
         if (outputView != null && (answer = outputView.result()) != null) return answer;
         if (countDemand != null && (answer = countDemand.result()) != null && answer.feasible()) return answer;
-        if (cyclicStockCounts != null && (answer = cyclicStockCounts.result()) != null && answer.feasible()) return answer;
         if (opening != null && openingPlan != null && (answer = openingPlan.plan) != null &&
                 !answer.feasible() && opening.stockExhausted()) receiveShortage(answer, openingPlan, false);
         if (balance != null && (answer = balance.result()) != null) {
@@ -3519,8 +3490,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         if (paymentExchange != null) { paymentExchange.close(); paymentExchange = null; }
         if (countDemand != null) countDemand.close();
         countDemand = null;
-        if (cyclicStockCounts != null) cyclicStockCounts.close();
-        cyclicStockCounts = null;
         try (var costs = budget.trace(nesting == 0 ? PlanningCostTrace.Origin.COORDINATOR : null, PlanningCostTrace.Stage.CLEANUP)) {
             closeMeasured();
         }

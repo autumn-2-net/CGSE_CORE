@@ -31,8 +31,8 @@ public final class SharedOpeningTest {
         var old = new GraphPlan<>("T", 37, true, steps, recipes, initial, Map.of(),
                 Map.of("R", 1, "X", 8), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = new PlanningBudget(0, 1 << 18, () -> false);
-        try (var attempt = new RefillOpening<>(compiler, old, GOAL, stock, Set.of(),
-                Map.of(), Set.of(), true, budget, false)) {
+        try (var attempt = CountFunding.entry(compiler, old, GOAL, stock, Set.of(),
+                Map.of(), Set.of(), true, budget)) {
             while (!attempt.step()) { }
             var plan = attempt.result();
             if (bath < 56) {

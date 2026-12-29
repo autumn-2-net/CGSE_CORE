@@ -20,7 +20,7 @@ public final class RefillTerminalSearchTest {
             var ordered = new ArrayList<>(recipes);
             if (reverse) Collections.reverse(ordered);
             var compiler = new GraphCompiler<>(ordered);
-            for (int state = 0; state < 3; state++) {
+            for (int state = 0; state < 2; state++) {
                 var stock = state == 1 ? Map.<String, Long>of() : Map.of("seed", 1L);
                 var result = solve(compiler, original(recipes), stock, Set.of(), Set.of(), true, 32_000_000, 64L << 20);
                 if (state == 1) check(result == null, "An unavailable read-arc seed was invented");
@@ -44,14 +44,18 @@ public final class RefillTerminalSearchTest {
             physical(forced, Map.of("seed", 1L, "g", 64L), Set.of());
         }
         var compiler = new GraphCompiler<>(recipes);
-        for (long work : new long[] {64, 1024, 32768})
-            check(solve(compiler, original(recipes), Map.of("seed", 1L), Set.of(), Set.of(), true, work, 64L << 20) == null,
-                    "Short allowance fabricated a terminal plan");
+        for (long work : new long[] {64, 1024, 32768}) {
+            var stock = Map.of("seed", 1L);
+            var plan = solve(compiler, original(recipes), stock, Set.of(), Set.of(), true, work, 64L << 20);
+            if (plan != null) {
+                check(plan.missing().equals(Map.of("raw", 64L)), "Incorrect low-budget debt");
+                physical(plan, stock, Set.of());
+            }
+        }
         check(solve(compiler, original(recipes), Map.of("seed", 1L), Set.of(), Set.of(), true, 32_000_000, 16) == null,
                 "Memory refusal fabricated a terminal plan");
         lifecycle(compiler, recipes);
         requestedSeeds();
-        requestClaim();
         constructionBudget();
         terminalClosure();
         System.out.println("RefillTerminalSearchTest PASS: checks=" + checks);
@@ -61,9 +65,14 @@ public final class RefillTerminalSearchTest {
             Map<String, Long> stock, Set<String> external, Set<String> excluded, boolean force, long work, long bytes) {
         var budget = new PlanningBudget(0, work, bytes, () -> false, System::nanoTime);
         GraphPlan<String> result;
-        try (var search = new RefillTerminalSearch<>(compiler, original, stock, external, Set.of("raw"), excluded, force, budget)) {
+        try (var search = CountFunding.terminals(compiler, original, stock, original.seeds(), external,
+                Set.of("raw"), excluded, force, budget)) {
             while (!search.step()) {}
             result = search.result();
+        } catch (PlanningBudget.Exhausted limit) {
+            check(limit.limit() == PlanningBudget.Limit.SEARCH_LIMIT && budget.workRejected(),
+                    "Unexpected budget rejection");
+            result = null;
         }
         check(original.missingExact().equals(Map.of(ENTRY, BigInteger.valueOf(64))), "Terminal attempt mutated the retained bill");
         check(budget.reservedBytes() == 0, "Terminal proposal retained a reservation");
@@ -75,7 +84,8 @@ public final class RefillTerminalSearchTest {
             var flag = new AtomicBoolean();
             var budget = new PlanningBudget(0, 32_000_000, 64L << 20, flag::get, System::nanoTime);
             var old = original(recipes);
-            try (var search = new RefillTerminalSearch<>(compiler, old, Map.of("seed", 1L), Set.of(), Set.of("raw"), Set.of(), true, budget)) {
+            try (var search = CountFunding.terminals(compiler, old, Map.of("seed", 1L), old.seeds(),
+                    Set.of(), Set.of("raw"), Set.of(), true, budget)) {
                 for (int i = 0; i < stop; i++) check(!search.step(), "Cancellation control finished early");
                 flag.set(true);
                 try { search.step(); throw new AssertionError("Terminal proposal ignored cancellation"); }
@@ -104,18 +114,18 @@ public final class RefillTerminalSearchTest {
                 Map.of("old-seed", BigInteger.valueOf(17), "waste", BigInteger.valueOf(64), "seed", BigInteger.ONE),
                 oldSeeds, oldMissing, GraphPlan.Result.MISSING_INPUT, 0, 0);
         physical(old, Map.of("seed", 1L), Set.of());
-        for (int state = 0; state < 4; state++) {
-            var stock = state == 3 ? Map.of("seed", 1L, "old-seed", 17L) : Map.of("seed", 1L);
+        for (int state = 0; state < 3; state++) {
+            var stock = state == 2 ? Map.of("seed", 1L, "old-seed", 17L) : Map.of("seed", 1L);
             var budget = new PlanningBudget(0, 32_000_000, 64L << 20, () -> false, System::nanoTime);
             GraphPlan<String> result;
-            try (var search = new RefillTerminalSearch<>(compiler, old, stock, Set.of(), Set.of("raw", "waste"), Set.of(), true, budget)) {
-                if (state != 0) search.requestedSeeds(state == 1 ? Map.of("seed", 1L) : oldSeeds);
+            try (var search = CountFunding.terminals(compiler, old, stock,
+                    state == 1 ? Map.of("seed", 1L) : oldSeeds, Set.of(), Set.of("raw", "waste"), Set.of(), true, budget)) {
                 while (!search.step()) {}
                 result = search.result();
             }
             check(budget.reservedBytes() == 0, "Seed-specific terminal proposal retained memory");
             check(old.missingExact().equals(oldMissing) && old.seeds().equals(oldSeeds), "Replacing the word mutated its incumbent seed ledger");
-            if (state == 0 || state == 2) check(result == null,
+            if (state == 0) check(result == null,
                     "Default or explicitly required seed was silently dropped");
             else {
                 check(result != null, "Whole-word replacement kept an obsolete automatic reserve; state=" + state);
@@ -133,15 +143,6 @@ public final class RefillTerminalSearchTest {
         }
     }
 
-    private static void requestClaim() {
-        var first = new PlanningBudget(0, 32_000_000, 64L << 20, () -> false, System::nanoTime);
-        check(first.claimTerminalProjection(), "Fresh request could not admit its terminal proposal");
-        for (int view = 0; view < 8; view++) check(!first.claimTerminalProjection(), "Another view claimed the same request's terminal quota");
-        var second = new PlanningBudget(0, 32_000_000, 64L << 20, () -> false, System::nanoTime);
-        check(second.claimTerminalProjection(), "A preceding request suppressed the next request's terminal proposal");
-        check(!first.claimTerminalProjection() && !second.claimTerminalProjection(), "Opening another request reset an existing claim");
-    }
-
     private static void constructionBudget() {
         var recipes = new ArrayList<GraphRecipe<String>>();
         for (int i = 0; i < 10000; i++) recipes.add(rule("unused" + i, Map.of("raw", 1L), Map.of("unused" + i, 1L)));
@@ -150,12 +151,12 @@ public final class RefillTerminalSearchTest {
         var original = new GraphPlan<>("g", 1, false, new PlanStep.Batch("finish", 1), Map.of("finish", finish),
                 Map.of("middle", BigInteger.ONE), Map.of(), Map.of("middle", BigInteger.ONE), GraphPlan.Result.MISSING_INPUT, 0, 0);
         var budget = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
-        long allowance = budget.remainingWork() / 4;
-        try (var search = new RefillTerminalSearch<>(compiler, original, Map.of(), Set.of(), Set.of("raw"), Set.of(), true, budget)) {
+        try (var search = CountFunding.terminals(compiler, original, Map.of(), original.seeds(),
+                Set.of(), Set.of("raw"), Set.of(), true, budget)) {
             while (!search.step()) {}
             check(search.result() == null, "Partial projected catalog escaped as a terminal plan");
-            check(budget.compilationWork() > 0 && budget.nodes() <= allowance,
-                    "Terminal closure was skipped or overran its grant: " + budget.nodes() + "/" + allowance);
+            check(budget.compilationWork() > 0 && budget.nodes() < recipes.size(),
+                    "Scanned unrelated producer rows: " + budget.nodes());
             check(original.missingExact().equals(Map.of("middle", BigInteger.ONE)), "Abandoned catalog replaced the old bill");
         }
         check(budget.reservedBytes() == 0, "Abandoned catalog retained memory");
@@ -166,15 +167,14 @@ public final class RefillTerminalSearchTest {
         var complete = new ArrayList<>(recipes);
         complete.add(source);
         var sparse = new PlanningBudget(0, 131072, 32L << 20, () -> false, System::nanoTime);
-        try (var search = new RefillTerminalSearch<>(new GraphCompiler<>(complete), original, Map.of("raw", 1L),
+        try (var search = CountFunding.terminals(new GraphCompiler<>(complete), original, Map.of("raw", 1L), original.seeds(),
                 Set.of(), Set.of("raw"), Set.of(), true, sparse)) {
             while (!search.step()) {}
             var plan = search.result();
             check(plan != null && plan.recipes().get("source") == source &&
                     plan.missingExact().equals(Map.of("raw", BigInteger.ONE)), "Reachable route missed at the grant boundary");
             PlanVerifier.verify(plan.fundedForVerification());
-            check(sparse.nodes() <= allowance && sparse.compilationWork() < recipes.size(),
-                    "Unused catalog consumed the terminal grant");
+            check(sparse.nodes() < recipes.size(), "Scanned unrelated rows when a route existed");
         }
         check(sparse.reservedBytes() == 0, "Sparse proposal retained memory");
 
@@ -230,8 +230,8 @@ public final class RefillTerminalSearchTest {
                     "Expected the unrestricted emitter closure to exceed the optional count model");
             for (var emitted : List.of(Set.of("gas"), Set.of("gas", "g"))) {
                 long start = b.nodes();
-                try (var child = new RefillTerminalSearch<>(compiler, old, stock, emitted, Set.of("raw"), Set.of(),
-                        true, b, 32768)) {
+                try (var child = CountFunding.terminals(compiler, old, stock, old.seeds(), emitted, Set.of("raw"),
+                        Set.of(), true, b)) {
                     while (!child.step()) {}
                     var plan = child.result();
                     check(plan != null && plan.recipes().get("source") == source && plan.recipes().get("finish") == finish &&

@@ -150,7 +150,6 @@ public final class PlanningBudget {
     private volatile Runnable cancelListener;
     private volatile PlanningBudget sponsor;
     private final AtomicBoolean linkedFlowClaimed = new AtomicBoolean();
-    private final AtomicBoolean terminalProjectionClaimed = new AtomicBoolean();
     private volatile Phase phase = Phase.QUEUED;
     private volatile String failureDetail = "";
     private final Deque<String> diagnostics = new ArrayDeque<>();
@@ -237,9 +236,6 @@ public final class PlanningBudget {
 
     /** Do not repeat speculative lot linking when lowering a captured order to fixed recipes. */
     boolean claimLinkedFlow() { return linkedFlowClaimed.compareAndSet(false, true); }
-
-    /** One structural terminal-boundary tail across all views of this order. */
-    boolean claimTerminalProjection() { return terminalProjectionClaimed.compareAndSet(false, true); }
 
     public PlanningBudget(long milliseconds, long maxNodes, BooleanSupplier cancelled) {
         this(milliseconds, maxNodes, 64L << 20, cancelled, System::nanoTime);
