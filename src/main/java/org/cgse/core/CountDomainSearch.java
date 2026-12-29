@@ -8,9 +8,8 @@ import java.util.*;
 
 /**
  * Small finite integer domains encoded by ordered bound literals x >= lower+k,
- * as in CP/SAT order encodings. Long domains are never enumerated. An optional
- * lower-bound face of a wide domain can yield a witness but cannot export a
- * negative conclusion or a learned clause about the unrestricted model.
+ * as in CP/SAT order encodings. Either the full encoding fits the Boolean
+ * backend or the unchanged integer model goes to lazy bound propagation.
  */
 final class CountDomainSearch implements CountContinuation.WithProof {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
@@ -28,7 +27,17 @@ final class CountDomainSearch implements CountContinuation.WithProof {
     private BigInteger[] counts;
     private long memory, work;
     private boolean retaining, paused;
-    private boolean trial, complete, infeasible;
+    private boolean complete, infeasible;
+
+    CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                      PlanningBudget budget) {
+        this(rows, lower, upper, budget, CountCdcl.Branching.ACTIVITY);
+    }
+
+    CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                      PlanningBudget budget, CountCdcl.Branching branching) {
+        this(rows, lower, upper, budget, branching, null);
+    }
 
     CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                       PlanningBudget budget, long allowance) {
@@ -37,6 +46,11 @@ final class CountDomainSearch implements CountContinuation.WithProof {
 
     CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
                       PlanningBudget budget, long allowance, CountCdcl.Branching branching) {
+        this(rows, lower, upper, budget, branching, allowance);
+    }
+
+    private CountDomainSearch(List<ExactLinearProgram.Constraint> rows, BigInteger[] lower, BigInteger[] upper,
+                              PlanningBudget budget, CountCdcl.Branching branching, Long allowance) {
         original = rows;
         this.lower = lower;
         this.upper = upper;
@@ -67,12 +81,13 @@ final class CountDomainSearch implements CountContinuation.WithProof {
                 start[i] = variables;
                 if (lower[i].equals(upper[i])) continue;
                 BigInteger span = upper[i] == null ? null : upper[i].subtract(lower[i]);
-                if (span == null || span.compareTo(BigInteger.valueOf(32)) > 0) {
-                    compact(allowance);
+                if (span != null && span.signum() < 0) {
+                    complete = true;
                     return;
                 }
-                if (span.signum() < 0) {
-                    complete = true;
+                if (span == null || span.bitLength() > 31 || span.intValue() > Integer.MAX_VALUE - variables ||
+                        !CountCdcl.supportsShape(variables + span.intValue(), rows.size(), 0)) {
+                    compact(allowance);
                     return;
                 }
                 width[i] = span.intValueExact();
@@ -130,12 +145,8 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             BigInteger[] low = new BigInteger[variables], high = new BigInteger[variables];
             Arrays.fill(low, BigInteger.ZERO);
             Arrays.fill(high, BigInteger.ONE);
-            // Encoding can expose many threshold decisions from few original
-            // variables. Give that expanded representation a short first try,
-            // preserving time for the compact LP and arithmetic representations.
-            int columns = projected ? variables - links : lower.length;
-            long work = variables > 128 && variables > 2L * columns ? Math.min(65536, allowance) : allowance;
-            search = new CountCdcl(encoded, low, high, budget, work, branching);
+            search = allowance == null ? new CountCdcl(encoded, low, high, budget, branching) :
+                    new CountCdcl(encoded, low, high, budget, allowance, branching);
             symmetryAttempted = branching != CountCdcl.Branching.ACTIVITY;
         } catch (RuntimeException | Error failure) {
             close();
@@ -143,11 +154,12 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         } finally { work += charges.addSearch(budget, before); }
     }
 
-    private void compact(long allowance) {
+    private void compact(Long allowance) {
         // A newly admitted fixed-column projection is only an encoding
         // opportunity. Do not restart the large original LCG model here.
         if (!CountCdcl.supportsShape(lower.length, original.size(), 0)) complete = true;
-        else lazy = new CountLcg(original, lower, upper, budget, Math.min(65536, allowance));
+        else lazy = allowance == null ? new CountLcg(original, lower, upper, budget) :
+                new CountLcg(original, lower, upper, budget, allowance);
     }
 
     public boolean step() {
@@ -183,7 +195,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         if (!search.step()) return false;
         if (retaining && search.paused()) return paused = true;
         var binary = search.counts();
-        infeasible = search.infeasible() && !trial;
+        infeasible = search.infeasible();
         if (binary != null) {
             var decoded = lower.clone();
             for (int i = 0; i < lower.length; i++) for (int k = 0; k < width[i]; k++) {
@@ -205,7 +217,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
         }
         // Learned clauses are for continuing an unresolved search. Once
         // a checked point is available, yield it before optional mapping.
-        if (counts == null && !trial && !infeasible) for (var conflict : search.learnedConflicts()) {
+        if (counts == null && !infeasible) for (var conflict : search.learnedConflicts()) {
             // Long threshold clauses are valuable inside the encoded search,
             // but can flood the small cross-strategy pool with nearly identical
             // interval combinations. Export short implications in that case.
@@ -232,7 +244,7 @@ final class CountDomainSearch implements CountContinuation.WithProof {
             return false;
         }
         complete = true;
-        budget.note("count_order_encoding", "variables=" + lower.length + "->" + owner.size() + "; trial=" + trial + "; witness=" + (counts != null) + "; proven_infeasible=" + infeasible);
+        budget.note("count_order_encoding", "variables=" + lower.length + "->" + owner.size() + "; trial=false; witness=" + (counts != null) + "; proven_infeasible=" + infeasible);
         return true;
     }
 

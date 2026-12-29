@@ -68,8 +68,29 @@ public final class CountDomainEncodingTest {
                 throw new AssertionError("Invalid local proof");
     }
 
+    private static void shifted(BigInteger width, boolean impossible) {
+        // The unique upper endpoint is well beyond long. A neighboring
+        // fixed column changes the row bound without adding any literals.
+        var floor = ONE.shiftLeft(90);
+        var low = new BigInteger[]{floor, TWO};
+        var high = new BigInteger[]{floor.add(width), TWO};
+        var rows = List.of(new ExactLinearProgram.Constraint(Map.of(0, ONE.negate(), 1, TWO),
+                valueOf(impossible ? 3 : 4).subtract(high[0])));
+        var b = new PlanningBudget(0, 1_000_000, 32L << 20, () -> false, System::nanoTime);
+        try (var search = new CountDomainSearch(rows, low, high, b)) {
+            while (!search.step()) {}
+            if (search.paused() || search.infeasible() != impossible || search.work() != b.searchWork())
+                throw new AssertionError("Wrong shifted-domain status or charge");
+            if (impossible ? search.counts() != null : !Arrays.equals(search.counts(), high))
+                throw new AssertionError("Lost endpoint in shifted domain");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("Retained shifted domain");
+    }
+
     public static void main(String[] args) {
         for (boolean rows : List.of(true, false)) for (boolean impossible : List.of(true, false)) solve(rows, impossible);
+        for (var width : List.of(valueOf(33), valueOf(129), ONE.shiftLeft(80)))
+            for (boolean impossible : List.of(true, false)) shifted(width, impossible);
         System.out.println("Order encoding row and term boundaries preserved witnesses, proofs and charges");
     }
 }
