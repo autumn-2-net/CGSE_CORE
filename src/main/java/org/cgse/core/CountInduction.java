@@ -70,7 +70,14 @@ final class CountInduction<K> implements AutoCloseable {
         int n = keys.size();
         if (memory == 0) {
             long bytes = 512L + 24L * n + 64L * recipes.size();
-            if (!budget.tryReserve(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
+            // Even an immediate base witness needs the dense problem, its
+            // depth-one rows and LCG's index at the same time. This lower
+            // bound ignores all nonzero inputs and transition effects.
+            var first = shape();
+            long minimum = bytes + recipes.size() * (192L + 16L * n) + first.bytes() +
+                    CountLcg.workspaceBytes(first.variables(), first.rows(), first.terms());
+            if (minimum > budget.availableBytes() || !budget.tryReserveSpare(bytes))
+                return finish(BackwardCoverability.Result.UNKNOWN);
             memory = bytes;
             for (int i = 0; i < n; i++) {
                 budget.check();
@@ -84,7 +91,7 @@ final class CountInduction<K> implements AutoCloseable {
         }
         var rule = recipes.get(inputs.size());
         long bytes = 192L + 16L * n + 96L * (rule.inputs().size() + (long) rule.outputs().size());
-        if (rule.batchSensitiveInputs() || !budget.tryReserve(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
+        if (rule.batchSensitiveInputs() || !budget.tryReserveSpare(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
         memory += bytes;
         var before = new ArrayList<BigInteger>(n);
         var after = new ArrayList<BigInteger>(n);
@@ -115,12 +122,16 @@ final class CountInduction<K> implements AutoCloseable {
         return delta.signum() <= 0;
     }
 
-    private long encodingBytes() {
+    private record Shape(int variables, int rows, long terms) {
+        long bytes() { return 1024L + 32L * variables + 224L * rows + 192L * terms; }
+    }
+
+    private Shape shape() {
         long n = keys.size(), choices = recipes.size() + 1L;
         long variables = n + depth * (n + choices + (induction ? n : 0));
         long rows = depth + 1L + depth * (2 + 3 * n + (induction ? 1 + n : 0)) + n;
         long terms = (depth + 2L) * n + depth * (2 * choices + 5 * n + effectTerms + (induction ? 3 * n : 0));
-        return 1024L + 32 * variables + 224 * rows + 192 * terms;
+        return new Shape(Math.toIntExact(variables), Math.toIntExact(rows), terms);
     }
 
     boolean step() {
@@ -131,8 +142,8 @@ final class CountInduction<K> implements AutoCloseable {
             if (problem == null) return capture();
             if (encoding == null) {
                 if (depth > maximumDepth(problem, false)) return finish(BackwardCoverability.Result.UNKNOWN);
-                long bytes = encodingBytes();
-                if (!budget.tryReserve(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
+                long bytes = shape().bytes();
+                if (!budget.tryReserveSpare(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
                 encodingMemory = bytes;
                 encoding = new Encoding(problem, depth, !induction, false, budget::charge);
             }
@@ -172,7 +183,7 @@ final class CountInduction<K> implements AutoCloseable {
                 if (base == null) return finish(BackwardCoverability.Result.UNKNOWN);
                 releaseEncoding();
                 long bytes = CountProof.ArchiveSize.MANUAL.certificate(base);
-                if (!budget.tryReserve(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
+                if (!budget.tryReserveSpare(bytes)) return finish(BackwardCoverability.Result.UNKNOWN);
                 proofMemory = bytes;
                 induction = true;
             } else if (closed) {

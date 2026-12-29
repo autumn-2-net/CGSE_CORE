@@ -48,9 +48,9 @@ final class PdrCoverability<K> implements AutoCloseable {
     private List<List<BigInteger>> pushing;
     private boolean propagating;
     private ArrayList<BigInteger> generalizing;
-    private int coordinate;
-    private ExecutionProof.Certificate invariant;
-    private ExecutionProof.Replay checking;
+    private int coordinate, tested;
+    private BigInteger removed;
+    private CoverabilityBoundary<K> checking;
     private BackwardCoverability.Result result;
     private PlanStep witness;
 
@@ -61,31 +61,43 @@ final class PdrCoverability<K> implements AutoCloseable {
         this.initial = initial;
         this.goal = goal;
         this.budget = budget;
-        if (keys.size() > 32 || recipes.size() > 64 || recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
+        if (recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) {
             result = BackwardCoverability.Result.UNKNOWN;
             return;
         }
-        long bytes = 2048L + 512L * keys.size() * (recipes.size() + macros.size());
-        if (!budget.tryReserve(bytes)) {
+        try {
+            reserve(2048L + 256L * keys.size() + 96L * (recipes.size() + (long) macros.size()));
+            actions.addAll(macros);
+            Set<String> supplied = new HashSet<>();
+            for (var macro : macros) {
+                charge();
+                if (macro.program() instanceof PlanStep.Batch batch && batch.runs() == 1) supplied.add(batch.recipe());
+            }
+            for (var recipe : recipes) {
+                charge();
+                if (supplied.contains(recipe.id())) continue;
+                long terms = recipe.inputs().size() + (long) recipe.outputs().size();
+                reserve(512L + 256L * terms);
+                budget.operations(PlanningBudget.Operation.SCAN, 1, recipe.inputs().size());
+                budget.operations(PlanningBudget.Operation.SCAN, 1, recipe.outputs().size());
+                actions.add(new BackwardCoverability.Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
+            }
+            frames.add(new ArrayList<>());
+            frames.add(new ArrayList<>());
+            obligations.push(new Obligation(goal, 1, null, null));
+        } catch (Stop stopped) {
             result = BackwardCoverability.Result.UNKNOWN;
-            return;
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
         }
-        memory = bytes;
-        actions.addAll(macros);
-        Set<String> supplied = new HashSet<>();
-        for (var macro : macros) if (macro.program() instanceof PlanStep.Batch batch && batch.runs() == 1) supplied.add(batch.recipe());
-        for (var recipe : recipes) if (!supplied.contains(recipe.id()))
-            actions.add(new BackwardCoverability.Action<>(new PlanStep.Batch(recipe.id(), 1), SequenceSummary.recipe(recipe)));
-        frames.add(new ArrayList<>());
-        frames.add(new ArrayList<>());
-        obligations.push(new Obligation(goal, 1, null, null));
     }
 
     boolean step() {
         if (result != null) return true;
         try {
             if (checking != null) return verifyInvariant();
-            charge();
+            if (tested == 0) charge();
             if (propagating) return push();
             if (obligations.isEmpty()) {
                 propagating = true;
@@ -139,15 +151,18 @@ final class PdrCoverability<K> implements AutoCloseable {
             pushIndex = 0;
         }
         if (pushIndex < pushing.size()) {
-            var cube = pushing.get(pushIndex++);
-            if (inductive(cube, pushFrame)) add(pushFrame + 1, cube);
+            var cube = pushing.get(pushIndex);
+            var accepted = inductive(cube, pushFrame);
+            if (accepted == null) return false;
+            if (accepted) add(pushFrame + 1, cube);
+            pushIndex++;
             return false;
         }
         if (new HashSet<>(frames.get(pushFrame)).equals(new HashSet<>(frames.get(pushFrame + 1)))) {
             // Recheck the final inductive invariant using only the original
             // transitions. Macros or frame bookkeeping cannot certify closure.
-            invariant = proof(frames.get(pushFrame));
-            checking = new ExecutionProof.Replay(invariant);
+            checking = new CoverabilityBoundary<>(budget, "pdr:inductive_material_invariant",
+                    ExecutionProof.Kind.BACKWARD_CLOSURE, keys, initial, goal, recipes, frames.get(pushFrame));
             return verifyInvariant();
         }
         pushFrame++;
@@ -156,27 +171,25 @@ final class PdrCoverability<K> implements AutoCloseable {
     }
 
     private boolean verifyInvariant() {
-        work += checking.replay(budget);
-        if (checking.result() == null) return false;
-        if (checking.result() == CountProof.Verdict.VERIFIED) {
-            budget.exportProof(sink -> sink.add(invariant));
-            return finish(BackwardCoverability.Result.CLOSED);
-        }
-        // A failed closure check cannot certify any stronger frame.
-        checking = null;
-        invariant = null;
-        pushFrame++;
-        pushing = null;
-        return false;
+        if (!checking.step()) return false;
+        return finish(checking.verified() ? BackwardCoverability.Result.CLOSED : BackwardCoverability.Result.UNKNOWN);
     }
 
     private boolean generalize(Obligation active) {
         if (coordinate < generalizing.size()) {
-            int i = coordinate++;
-            BigInteger old = generalizing.set(i, BigInteger.ZERO);
-            if (old.signum() == 0) return false;
-            if (inductive(generalizing, active.level - 1)) generalized++;
-            else generalizing.set(i, old);
+            if (removed == null) {
+                if (generalizing.get(coordinate).signum() == 0) {
+                    coordinate++;
+                    return false;
+                }
+                removed = generalizing.set(coordinate, BigInteger.ZERO);
+            }
+            var accepted = inductive(generalizing, active.level - 1);
+            if (accepted == null) return false;
+            if (accepted) generalized++;
+            else generalizing.set(coordinate, removed);
+            coordinate++;
+            removed = null;
             return false;
         }
         var cube = List.copyOf(generalizing);
@@ -186,9 +199,19 @@ final class PdrCoverability<K> implements AutoCloseable {
         return false;
     }
 
-    private boolean inductive(List<BigInteger> cube, int relativeTo) {
-        if (leq(cube, initial)) return false;
-        for (var action : actions) if (!excluded(predecessor(cube, action.summary()), relativeTo)) return false;
+    // A suspended implication owns its unchanged cube and frame until
+    // the last transition is checked or a counterexample is found.
+    private Boolean inductive(List<BigInteger> cube, int relativeTo) {
+        if (tested == 0 && leq(cube, initial)) return false;
+        while (tested < actions.size()) {
+            var action = actions.get(tested++);
+            if (!excluded(predecessor(cube, action.summary()), relativeTo)) {
+                tested = 0;
+                return false;
+            }
+            if (tested < actions.size() && budget.yieldRequested()) return null;
+        }
+        tested = 0;
         return true;
     }
 
@@ -224,16 +247,6 @@ final class PdrCoverability<K> implements AutoCloseable {
         return true;
     }
 
-    private ExecutionProof.Certificate proof(List<List<BigInteger>> invariant) {
-        List<List<BigInteger>> inputs = new ArrayList<>(), outputs = new ArrayList<>();
-        for (var recipe : recipes) {
-            inputs.add(keys.stream().map(key -> BigInteger.valueOf(recipe.inputs().getOrDefault(key, 0L))).toList());
-            outputs.add(keys.stream().map(key -> BigInteger.valueOf(recipe.outputs().getOrDefault(key, 0L))).toList());
-        }
-        return new ExecutionProof.Certificate("pdr:inductive_material_invariant", ExecutionProof.Kind.BACKWARD_CLOSURE,
-                initial, goal, inputs, outputs, invariant, Set.of());
-    }
-
     private boolean finish(BackwardCoverability.Result value) {
         result = value;
         budget.note("pdr_cover", "result=" + value + "; frames=" + depth + "; lemmas=" + lemmas + "; generalized=" + generalized + "; work=" + work);
@@ -246,7 +259,7 @@ final class PdrCoverability<K> implements AutoCloseable {
     }
 
     private void reserve(long bytes) {
-        if (!budget.tryReserve(bytes)) throw new Stop();
+        if (!budget.tryReserveSpare(bytes)) throw new Stop();
         memory += bytes;
     }
 
@@ -260,8 +273,8 @@ final class PdrCoverability<K> implements AutoCloseable {
 
     @Override
     public void close() {
+        if (checking != null) checking.close();
         checking = null;
-        invariant = null;
         budget.release(memory);
         memory = 0;
     }

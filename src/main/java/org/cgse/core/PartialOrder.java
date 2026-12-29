@@ -53,7 +53,10 @@ final class PartialOrder<K> {
         if (first < 0) return selected;
         selected.set(first);
         pending.add(first);
-        while (!pending.isEmpty()) {
+        int left = enabled.cardinality() - 1;
+        // The result is intersected with enabled. Once every enabled
+        // action is selected, expanding disabled members cannot change it.
+        while (left != 0 && !pending.isEmpty()) {
             int action = pending.removeFirst();
             K missing = null;
             if (!enabled.get(action)) {
@@ -75,6 +78,7 @@ final class PartialOrder<K> {
                         missing == null || actions.get(other).delta(missing).signum() > 0;
                 if (needed) {
                     selected.set(other);
+                    if (enabled.get(other) && --left == 0) break;
                     pending.addLast(other);
                 }
             }

@@ -70,7 +70,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
     private PdrCoverability<K> pdr;
     private ForwardCoverability<K> forward;
     private CountInduction<K> induction;
-    private boolean childWitness;
+    private boolean childWitness, portfolioStarted;
 
     BackwardCoverability(List<GraphRecipe<K>> recipes, Map<K, BigInteger> stock, Map<K, BigInteger> goals,
                          Set<K> external, Collection<Action<K>> macros, PlanningBudget budget) {
@@ -210,13 +210,14 @@ final class BackwardCoverability<K> implements AutoCloseable {
             if (result != null) return true;
             // First perform the startup check and the immediate predecessors.
             // A rejected marking or a witness-only model never opens proof arms.
-            if (portfolio == null && !witnessOnly && !rejected && active == null &&
-                    expanded > 0 && !pending.isEmpty() && keys.size() <= 32 && recipes.size() <= 64) {
+            if (!portfolioStarted && !witnessOnly && !rejected && active == null &&
+                    expanded > 0 && !pending.isEmpty()) {
+                portfolioStarted = true;
                 portfolio = new AnytimeQueue(budget);
                 portfolio.add(Arm.BACKWARD);
-                if (actions.size() <= 64) portfolio.add(Arm.FORWARD);
+                portfolio.add(Arm.FORWARD);
                 portfolio.add(Arm.PDR);
-                if (keys.size() <= 12 && recipes.size() <= 16) portfolio.add(Arm.INDUCTION);
+                portfolio.add(Arm.INDUCTION);
             }
             return portfolio == null ? advance() : visit();
         } finally {
@@ -267,8 +268,10 @@ final class BackwardCoverability<K> implements AutoCloseable {
             // A child result cannot certify the unfinished backward antichain.
             witness = path;
             result = outcome;
-            if (retain && outcome == Result.WITNESS) childWitness = true;
-            else close();
+            if (retain && outcome == Result.WITNESS) {
+                childWitness = true;
+                closePortfolio();
+            } else close();
             return true;
         }
     }
@@ -457,7 +460,13 @@ final class BackwardCoverability<K> implements AutoCloseable {
 
     private void reserveNode() {
         long bytes = 192L + keys.size() * 96L;
-        if (!budget.tryReserve(bytes)) throw new NoMemory();
+        if (!budget.tryReserveSpare(bytes)) {
+            // The independent probes hold no premise of this predecessor.
+            // Keep the original antichain, queue and retained suffixes.
+            // Never restart a discarded probe at the next node.
+            if (portfolio != null) closePortfolio();
+            if (!budget.tryReserve(bytes)) throw new NoMemory();
+        }
         memory += bytes;
     }
 
@@ -517,6 +526,7 @@ final class BackwardCoverability<K> implements AutoCloseable {
         result = value;
         budget.note("backward_cover", "result=" + value + "; antichain=" + basis.size() + "; expanded=" + expanded + "; work=" + usedWork());
         if (!retain || value != Result.WITNESS) close();
+        else closePortfolio();
         return true;
     }
 

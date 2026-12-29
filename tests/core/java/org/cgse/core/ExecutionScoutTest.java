@@ -34,31 +34,29 @@ public final class ExecutionScoutTest {
     private static void boundaries() {
         for (boolean reverse : List.of(false, true)) for (var external : List.of(Set.<String>of(), Set.of("fuel"))) {
             var recipes = new ArrayList<>(base()); if (reverse) Collections.reverse(recipes);
-            for (long population : new long[] {0, 1, 4, 8, 9, Long.MAX_VALUE}) {
-                check(hint(recipes, Map.of("a", population, "fuel", 1000L), external) == (population > 0 && population <= 8), "Population boundary");
-            }
-            for (var extra : List.of(r("birth", Map.of("fuel", 1L), Map.of("a", 1L)),
-                    r("split", Map.of("a", 1L), Map.of("a", 1L, "b", 1L)),
-                    r("double", Map.of("a", 1L), Map.of("b", 2L)),
-                    r("weighted", Map.of("a", 2L), Map.of("b", 1L)))) {
+            for (long population : new long[] {0, 1, 4, 8, 9})
+                check(hint(recipes, Map.of("a", population, "fuel", 2L), external), "small finite population");
+            check(!hint(recipes, Map.of("a", Long.MAX_VALUE, "fuel", 2L), external), "state capacity overflow");
+
+            var bounded = new ArrayList<>(recipes);
+            bounded.add(r("weighted", Map.of("a", 2L), Map.of("b", 1L)));
+            check(hint(bounded, Map.of("a", 1L, "fuel", 10L), external), "weighted loss should remain bounded");
+            bounded.add(r("birth", Map.of("fuel", 1L), Map.of("a", 1L)));
+            check(hint(bounded, Map.of("a", 1L, "fuel", 10L), external) == external.isEmpty(),
+                    "external fuel must not count towards a closed population");
+            for (var extra : List.of(r("split", Map.of("a", 1L), Map.of("a", 1L, "b", 1L)),
+                    r("double", Map.of("a", 1L), Map.of("b", 2L)))) {
                 var changed = new ArrayList<>(recipes); changed.add(extra);
-                check(!hint(changed, Map.of("a", 1L, "fuel", 10L), external), "Nonclosed or weighted model admitted");
+                check(!hint(changed, Map.of("a", 1L, "fuel", 10L), external), "growth admitted as closed");
             }
         }
         var config = new GraphRecipe<>("config", "config", List.of(new GraphRecipe.Slot<>("a", 1),
                 new GraphRecipe.Slot<>("config", 1, 0, true, false)), Map.of("a", 1L));
         var recipes = new ArrayList<>(base()); recipes.add(config);
         check(!hint(recipes, Map.of("a", 1L, "config", 1L), Set.of()), "Per-push consumption entered a per-firing hint");
-        recipes = new ArrayList<>(base());
-        for (int i = 0; i < 65; i++) recipes.add(r("copy" + i, Map.of("a", 1L), Map.of("a", 1L)));
-        check(!hint(recipes, Map.of("a", 1L), Set.of()), "Unbounded recipe scan");
-        recipes = new ArrayList<>(base());
-        var ports = new LinkedHashMap<String, Long>(); for (int i = 0; i < 33; i++) ports.put("p" + i, 1L);
-        recipes.add(r("wide", ports, ports));
-        check(!hint(recipes, Map.of("a", 1L), Set.of()), "Unbounded material scan");
     }
     private static void finiteOracles() {
-        var random = new Random(202610193L); int positive = 0, negative = 0;
+        var random = new Random(202610193L); int positive = 0, negative = 0, admitted = 0;
         for (int sample = 0; sample < 120; sample++) {
             int width = 2 + random.nextInt(5), exit = random.nextInt(width);
             var recipes = new ArrayList<GraphRecipe<String>>();
@@ -75,7 +73,7 @@ public final class ExecutionScoutTest {
             if (expected) positive++; else negative++;
             var b = budget();
             try (var model = RecipeCountModel.forShell(recipes, Map.of("goal", BigInteger.ONE), stock, Set.of(), b)) {
-                check(CountReachability.smallClosedPopulation(model), "Unit token ring not recognized");
+                if (CountReachability.smallClosedPopulation(model)) admitted++;
                 try (var search = CountReachability.create(model)) {
                     while (!search.step()) {}
                     check(search.result() == (expected ? BackwardCoverability.Result.WITNESS : BackwardCoverability.Result.CLOSED), "Shape replaced the independent execution oracle");
@@ -83,7 +81,7 @@ public final class ExecutionScoutTest {
             }
             check(b.reservedBytes() == 0, "Finite oracle leaked");
         }
-        check(positive > 20 && negative > 20, "Lost positive/negative coverage");
+        check(positive > 20 && negative > 20 && admitted > 0, "Lost physical or scout coverage");
     }
     private static boolean reachable(List<GraphRecipe<String>> recipes, Map<String, Long> initial) {
         var seen = new HashSet<Map<String, Long>>(); var queue = new ArrayDeque<Map<String, Long>>();

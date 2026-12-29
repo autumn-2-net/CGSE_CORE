@@ -5,6 +5,7 @@ package org.cgse.core;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 
 /** Request-local execution search over all original sources, without count-branch assumptions. */
@@ -21,7 +22,7 @@ final class CountReachability<K> implements AutoCloseable {
      * so the fixed residues and read-only coordinates need no population.
      * A failed estimate defers the scout, never proves infeasibility. */
     static <K> boolean smallClosedPopulation(RecipeCountModel<K> model) {
-        if (model.keys.size() > 32 || model.recipes.size() > 64 || model.recipes.isEmpty()) return false;
+        if (model.recipes.isEmpty()) return false;
         long bytes = 512L + 64L * model.keys.size();
         if (!model.budget.tryReserveSpare(bytes)) return false;
         try {
@@ -61,8 +62,7 @@ final class CountReachability<K> implements AutoCloseable {
                 model.budget.check();
                 population = population.add(PlanningInventory.exactAmount(model.stock, key).divide(lot));
             }
-            var capacity = BigInteger.valueOf(model.budget.availableBytes() /
-                    ForwardCoverability.frameBytes(model.keys.size(), false));
+            var capacity = BigInteger.valueOf(capacity(model, model.keys.size()));
             // With conservation one coordinate is determined by the others.
             int dimensions = moving.size() - (conserved ? 1 : 0);
             var states = BigInteger.ONE;
@@ -76,49 +76,66 @@ final class CountReachability<K> implements AutoCloseable {
         } finally { model.budget.release(bytes); }
     }
 
+    private static long capacity(RecipeCountModel<?> model, int dimensions) {
+        int actions = model.recipes.size();
+        var room = model.budget.availableBytes() - ForwardCoverability.indexBytes(dimensions, actions);
+        return Math.max(0, room) / ForwardCoverability.frameBytes(dimensions, actions, false, dimensions);
+    }
+
     static <K> CountReachability<K> create(RecipeCountModel<K> model) {
-        if (model.recipes.size() > 64 || model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs))
-            return null;
-        // Covers summaries, dense proof vectors, counts and construction scratch;
-        // the retained state frontier makes its own incremental reservations.
-        long bytes = 4096L + 512L * (model.keys.size() + model.recipes.size()) +
-                512L * Math.min(32, model.keys.size()) * model.recipes.size();
-        if (!model.budget.tryReserve(bytes)) return null;
+        if (model.recipes.stream().anyMatch(GraphRecipe::batchSensitiveInputs)) return null;
+        // Sparse summaries and support scratch. Markings and the optional
+        // dense closure proof acquire their own reservations on demand.
+        long fixed = 4096L + 512L * (model.keys.size() + (long) model.recipes.size());
+        if (model.incidences > (Long.MAX_VALUE - fixed) / 256L) return null;
+        long bytes = fixed + 256L * model.incidences;
+        if (!model.budget.tryReserveSpare(bytes)) return null;
         try {
-            // Many ordinary cycles have a small changing state, surrounded by
-            // dozens of base inputs and waste outputs. Admit that proof support
-            // rather than the complete material catalogue. Removing a coordinate
-            // relaxes its enabling conditions; it can never remove a real firing.
-            // Keep every original recipe, including alternative producers.
             var produced = new HashSet<K>();
-            var consumed = new HashSet<K>();
+            var consumed = new HashMap<K, BigInteger>();
+            for (var recipe : model.recipes) {
+                model.budget.operations(PlanningBudget.Operation.SCAN, 1, recipe.outputs().size());
+                produced.addAll(recipe.outputs().keySet());
+                for (var term : recipe.inputs().entrySet()) {
+                    model.budget.operation(PlanningBudget.Operation.SCAN, 1);
+                    consumed.merge(term.getKey(), BigInteger.valueOf(term.getValue()), BigInteger::gcd);
+                }
+            }
             int finite = 0;
             for (var key : model.keys) {
                 model.budget.check();
                 if (!model.external.contains(key)) finite++;
             }
-            if (finite > 32) for (var recipe : model.recipes) {
-                model.budget.charge(1L + recipe.inputs().size() + recipe.outputs().size());
-                produced.addAll(recipe.outputs().keySet());
-                consumed.addAll(recipe.inputs().keySet());
+            // A base resource can only decrease by multiples of its input
+            // gcd. If the product of its possible levels and those of the
+            // other base resources exceeds the state capacity, also permit
+            // these supplies in the startup relaxation. Keep every goal,
+            // every produced/consumed material and every original recipe.
+            long capacity = capacity(model, finite);
+            for (var entry : consumed.entrySet()) {
+                model.budget.check();
+                var key = entry.getKey();
+                if (model.external.contains(key) || produced.contains(key) || model.goal(key).signum() > 0) continue;
+                var levels = PlanningInventory.exactAmount(model.stock, key).divide(entry.getValue()).add(BigInteger.ONE);
+                if (levels.compareTo(BigInteger.valueOf(capacity)) > 0) {
+                    capacity = 0;
+                    break;
+                }
+                capacity /= levels.longValueExact();
             }
             var keys = new ArrayList<K>();
             var initial = new ArrayList<BigInteger>();
             var goal = new ArrayList<BigInteger>();
             for (var key : model.keys) {
                 model.budget.check();
-                // Infinite supply is projected away. This relaxes reachability,
-                // so failure of the projected problem is still a sound proof.
+                // A relaxed negative is sound. Positive proposals still
+                // require the original stock and all physical constraints.
                 if (model.external.contains(key)) continue;
-                if (finite > 32 && model.goal(key).signum() == 0 &&
-                        !(produced.contains(key) && consumed.contains(key))) continue;
+                if (model.goal(key).signum() == 0 && (!consumed.containsKey(key) ||
+                        capacity == 0 && !produced.contains(key))) continue;
                 keys.add(key);
                 initial.add(PlanningInventory.exactAmount(model.stock, key));
                 goal.add(model.goal(key));
-            }
-            if (keys.size() > 32) {
-                model.budget.release(bytes);
-                return null;
             }
             model.budget.note("count_reachability_support", "materials=" + model.keys.size() +
                     "; tracked=" + keys.size() + "; recipes=" + model.recipes.size() + "; relaxed=" + (finite > keys.size()));
