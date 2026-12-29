@@ -11,8 +11,8 @@ import java.util.concurrent.TimeUnit;
 public final class ExternalRootReuseTest {
     static final Map<String,Long> STOCK=Map.of("R",2L);
     static final Set<String> EMITTER=Set.of("T");
-    static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0,1_000_000,1_000_000,8192,32L<<20,()->false,System::nanoTime,next);
+    static PlanningBudget budget() {
+        return new PlanningBudget(0,1_000_000,1_000_000,8192,32L<<20,()->false,System::nanoTime);
     }
     static GraphCompiler<String> compiler(boolean factory) {
         if (!factory) return new GraphCompiler<>(List.of());
@@ -26,9 +26,8 @@ public final class ExternalRootReuseTest {
         if (!p.initial().equals(need) || !p.patternTimes().equals(force?Map.of("make",2L):Map.of()))
             throw new AssertionError("wrong manufacturing boundary "+label+" expected inputs "+need);
     }
-    static GraphPlan<String> graph(GraphCompiler<String> c, boolean force,boolean next,
-                                   Set<String> emission,GraphPlan<String> last) {
-        var b=budget(next);
+    static GraphPlan<String> graph(GraphCompiler<String> c, boolean force,Set<String> emission,GraphPlan<String> last) {
+        var b=budget();
         var w=new GraphPlanningWork<>(c,"T",2,STOCK,emission,false,force,b);
         try {
             if (last!=null) w.reuseCandidate(last);
@@ -49,24 +48,20 @@ public final class ExternalRootReuseTest {
         }
     }
     public static void main(String[] args) throws Exception {
-        if (args.length == 0) {
-            for (var mode : "graph request scope real externalOff allowDirect".split(" ")) {
-                main(new String[]{mode, "next"});
-                main(new String[]{mode, "legacy"});
-            }
-            return;
-        }
-        String branch=args.length==0?"graph":args[0];
-        boolean next=args.length<2 || !args[1].equals("legacy");
+        for (String branch : args.length == 0 ? "graph request scope real externalOff allowDirect".split(" ") : args)
+            run(branch);
+    }
+
+    private static void run(String branch) throws Exception {
         var c=compiler(true);
         if (branch.equals("request") || branch.equals("scope")) {
-            var b=budget(next);
+            var b=budget();
             var before=request(compiler(false),b);
             var direct=run(before,b);
             verify(direct,false,"direct-request");
-            b=budget(next);
+            b=budget();
             verify(run(request(c,b),b),true,"cold-request");
-            b=budget(next);
+            b=budget();
             var now=request(c,b);
             if (branch.equals("scope")) {
                 var previous=before.reuseCandidate();
@@ -76,15 +71,15 @@ public final class ExternalRootReuseTest {
             verify(run(now,b),true,branch);
             return;
         }
-        var emitted=graph(compiler(false),false,next,EMITTER,null);
+        var emitted=graph(compiler(false),false,EMITTER,null);
         verify(emitted,false,"direct-graph");
-        var cold=graph(c,true,next,EMITTER,null);
+        var cold=graph(c,true,EMITTER,null);
         verify(cold,true,"cold-graph");
         switch(branch) {
-            case "graph" -> verify(graph(c,true,next,EMITTER,emitted),true,branch);
-            case "real" -> verify(graph(c,true,next,EMITTER,cold),true,branch);
-            case "externalOff" -> verify(graph(c,true,next,Set.of(),emitted),true,branch);
-            case "allowDirect" -> verify(graph(c,false,next,EMITTER,emitted),false,branch);
+            case "graph" -> verify(graph(c,true,EMITTER,emitted),true,branch);
+            case "real" -> verify(graph(c,true,EMITTER,cold),true,branch);
+            case "externalOff" -> verify(graph(c,true,Set.of(),emitted),true,branch);
+            case "allowDirect" -> verify(graph(c,false,EMITTER,emitted),false,branch);
             default -> throw new IllegalArgumentException(branch);
         }
     }

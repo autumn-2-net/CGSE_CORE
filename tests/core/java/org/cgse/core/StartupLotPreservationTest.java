@@ -8,8 +8,8 @@ import java.util.*;
 
 /** A legal withdrawal can leave enough for each individual input but too little for a complete restart. */
 public final class StartupLotPreservationTest {
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L << 20, () -> false, System::nanoTime);
     }
 
     private static void check(boolean ok, String context) {
@@ -45,8 +45,8 @@ public final class StartupLotPreservationTest {
     }
 
     private static GraphPlan<String> solve(String label, GraphCompiler<String> compiler, String target,
-                                          Map<String, Long> stock, boolean next, boolean preserve, GraphPlan<String> prior) {
-        var b = budget(next);
+                                          Map<String, Long> stock, boolean preserve, GraphPlan<String> prior) {
+        var b = budget();
         var w = new GraphPlanningWork<>(compiler, target, 1L, stock, preserve, !target.equals("A"), b);
         try {
             if (prior != null) w.reuseCandidate(prior);
@@ -60,7 +60,7 @@ public final class StartupLotPreservationTest {
         }
     }
 
-    private static void finite(String mode, boolean next, boolean reverse) {
+    private static void finite(String mode, boolean reverse) {
         boolean solo = mode.equals("direct") || mode.equals("single");
         boolean charged = mode.equals("charge"), open = mode.equals("open");
         String target = mode.equals("direct") ? "A" : "T";
@@ -85,24 +85,24 @@ public final class StartupLotPreservationTest {
         var word = target.equals("A") ? SequenceSummary.<String>empty() : SequenceSummary.recipe(make);
         for (long n : new long[]{2, 3}) {
             var stock = solo ? Map.of("A", n) : Map.of("A", n, "R", 1L, "C", 1L, "X", 1L);
-            var label = mode + " next=" + next + " reverse=" + reverse + " A=" + n;
+            var label = mode + " reverse=" + reverse + " A=" + n;
             boolean lost = n == 2 && !open && !charged;
-            var b = budget(next);
+            var b = budget();
             try (var guard = new SeedStartupGuard<>(compiler.verificationCatalog(), word, stock, Map.of(), Set.of(), target, 1, b)) {
                 while (!guard.step()) {}
                 check(guard.lost().equals(lost ? Map.of("A", 2L) : Map.of()), label + " reserve=" + guard.lost());
             }
             check(b.reservedBytes() == 0, label + " guard leak");
-            var p = solve(label, compiler, target, stock, next, true, null);
+            var p = solve(label, compiler, target, stock, true, null);
             if (!open && !charged) checkLot(label, p, stock);
         }
     }
 
-    private static void wide(boolean next) {
+    private static void wide() {
         var old = row("old", List.of(take("A", 1), take("B", 1)), Map.of("T", 1L));
         var alt = row("alt", List.of(take("R", 1)), Map.of("T", 1L));
         var stock = Map.of("A", 2L, "B", 1L, "R", 1L);
-        var prior = solve("prior", new GraphCompiler<>(List.of(old)), "T", stock, next, true, null);
+        var prior = solve("prior", new GraphCompiler<>(List.of(old)), "T", stock, true, null);
         check(prior.patternTimes().equals(Map.of("old", 1L)), "missing prior witness");
         for (long lot : new long[]{5, Long.MAX_VALUE - 2, Long.MAX_VALUE - 1}) {
             // After old only A=1 remains. To pay gain without B requires lot+2 A.
@@ -112,8 +112,8 @@ public final class StartupLotPreservationTest {
             for (boolean reverse : new boolean[]{false, true}) {
                 var rows = reverse ? List.of(old, alt, split, gain) : List.of(alt, old, split, gain);
                 for (boolean warm : new boolean[]{false, true}) {
-                    var label = "lot=" + lot + " next=" + next + " oldFirst=" + reverse + " warm=" + warm;
-                    var p = solve(label, new GraphCompiler<>(rows), "T", stock, next, true, warm ? prior : null);
+                    var label = "lot=" + lot + " oldFirst=" + reverse + " warm=" + warm;
+                    var p = solve(label, new GraphCompiler<>(rows), "T", stock, true, warm ? prior : null);
                     check(p.patternTimes().equals(Map.of("alt", 1L)), label + " used=" + p.patternTimesExact());
                 }
             }
@@ -142,7 +142,7 @@ public final class StartupLotPreservationTest {
         return entry("unrelated", List.of(new CapturedRecipe.Input<>(1, List.of(tool))), "Z", 1);
     }
 
-    private static void projected(String mode, boolean next, boolean complete) {
+    private static void projected(String mode, boolean complete) {
         boolean state = mode.equals("state");
         var raw = mode.equals("alt") ? slot(1, "R", "S") : slot(1, "R");
         var entries = new ArrayList<>(List.of(entry("make", List.of(slot(1, "A")), "T", 1),
@@ -161,14 +161,14 @@ public final class StartupLotPreservationTest {
         var catalog = new CapturedCatalog<>(entries, complete);
         for (long n : new long[]{2, 3}) {
             var stock = state ? Map.of("A", n, "R", 1L, "tool", 1L) : Map.of("A", n, "R", 1L);
-            var label = mode + " next=" + next + " complete=" + complete + " A=" + n;
-            var b = budget(next);
+            var label = mode + " complete=" + complete + " A=" + n;
+            var b = budget();
             try (var guard = new CapturedStartupVerification<>(entries, sources, word, stock, Set.of(), b, state)) {
                 while (!guard.step()) {}
                 check(guard.accepted() == (n == 3), label + " " + guard.reason());
             }
             check(b.reservedBytes() == 0, label + " captured guard leak");
-            var account = budget(next);
+            var account = budget();
             var p = catalog.plan("T", 1, stock, true, true, account).plan();
             verify(label, p, stock);
             checkLot(label, p, stock);
@@ -178,22 +178,22 @@ public final class StartupLotPreservationTest {
 
     public static void main(String[] args) {
         var groups = args.length == 0 ? List.of("finite", "read", "wide", "projected", "state") : List.of(args);
-        for (String group : groups) for (boolean next : new boolean[]{false, true}) {
+        for (String group : groups) {
             switch (group) {
                 case "finite" -> {
-                    for (String mode : List.of("base", "single", "direct")) finite(mode, next, false);
+                    for (String mode : List.of("base", "single", "direct")) finite(mode, false);
                 }
                 case "read" -> {
                     for (String mode : List.of("readA", "readB", "returnA", "returnB", "moveRead", "batchRead", "charge", "open"))
-                        for (boolean reverse : new boolean[]{false, true}) finite(mode, next, reverse);
+                        for (boolean reverse : new boolean[]{false, true}) finite(mode, reverse);
                 }
-                case "wide" -> wide(next);
+                case "wide" -> wide();
                 case "projected" -> {
                     for (String mode : List.of("fixed", "alt", "unused"))
-                        for (boolean complete : new boolean[]{false, true}) projected(mode, next, complete);
+                        for (boolean complete : new boolean[]{false, true}) projected(mode, complete);
                 }
                 case "state" -> {
-                    for (boolean complete : new boolean[]{false, true}) projected("state", next, complete);
+                    for (boolean complete : new boolean[]{false, true}) projected("state", complete);
                 }
                 default -> throw new IllegalArgumentException(group);
             }

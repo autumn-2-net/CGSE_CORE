@@ -10,22 +10,17 @@ import static org.cgse.core.CapturedRecipe.*;
 /** Snapshot audit G4. Expected answers come from a closed-form stock bound and startup arithmetic. */
 public final class NextFrontendTest {
     private static final long WORK = 5_000_000;
-    private final boolean next;
     private long work;
     private int funded, missed, wrong, proof;
     private final Map<GraphPlan.Result, Integer> outcomes = new EnumMap<>(GraphPlan.Result.class);
 
-    NextFrontendTest(boolean next) { this.next = next; }
-
     public static void main(String[] args) {
-        for (boolean next : new boolean[]{false, true}) {
-            for (boolean reverse : new boolean[]{false, true}) new NextFrontendTest(next).startup(reverse);
-            new NextFrontendTest(next).pooled();
-        }
+        for (boolean reverse : new boolean[]{false, true}) new NextFrontendTest().startup(reverse);
+        new NextFrontendTest().pooled();
     }
 
     private PlanningBudget budget() {
-        return new PlanningBudget(0, WORK, WORK, WORK, 128L << 20, () -> false, System::nanoTime, next);
+        return new PlanningBudget(0, WORK, WORK, WORK, 128L << 20, () -> false, System::nanoTime);
     }
 
     private static Candidate<String> option(String key, long cost) {
@@ -76,7 +71,7 @@ public final class NextFrontendTest {
     }
 
     private void summary(String label, int expected) {
-        System.out.println("NEXT=" + next + " " + label + " funded=" + funded + " missed=" + missed +
+        System.out.println(label + " funded=" + funded + " missed=" + missed +
                 " falseNegative=" + wrong + " proofs=" + proof + " nodes=" + work + " outcomes=" + outcomes);
         if (wrong != 0 || funded != expected) throw new AssertionError(label);
     }

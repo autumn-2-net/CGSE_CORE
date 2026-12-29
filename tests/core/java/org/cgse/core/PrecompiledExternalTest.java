@@ -9,19 +9,19 @@ import java.util.concurrent.*;
 /** Restricting the catalog before constructing the request must not switch
  * the physical root policy, particularly when the target is also emitted. */
 public final class PrecompiledExternalTest {
-    private static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 500_000, 500_000, 8192, 32L<<20, () -> false, System::nanoTime, next);
+    private static PlanningBudget budget() {
+        return new PlanningBudget(0, 500_000, 500_000, 8192, 32L<<20, () -> false, System::nanoTime);
     }
-    private static GraphCompiler<String> restrict(GraphCompiler<String> full, boolean next) {
-        var b = budget(next);
+    private static GraphCompiler<String> restrict(GraphCompiler<String> full) {
+        var b = budget();
         try (var work = full.beginDomain("T", Set.of(), GraphMode.ACYCLIC, b)) {
             while (!work.step()) {}
             return work.result();
         }
     }
     static int bad;
-    private static void solve(String label, GraphCompiler<String> compiler, boolean force, boolean next) throws Exception {
-        var b = budget(next);
+    private static void solve(String label, GraphCompiler<String> compiler, boolean force) throws Exception {
+        var b = budget();
         var inv = Map.of("T", 1L);
         var w = new RequestPlanningWork<>(compiler, "T", 2, inv, Set.of("T"), null, false, false, "REPORT_MISSING_ITEMS",
                 CatalystPolicy.MINIMAL, false, false, b, () -> false, r -> {});
@@ -42,16 +42,13 @@ public final class PrecompiledExternalTest {
         if (b.reservedBytes()!=0) throw new AssertionError("leak");
     }
     public static void main(String[] args) throws Exception {
-        for (boolean next : new boolean[]{true,false}) {
-            var grow = new GraphRecipe<>("grow", "grow", List.of(new GraphRecipe.Slot<>("T", 1)), Map.of("T", 2L));
-            var full = new GraphCompiler<>(List.of(grow));
-            var cut = restrict(full, next);
-            if (!cut.producers("T").isEmpty() || !cut.hasVerificationProducer("T"))
-                throw new AssertionError("expected exactly one physically registered cyclic source");
-            solve("nested", full, true, next);
-            solve("already-cut", cut, true, next);
-            solve("no-source", restrict(new GraphCompiler<String>(List.of()), next), false, next);
-        }
-        if (bad!=0) throw new AssertionError("changed root contract: " + bad);
+        var grow = new GraphRecipe<>("grow", "grow", List.of(new GraphRecipe.Slot<>("T", 1)), Map.of("T", 2L));
+        var full = new GraphCompiler<>(List.of(grow));
+        var cut = restrict(full);
+        if (!cut.producers("T").isEmpty() || !cut.hasVerificationProducer("T"))
+            throw new AssertionError("expected exactly one physically registered cyclic source");
+        solve("nested", full, true);
+        solve("already-cut", cut, true);
+        solve("no-source", restrict(new GraphCompiler<String>(List.of())), false);
     }
 }

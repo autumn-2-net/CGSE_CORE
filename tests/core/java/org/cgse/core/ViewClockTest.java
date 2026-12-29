@@ -9,9 +9,9 @@ import java.util.concurrent.*;
 import static org.cgse.core.HistoricalCompilerFusionTest.recipe;
 
 public final class ViewClockTest {
-    private static void trace(boolean next, boolean alternative, ExecutorService second) throws Exception {
+    private static void trace(boolean alternative, ExecutorService second) throws Exception {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 64L << 20,
-                () -> false, System::nanoTime, next);
+                () -> false, System::nanoTime);
         var recipes = List.of(recipe("first", Map.of("ore", 1L), Map.of("C", 1L)),
                 recipe("second", Map.of("ore", 1L), Map.of("C", 1L)));
         var compiler = new GraphCompiler<>(recipes);
@@ -46,8 +46,8 @@ public final class ViewClockTest {
     public static void main(String[] args) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         try {
-            for (String mode : args.length == 0 ? new String[]{"next", "nextMoved", "old", "oldMoved"} : args)
-                trace(mode.startsWith("next"), mode.endsWith("Moved"), worker);
+            trace(false, worker);
+            trace(true, worker);
         } finally { worker.shutdownNow(); }
     }
 }

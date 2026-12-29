@@ -27,7 +27,7 @@ public final class ExternalForceBoundaryTest {
         }
         for (var q : p.alternatives()) inspect(label + " alt", q, force);
     }
-    static void run(String branch, boolean force, boolean next, boolean seed) {
+    static void run(String branch, boolean force, boolean seed) {
         var c = new GraphCompiler<>(switch(branch) {
             case "loop" -> List.of(row("m", "T", "T"));
             case "co" -> List.of(row("m", "T", "TZ"));
@@ -39,10 +39,10 @@ public final class ExternalForceBoundaryTest {
             case "scc" -> List.of(row("m", "A", "BT"), row("u", "B", "A"));
             default -> throw new AssertionError(branch);
         });
-        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L<<20, ()->false, System::nanoTime, next);
+        var b = new PlanningBudget(0, 1_000_000, 1_000_000, 8192, 32L<<20, ()->false, System::nanoTime);
         var w = new GraphPlanningWork<>(c, "T", 2, branch.equals("paid") ? Map.of("R", 2L) : Map.of(),
                 Set.of("T"), seed ? Map.of("S", 1L) : Map.of(), false, force, b);
-        String label = branch+" force="+force+" next="+next+" seed="+seed;
+        String label = branch+" force="+force+" seed="+seed;
         try {
             while (!w.step()) {}
             var p = w.result();
@@ -66,7 +66,6 @@ public final class ExternalForceBoundaryTest {
     public static void main(String[] args) {
         for (var branch : args.length == 0 ? "loop co forward foreign scc raw grow paid".split(" ") : args)
             for (boolean force : new boolean[]{true, false})
-                for (boolean next : new boolean[]{true,false})
-                    for (boolean seed : new boolean[]{true,false}) run(branch, force, next, seed);
+                for (boolean seed : new boolean[]{true,false}) run(branch, force, seed);
     }
 }

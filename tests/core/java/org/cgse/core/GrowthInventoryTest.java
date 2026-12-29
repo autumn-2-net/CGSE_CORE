@@ -8,17 +8,11 @@ import java.util.*;
 /** Production contract accepts the funded single-growth witness. A singleton
  * SCC is not an infeasibility certificate if a gross-production turn exists. */
 public final class GrowthInventoryTest {
-    static PlanningBudget budget(boolean next) {
-        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 128L << 10, () -> false, System::nanoTime, next);
+    static PlanningBudget budget() {
+        return new PlanningBudget(0, 1_000_000, 1_000_000, 0, 128L << 10, () -> false, System::nanoTime);
     }
 
     public static void main(String[] args) {
-        if (args.length == 0) {
-            main(new String[]{"next"});
-            main(new String[]{"legacy"});
-            return;
-        }
-        boolean next = args.length == 0 || !args[0].equals("legacy");
         var grow = new GraphRecipe<>("grow", "grow", List.of(new GraphRecipe.Slot<>("T", 1),
                 new GraphRecipe.Slot<>("ore", 1)), Map.of("T", 2L));
         var traps = new ArrayList<String>();
@@ -34,7 +28,7 @@ public final class GrowthInventoryTest {
                 t += 2;
             }
             if (t != target + (preserve ? 1 : 0) || ore != 0) throw new AssertionError("bookkeeping");
-            var wb = budget(next);
+            var wb = budget();
             try (var c = new AllocationSearch.Candidate<>(new PlanStep.Batch("grow", n), Map.of("grow",grow),
                     "T", target, stock, seeds, Set.of(), preserve, true, false, wb, System.nanoTime()).productionContract(seeds)) {
                 while (!c.step()) {}
@@ -43,12 +37,12 @@ public final class GrowthInventoryTest {
             }
             if (wb.reservedBytes() != 0) throw new AssertionError("witness memory");
             for (boolean preview : new boolean[]{false, true}) {
-                var b = budget(next);
+                var b = budget();
                 var w = new GraphPlanningWork<>(new GraphCompiler<>(List.of(grow)), "T", target, stock,
                         Set.of(), seeds, preserve, true, b, GraphMode.FULL).missingPreview(preview); try {
                     while (!w.step()) {}
                     var p = w.result();
-                    var status = "next=" + next + " preserve=" + preserve + " n=" + n + " preview=" + preview + " " +
+                    var status = "preserve=" + preserve + " n=" + n + " preview=" + preview + " " +
                         p.result() + " proof=" + w.originalProofComplete() + " missing=" + p.missingExact() +
                         " work=" + b.nodes() + " " + b.failureDetail();
                     if (!p.feasible()) traps.add(status);

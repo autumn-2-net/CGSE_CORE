@@ -9,20 +9,18 @@ import static org.cgse.core.PlanningCostTrace.Stage.*;
 /** One deterministic worker, no recipe-order or timing dependencies. */
 public final class NextMeteringTest {
     public static void main(String[] args) {
-        var legacy = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
-        check(!legacy.metricsEnabled(), "unobserved request retained a profile");
-        check(!legacy.independentSolve(() -> false).metricsEnabled(), "unobserved attempt retained a profile");
-        for (boolean historical : java.util.List.of(false, true)) {
-            var abi = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, historical);
-            check(abi.metricsEnabled() && abi.acyclicUnitFlow() == legacy.acyclicUnitFlow(), "binary constructor");
-        }
-        legacy.enableMetrics();
-        check(legacy.independentSolve(() -> false).metricsEnabled(), "observed request lost retry attribution");
-        legacy.phase(PlanningBudget.Phase.SNAPSHOT);
-        legacy.compilationCheck();
-        check(legacy.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, SNAPSHOT))
-                .compilationTicks() == 16, "legacy attribution");
-        var budget = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, true);
+        var plain = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
+        check(!plain.metricsEnabled(), "unobserved request retained a profile");
+        check(!plain.independentSolve(() -> false).metricsEnabled(), "unobserved attempt retained a profile");
+        checkHostCompatibility(plain);
+        plain.enableMetrics();
+        check(plain.independentSolve(() -> false).metricsEnabled(), "observed request lost retry attribution");
+        plain.phase(PlanningBudget.Phase.SNAPSHOT);
+        plain.compilationCheck();
+        check(plain.pipelineMetrics().costs().get(new PlanningCostTrace.Context(UNATTRIBUTED, SNAPSHOT))
+                .compilationTicks() == 16, "plain attribution");
+        var budget = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0);
+        budget.enableMetrics();
         budget.phase(PlanningBudget.Phase.SNAPSHOT);
         budget.compilationScan();
         budget.phase(PlanningBudget.Phase.BUILD);
@@ -65,7 +63,15 @@ public final class NextMeteringTest {
         check(accepted.firstVerifiedElapsedNanos() == 0 && accepted.lastLimit() == null, "verified time");
         check(accepted.pipeline().costs().get(new PlanningCostTrace.Context(INTEGER_COUNTS, VERIFY))
                 .searchTicks() == 16, "verification");
-        System.out.println("NEXT metering passed: legacy, capture, model, count, schedule, independent limits");
+        System.out.println("Metering passed for capture, model, count, schedule and independent retries.");
+    }
+
+    // The public 0.5 descriptor enables host metrics even when passed false.
+    // This checks its ABI and telemetry only. Solver selection is model-driven.
+    @SuppressWarnings("deprecation")
+    private static void checkHostCompatibility(PlanningBudget plain) {
+        var host = new PlanningBudget(0, 1, 2, 0, 1024, () -> false, () -> 0, false);
+        check(host.metricsEnabled() && host.acyclicUnitFlow() == plain.acyclicUnitFlow(), "host ABI");
     }
 
     private static void check(boolean valid, String message) {

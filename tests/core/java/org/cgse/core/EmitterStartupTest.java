@@ -37,11 +37,11 @@ public final class EmitterStartupTest {
             throw new AssertionError(label+" bad bill "+p.missingExact()+" for "+p.patternTimesExact());
         for (var alternative : p.alternatives()) inspect(alternative,turnover,label+" alternative",stock);
     }
-    private static void solve(String mode, boolean next, long budget, boolean reuse, boolean turnover,
+    private static void solve(String mode, long budget, boolean reuse, boolean turnover,
             GraphMode domain, Map<String,Long> stock, boolean preview) {
-        String label = mode+" next="+next+" work="+budget+" preview="+preview;
+        String label = mode+" work="+budget+" preview="+preview;
         boolean full = domain == GraphMode.FULL;
-        var b = new PlanningBudget(0, budget, budget, 8192, 32L<<20, ()->false, System::nanoTime, next);
+        var b = new PlanningBudget(0, budget, budget, 8192, 32L<<20, ()->false, System::nanoTime);
         var w = new GraphPlanningWork<>(new GraphCompiler<>(turnover ? bad:good), T,3L,stock, Set.of(T),Map.of(),false,true,b,domain)
                 .missingPreview(preview);
         if (reuse) w.reuseCandidate(prior(turnover));
@@ -71,13 +71,12 @@ public final class EmitterStartupTest {
     public static void main(String[] args) {
         for (var mode : args.length == 0 ? "fresh warm gap short cut churn stocked".split(" ") : args) {
             boolean limited = mode.equals("short");
-            for (boolean next : new boolean[]{true,false})
-                for (boolean preview : new boolean[]{true,false})
-                    for (long budget : limited ? new long[]{16,128,512,1024,2048,8192,16384,32768} : new long[]{1_000_000}) {
-                        solve(mode, next, budget, mode.equals("warm") || limited || mode.equals("churn"),mode.equals("churn"),
-                                mode.equals("cut") ? GraphMode.ACYCLIC : GraphMode.FULL,
-                                mode.equals("gap") ? Map.of() : mode.equals("stocked") ? Map.of(T,3L,R,1L):paid, preview);
-                    }
+            for (boolean preview : new boolean[]{true,false})
+                for (long budget : limited ? new long[]{16,128,512,1024,2048,8192,16384,32768} : new long[]{1_000_000}) {
+                    solve(mode, budget, mode.equals("warm") || limited || mode.equals("churn"),mode.equals("churn"),
+                            mode.equals("cut") ? GraphMode.ACYCLIC : GraphMode.FULL,
+                            mode.equals("gap") ? Map.of() : mode.equals("stocked") ? Map.of(T,3L,R,1L):paid, preview);
+                }
         }
     }
 }
