@@ -68,7 +68,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     private final Map<K, BigInteger> initial = new ReceiptAmounts<>(), deficits = new ReceiptAmounts<>();
     private Stage stage = Stage.CHECK;
     private GraphPlan<K> result, boundary, guide;
-    private boolean multiple, guideComparison;
+    private boolean multiple, guideComparison, opening;
     private long guideBytes, resultBytes;
     private PlanVerification<K> verification;
     private RefillProducerOrder<K> order;
@@ -86,6 +86,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
     // comparison. All pricing and retention belongs to PaymentBook.
     private GraphPlan<K> offered;
     GraphPlan<K> offered() { return offered; }
+    CountPrefix<K> currentPrefix() { return attempt; }
     SequenceSummary<K> offeredSummary() { return attempt == null ? null : attempt.summary(); }
     private Iterator<Map.Entry<K, Long>> seeds;
     private Iterator<Map.Entry<K, BigInteger>> needs;
@@ -157,7 +158,7 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         ports = current.inputs().keySet().iterator();
                         outputs = false; stage = Stage.PORTS;
                     } else {
-                        if (!multiple) return done();
+                        if (!multiple && !opening) return done();
                         reserve(768);
                         seeds = original.seeds().entrySet().iterator();
                         stage = Stage.GOALS;
@@ -176,6 +177,11 @@ final class CountSourceMoves<K> implements AutoCloseable {
                         break;
                     }
                     var key = ports.next();
+                    // A stocked carrier produced inside this word can be purchased
+                    // instead of more of its feed, even with only one producer.
+                    if (outputs && !borrowed && compiler.mode() == GraphMode.FULL &&
+                            !key.equals(original.target()) && original.initialExact().containsKey(key) &&
+                            stock.containsKey(key) && !external.contains(key)) opening = true;
                     if (external.contains(key) || compiler.producers(key).size() < 2 || !seen.add(key)) break;
                     reserve(352);
                     group = new Group(key);
@@ -224,7 +230,9 @@ final class CountSourceMoves<K> implements AutoCloseable {
                 }
                 case ORDER -> {
                     if (!order.step()) return false;
-                    ranked = true; stage = Stage.TRIAL;
+                    ranked = true;
+                    if (!multiple) return done();
+                    stage = Stage.TRIAL;
                     return false;
                 }
                 // Hold the incumbent's final producer when changing its inputs.

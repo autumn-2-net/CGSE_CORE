@@ -81,6 +81,15 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
     }
 
     boolean busy() { return bundle != null; }
+    // Prefix owners live through this review. The fold stays charged
+    // to its producer and is not transferable to any other attempt.
+    void borrow(CountPrefix<K> prefix) {
+        if (candidate == null || prefix == null) return;
+        var summary = prefix.summaryOf(candidate);
+        if (summary != null)
+            check.fromAssembly(candidate, new PlanVerification.Fold<>(candidate.steps(), candidate.recipes(), summary, 0));
+    }
+
     void borrow(RefillProducerOrder<K> order) { check.borrow(order); }
     void borrow(CountReordering<K> order) {
         if (candidate != null && candidate == order.offered()) order.share(check);

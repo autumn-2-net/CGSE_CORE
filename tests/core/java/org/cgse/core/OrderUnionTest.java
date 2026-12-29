@@ -7,13 +7,13 @@ import java.util.*;
 
 /** Force and ordinary control over the same empty-inventory order, without touching owner state. */
 public final class OrderUnionTest {
-    private static final List<GraphRecipe<String>> CATALOG = List.of(
+    static final List<GraphRecipe<String>> CATALOG = List.of(
             new GraphRecipe<>("make","make",List.of(new GraphRecipe.Slot<>("A",1),
                     new GraphRecipe.Slot<>("feed",1)),Map.of("B",1L)),
             new GraphRecipe<>("return","return",List.of(new GraphRecipe.Slot<>("B",1)),Map.of("A",2L)),
             new GraphRecipe<>("finish","finish",List.of(new GraphRecipe.Slot<>("A",10)),Map.of("G",1L)),
             new GraphRecipe<>("fuel","fuel",List.of(new GraphRecipe.Slot<>("ore",1)),Map.of("feed",2L)));
-    private static final Set<Map<String,Long>> EXPECTED = Set.of(Map.of("B",5L),
+    static final Set<Map<String,Long>> EXPECTED = Set.of(Map.of("B",5L),
             Map.of("B",4L,"ore",1L),Map.of("B",1L,"ore",4L));
 
     private static void run(boolean force, boolean cut, boolean reverse) {

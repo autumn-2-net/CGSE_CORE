@@ -212,6 +212,9 @@ final class CountPrefix<K> implements AutoCloseable {
 
     GraphPlan<K> result() { return result; }
     RefillProducerOrder<K> order() { return order; }
+    SequenceSummary<K> summaryOf(GraphPlan<K> word) {
+        return result != null && result.steps() == word.steps() && result.recipes() == word.recipes() ? summary() : null;
+    }
     SequenceSummary<K> summary() {
         return verification != null && candidate == result && result != null ? verification.summary() : null;
     }
