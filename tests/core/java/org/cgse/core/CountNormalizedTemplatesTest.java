@@ -123,19 +123,27 @@ public final class CountNormalizedTemplatesTest {
         var owner = budget();
         try (var model = RecipeCountModel.forShell(RECIPES, Map.of("out", BigInteger.ONE), Map.of("ore", 13L, "dust", 17L), Set.of(), owner)) {
             var source = normalized(model, "ore", 2);
+            var offered = new ArrayList<ExactLinearProgram.Constraint>();
             for (int weight = 1; weight <= 48; weight++) {
                 BigInteger factor = BigInteger.valueOf(weight);
                 Map<Integer, BigInteger> terms = new TreeMap<>();
                 source.terms().forEach((id, a) -> terms.put(id, a.multiply(factor)));
                 var row = new ExactLinearProgram.Constraint(terms, source.upper().multiply(factor));
+                offered.add(row);
                 cache.remember(model, List.of(source), new CountLpLearning.Cut(row, Map.of(0, factor), BigInteger.ONE), owner);
             }
             check(cache.cacheMetrics().entries() == 32 && cache.cacheMetrics().evictions() == 16, "Template residency is not bounded");
+            var resident = new HashSet<>(offered.subList(Math.toIntExact(cache.cacheMetrics().evictions()), offered.size()));
             for (long memory : new long[] {131072, 262144, 2L << 20, 8L << 20, 128L << 20}) {
                 var limited = new PlanningBudget(0, 4_000_000, memory, () -> false, System::nanoTime);
                 var rows = cache.reuse(model, limited);
-                check(rows.size() <= 16, "Replay returned an unbounded retained batch");
-                if (memory >= (8L << 20)) check(rows.size() == 16, "Small template batch lost all budget opportunities");
+                var unique = new HashSet<ExactLinearProgram.Constraint>();
+                for (var consequence : rows) {
+                    check(resident.contains(consequence.row()), "Evicted or invalid template replayed");
+                    check(unique.add(consequence.row()), "Duplicate consequence");
+                }
+                if (memory >= (8L << 20)) check(unique.equals(resident), "Missed a funded live template");
+                check(limited.peakBytes() <= memory, "Workspace exceeded its allowance");
                 check(limited.reservedBytes() == 0, "Limited-memory replay leaked");
             }
             for (long work : new long[] {1, 32, 1024, 32768, 65536}) {
