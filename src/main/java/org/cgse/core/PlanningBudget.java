@@ -81,6 +81,7 @@ public final class PlanningBudget {
     private final long maxCompilationNodes;
     private final long maxCachePreparationTicks;
     private final long maxBytes;
+    private PlanningWorkspaces workspaces;
     private final BooleanSupplier cancelled;
     private final LongSupplier clock;
     private final long submitted;
@@ -704,9 +705,8 @@ public final class PlanningBudget {
             throw exhausted(Limit.TIMEOUT, "active_wall_ms=" + runningWallNanos() / 1_000_000L + "/" + timeoutNanos / 1_000_000L);
     }
 
-    /** A second independent solve uses the same configured limits. Only player
-     * cancellation and the global memory account cross this boundary; spent
-     * work, an expired phase deadline and internal sibling cancellation do not. */
+    /** Each attempt starts fresh clocks. Player cancellation and any live
+     * allocations in the request's shared pools survive a hand-off. */
     PlanningBudget independentSolve(BooleanSupplier requestCancelled) {
         return newAttempt(new AttemptSignal(this, requestCancelled, false));
     }
@@ -732,9 +732,18 @@ public final class PlanningBudget {
         return attempt;
     }
 
-    /** Local reservation ceiling. The shared planning account has a separate limit. */
+    /** The constructor supplies the shared portion. Configure once, before
+     * publication or capture, with the width of the admitting scheduler. */
+    public PlanningBudget parallelMemory(int workers, long bytesPerWorker) {
+        if (workspaces != null || started.get() != Long.MIN_VALUE || peakBytes.get() != 0 || reservedBytes.get() != 0)
+            throw new IllegalStateException("Planning workspace already in use");
+        workspaces = new PlanningWorkspaces(maxBytes, workers, bytesPerWorker);
+        return this;
+    }
+
+    /** Shared portion plus any worker credits. The global pool has a separate limit. */
     public long memoryLimitBytes() {
-        return maxBytes;
+        return workspaces == null ? maxBytes : workspaces.limit;
     }
 
     public void reserve(long bytes) {
@@ -758,7 +767,7 @@ public final class PlanningBudget {
                     (expansion ? "; site=cartesian_expansion" : ""),
                     expansion ? LimitSite.GLOBAL_EXPANSION : LimitSite.GLOBAL_MEMORY);
         throw exhausted(Limit.MEMORY_LIMIT, "reserved_bytes=" + reservedBytes.get() + "; requested_bytes=" + bytes +
-                "; limit_bytes=" + maxBytes + (expansion ? "; site=cartesian_expansion" : ""),
+                "; limit_bytes=" + memoryLimitBytes() + (expansion ? "; site=cartesian_expansion" : ""),
                 expansion ? LimitSite.LOCAL_EXPANSION : LimitSite.OTHER);
     }
 
@@ -800,12 +809,12 @@ public final class PlanningBudget {
     }
 
     long shortage(long bytes) {
-        long local = Math.max(0, bytes - (maxBytes - reservedBytes.get()));
+        long local = Math.max(0, bytes - localAvailable());
         return memoryAccount == null ? local : Math.max(local, memoryAccount.shortage(bytes));
     }
 
     private boolean reclaim(long bytes, boolean required) {
-        if (bytes > maxBytes || bytes == 0) return false;
+        if (bytes > memoryLimitBytes() || bytes == 0) return false;
         WorkerWork worker = workers.get(Thread.currentThread());
         if (worker == null) return false;
         var current = worker.retained;
@@ -858,6 +867,16 @@ public final class PlanningBudget {
     // No callback inside a CAS loop or a shared account lock. Return the
     // actual limiting ledger; a denied request never changes its peak.
     private LimitSite admit(long bytes) {
+        if (workspaces != null) {
+            int worker = PlanningScheduler.workerIndex();
+            if (!workspaces.acquire(worker, bytes)) return LimitSite.OTHER;
+            if (memoryAccount != null && !memoryAccount.reserve(bytes)) {
+                workspaces.release(worker, bytes);
+                return LimitSite.GLOBAL_MEMORY;
+            }
+            peakBytes.accumulateAndGet(reservedBytes.addAndGet(bytes), Math::max);
+            return null;
+        }
         long previous;
         do {
             previous = reservedBytes.get();
@@ -879,6 +898,7 @@ public final class PlanningBudget {
             if (bytes > previous) throw new IllegalStateException("Unbalanced planning memory reservation");
         } while (!reservedBytes.compareAndSet(previous, previous - bytes));
         if (memoryAccount != null) memoryAccount.release(bytes);
+        if (workspaces != null) workspaces.release(PlanningScheduler.workerIndex(), bytes);
     }
 
     /** Attach before publishing this budget to snapshot or worker threads. */
@@ -895,6 +915,7 @@ public final class PlanningBudget {
         compatibleUnits = parent.compatibleUnits;
         requestIdentity = parent.requestIdentity;
         memoryAccount = parent.memoryAccount;
+        workspaces = parent.workspaces;
         return this;
     }
 
@@ -1002,8 +1023,12 @@ public final class PlanningBudget {
         throw exhausted(Limit.SEARCH_LIMIT, "search_work=" + searchWork() + "/" + maxNodes);
     }
 
+    private long localAvailable() {
+        return workspaces == null ? maxBytes - reservedBytes.get() : workspaces.available();
+    }
+
     long availableBytes() {
-        long local = Math.max(0, maxBytes - reservedBytes.get());
+        long local = localAvailable();
         return memoryAccount == null ? local : Math.min(local, memoryAccount.available());
     }
 
