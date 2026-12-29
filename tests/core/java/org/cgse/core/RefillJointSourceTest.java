@@ -40,6 +40,9 @@ public final class RefillJointSourceTest {
         return answer;
     }
     public static void main(String[] args) throws Exception {
+        projectedRows(2, 8193, 1L << 20, true);
+        projectedRows(192, 3, 1L << 20, true);
+        projectedRows(192, 3, 2048, false);
         sharedPrices(); entries(); exactCorners(); scopes(); largeCounts(); scheduler();
         var recipes = routes(1, false);
         OpeningLifecycle.sources(recipes, old(recipes));
@@ -84,6 +87,38 @@ public final class RefillJointSourceTest {
             if (entry.equals("fallback")) check(answer.result() == GraphPlan.Result.INCOMPLETE_MODEL &&
                     !answer.patternTimes().containsKey("useX") && !answer.patternTimes().containsKey("useY"),
                     "Restricted returned-tool source became executable");
+        }
+    }
+    // Summing a left and a right row forces x + y >= 2q.
+    // Equality then requires x = y = q, independently of scale,
+    // duplicated co-products, and the order of physical bindings.
+    private static void projectedRows(int width, int shift, long memory, boolean fits) {
+        var first = new LinkedHashMap<String, Long>();
+        var second = new LinkedHashMap<String, Long>();
+        for (int i = 0; i < width; i++) {
+            first.put("p" + i, i % 2 == 0 ? 3L : 1L);
+            second.put("p" + i, i % 2 == 0 ? 1L : 3L);
+        }
+        var a = r("a", Map.of("x", 1L), first);
+        var b = r("b", Map.of("y", 1L), second);
+        var q = BigInteger.ONE.shiftLeft(shift).add(BigInteger.ONE);
+        var need = q.shiftLeft(2);
+        for (var sources : List.of(List.of(a, b), List.of(b, a))) {
+            var pair = new RefillPairCounts.Choice<>("p0", sources.get(0), sources.get(1));
+            var budget = new PlanningBudget(0, 1_000_000, memory, () -> false, System::nanoTime);
+            try (var cover = new RefillPairCounts<>(pair, key -> need, budget)) {
+                while (!cover.step()) { }
+                var fold = cover.summary();
+                if (!fits) {
+                    check(fold == null && cover.word() == null, "Unfunded corner");
+                } else {
+                    check(fold != null && fold.required("x").equals(q) && fold.required("y").equals(q),
+                            "Missed exact joint quantity");
+                    for (String key : first.keySet())
+                        check(fold.delta(key).equals(need), "Lost a physical co-product " + key);
+                }
+            }
+            check(budget.reservedBytes() == 0 && budget.peakBytes() <= memory, "Pair storage ownership");
         }
     }
     private static void exactCorners() {

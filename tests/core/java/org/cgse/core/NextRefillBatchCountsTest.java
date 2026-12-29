@@ -79,7 +79,14 @@ public final class NextRefillBatchCountsTest {
             try (var work = RefillPairCounts.sameInput(pair, need, budget)) {
                 if (work.step() || work.summary() != null) throw new AssertionError("Expected an unfinished reduction");
                 if (cancel) budget.cancel();
-                try { work.step(); throw new AssertionError("Ignored interruption"); }
+                try {
+                    while (!work.step()) {
+                        if (cancel) throw new AssertionError("Ignored cancellation");
+                        if (work.summary() != null || work.word() != null)
+                            throw new AssertionError("Published before executing the cover");
+                    }
+                    throw new AssertionError("Ignored interruption");
+                }
                 catch (CancellationException ex) { if (!cancel) throw ex; }
                 catch (PlanningBudget.Exhausted ex) {
                     if (cancel || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
