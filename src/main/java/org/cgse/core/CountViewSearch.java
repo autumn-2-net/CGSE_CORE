@@ -28,6 +28,7 @@ final class CountViewSearch implements AutoCloseable {
     private final PlanningBudget.Charges charges = new PlanningBudget.Charges();
     private final PlanningBudget.Charges shared = new PlanningBudget.Charges();
     private long work, until, compiledUntil, packingService;
+    private boolean ownerTurn;
     private boolean infeasible;
     private BigInteger[] counts;
     private long candidateSequence;
@@ -150,7 +151,9 @@ final class CountViewSearch implements AutoCloseable {
             var domains = started() ? null : models.domains(view);
             if (domains != null && domains.version() > 0)
                 budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; imported_version=" + domains.version());
-            if (specialist != null) specialist.resume(quantum);
+            if (specialist != null) {
+                if (specialist.paused()) specialist.resume(quantum);
+            }
             else if (engine == Engine.TRANSPORT) {
                 specialist = new CountTransit(view.rows(), domains.lower(), domains.upper(), view.shape().terms(), budget, quantum);
             }
@@ -196,7 +199,7 @@ final class CountViewSearch implements AutoCloseable {
                 int linear = models.importCuts(view, importedCuts, this, solver);
                 if (linear > 0) budget.note("count_view_cuts", "destination=" + view.name() + "; engine=" + engine + "; imported=" + linear);
                 if (deliveredRoots < models.boundVersion() && solver.acceptsLiveBounds()) {
-                    int bounds = transferRootBounds(quantum, budget, models);
+                    int bounds = transferRootBounds(budget, models);
                     if (bounds > 0) budget.note("count_view_facts", "destination=" + view.name() + "; engine=" + engine + "; live_bounds=" + bounds);
                 }
             }
@@ -214,21 +217,19 @@ final class CountViewSearch implements AutoCloseable {
 
         /** Only this retained solver can consume the owning view's roots.
          * A partial scan never acknowledges a publication that came later. */
-        private int transferRootBounds(long quantum, PlanningBudget budget, CountModelViews models) {
+        private int transferRootBounds(PlanningBudget budget, CountModelViews models) {
             if (deliveredRoots >= models.boundVersion() || budget.proofJournal() != null || !models.sharesBounds(view)) return 0;
-            // Check the conflict-delivery share before each atomic, fully
-            // charged side. A tiny batch need not open a transfer at all.
-            long allowance = Math.min(quantum, budget.remainingWork()) / 32;
-            if (allowance == 0) return 0;
             int sides = 2 * models.original().lower().length;
             if (liveBounds == null) liveBounds = new CountFactCursor();
             liveBounds.bind(models, view, solver, false);
             if (!liveBounds.ready(sides, budget)) return 0;
             if (liveBounds.next == 0) readingRoots = models.boundVersion();
             int count = 0;
-            long start = budget.threadTicks();
+            int first = liveBounds.next;
             for (; liveBounds.next < sides; liveBounds.advance()) {
-                if (!solver.acceptsLiveBounds() || budget.workSince(start) >= allowance) return count;
+                // One complete side survives even a tiny turn. A publication
+                // concurrent with this pass keeps its own pending version.
+                if (!solver.acceptsLiveBounds() || liveBounds.next != first && budget.yieldRequested()) return count;
                 int side = models.nextBoundSide(liveBounds.next);
                 if (side < 0) break;
                 liveBounds.next = side;
@@ -428,8 +429,19 @@ final class CountViewSearch implements AutoCloseable {
         return continuationGrant(Math.min(262144, opportunity));
     }
 
+    void resume() {
+        if (infeasible) throw new IllegalStateException("Closed view search");
+        if (candidateSource != null) return;
+        ownerTurn = true;
+        counts = null;
+        long before = budget.threadTicks();
+        try { prepareViews(); }
+        finally { commonSince(before); }
+    }
+
     void resume(long allowance) {
         if (allowance <= 0 || infeasible) throw new IllegalStateException("Invalid view search continuation");
+        ownerTurn = false;
         counts = null;
         compiledUntil = 0;
         until = saturatedAdd(work, continuationGrant(allowance));
@@ -439,7 +451,7 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     private void prepareViews() {
-        models.resumeInitialBounds(until - work);
+        models.resumeInitialBounds();
         // An adopted specialist must not suppress the proving engines' first
         // visit. Once those exist, do not rescan domains at every handoff.
         for (var view : models.available()) if (unprepared(view)) {
@@ -725,6 +737,12 @@ final class CountViewSearch implements AutoCloseable {
     /** Transfer an already-paid frontier, only in its unchanged reduced coordinate scope. */
     boolean retain(CountReduction reduction, CountContinuation frontier) {
         if (!frontier.paused()) return false;
+        return adopt(reduction, frontier);
+    }
+
+    /** Transfer an unfinished frontier at a safe step boundary. Its exact
+     * reduced coordinates and full domain must belong to this owner. */
+    boolean adopt(CountReduction reduction, CountContinuation frontier) {
         var view = models.reduced();
         if (view == null) {
             models.addReduced(reduction);
@@ -770,11 +788,6 @@ final class CountViewSearch implements AutoCloseable {
         // rather than treating ordinary affine elimination as a stride benefit.
         var reduced = models.reduced();
         if (reduced == null) return;
-        // A delayed view can arrive near the end of a grant. Check both
-        // boxes together before scanning either one for a new specialist.
-        long scan = (long) stride.shape().variables() + reduced.shape().variables()
-                + stride.shape().terms() + reduced.shape().terms();
-        if (scan > continuationGrant(until - work)) return;
         strideScoutAttempted = true;
         Engine engine = null;
         if (separatorDomains(stride) && !separatorDomains(reduced)) engine = Engine.SEPARATOR;
@@ -809,8 +822,12 @@ final class CountViewSearch implements AutoCloseable {
     }
 
     boolean step() {
+        return advance() || ownerTurn && !budget.continueTurn();
+    }
+
+    private boolean advance() {
         if (counts != null || infeasible) return true;
-        if (work >= until) {
+        if (!ownerTurn && work >= until) {
             if (work >= compiledUntil || searches.stream().noneMatch(search ->
                     search.engine == Engine.LCG && !search.done && search.scheduling.eligible &&
                     search.progress > 0 && policy.idleSlices(search.scheduling) == 0)) return true;
@@ -1493,6 +1510,10 @@ final class CountViewSearch implements AutoCloseable {
 
     boolean infeasible() {
         return infeasible;
+    }
+
+    boolean resumable() {
+        return !infeasible && (candidateSource != null || retained());
     }
 
     boolean resumable(long allowance) {
