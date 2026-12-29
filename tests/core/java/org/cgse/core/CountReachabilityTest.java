@@ -75,7 +75,7 @@ public final class CountReachabilityTest {
         check(closed > 100 && witnessed > 100, "oracle lost either positive or negative coverage");
     }
 
-    private static void verifyWord(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
+    static void verifyWord(List<GraphRecipe<String>> recipes, Map<String, Long> stock,
                                    Map<String, BigInteger> goals, PlanStep word) {
         var primitives = new LinkedHashMap<String, GraphRecipe<String>>();
         recipes.forEach(r -> primitives.put(r.id(), r));
@@ -340,7 +340,7 @@ public final class CountReachabilityTest {
     }
 
     /** Exhaustive finite-state oracle using raw arcs and small exact integer tokens. */
-    private static boolean bfs(List<GraphRecipe<String>> recipes, Map<String, Long> stock, Map<String, BigInteger> goal) {
+    static boolean bfs(List<GraphRecipe<String>> recipes, Map<String, Long> stock, Map<String, BigInteger> goal) {
         var keys = List.copyOf(goal.keySet());
         var initial = keys.stream().map(k -> stock.getOrDefault(k, 0L).intValue()).toList();
         var todo = new ArrayDeque<List<Integer>>();

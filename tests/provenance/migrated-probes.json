@@ -2,6 +2,33 @@
   "schema": 1,
   "entries": [
     {
+      "id": "ForwardOracle-1cb7575d289e",
+      "original_path": "probes/java/algorithm-review-20260928/ForwardOracle-1cb7575d289e/ForwardOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoverabilityTest.java",
+      "class": "org.cgse.core.HistoricalCoverabilityTest",
+      "migration": "Use the original seed with no LP draws before 3000 persistent-set networks. Compare to primitive BFS, replay raw arcs and check actual witnesses and memory.",
+      "source_artifact_sha256": "1cb7575d289ee6f4aa7aafb121e13e9da96275cf2430ef34c365018fb5baae1a",
+      "original_sha256_lf": "8c9fafde547c061f6f4e742d198e4eb4352262190ca1fa9ec35a9df1675ccfef"
+    },
+    {
+      "id": "AdvancedOracle-d0f1c8f11ca7",
+      "original_path": "probes/java/algorithm-review-20260928/AdvancedOracle-d0f1c8f11ca7/AdvancedOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalCoverabilityTest.java",
+      "class": "org.cgse.core.HistoricalCoverabilityTest",
+      "migration": "Reproduce 2000 bounded integer models with full enumeration, OBBT, pump and branching checks, then 3000 PDR networks from the same random stream. Validate against primitive BFS and replay certificates.",
+      "source_artifact_sha256": "d0f1c8f11ca707857f4cb5a974d590a9c86a72d7bb8d67f5d545f3a8e2246e3a",
+      "original_sha256_lf": "828930939bf477d930a27962134c738ed31feaab42c2e2d47c9b8c937918bf78"
+    },
+    {
+      "id": "WorkAccountingProbe-fccc8bc526c3",
+      "original_path": "probes/java/oracle-front-20261007/WorkAccountingProbe-fccc8bc526c3/WorkAccountingProbe.java",
+      "replacement": "core/java/org/cgse/core/HistoricalWorkAccountingTest.java",
+      "class": "org.cgse.core.HistoricalWorkAccountingTest",
+      "migration": "Run the original assertion mode with source choices and a 12-recipe chain. Compare work, visits and results across a million units charged while parked. Check eight cold and warm quantitative startup thresholds.",
+      "source_artifact_sha256": "fccc8bc526c348128e7268f04a8e29a64dc0f0b0330614c3f128b0b3b8774ab8",
+      "original_sha256_lf": "81402ec90f5ccbf6758f6e303d49b3e751b2a815811412c403325eb85af51054"
+    },
+    {
       "id": "FallbackEdgeProbe-aed28cd71e35",
       "original_path": "probes/java/cgse-feedback-fixes-20261003/FallbackEdgeProbe-aed28cd71e35/FallbackEdgeProbe.java",
       "replacement": "core/java/org/cgse/core/HistoricalFallbackEdgeTest.java",
@@ -328,9 +355,9 @@
     {
       "id": "ReferenceLpLearning-564b4b27cd9b",
       "original_path": "probes/java/solver-reuse-20261003/ReferenceLpLearning-564b4b27cd9b/ReferenceLpLearning.java",
-      "replacement": "core/java/org/cgse/core/HistoricalReferenceLpLearning.java",
-      "class": "org.cgse.core.HistoricalReferenceLpLearning",
-      "migration": "Frozen differential numeric proposal helper, not a standalone executable test.",
+      "replacement": "core/java/org/cgse/core/HistoricalLpStructureTest.java",
+      "class": "org.cgse.core.HistoricalLpStructureTest",
+      "migration": "The historical helper is retained in the archive. Its consumer checks integer points and replays certificates directly, eliminating the duplicate solver. This helper entry checks compilation only.",
       "source_artifact_sha256": "564b4b27cd9bf539d0046c56367dd7fb995975752e01b5ced5749d049935a278",
       "original_sha256_lf": "48717612b383bf09ec18df6086540ff414fded8b28dfd7b685c64109ff7830be"
     },
@@ -339,7 +366,7 @@
       "original_path": "probes/java/solver-continuation-20261003/LpStructureProbe-39961722a1e3/LpStructureProbe.java",
       "replacement": "core/java/org/cgse/core/HistoricalLpStructureTest.java",
       "class": "org.cgse.core.HistoricalLpStructureTest",
-      "migration": "Preserve 1200 models x 10 cache transitions and frozen-reference numeric point/status checks. Independently verify every current cold/warm cut against current rows and all feasible Boolean assignments. Rational multiplier recovery and retained pivot order may select different valid cuts; they are not byte-identity contracts.",
+      "migration": "Preserve 1200 models with ten cache transitions each. Independently verify cold, warm and resumed cuts against current rows and every feasible Boolean assignment. Replay certificates and account for work across handoffs.",
       "source_artifact_sha256": "39961722a1e36efd37902d600105381dc961fe3c8654747be4ee0c5770285561",
       "original_sha256_lf": "850d83a86479a69d44464f360ab97d2f55c6ac104d7d0883bb097aeee7052be3"
     },
