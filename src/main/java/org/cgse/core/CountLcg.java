@@ -719,14 +719,7 @@ final class CountLcg implements AutoCloseable {
                 nextRestart = conflicts + Math.min(2048, 64 << Math.min(5, Integer.numberOfTrailingZeros(restarts + 1)));
                 return false;
             }
-            for (int i = lowFirstStart; i < lowFirstColumns; i++) {
-                charge();
-                if (high[i] == null || low[i].equals(high[i])) continue;
-                level++;
-                decisions++;
-                tighten(new Literal(i, false, low[i].add(high[i]).shiftRight(1)), null);
-                return false;
-            }
+            if (splitPriority()) return false;
             while (cycleRestart && nextPreference < zeroPreferences.size()) {
                 charge();
                 int id = zeroPreferences.get(nextPreference++);
@@ -932,6 +925,21 @@ final class CountLcg implements AutoCloseable {
         return false;
     }
 
+    // Pricing is a direction of traversal. A decision made to break
+    // a propagating cycle must observe the same outstanding priorities as
+    // a decision after a fixed point. Neither is an optimality proof.
+    private boolean splitPriority() {
+        for (int i = lowFirstStart; i < lowFirstColumns; i++) {
+            charge();
+            if (high[i] == null || low[i].equals(high[i])) continue;
+            level++;
+            decisions++;
+            tighten(new Literal(i, false, low[i].add(high[i]).shiftRight(1)), null);
+            return true;
+        }
+        return false;
+    }
+
     private boolean splitLongPropagation() {
         if (splitVariable < 0) return false;
         int best = splitVariable;
@@ -950,6 +958,7 @@ final class CountLcg implements AutoCloseable {
         }
         if (high[best] == null || high[best].equals(low[best])) return false;
         observeDecision(false);
+        if (splitPriority()) return true;
         BigInteger middle = low[best].add(high[best].subtract(low[best]).shiftRight(1));
         level++; decisions++;
         tighten(splitUp ? new Literal(best, true, middle.add(BigInteger.ONE)) : new Literal(best, false, middle), null);
