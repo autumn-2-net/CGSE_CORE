@@ -11,25 +11,14 @@ import java.util.function.LongSupplier;
  * Observe the real branch, never replace its answer or its verifier. */
 public final class CountForceReplayTest {
     private static final class Clock implements LongSupplier {
-        IntegerCountBranch<String> root;
-        GraphPlan<String> seen;
-        boolean late, before;
+        IntegerCountSearch<String> owner;
+        int visits, published, cut;
         public long getAsLong() {
-            if (seen == null && root != null && root.assembling != null) {
-                var assembly = root.assembling;
-                if (before) {
-                    if (assembly.proposed != null) seen = assembly.proposed;
-                } else if (assembly.plan != null) seen = assembly.plan;
-            }
-            return late && seen != null ? 1_000_001L : 1L;
+            if (owner == null) return 1L;
+            visits++;
+            if (published == 0 && owner.result() != null) published = visits;
+            return cut > 0 && visits >= cut ? 1_000_001L : 1L;
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static IntegerCountBranch<String> first(IntegerCountSearch<String> search) throws Exception {
-        var field = IntegerCountSearch.class.getDeclaredField("pending");
-        field.setAccessible(true);
-        return ((Deque<IntegerCountBranch<String>>) field.get(search)).getFirst();
     }
 
     private static void check(GraphPlan<String> plan) {
@@ -50,47 +39,46 @@ public final class CountForceReplayTest {
         if (budget.reservedBytes() != 0) throw new AssertionError("oracle memory");
     }
 
-    private static void run(String mode) throws Exception {
+    private static int run(boolean lift, int cut, boolean expectWitness) {
         var clock = new Clock();
-        clock.before = mode.startsWith("early");
-        clock.late = clock.before || mode.startsWith("cut");
-        var budget = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, clock, !mode.endsWith("old"));
+        clock.cut = cut;
+        var budget = new PlanningBudget(1, 1_000_000, 1_000_000, 0, 64L << 20, () -> false, clock);
         var grow = new GraphRecipe<>("grow", "grow",
                 List.of(new GraphRecipe.Slot<>("T", 1), new GraphRecipe.Slot<>("ore", 1)), Map.of("T", 2L));
         var compiler = new GraphCompiler<>(List.of(grow));
         var stock = Map.of("T", 1L, "ore", 1L);
-        GraphPlan<String> returned;
-        PlanningBudget.Exhausted stop = null;
         try (var search = new IntegerCountSearch<>(compiler, "T", 2, stock, Map.of(),
                 Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            var root = first(search);
-            clock.root = root;
-            if (mode.contains("lift")) root.compiledCandidate(new BigInteger[]{BigInteger.ONE}, new PlanStep.Batch("grow", 1));
+            clock.owner = search;
             try {
-                while (!search.step()) {}
-            } catch (PlanningBudget.Exhausted exhausted) { stop = exhausted; }
-            returned = search.result();
+                if (lift) {
+                    try (var proposed = search.proposal(new BigInteger[]{BigInteger.ONE}, new PlanStep.Batch("grow", 1))) {
+                        BranchTurns.drive(proposed);
+                        search.collectSettled(List.of(proposed));
+                    }
+                } else while (!search.step()) {}
+                budget.checkpoint();
+            } catch (PlanningBudget.Exhausted stopped) {
+                if (cut == 0 || stopped.limit() != PlanningBudget.Limit.TIMEOUT) throw stopped;
+            }
             if (search.infeasible()) throw new AssertionError("false impossibility");
-            System.out.println(mode + " paid=" + (clock.seen != null) + " state=" + root.state +
-                    " result=" + (returned == null ? "null" : returned.result()) +
-                    " stop=" + (stop == null ? search.terminalLimit() : stop.limit()) +
-                    " work=" + budget.searchWork());
-        }
-        if (budget.reservedBytes() != 0) throw new AssertionError("search memory " + budget.reservedBytes());
-        if (clock.before) {
-            if (clock.seen == null || returned != null || stop == null || stop.limit() != PlanningBudget.Limit.TIMEOUT)
+            if (expectWitness) {
+                check(search.result());
+                if (clock.published < 2) throw new AssertionError("no measured publication boundary at " + cut + " / " + lift);
+            } else if (search.result() != null) {
                 throw new AssertionError("unverified proposal crossed publication boundary");
-            return;
+            }
+            return clock.published;
+        } finally {
+            if (budget.reservedBytes() != 0) throw new AssertionError("search memory " + budget.reservedBytes());
         }
-        if (clock.seen != null) check(clock.seen);
-        if (stop != null || returned == null) throw new AssertionError("lost verified target-seed plan", stop);
-        check(returned);
     }
 
-    public static void main(String[] args) throws Exception {
-        if (args.length == 0) args = ("plain early cut plainold earlyold cutold " +
-                "plainlift earlylift cutlift plainliftold earlyliftold cutliftold").split(" ");
-        for (String mode : args) run(mode);
+    public static void main(String[] args) {
+        for (boolean lift : new boolean[]{false, true}) {
+            int firstPaid = run(lift, 0, true);
+            run(lift, firstPaid - 1, false);
+            run(lift, firstPaid, true);
+        }
     }
 }

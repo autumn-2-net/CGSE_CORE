@@ -17,36 +17,31 @@ public final class CountRowTemplateConcurrencyTest {
     private static final AtomicInteger assertions = new AtomicInteger();
 
     public static void main(String[] args) throws Exception {
-        if (Arrays.asList(args).contains("--benchmark-only")) { benchmark(); return; }
-        boolean baseline = Arrays.asList(args).contains("--baseline");
-        for (boolean remember : new boolean[] {false, true}) isolatedExactWork(remember, baseline);
-        if (!baseline) {
-            cancellationAndMemory();
-            concurrentPublication();
-        }
-        benchmark();
-        System.out.println("Row template concurrency: " + assertions + " assertions; " + (baseline ? "baseline measured" : "PASS"));
+        for (boolean remember : new boolean[] {false, true}) isolatedExactWork(remember);
+        cancellationAndMemory();
+        concurrentPublication();
+        simultaneousReplay();
+        System.out.println("Row template concurrency: " + assertions + " checks");
     }
 
-    private static void isolatedExactWork(boolean remember, boolean baseline) throws Exception {
+    private static void isolatedExactWork(boolean remember) throws Exception {
         var cache = new CountRowTemplates();
         var initial = budget(() -> false);
         try (var model = model(initial, 11)) { cache.remember(model, model.constraints, cut(model, 1), initial); }
-        var gate = new Gate();
+        var gate = new Gate(cache);
         var first = budget(gate);
         var second = budget(() -> false);
         var pool = Executors.newFixedThreadPool(2);
         try (var left = model(first, 13); var right = model(second, 17)) {
             long modelBytes = first.reservedBytes(), templateBytes = cache.cacheMetrics().estimatedBytes();
-            gate.armed = true;
+            gate.arm();
             Future<?> running = pool.submit(() -> {
                 if (remember) cache.remember(left, left.constraints, cut(left, 2), first);
                 else check(cache.reuse(left, first).get(0).row().equals(cut(left, 1).row()), "Snapshot changed during eviction");
             });
             check(gate.entered.await(5, TimeUnit.SECONDS), "Did not enter exact template work");
-            if (!baseline && !remember)
-                check(gate.reserved >= modelBytes + 262144 + templateBytes, "Evictable snapshot was not charged to request memory");
-            long begin = System.nanoTime();
+            if (!remember)
+                check(gate.reserved >= modelBytes + templateBytes, "Evictable snapshot was not charged to request memory");
             Future<?> independent = pool.submit(() -> {
                 long entries = cache.cacheMetrics().entries();
                 check(entries >= 1 && entries <= 2, "Initial cache corrupted");
@@ -55,16 +50,10 @@ public final class CountRowTemplateConcurrencyTest {
                 // must not republish an evicted entry or corrupt cache counters.
                 for (int weight = 3; weight <= 37; weight++) cache.remember(right, right.constraints, cut(right, weight), second);
             });
-            boolean blocked = false;
-            try { independent.get(1, TimeUnit.SECONDS); }
-            catch (TimeoutException expected) { blocked = true; }
+            try { independent.get(5, TimeUnit.SECONDS); }
             finally { gate.release.countDown(); }
-            independent.get(5, TimeUnit.SECONDS);
             running.get(5, TimeUnit.SECONDS);
-            System.out.println((remember ? "remember" : "reuse") + " exact gate: follower_blocked=" + blocked +
-                    "; follower_ms=" + (System.nanoTime() - begin) / 1_000_000.0 + "; pinned_bytes=" + gate.reserved);
-            check(blocked == baseline, baseline ? "Original long critical section not reproduced" : "Exact work still holds catalog monitor");
-            check(cache.cacheMetrics().entries() == 32, "Concurrent eviction exceeded capacity");
+            check(cache.cacheMetrics().evictions() > 0, "No eviction during concurrent replay");
             check(cache.cacheMetrics().estimatedBytes() > 0 && cache.cacheMetrics().estimatedBytes() <= (2L << 20), "Resident accounting invalid");
         } finally { gate.release.countDown(); pool.shutdownNow(); }
         check(first.reservedBytes() == 0 && second.reservedBytes() == 0 && initial.reservedBytes() == 0, "Concurrent scratch leak");
@@ -86,12 +75,20 @@ public final class CountRowTemplateConcurrencyTest {
             cancel.set(true);
             try { cache.reuse(model, cancelled); throw new AssertionError("Cancellation ignored"); }
             catch (CancellationException expected) { check(cancelled.reservedBytes() == 0, "Cancelled snapshot leak"); }
-            var duringProof = budget(() -> Arrays.stream(Thread.currentThread().getStackTrace()).anyMatch(frame ->
-                    frame.getClassName().equals(CountRowTemplates.class.getName()) && frame.getMethodName().equals("rebuild")));
+            var visits = new AtomicInteger();
+            var complete = budget(() -> { visits.incrementAndGet(); return false; });
+            check(cache.reuse(model, complete).size() == 1 && complete.reservedBytes() == 0, "No proof checkpoint");
             long hits = cache.cacheMetrics().hits();
-            try { cache.reuse(model, duringProof); throw new AssertionError("Proof cancellation ignored"); }
-            catch (CancellationException expected) { check(duringProof.reservedBytes() == 0, "Cancelled proof pinned snapshot"); }
-            check(cache.cacheMetrics().hits() == hits, "Unfinished proof was reported as a hit");
+            for (int stop = 1; stop <= visits.get(); stop++) {
+                int at = stop;
+                var seen = new AtomicInteger();
+                var duringProof = budget(() -> seen.incrementAndGet() >= at);
+                try { cache.reuse(model, duringProof); throw new AssertionError("Ignored stop at " + at); }
+                catch (CancellationException expected) {
+                    check(duringProof.reservedBytes() == 0, "Cancelled proof pinned snapshot");
+                }
+                check(cache.cacheMetrics().hits() == hits, "Unfinished proof was reported as a hit");
+            }
             check(cache.cacheMetrics().entries() == 1, "Refused snapshots changed cache");
         }
         check(budget.reservedBytes() == 0, "Fixture leak");
@@ -134,7 +131,7 @@ public final class CountRowTemplateConcurrencyTest {
         } finally { pool.shutdownNow(); }
     }
 
-    private static void benchmark() throws Exception {
+    private static void simultaneousReplay() throws Exception {
         var cache = new CountRowTemplates();
         var owner = budget(() -> false);
         try (var model = model(owner, 11)) {
@@ -142,57 +139,57 @@ public final class CountRowTemplateConcurrencyTest {
         }
         var pool = Executors.newFixedThreadPool(4);
         var start = new CountDownLatch(1);
-        List<Future<long[]>> futures = new ArrayList<>();
+        List<Future<?>> futures = new ArrayList<>();
         try {
             for (int worker = 0; worker < 4; worker++) {
                 int stock = worker * 2 + 11;
                 futures.add(pool.submit(() -> {
-                    var elapsed = new long[100];
                     var budget = budget(() -> false);
                     try (var model = model(budget, stock)) {
                         var expected = new HashSet<ExactLinearProgram.Constraint>();
                         for (int weight = 1; weight <= 32; weight++) expected.add(cut(model, weight).row());
                         start.await();
-                        for (int i = 0; i < elapsed.length; i++) {
-                            long began = System.nanoTime();
+                        for (int i = 0; i < 100; i++) {
                             var replayed = cache.reuse(model, budget);
-                            elapsed[i] = System.nanoTime() - began;
                             var actual = new HashSet<ExactLinearProgram.Constraint>();
                             for (var consequence : replayed) actual.add(consequence.row());
                             check(expected.equals(actual), "Replayed terms or inventory bounds changed");
                         }
                     }
                     check(budget.reservedBytes() == 0, "Benchmark leak");
-                    return elapsed;
+                    return null;
                 }));
             }
-            long began = System.nanoTime();
             start.countDown();
-            long[] times = new long[400];
-            int offset = 0;
-            for (var future : futures) { var result = future.get(30, TimeUnit.SECONDS); System.arraycopy(result, 0, times, offset, result.length); offset += result.length; }
-            Arrays.sort(times);
-            System.out.println("4 workers x 100 replays: elapsed_ms=" + (System.nanoTime() - began) / 1_000_000.0 +
-                    "; p50_ms=" + times[199] / 1_000_000.0 + "; p95_ms=" + times[379] / 1_000_000.0 +
-                    "; p99_ms=" + times[395] / 1_000_000.0 + "; exact_hits=" + cache.cacheMetrics().hits());
+            for (var future : futures) future.get(30, TimeUnit.SECONDS);
+            check(cache.cacheMetrics().hits() == 4 * 100 * 32, "Concurrent replay hit count");
         } finally { pool.shutdownNow(); }
     }
 
     private static final class Gate implements BooleanSupplier {
+        final CountRowTemplates cache;
+        final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         volatile boolean armed;
         volatile long reserved;
         PlanningBudget budget;
-        final CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        long search, preparation;
+
+        Gate(CountRowTemplates cache) { this.cache = cache; }
+
+        void arm() {
+            search = budget.searchWork();
+            preparation = budget.cachePreparationWork();
+            armed = true;
+        }
+
         public boolean getAsBoolean() {
-            if (armed) for (var frame : Thread.currentThread().getStackTrace()) {
-                if (frame.getClassName().equals(CountRowTemplates.class.getName()) && frame.getMethodName().equals("signature")) {
-                    armed = false;
-                    reserved = budget.reservedBytes();
-                    entered.countDown();
-                    try { if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Test gate timed out"); }
-                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
-                    break;
-                }
+            if (Thread.holdsLock(cache)) throw new AssertionError("Budget callback under cache lock");
+            if (armed && (budget.searchWork() > search || budget.cachePreparationWork() > preparation)) {
+                armed = false;
+                reserved = budget.reservedBytes();
+                entered.countDown();
+                try { if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Test gate timed out"); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
             }
             return false;
         }

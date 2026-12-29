@@ -7,8 +7,7 @@ import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** A material key injects a one-shot failure inside post-replay pricing.
- * Its equality and hash remain normal at all other sites. */
+/** A material key may fail before publication, or on the first key access after a paid replay. */
 public final class CountPreferenceReceiptTest {
     private static final class Fault extends RuntimeException {}
     private static final class Fatal extends Error {}
@@ -16,25 +15,19 @@ public final class CountPreferenceReceiptTest {
         final String mode;
         final PlanningBudget account;
         boolean fired;
+        IntegerCountSearch<Key> owner;
         Probe(String mode, PlanningBudget budget) { this.mode = mode; this.account = budget; }
 
         void price() {
-            if (fired) return;
-            boolean pricing = false, verification = false, insideBranch = false;
-            for (var frame : Thread.currentThread().getStackTrace()) {
-                String cl = frame.getClassName();
-                if (cl.equals(IntegerCountBranch.class.getName())) insideBranch = true;
-                if (cl.equals(PlanPreference.class.getName()) && frame.getMethodName().equals("of")) pricing = true;
-                if (cl.equals(PlanVerification.class.getName()) && frame.getMethodName().equals("verifyKeys")) verification = true;
-            }
-            if (!insideBranch || !(mode.startsWith("early") ? verification : pricing)) return;
+            if (fired || owner == null) return;
+            if (mode.equals("early") != (owner.result() == null)) return;
             fired = true;
-            if (mode.startsWith("plain")) return;
-            if (mode.startsWith("cancel")) throw new CompletionException(new CancellationException("preference"));
-            if (mode.startsWith("fatal")) throw new CompletionException(new Fatal());
-            if (mode.startsWith("work")) account.charge(account.remainingWork() + 2);
-            if (mode.startsWith("memory")) account.reserve(account.memoryLimitBytes() + 1);
-            if (mode.startsWith("wrapped")) throw new CompletionException(new Fault());
+            if (mode.equals("plain")) return;
+            if (mode.equals("cancel")) throw new CompletionException(new CancellationException("preference"));
+            if (mode.equals("fatal")) throw new CompletionException(new Fatal());
+            if (mode.equals("work")) account.charge(account.remainingWork() + 2);
+            if (mode.equals("memory")) account.reserve(account.memoryLimitBytes() + 1);
+            if (mode.equals("wrapped")) throw new CompletionException(new Fault());
             throw new Fault();
         }
     }
@@ -43,7 +36,7 @@ public final class CountPreferenceReceiptTest {
     }
     private static void run(String mode) {
         var budget = new PlanningBudget(0, 1_000_000, 1_000_000, 0, 64L << 20,
-                () -> false, System::nanoTime, !mode.endsWith("old"));
+                () -> false, System::nanoTime);
         var probe = new Probe(mode, budget);
         var ore = new Key("ore", probe);
         var target = new Key("T", probe);
@@ -51,17 +44,17 @@ public final class CountPreferenceReceiptTest {
         var compiler = new GraphCompiler<>(List.of(rule));
         try (var owner = new IntegerCountSearch<>(compiler, target, 1, Map.of(ore, 1L),
                 Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
+            probe.owner = owner;
             Throwable issue = null;
             try { while (!owner.step()) {} }
             catch (RuntimeException | Fatal ex) { issue = PlanRetention.cause(ex); }
             var result = owner.result();
-            System.out.println(mode + " entered=" + probe.fired + " result=" +
-                    (result == null ? "null" : result.result()) + " stop=" + issue + " work=" + budget.searchWork());
+
             if (!probe.fired) throw new AssertionError("missing injection site");
-            if (mode.startsWith("cancel") || mode.startsWith("fatal") || mode.startsWith("early")) {
-                if (mode.startsWith("cancel") && issue instanceof CancellationException ||
-                        mode.startsWith("fatal") && issue instanceof Fatal ||
-                        mode.startsWith("early") && issue instanceof Fault && result == null) return;
+            if (mode.equals("cancel") || mode.equals("fatal") || mode.equals("early")) {
+                if (mode.equals("cancel") && issue instanceof CancellationException ||
+                        mode.equals("fatal") && issue instanceof Fatal ||
+                        mode.equals("early") && issue instanceof Fault && result == null) return;
                 throw new AssertionError("signal or mandatory error lost", issue);
             }
             if (issue != null || owner.infeasible() || result == null || !result.feasible() ||
@@ -70,12 +63,13 @@ public final class CountPreferenceReceiptTest {
                     !result.initialExact().equals(Map.of(ore, BigInteger.ONE)))
                 throw new AssertionError("pricing failure discarded a verified plan", issue);
             PlanVerifier.verify(result);
+            PlanVerifier.verifyRuntimeInventory(result);
         } finally {
             if (budget.reservedBytes() != 0) throw new AssertionError("leak " + budget.reservedBytes());
         }
     }
     public static void main(String[] args) {
-        if (args.length == 0) args = "plain plainold cancel fatal early work memory fault wrapped workold memoryold faultold".split(" ");
+        if (args.length == 0) args = "plain cancel fatal early work memory fault wrapped".split(" ");
         for (String mode : args) run(mode);
     }
 }
