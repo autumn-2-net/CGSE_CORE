@@ -826,6 +826,7 @@ public final class CapturedCatalog<K> {
             private CapturedStartupPath<K> startup;
             private CapturedDemandClosure<K> demand;
             private CapturedDemandClosure<K> suspended;
+            private long demandBytes;
             private boolean continuingDemand;
             private BalancedFlow<K> balance;
             private List<CapturedFlowAllocation.Variant> selected = List.of();
@@ -884,11 +885,23 @@ public final class CapturedCatalog<K> {
                 startCounts();
             }
 
+            private boolean hasDemand() {
+                return demand != null || demandBytes != 0;
+            }
+
+            private void releaseDemand() {
+                if (demand != null) demand.close();
+                demand = null;
+                if (demandBytes != 0) {
+                    budget.release(demandBytes);
+                    demandBytes = 0;
+                }
+            }
+
             private void startCounts() {
-                if (demand != null) {
+                if (hasDemand()) {
                     if (continuingDemand) {
-                        demand.close();
-                        demand = null;
+                        releaseDemand();
                         continuingDemand = false;
                         if (canSupply()) startSupply();
                         else startForward();
@@ -896,11 +909,11 @@ public final class CapturedCatalog<K> {
                     }
                     // Keep the antichain only across a cold count admission.
                     // A live integer or balance search owns its full window.
-                    if (demand.parkable() && canSupply() && !coProducts && !feedChoices &&
-                            CapturedFlowAllocation.coldCountGrant(budget) != 0) {
+                    if (demand != null && demand.parkable() && canSupply() && !coProducts && !feedChoices &&
+                            CountLcg.searchAllowance(budget) != 0) {
                         suspended = demand;
-                    } else demand.close();
-                    demand = null;
+                        demand = null;
+                    } else releaseDemand();
                 }
                 if (balance != null) {
                     balance.close();
@@ -911,10 +924,29 @@ public final class CapturedCatalog<K> {
                     stage = Stage.BALANCE;
                     return;
                 }
-                if (counts == null) counts = allocationModel().symbolic(graphMode, false);
-                if (canSupply() && canProbeStartup() && captureComplete && active.size() == entries.size())
-                    counts.openFrontier(discovered);
+                visitCounts(true);
                 stage = Stage.FLOW;
+            }
+
+            // Offer only the suspended antichain to the current worker's
+            // real build reservations. Never keep a worker-local hook over
+            // a yield or while processing the active demand frontier.
+            private boolean visitCounts(boolean opening) {
+                var parked = suspended;
+                var previous = parked == null ? null : budget.parked(parked);
+                try {
+                    if (!opening) return counts.step();
+                    if (counts == null) counts = allocationModel().symbolic(graphMode, false);
+                    if (canSupply() && canProbeStartup() && captureComplete && active.size() == entries.size())
+                        counts.openFrontier(discovered);
+                    return false;
+                } finally {
+                    if (parked != null) {
+                        budget.parked(previous);
+                        if (!parked.parkable()) suspended = null;
+                        else if (counts != null && !counts.countTurnUnclaimed()) releaseSuspended();
+                    }
+                }
             }
 
             private CapturedFlowAllocation<K> allocationModel() {
@@ -965,11 +997,15 @@ public final class CapturedCatalog<K> {
                     if (suspended == null && !stockRejected && stockUnresolved && !coldFlow &&
                             canSupply() && counts.tryUnclaimedStock()) return;
                 }
+                // Only one frontier can spend the unopened count turn.
+                // An antichain that declines after pricing has already
+                // inspected the same stock as the direct projection.
+                long spare = suspended == null ? 0 : counts.unclaimedCountGrant();
                 counts.close();
                 counts = null;
                 if (suspended != null) {
                     if (!stockRejected && stockUnresolved && !coldFlow && canSupply() &&
-                            suspended.resume(CapturedFlowAllocation.coldCountGrant(budget))) {
+                            suspended.resume(spare)) {
                         demand = suspended;
                         suspended = null;
                         continuingDemand = true;
@@ -1010,8 +1046,7 @@ public final class CapturedCatalog<K> {
                         }
                     }
                     case FLOW -> {
-                        boolean finished = counts.step();
-                        if (suspended != null && !counts.countTurnUnclaimed()) releaseSuspended();
+                        boolean finished = visitCounts(false);
                         if (!finished) {
                             if (!challenged && counts.stockConflict() && canSupply() && captureComplete &&
                                     canProbeStartup() && active.size() == entries.size()) {
@@ -1059,7 +1094,13 @@ public final class CapturedCatalog<K> {
                     case DEMAND -> {
                         if (!demand.step()) return;
                         if (demand.path().isEmpty()) startCounts();
-                        else restore(demand.path(), demand.loans());
+                        else {
+                            var path = demand.path();
+                            var gaps = demand.loans();
+                            demandBytes = demand.detachCandidate();
+                            if (demandBytes != 0) demand = null;
+                            restore(path, gaps);
+                        }
                     }
                     case RESTORE -> {
                         if (at < selected.size()) {
@@ -1133,7 +1174,7 @@ public final class CapturedCatalog<K> {
                 selected = variants;
                 loans = bill;
                 trial = new CapturedBindingTrial<>(budget);
-                if (demand != null || counts != null && counts.hasPhysicalOrder() ||
+                if (hasDemand() || counts != null && counts.hasPhysicalOrder() ||
                         terminal != null) trial.retainOrder();
                 trials++;
                 at = 0;
@@ -1177,7 +1218,7 @@ public final class CapturedCatalog<K> {
                         "; bindings=" + rejected + "; negative_transfer=false");
                 if (balance != null && stage == Stage.VERIFY && graphMode == GraphMode.FULL && balance.rescale())
                     stage = Stage.BALANCE;
-                else if (demand != null || balance != null) {
+                else if (hasDemand() || balance != null) {
                     boolean rejectedBalance = balance != null && stage == Stage.VERIFY;
                     startCounts();
                     // The projected supplier mix failed replay. Let the
@@ -1434,8 +1475,11 @@ public final class CapturedCatalog<K> {
                     budget.note("candidate_refill", "retained verified preview; checking original stock");
                     if (terminal != null) startFlow();
                     else {
-                        counts.close();
+                        // A resumed demand proposal has already returned
+                        // the unused count turn and closed its flow owner.
+                        if (counts != null) counts.close();
                         counts = null;
+                        releaseDemand();
                         startForward();
                     }
                     return;
@@ -1489,7 +1533,7 @@ public final class CapturedCatalog<K> {
             @Override public void close() {
                 if (terminal != null) terminal.close();
                 if (witness != null) witness.close();
-                if (demand != null) demand.close();
+                releaseDemand();
                 releaseSuspended();
                 if (balance != null) balance.close();
                 if (startup != null) startup.close();

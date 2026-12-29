@@ -50,6 +50,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     private final PlanningBudget.Meter buildCost = new PlanningBudget.Meter();
     private final long buildLimit;
     private long buildAllowance;
+    private boolean buildLimited;
     private int entry = -1, slot, candidate, output, variables, restoring;
     private Pattern building;
     private boolean validated, built, done;
@@ -216,19 +217,20 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     void preferRelaxation() { relaxFirst = true; }
     boolean relaxFirst() { return relaxFirst; }
 
-    static long coldCountGrant(PlanningBudget budget) {
-        long grant = CountLcg.searchAllowance(budget);
-        // Give the integer workspace priority. Columns cost more per
-        // admitted unit than rows or terms.
-        return grant > 0 && grant <= Integer.MAX_VALUE &&
-                budget.availableBytes() >= CountLcg.workspaceBytes((int) grant, 0, 0) ? grant : 0;
-    }
-
     // During cold setup there is no owner of the integer turn yet.
     // Only a build-limit stop can hand it back. A completed row set,
     // rejected binding or workspace refusal does not free another turn.
     boolean countTurnUnclaimed() {
-        return !built && buildCost.search() == 0 && (!done || buildCost.compilation() >= buildAllowance);
+        return !built && buildCost.search() == 0 && (!done || buildLimited);
+    }
+
+    // Price only an unused count turn. Work is not a forecast of the
+    // number of columns. Each actual workspace claims its own bytes.
+    long unclaimedCountGrant() {
+        if (!done || frontierTried || sharedWindow || supplying) return 0;
+        long grant = CountLcg.searchAllowance(budget);
+        if (countTurnUnclaimed()) return grant;
+        return countAdmissionLimited ? Math.min(grant, Math.max(0, solveRemaining())) : 0;
     }
 
     // When neither model setup nor integer indexing got as far as a
@@ -236,9 +238,9 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
     // This stock-only projection buys nothing and proves nothing. Use
     // original units and bindings, never the partly built count rows.
     boolean tryUnclaimedStock() {
-        if (frontierTried || !done || projected == null || mode != GraphMode.FULL ||
-                sharedWindow || supplying || !advance.isEmpty() || !seeds.isEmpty() ||
-                !refillCaps.isEmpty() || !countAdmissionLimited && !countTurnUnclaimed()) return false;
+        long spare = unclaimedCountGrant();
+        if (spare <= 0 || projected == null || mode != GraphMode.FULL ||
+                !advance.isEmpty() || !seeds.isEmpty() || !refillCaps.isEmpty()) return false;
         // Only consume an existing, finished key index. With no support
         // pass, the rows are complete only after draining all providers.
         // Individually funded slots can compete for the same stock.
@@ -249,7 +251,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         var keys = supported ? support.indexedInputs(projected) : resources.keySet();
         var orders = producers.getOrDefault(target, List.of());
         // With no credit or seeds, lane encoding takes one work unit per key.
-        long left = coldCountGrant(budget) - keys.size();
+        long left = spare - keys.size();
         if (left <= 0 || orders.isEmpty()) return false;
         frontierTried = true;
         frontier = CapturedStockFrontier.begin(entries, contested ? entries.size() : orders.size(),
@@ -762,6 +764,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         } else if (!built) {
             budget.compilationCheck();
             if (buildCost.compilation() >= buildAllowance) {
+                buildLimited = true;
                 budget.note("candidate_flow", "inconclusive; build_work=" + buildAllowance);
                 done = true; return true;
             }
@@ -1153,7 +1156,7 @@ final class CapturedFlowAllocation<K> implements AutoCloseable {
         var terms = resources.get(use.key());
         if (mode == null && terms.size() > 512) return;
         long bytes = 1024L + 256L * terms.size();
-        if (!budget.tryReserve(bytes)) return;
+        if (!budget.tryReserveSpare(bytes)) return;
         memory += bytes;
         var gains = new LinkedHashMap<Integer, BigInteger>();
         for (var term : terms.entrySet()) {

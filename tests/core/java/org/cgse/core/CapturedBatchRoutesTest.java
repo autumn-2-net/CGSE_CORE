@@ -36,13 +36,19 @@ public final class CapturedBatchRoutesTest {
 
     private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
                               Map<String, BigInteger> expected, String method) {
-        var budget = budget(16L << 20, new AtomicBoolean());
+        check(entries, stock, amount, expected, method, budget(16L << 20, new AtomicBoolean()));
+    }
+
+    private static void check(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long amount,
+                              Map<String, BigInteger> expected, String method, PlanningBudget budget) {
         try (var work = new CapturedCatalog<>(entries).begin("T", amount, stock, false, true, budget)
                 .conditionalPreviews(true)) {
             while (!work.step()) {}
             var plan = work.result().plan();
-            if (!budget.diagnostics().contains(method) || plan.feasible() != expected.isEmpty() ||
-                    !expected.equals(plan.missingExact()) || plan.steps() == null)
+            if (method != null && !budget.diagnostics().contains(method) ||
+                    budget.diagnostics().contains("failure=java.lang.") || plan.steps() == null ||
+                    plan.feasible() != plan.missingExact().isEmpty() ||
+                    (expected == null ? plan.feasible() : !expected.equals(plan.missingExact())))
                 throw new AssertionError(expected + " vs " + plan.missingExact() + " " + budget.diagnostics());
             var initial = PlanVerifier.initialExact(plan.steps(), plan.recipes(), "T", amount, plan.seeds());
             var bill = new LinkedHashMap<String, BigInteger>();
@@ -50,7 +56,7 @@ public final class CapturedBatchRoutesTest {
                 var gap = v.subtract(valueOf(stock.getOrDefault(k, 0L)));
                 if (gap.signum() > 0) bill.put(k, gap);
             });
-            if (!bill.equals(expected)) throw new AssertionError("physical gap " + bill);
+            if (!bill.equals(plan.missingExact())) throw new AssertionError("physical gap " + bill);
             var paid = new GraphPlan<>("T", amount, plan.preserveSeeds(), plan.steps(), plan.recipes(),
                     plan.initialExact(), plan.seeds(), Map.of(), GraphPlan.Result.FEASIBLE, 0, 0);
             PlanVerifier.verify(paid);
@@ -206,6 +212,93 @@ public final class CapturedBatchRoutesTest {
         }
         if (request.reservedBytes() != 0) throw new AssertionError("handoff leak");
         System.out.println("Checked " + resumes + " search cuts");
+        coldPressure(entries, stock, spent);
+    }
+
+    private static void coldPressure(List<CapturedCatalog.Entry<String>> entries, Map<String, Long> stock, long spent) {
+        // Only real reservations can displace a suspended search. The
+        // number of work units does not predict a model's column count.
+        for (int[] limit : new int[][]{{1050, 40}, {1050, 56}, {60_000_000, 24}}) {
+            var memory = new PlanningMemory(limit[1] * 1024L);
+            var b = new PlanningBudget(0, limit[0], limit[0], 8192, 16L << 20, () -> false, System::nanoTime)
+                    .memory(memory);
+            check(entries, stock, 2, Map.of(), null, b);
+            if (memory.used() != 0) throw new AssertionError("account leak");
+            b.closeMemory();
+        }
+        var b = new PlanningBudget(0, 4 * spent, 60_000, 8192, 16L << 20, () -> false, System::nanoTime);
+        try (var p = projection(entries, b, stock, 2)) {
+            while (!p.step()) {}
+            long held = b.reservedBytes();
+            if (!p.parkable() || p.releaseFor(held + 1) || !p.releaseFor(1) || !p.parkable() || b.reservedBytes() >= held)
+                throw new AssertionError("an optional cache can cover the shortfall");
+            if (!p.releaseFor(b.reservedBytes()) || p.parkable() || p.resume(spent))
+                throw new AssertionError("resumed a retired antichain");
+        }
+        if (b.reservedBytes() != 0) throw new AssertionError("retired storage");
+        // A refusal before the first model row cannot manufacture a grant.
+        var small = budget(1023, new AtomicBoolean());
+        try (var cold = new CapturedFlowAllocation<>(entries, Map.of(), "T", 2, stock, Set.of(), Map.of(), true, small)
+                .symbolic(GraphMode.FULL, false)) {
+            if (!cold.step() || cold.unclaimedCountGrant() != 0 || cold.tryUnclaimedStock())
+                throw new AssertionError("storage refusal treated as unused work");
+        }
+        // Cancel inside the first reservation under a parked demand frontier.
+        PlanningBudget.Parked marker = bytes -> false;
+        var active = new PlanningBudget[1];
+        active[0] = new PlanningBudget(0, 1050, 1050, 8192, 16L << 20, () -> {
+            var previous = active[0].parked(marker);
+            active[0].parked(previous);
+            return previous instanceof CapturedDemandClosure<?>;
+        }, System::nanoTime);
+        var request = active[0];
+        request.parked(marker);
+        try (var work = new CapturedCatalog<>(entries).begin("T", 2, stock, false, true, request)
+                .conditionalPreviews(true)) {
+            while (!work.step()) {
+                if (request.parked(marker) != marker) throw new AssertionError("leaked worker hook across yield");
+            }
+            throw new AssertionError("did not cancel inside the count turn");
+        } catch (CancellationException expected) {
+            if (request.parked(null) != marker || request.reservedBytes() != 0)
+                throw new AssertionError("cancelled count turn leaked a hook or reservation");
+        }
+    }
+
+    private static void resumedPreview() {
+        // The demand frontier resumes after its count owner closed. A
+        // verified bill still needs the original-stock check to run.
+        var ab = slot(material("A", 1), material("B", 1));
+        var entries = List.of(
+                rule("X", List.of(ab), "X", 1),
+                rule("T2", List.of(take("Y", 2)), "T", 1),
+                rule("Y", List.of(ab), "Y", 1),
+                rule("T1", List.of(take("X", 1), take("Y", 1)), "T", 1),
+                rule("wild", List.of(take("P", 1)), "Y", 2));
+        var b = new PlanningBudget(0, 245, 8192, 8192, 512L << 10, () -> false, System::nanoTime, true);
+        check(entries, Map.of("A", 1L, "B", 0L, "D", 4L), 1, null, "source_search", b);
+    }
+
+    private static void tightBinding() {
+        // The material exchange produces X and Y from A and C. Each
+        // delivery needs one fuel, which has no producer in this catalog.
+        var entries = List.of(
+                rule("deliver", List.of(take("X", 1), take("Y", 1), take("fuel", 1)), "T", 1),
+                rule("XA", List.of(slot(material("B", 1), material("A", 1))), "X", 1),
+                rule("YC", List.of(slot(material("D", 1), material("C", 1))), "Y", 1),
+                rule("YX", List.of(take("X", 1)), "Y", 1),
+                rule("return", List.of(take("D", 1)), "C", 1),
+                rule("direct", List.of(take("B", 1), take("D", 1), take("fuel", 1)), "T", 1),
+                rule("XY", List.of(take("Y", 1)), "X", 1));
+        for (long fuel : new long[]{2, 3}) {
+            var stock = Map.of("A", 3L, "B", 1L, "C", 3L, "D", 1L, "fuel", fuel);
+            var memory = new PlanningMemory(40L << 10);
+            var b = new PlanningBudget(0, 48_000, 48_000, 8192, 1L << 20, () -> false, System::nanoTime)
+                    .memory(memory);
+            check(entries, stock, 3, fuel < 3 ? Map.of("fuel", BigInteger.ONE) : Map.of(), null, b);
+            if (memory.used() != 0) throw new AssertionError("binding owner leak");
+            b.closeMemory();
+        }
     }
 
     private static void guards() {
@@ -258,6 +351,8 @@ public final class CapturedBatchRoutesTest {
 
     public static void main(String[] args) {
         pausedStock();
+        resumedPreview();
+        tightBinding();
         shuffledMarkets();
         coldInputs();
         guards();
