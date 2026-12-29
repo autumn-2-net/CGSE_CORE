@@ -564,7 +564,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
                     }
                     stockResumePhase = resume;
                 } else if (chosen == quantity) {
-                    if (!countAttempted && quantities.scoutCountsBeforeHeavyAnalysis() &&
+                    if (!countAttempted && quantities.readyForHeavyAnalysis() &&
                             (catalystPolicy.maxExtraCopies() == 0 || candidate.seeds().isEmpty()))
                         startCountSearch();
                     resumeQuantityAnalysis(phase);
@@ -1322,13 +1322,6 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean stepQuantityBounds() {
         if (activation != null) return stepActivation();
-        if (!countAttempted && quantities.hasBinaryChoices()) {
-            // Bounded integer choices can be solved directly before
-            // paying for a relaxation that admits fractional choices.
-            budget.note("quantity", "binary_choices; try_integer_preprocessing");
-            startCountSearch();
-            return false;
-        }
         if (quantityResumePhase < 0 && quantities.readyForHeavyAnalysis()) {
             quantityDeferred = true;
             budget.note("quantity", "bounds_inconclusive; deferred_exact_analysis");
