@@ -112,25 +112,39 @@ final class AnytimeQueue {
                 if (active || !leased || done) throw new IllegalStateException("No continuation lease");
                 active = true;
             }
-            return new Turn(this);
+            return new Turn(this, quantum, false);
+        }
+
+        /**
+         * Bind a worker slice for a donated partition. The donor remains the
+         * sole owner of its cursor. A delayed worker can finish after that
+         * cursor's dispatch turn has closed, without moving a clock mark.
+         */
+        Turn delegated(long sliceTicks) {
+            if (sliceTicks <= 0) throw new IllegalArgumentException("Empty worker slice");
+            return new Turn(this, sliceTicks, true);
         }
     }
 
     final class Turn implements AutoCloseable {
         private final Ticket ticket;
+        private final long quantum;
+        private final boolean delegated;
         private final long start = budget.serviceTicks();
         private final Turn outer;
         private boolean progress, closed;
 
-        private Turn(Ticket ticket) {
+        private Turn(Ticket ticket, long quantum, boolean delegated) {
             this.ticket = ticket;
+            this.quantum = quantum;
+            this.delegated = delegated;
             outer = budget.enterTurn(this);
         }
 
         boolean yielded() {
             long now = budget.serviceTicks();
             for (Turn t = this; t != null; t = t.outer)
-                if (Long.compareUnsigned(now - t.start, t.ticket.quantum) >= 0) return true;
+                if (Long.compareUnsigned(now - t.start, t.quantum) >= 0) return true;
             return false;
         }
 
@@ -142,13 +156,20 @@ final class AnytimeQueue {
             budget.leaveTurn(this, outer);
             closed = true;
             long used = budget.serviceTicks() - start;
+            if (delegated) {
+                // Inline execution already contributes these ticks to the
+                // enclosing donor's meter, possibly through nested portfolios.
+                for (Turn t = outer; t != null; t = t.outer) if (t.ticket == ticket) return;
+                ticket.account(used < 0 ? Long.MAX_VALUE : used);
+                return;
+            }
             synchronized (AnytimeQueue.this) {
                 // A zero-work dependency transition yields its place, but
                 // never debits the search account. Estimate the next atomic
                 // visit only from overshoots, not from a whole catch-up run.
                 long paid = used < 0 ? Long.MAX_VALUE : Math.max(1, used);
-                if (ticket.quantum == ticket.cost) ticket.cost += (paid - ticket.cost) / 2;
-                else if (paid > ticket.quantum) ticket.cost += (paid - ticket.quantum) / 2;
+                if (quantum == ticket.cost) ticket.cost += (paid - ticket.cost) / 2;
+                else if (paid > quantum) ticket.cost += (paid - quantum) / 2;
                 ticket.service += Math.min(paid, Long.MAX_VALUE - ticket.service);
                 ticket.order = sequence++;
                 ticket.progress = progress && used > 0;

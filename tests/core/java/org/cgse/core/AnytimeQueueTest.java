@@ -15,6 +15,7 @@ public final class AnytimeQueueTest {
         exclusivity();
         nested();
         donated();
+        delegated();
         cancellation();
     }
 
@@ -120,6 +121,49 @@ public final class AnytimeQueueTest {
             if (turn.yielded()) throw new AssertionError("remote work lost on close");
             budget.charge(1);
             if (!turn.yielded() || budget.searchWork() != 22) throw new AssertionError("double accounting");
+        }
+    }
+
+    private static void delegated() throws Exception {
+        var budget = new PlanningBudget(0, 32, () -> false);
+        var queue = new AnytimeQueue(budget);
+        int unit = PlanningBudget.WORK_SCALE;
+        var tree = queue.add("tree", 5L * unit, 0);
+        var peer = queue.add("peer");
+        var ready = new CountDownLatch(1);
+        var exit = new CountDownLatch(1);
+        var delayed = new FutureTask<Void>(() -> {
+            try (var turn = tree.delegated(4L * unit)) {
+                ready.countDown();
+                exit.await();
+                if (budget.yieldRequested()) throw new AssertionError("foreign service in worker slice");
+                budget.charge(3);
+                try (var child = tree.delegated(unit)) {
+                    budget.charge(1);
+                    if (!child.yielded()) throw new AssertionError("lost nested slice");
+                }
+                if (!turn.yielded()) throw new AssertionError("unbounded worker");
+            }
+            if (budget.yieldRequested()) throw new AssertionError("leaked worker turn");
+            return null;
+        });
+        try (var owner = queue.select().begin()) {
+            new Thread(delayed).start();
+            ready.await();
+            try (var inline = tree.delegated(2L * unit)) {
+                budget.charge(2);
+                if (!inline.yielded() || owner.yielded()) throw new AssertionError("wrong inline boundary");
+            }
+            budget.charge(3);
+            if (!owner.yielded()) throw new AssertionError("lost local work");
+        } finally { exit.countDown(); }
+        delayed.get();
+        if (queue.select() != peer) throw new AssertionError("lost owner turn");
+        try (var turn = peer.begin()) {
+            budget.charge(8);
+            if (turn.yielded()) throw new AssertionError("lost delegated service");
+            budget.charge(1);
+            if (!turn.yielded() || budget.searchWork() != 18) throw new AssertionError("duplicate service");
         }
     }
 
