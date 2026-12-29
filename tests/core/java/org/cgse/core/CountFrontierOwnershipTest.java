@@ -76,31 +76,23 @@ public final class CountFrontierOwnershipTest {
         var c = new GraphCompiler<>(List.of(one("a", "ore", "T"), one("b", "ore", "T")));
         try (var views = new GraphStockViewPortfolio<>(c, "T", 1, Map.of("ore", 1L), Set.of(), Map.of(), Set.of(),
                 false, true, CatalystPolicy.STOCK, b, 1234L)) {
+            var used = new java.util.HashSet<Integer>();
+            for (long cost : new long[]{300_000, 350_000}) {
+                while (!views.step()) {}
+                int source = views.proposalView();
+                check(used.add(source), "Expensive validation starved a ready sibling");
+                PlanVerifier.verify(views.result());
+                b.charge(cost);
+                views.feedback(CandidateFeedback.INCONCLUSIVE);
+                long charged = b.searchWork();
+                long before = views.searchWork();
+                views.validationTicks(source, cost * PlanningBudget.WORK_SCALE);
+                check(b.searchWork() == charged && views.searchWork() - before == cost,
+                        "Validation work must reach the origin exactly once");
+            }
             while (!views.step()) {}
-            int a = views.proposalView();
-            check(a == 0, "expected original first");
-            b.charge(300_000);
-            views.feedback(CandidateFeedback.INCONCLUSIVE);
-            views.validationWork(a, 300_000);
-            check(views.step() && views.paused(), "initial validation bypassed grant");
-            long prior = views.searchWork();
-            views.resume(100_000);
-            while (!views.step()) {}
-            int q = views.proposalView();
-            check(q >= 6, "expected quantitative first on resumed portfolio");
-            // Simulated cost of the outermost proposal validator, charged exactly once.
-            b.charge(350_000);
-            views.feedback(CandidateFeedback.INCONCLUSIVE);
-            long charged = b.searchWork();
-            views.validationWork(q, 350_000);
-            check(b.searchWork() == charged, "validation charged twice");
-            boolean yielded = views.step();
-            System.out.println("validation next=" + next + " view=" + q + " resumed=100000 used=" +
-                    (views.searchWork() - prior) + " yielded=" + yielded + " paused=" + views.paused());
-            check(yielded && views.paused(), "quantitative validation did not yield after exceeding the parent turn");
-            views.resume(80_000);
-            while (!views.step()) {}
-            check(views.result() != null, "turn expiry lost sibling candidates");
+            check(views.result() != null && used.add(views.proposalView()), "Sibling candidates did not survive handoff");
+            PlanVerifier.verify(views.result());
         } finally {
             check(b.reservedBytes() == 0, "view leak " + b.reservedBytes());
         }

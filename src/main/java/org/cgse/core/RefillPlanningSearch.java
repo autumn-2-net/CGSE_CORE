@@ -347,7 +347,7 @@ final class RefillPlanningSearch<K> implements AutoCloseable {
                                         prefixStock, supplied, Map.of(), excluded, false, false, CatalystPolicy.STOCK,
                                         budget, System.nanoTime(), 4, () -> {
                                             prefixRanking = GraphSourceRanking.createLocal(supplyView.compiler(), prefixStock,
-                                                    supplied, key, false, budget, prefixAllowance);
+                                                    supplied, key, false, budget);
                                             return prefixRanking;
                                         });
                             } else work = GraphPlanningWork.refillView(supplyView.compiler(), original, trialStock, supplied, excluded, force, budget);

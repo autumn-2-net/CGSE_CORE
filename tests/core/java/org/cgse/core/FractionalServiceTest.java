@@ -98,7 +98,7 @@ public final class FractionalServiceTest {
         try (var pool = new GraphSupportNeighborhood<>(c, "T", 2, stock, Set.of(), Map.of(), Set.of(), false, true,
                 budget, System.nanoTime())) {
             pool.offer(graph, proposal);
-            if (!pool.beginTurn(32_768) || step(pool::step, false) || step(pool::step, true))
+            if (!pool.beginTurn() || step(pool::step, false) || step(pool::step, true))
                 throw new AssertionError("missing residual scan");
             check(pool.work(), 1);
         }

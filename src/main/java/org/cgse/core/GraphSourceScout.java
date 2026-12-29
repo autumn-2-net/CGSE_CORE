@@ -22,7 +22,7 @@ final class GraphSourceScout {
         long started = budget.threadTicks(), allowance = Math.min(131_072, budget.remainingWork() / 16);
         if (allowance < 1024) return List.of();
         long memory = 0;
-        try (var ranking = GraphSourceRanking.create(compiler, stock, external, target, force, budget, allowance)) {
+        try (var ranking = GraphSourceRanking.create(compiler, stock, external, target, force, budget)) {
             if (ranking == null) return List.of();
             List<Map<K, Integer>> proposals = new ArrayList<>();
             for (boolean byCost : new boolean[] { false, true }) {

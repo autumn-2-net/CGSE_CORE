@@ -47,7 +47,6 @@ public final class StockViewFeedbackTest {
         try (var work = portfolio(compiler, budget)) {
             for (int steps = 0; steps < 100_000; steps++) {
                 if (!work.step()) continue;
-                if (work.paused()) { work.resume(100_000); continue; }
                 var plan = work.result();
                 check(plan != null, "Rejecting one witness exhausted other source views");
                 long before = budget.nodes();
@@ -178,19 +177,16 @@ public final class StockViewFeedbackTest {
         try (var work = portfolio(compiler(), budget)) {
             while (!work.step()) {}
             int origin = work.proposalView();
-            // An expensive final proof is real request work and also consumes
-            // this positive-only strategy's quota, not a fresh sibling's turn.
+            // The request has paid the validation. Only the original view gets that service.
             budget.charge(300_000);
             work.feedback(CandidateFeedback.INCONCLUSIVE);
             long charged = budget.nodes();
-            work.validationWork(origin, 300_000);
+            work.validationTicks(origin, 300_000L * PlanningBudget.WORK_SCALE);
             check(budget.nodes() == charged, "Validation was charged twice to the request");
-            check(work.step() && work.paused() && work.result() == null, "Rejected witnesses bypassed the portfolio quota");
-            work.resume(100_000);
             while (!work.step()) {}
-            check(work.result() != null, "Quota handoff lost the remaining views");
+            check(work.result() != null && work.proposalView() != origin, "Expired validation starved a sibling");
         }
-        check(budget.reservedBytes() == 0, "Validation quota handoff leaked");
+        check(budget.reservedBytes() == 0, "Validation handoff leaked");
     }
 
     private static void cancellationAndClose() {

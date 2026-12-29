@@ -42,29 +42,25 @@ public final class SupportRetentionTest {
                     }
                 }
             }
-            if (!pool.beginTurn(500_000)) throw new AssertionError("missed neighborhood");
-            set(views,"jointActive",true);
+            if (!pool.ready()) throw new AssertionError("missed neighborhood");
             boolean rejected = mode.equals("rejected");
             boolean early = mode.equals("early");
-            boolean cut = mode.equals("local");
             boolean deliver = mode.equals("delivery") || rejected || mode.equals("control");
             GraphPlan<String> actual;
             if (!early) {
                 boolean done;
                 do {
                     done = views.step();
-                    if (b.diagnostics().contains("integer_counts_first@")) break;
+                    if (views.verifiedSupport() != null) break;
                 } while (!done);
-                var search = (IntegerCountSearch<String>) get(pool,"search");
-                var paid = search == null ? pool.result() : search.result();
+                var paid = views.verifiedSupport();
                 if (paid == null || !paid.feasible()) throw new AssertionError("no inner witness " + b.diagnostics());
                 PlanVerifier.verify(paid);
                 PlanVerifier.verifyRuntimeInventory(paid);
-                if (cut) set(pool, "until",0L);
-                if (cut || deliver) while (!done) done = views.step();
+                if (deliver) while (!done) done = views.step();
                 if (rejected) views.feedback(CandidateFeedback.REJECTED);
             }
-            if (cut || mode.equals("control")) actual = views.result();
+            if (mode.equals("control")) actual = views.result();
             else {
                 var limit = switch(mode) {
                     case "timeout" -> PlanningBudget.Limit.TIMEOUT;
@@ -87,7 +83,7 @@ public final class SupportRetentionTest {
     }
 
     public static void main(String[] args) throws Exception {
-        for (String mode : args.length == 0 ? new String[]{"control", "early", "rejected", "local", "outer", "memory", "timeout", "delivery"} : args)
+        for (String mode : args.length == 0 ? new String[]{"control", "early", "rejected", "outer", "memory", "timeout", "delivery"} : args)
             run(mode);
     }
 }

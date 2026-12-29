@@ -24,23 +24,22 @@ public final class StockFrontierAdmissionTest {
                 .map(e -> new GraphRecipe.Slot<>(e.getKey(), e.getValue())).toList(), outputs);
     }
 
-    private static void paused(boolean cancel) {
+    private static void interrupted(boolean cancel) {
         var b = budget(1);
         var compiler = new GraphCompiler<>(List.of(recipe(0, bill(1, 1), bill(0, 1))));
         try (var view = new GraphStockViewPortfolio<>(compiler, "k0", 1, bill(1, 1), Set.of(), Map.of(),
                 Set.of(), false, true, CatalystPolicy.MINIMAL, b, 0)) {
-            if (!view.step() || !view.paused()) throw new AssertionError("missing retained continuation");
-            b.check(); // A sibling spent the last available unit before this resume.
+            b.check(); // A sibling spent the last available search unit.
             if (cancel) b.cancel();
             try {
-                view.resume(1);
+                while (!view.step()) {}
                 throw new AssertionError("resumed with no grant");
             } catch (PlanningBudget.Exhausted exhausted) {
                 if (cancel || exhausted.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw exhausted;
             } catch (CancellationException ex) {
                 if (!cancel) throw ex;
             }
-            if (!view.paused() || b.searchWork() != 1) throw new AssertionError("resume mutated a parked view");
+            if (view.result() != null || b.remainingWork() != 0) throw new AssertionError("resumed without work");
         }
         if (b.reservedBytes() != 0) throw new AssertionError("stock view leaked memory");
     }
@@ -78,7 +77,7 @@ public final class StockFrontierAdmissionTest {
 
     public static void main(String[] args) {
         for (long cap = 131071; cap <= 131073; cap++) order(cap);
-        paused(false);
-        paused(true);
+        interrupted(false);
+        interrupted(true);
     }
 }

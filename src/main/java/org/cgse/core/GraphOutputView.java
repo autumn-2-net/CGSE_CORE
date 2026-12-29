@@ -119,8 +119,7 @@ final class GraphOutputView<K> implements AutoCloseable {
                 // first. Reachability only orders these trials; the canonical
                 // source frontier and every producer remain unchanged.
                 boolean crowded = sources.size() > 1 + (8 - initial.size()) / initial.size();
-                try (var ranking = crowded ? GraphSourceRanking.create(compiler, stock, external, target, force,
-                        budget, Math.min(32768, allowance / 4)) : null) {
+                try (var ranking = crowded ? GraphSourceRanking.create(compiler, stock, external, target, force, budget) : null) {
                     for (var producer : ranking == null ? sources : ranking.sources(target, false)) {
                         budget.check();
                         if (excluded.contains(producer.id()) || producer.equals(selected.get(target))) continue;

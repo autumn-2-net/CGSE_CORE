@@ -47,6 +47,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
     private boolean forkTried;
     private long memory, graphMemory, compileMemory, choiceMemory;
     private final int variant;
+    private boolean multipleSources;
     private int rounds;
     private final PlanningBudget.Meter service = new PlanningBudget.Meter();
     private long completedWork, roundCost;
@@ -511,6 +512,7 @@ final class GraphStockViewWork<K> implements AutoCloseable {
                 K key = pending.removeFirst();
                 if (stockLeaf(key) || external.contains(key)) continue;
                 var sources = compiler.producers(key);
+                multipleSources |= sources.size() > 1;
                 long needed = Math.max(1, demand.getOrDefault(key, 1L) - (force && target.equals(key) ? 0 : stock.getOrDefault(key, 0L)));
                 long rankingWork = Math.min(262_144, budget.remainingWork());
                 GraphRecipe<K> chosen = null;
@@ -606,16 +608,10 @@ final class GraphStockViewWork<K> implements AutoCloseable {
         return rounds > 1;
     }
 
-    boolean sampled() {
-        return roundCost != 0 || usedWork() >= 131_072;
-    }
-
-    boolean quantitative() {
-        return variant >= 8;
-    }
-
-    int missingKeys() {
-        return !unresolvedRound && missingKeys > 0 ? missingKeys : Integer.MAX_VALUE;
+    /** A pure chain has one route under every ranking. A failed attempt
+     * can still open another stock leaf or require entry-seed repair. */
+    boolean rankingUseful() {
+        return multipleSources || roundCost != 0;
     }
 
     double estimatedRepairCost() {

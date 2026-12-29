@@ -27,8 +27,9 @@ public final class StockViewPressureTest {
         var stock = Map.of(0, 1L, 64, 7L);
         try (var p = new GraphStockViewPortfolio<>(chain(64), 64, 1, stock, Set.of(), Map.of(), Set.of(),
                 false, true, CatalystPolicy.STOCK, b, System.nanoTime())) {
-            while (!p.step()) {}
-            check(p.paused() && p.result() == null, "expected a live turn");
+            while (b.compilationWork() == 0)
+                check(!p.step(), "Compiler finished without charging preparation");
+            check(p.result() == null, "expected a live turn");
             long paid = p.searchWork();
             long held = b.reservedBytes();
             long fill = b.availableBytes() - 31;
@@ -37,7 +38,7 @@ public final class StockViewPressureTest {
             try (var scope = b.retained(p)) {
                 b.reserve(31);
                 b.release(31);
-                check(p.paused() && b.availableBytes() == 31, "preempted with space to spare");
+                check(p.result() == null && b.availableBytes() == 31, "preempted with space to spare");
                 check(!b.tryReserveSpare(32) && !b.tryReserve(32), "sample reclaimed a live round");
                 check(!worker.submit(() -> b.tryReserve(32)).get(), "another worker took the lease");
                 check(b.availableBytes() == 31, "wrong worker closed the stock view");
@@ -50,14 +51,13 @@ public final class StockViewPressureTest {
                 check(b.availableBytes() == 31, "futile eviction for impossible request");
                 b.reserve(32);
                 b.release(32);
-                check(b.availableBytes() > 31 && p.paused(), "one-byte shortage lost entire continuation");
+                check(b.availableBytes() > 31 && p.result() == null, "one-byte shortage lost entire continuation");
                 check(p.searchWork() == paid, "rebased the clock");
             } finally {
                 owner.release(fill);
             }
             check(b.reservedBytes() > 0 && b.reservedBytes() < held, "missing checkpoint");
             Runnable resume = () -> {
-                p.resume(b.remainingWork());
                 while (!p.step()) {}
             };
             if (migrate) worker.submit(resume).get();

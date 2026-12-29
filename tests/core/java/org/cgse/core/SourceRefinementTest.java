@@ -102,8 +102,8 @@ public final class SourceRefinementTest {
                 complete = view.step();
                 String after = budget.diagnostics();
                 if (!after.equals(before) && after.contains("result=UNKNOWN") && !observedUnknown) {
-                    check(view.sampled(), "An inconclusive round was treated as unsampled");
-                    check(Double.isInfinite(view.estimatedRepairCost()) && view.missingKeys() == Integer.MAX_VALUE,
+                    check(view.rankingUseful(), "Inconclusive round did not wake sibling views");
+                    check(Double.isInfinite(view.estimatedRepairCost()),
                             "An unmeasured round received zero-deficit/stale-deficit priority");
                     observedUnknown = true;
                 }

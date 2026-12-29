@@ -69,7 +69,7 @@ public final class ResidualNeighborhoodTest {
         try (var search = search(f, Set.of(), budget)) {
             search.offer(f.selected, f.failed);
             search.offer(f.selected, f.failed);
-            for (int turn = 0; turn < 8 && search.result() == null && search.beginTurn(262144); turn++) while (!search.step()) {}
+            for (int turn = 0; turn < 8 && search.result() == null && search.beginTurn(); turn++) while (!search.step()) {}
             var result = search.result();
             check(result != null && result.feasible(), "Missing residual witness: " + order + "/" + chain + " " + budget.diagnostics());
             check(result.patternTimes().containsKey("joint"), "The unoffered common source never entered the model");
@@ -93,7 +93,7 @@ public final class ResidualNeighborhoodTest {
             var budget = budget(64L << 20);
             try (var search = search(f, Set.of("joint"), budget)) {
                 search.offer(f.selected, f.failed);
-                check(search.beginTurn(65536), "No negative-scope scout");
+                check(search.beginTurn(), "No negative-scope scout");
                 while (!search.step()) {}
                 check(search.result() == null, "Excluded/stale recipe escaped its compiler scope");
             }
@@ -155,12 +155,11 @@ public final class ResidualNeighborhoodTest {
         var budget = budget(64L << 20);
         try (var search = search(f, Set.of(), budget)) {
             search.offer(f.selected, f.failed);
-            check(!search.beginTurn(8192) && !search.retained(), "Ungrantable catalog work kept the outer planner parked");
-            check(search.beginTurn(262144), "A declined turn permanently poisoned later admission");
+            check(search.beginTurn() && !search.beginTurn(), "Handed a live support to two turns");
             while (!search.step()) {}
-            check(search.result() != null, "Re-admitted source frontier lost its witness");
+            check(search.result() != null, "Retained source frontier lost its witness");
         }
-        check(budget.reservedBytes() == 0, "Re-admitted source frontier leaked");
+        check(budget.reservedBytes() == 0, "Retained source frontier leaked");
     }
 
     private static void cancellationAndMemory() {
@@ -169,7 +168,7 @@ public final class ResidualNeighborhoodTest {
         var search = search(f, Set.of(), budget);
         try {
             search.offer(f.selected, f.failed);
-            check(search.beginTurn(262144), "No cancellation scout");
+            check(search.beginTurn(), "No cancellation scout");
             for (int i = 0; i < 100; i++) check(!search.step(), "Scan completed before cancellation");
             budget.cancel();
             try { search.step(); throw new AssertionError("Cancellation swallowed"); }
@@ -180,7 +179,7 @@ public final class ResidualNeighborhoodTest {
             budget = budget(memory);
             try (var limited = search(f, Set.of(), budget)) {
                 limited.offer(f.selected, f.failed);
-                if (limited.beginTurn(32768)) while (!limited.step()) {}
+                if (limited.beginTurn()) while (!limited.step()) {}
             }
             check(budget.reservedBytes() == 0, "Memory refusal leaked: " + memory);
         }

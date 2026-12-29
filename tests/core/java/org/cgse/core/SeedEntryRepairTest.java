@@ -96,7 +96,7 @@ public final class SeedEntryRepairTest {
         var compiler = compiler(order, 1_000_000 + need);
         var stock = Map.of("A", 1_000_000L, "ore", 4 * need, "scrap", 1L);
         var budget = budget();
-        try (var ranking = GraphSourceRanking.createQuantitative(compiler, stock, Set.of(), "T", true, budget, 100_000);
+        try (var ranking = GraphSourceRanking.createQuantitative(compiler, stock, Set.of(), "T", true, budget);
              var view = new GraphStockViewWork<>(compiler, "T", 1, stock, Set.of(), Map.of(), Set.of(), preserve, true,
                      CatalystPolicy.MINIMAL, budget, System.nanoTime(), 9, () -> ranking)) {
             while (!view.step()) {}

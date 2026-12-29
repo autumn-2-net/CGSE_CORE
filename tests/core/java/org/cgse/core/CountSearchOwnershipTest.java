@@ -147,8 +147,8 @@ public final class CountSearchOwnershipTest {
             set(neighborhood, "search", search);
             var taken = neighborhood.takeFullSearch(compiler, "G", 1, stock, Map.of(), Set.of(), Set.of(),
                     false, true, budget, STARTED, proofs);
-            check(taken == search && get(neighborhood, "search") == null && !neighborhood.retained(), "Ownership was copied instead of moved");
-            check(!neighborhood.beginTurn(262144), "Former owner restarted the transferred search");
+            check(taken == search && get(neighborhood, "search") == null && !neighborhood.ready(), "Ownership was copied instead of moved");
+            check(!neighborhood.beginTurn(), "Former owner restarted the transferred search");
             neighborhood.close();
             neighborhood.close();
             check(!(boolean) get(search, "complete") && !((AtomicBoolean) get(search, "released")).get(),

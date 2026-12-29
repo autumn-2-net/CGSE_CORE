@@ -29,7 +29,7 @@ public final class LargeSourceSelectionTest {
         var stock = Map.of("ore", 1L, "X", 1L);
         var budget = budget();
         check(compiler.countClosure("C", Set.of(), Set.of(), 8192, 8192, budget) == null, "Test did not exceed full-closure admission");
-        try (var ranking = GraphSourceRanking.createLocal(compiler, stock, Set.of(), "C", true, budget, 8192);
+        try (var ranking = GraphSourceRanking.createLocal(compiler, stock, Set.of(), "C", true, budget);
              var view = new GraphStockViewWork<>(compiler, "C", 1, stock, Set.of(), Map.of(), Set.of(), false, true,
                      CatalystPolicy.STOCK, budget, System.nanoTime(), 2, () -> ranking)) {
             while (!view.step()) {}
@@ -61,7 +61,7 @@ public final class LargeSourceSelectionTest {
         for (int i = 0; i < 100; i++) recipes.add(recipe("later" + i, Map.of("absent", 1L), Map.of("T", 1L)));
         var compiler = new GraphCompiler<>(recipes);
         var budget = budget();
-        try (var ranking = GraphSourceRanking.createLocal(compiler, Map.of("ore", 1L), Set.of(), "T", true, budget, 8192)) {
+        try (var ranking = GraphSourceRanking.createLocal(compiler, Map.of("ore", 1L), Set.of(), "T", true, budget)) {
             var partial = ranking.choose("T", true, 2, false, Set.of(), Set.of(), 8);
             check(partial != null && partial.recipe().id().equals("good"), "Scan cutoff discarded the funded prefix");
             for (boolean byCost : new boolean[]{false, true}) for (boolean batch : new boolean[]{false, true}) {

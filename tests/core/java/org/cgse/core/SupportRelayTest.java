@@ -89,12 +89,11 @@ public final class SupportRelayTest {
             offer(pool, null, B, amount);
             // Freeze this turn's two proposals. Residual admission has its own tests.
             ((GraphResidualSources<?>) get(pool, "residual")).close();
-            check(pool.beginTurn(500_000), mode + " declined support");
-            set(views, "jointActive", true);
+            check(pool.beginTurn(), mode + " declined support");
             boolean observed = false, grew = false;
             int steps = 0;
             do {
-                boolean finished = views.step();
+                boolean finished = pool.step();
                 var search = (IntegerCountSearch<String>) get(pool, "search");
                 if (search == null) check(!(boolean) get(pool, "exactSearch"), mode + " stale scope after release");
                 if (search != null && mode.equals("growth") && !grew) {
@@ -111,14 +110,14 @@ public final class SupportRelayTest {
                 check(channel.latest() == latest && work == budget.nodes() && bytes == budget.reservedBytes(),
                         mode + " observation changed the continuation");
                 if (latest.revision() != 0) observed = true;
-                if (finished || !(boolean) get(views, "jointActive")) break;
+                if (finished) break;
                 check(++steps < 100_000, mode + " stalled");
             } while (true);
             check(!mode.equals("growth") || grew, "Fixture did not reach a live child");
             var latest = channel.latest();
             check(observed == (proof || feasible), mode + " unexpected publication " + latest);
             check(latest.originalInfeasible() == proof, mode + " leaked or lost original proof");
-            if (proof) check(!pool.retained() && !pool.beginTurn(500_000), mode + " reopened a proved order");
+            if (proof) check(!pool.ready() && !pool.beginTurn(), mode + " reopened a proved order");
             check((latest.plan() != null) == feasible, mode + " leaked or lost physical candidate");
             if (feasible) {
                 var plan = latest.plan();
@@ -162,8 +161,7 @@ public final class SupportRelayTest {
             offer(pool, compiler, A, 3);
             offer(pool, compiler, B, 3);
             ((GraphResidualSources<?>) get(pool, "residual")).close();
-            check(!pool.beginTurn(1), "An unadmitted turn started");
-            check(pool.beginTurn(500_000), "No resumed turn");
+            check(pool.beginTurn(), "No resumed turn");
             cancelled.set(true);
             try {
                 while (!pool.step()) { }
@@ -208,7 +206,7 @@ public final class SupportRelayTest {
                 while (!child.step()) { }
                 check(channel.latest().originalInfeasible() && !pool.confirmedInfeasible(),
                         "Transferred proof returned to its former owner");
-                check(!pool.beginTurn(500_000), "Detached owner restarted");
+                check(!pool.beginTurn(), "Detached owner restarted");
             }
         }
         check(budget.reservedBytes() == 0, "Transfer leaked memory");

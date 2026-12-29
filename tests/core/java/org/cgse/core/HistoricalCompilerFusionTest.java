@@ -79,7 +79,7 @@ public final class HistoricalCompilerFusionTest {
         var good=recipe("funded",Map.of("B",1L),Map.of("T",1L));
         var growth=recipe("unfunded_growth",Map.of("A",3L),Map.of("A",4L));
         var c=new GraphCompiler<>(List.of(bad,good,growth));var b=budget(10_000_000);
-        try(var rank=GraphSourceRanking.createQuantitative(c,Map.of("A",1L,"B",1L),Set.of(),"T",true,b,300_000)) {
+        try(var rank=GraphSourceRanking.createQuantitative(c,Map.of("A",1L,"B",1L),Set.of(),"T",true,b)) {
             require(rank.sources("T",false).get(0)==good,"presence mistaken for full batch");
             require(rank.sources("T",false).size()==2,"ranking deleted provider");
         }
@@ -99,7 +99,7 @@ public final class HistoricalCompilerFusionTest {
                 var g=compile(c,"T",Map.of("T",i),Set.of(),stock.keySet(),b);
                 var missing=preview(g,stock,b);require(!missing.feasible(),"single support should be short");pool.offer(g,missing);
             }
-            for(int turn=0;turn<8 && pool.result()==null && pool.beginTurn(500_000);turn++)while(!pool.step()){}
+            for(int turn=0;turn<8 && pool.result()==null && pool.beginTurn();turn++)while(!pool.step()){}
             require(pool.result()!=null && pool.result().feasible(),"cross-view counts did not combine A and B");
             PlanVerifier.verify(pool.result());PlanVerifier.verifyRuntimeInventory(pool.result());
             require(pool.result().patternTimesExact().size()==2,"joint support missing");

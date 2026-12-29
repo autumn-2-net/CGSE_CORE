@@ -24,58 +24,41 @@ final class GraphSourceRanking<K> implements AutoCloseable {
     private long memory, started, globalTicks;
 
     private GraphSourceRanking(GraphCompiler<K> compiler, Map<K, Long> stock, Set<K> external,
-                               K target, boolean force, PlanningBudget budget, long maximumWork) {
+                               K target, boolean force, PlanningBudget budget) {
         this.compiler = compiler;
         this.stock = stock;
         this.external = external;
         this.target = target;
         this.force = force;
         this.budget = budget;
-        preparationAllowance = Math.min(maximumWork, Math.min(393_216, budget.remainingWork() / 8));
+        preparationAllowance = Math.min(393_216, budget.remainingWork() / 8);
     }
 
     static <K> GraphSourceRanking<K> create(GraphCompiler<K> compiler, Map<K, Long> stock,
                                             Set<K> external, K target, boolean force, PlanningBudget budget) {
-        return create(compiler, stock, external, target, force, budget, 393_216);
-    }
-
-    static <K> GraphSourceRanking<K> create(GraphCompiler<K> compiler, Map<K, Long> stock,
-                                            Set<K> external, K target, boolean force, PlanningBudget budget, long maximumWork) {
-        return create(compiler, stock, external, target, force, budget, maximumWork, false);
+        return create(compiler, stock, external, target, force, budget, false, false);
     }
 
     static <K> GraphSourceRanking<K> createQuantitative(GraphCompiler<K> compiler, Map<K, Long> stock,
-                                                        Set<K> external, K target, boolean force, PlanningBudget budget, long maximumWork) {
-        return create(compiler, stock, external, target, force, budget, maximumWork, true);
+                                                        Set<K> external, K target, boolean force, PlanningBudget budget) {
+        return create(compiler, stock, external, target, force, budget, false, true);
+    }
+
+    static <K> GraphSourceRanking<K> createLocal(GraphCompiler<K> compiler, Map<K, Long> stock,
+                                                 Set<K> external, K target, boolean force, PlanningBudget budget) {
+        return create(compiler, stock, external, target, force, budget, true, false);
     }
 
     private static <K> GraphSourceRanking<K> create(GraphCompiler<K> compiler, Map<K, Long> stock,
                                                     Set<K> external, K target, boolean force, PlanningBudget budget,
-                                                    long maximumWork, boolean quantitative) {
-        if (budget.remainingWork() < 24_576 || maximumWork < 1024) return null;
-        var result = new GraphSourceRanking<>(compiler, stock, external, target, force, budget, maximumWork);
+                                                    boolean local, boolean quantitative) {
+        var result = new GraphSourceRanking<>(compiler, stock, external, target, force, budget);
+        result.local = local;
         result.quantitative = quantitative;
         if (!result.reserve(1024)) return null;
         result.started = budget.threadSearchTicks();
         try {
-            if (!result.prepareGlobal()) result.prepare();
-            return result;
-        } catch (RuntimeException | Error failure) {
-            result.close();
-            throw failure;
-        }
-    }
-
-    static <K> GraphSourceRanking<K> createLocal(GraphCompiler<K> compiler, Map<K, Long> stock,
-                                                 Set<K> external, K target, boolean force, PlanningBudget budget,
-                                                 long maximumWork) {
-        if (maximumWork < 1024 || budget.remainingWork() < 24_576) return null;
-        var result = new GraphSourceRanking<>(compiler, stock, external, target, force, budget, Math.min(8192, maximumWork));
-        result.local = true;
-        if (!result.reserve(1024)) return null;
-        result.started = budget.threadSearchTicks();
-        try {
-            result.prepare();
+            if (local || !result.prepareGlobal()) result.prepare();
             return result;
         } catch (RuntimeException | Error failure) {
             result.close();

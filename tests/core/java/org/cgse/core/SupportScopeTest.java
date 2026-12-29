@@ -50,7 +50,7 @@ public final class SupportScopeTest {
                     }
                 }
             }
-            if (!pool.beginTurn(500_000)) throw new AssertionError("support not reached");
+            if (!pool.beginTurn()) throw new AssertionError("support not reached");
             while (!pool.step()) if (early && pool.verifiedWitness()!=null) break;
             result=early ? pool.verifiedWitness() : pool.result();
         }
