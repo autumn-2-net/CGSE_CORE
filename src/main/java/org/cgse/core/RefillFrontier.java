@@ -113,7 +113,7 @@ final class RefillFrontier<K> {
         comparison.missingMore = price.missingMore();
         comparison.leftBetter |= price.leftBetter();
         comparison.rightBetter |= price.rightBetter();
-        comparison.finish();
+        comparison.done = true;
     }
 
     private boolean discard() {
@@ -161,6 +161,17 @@ final class RefillFrontier<K> {
     GraphPlan<K> primary() { return primary; }
     GraphPlan<K> result() { return published; }
 
+    // At an identical invoice and physical opening, a smaller or absent
+    // final reserve does not subsume a certificate for another word.
+    // Carry evidence as a separate coordinate within that family only.
+    static boolean provesMore(GraphPlan<?> a, GraphPlan<?> b) {
+        if (PlanRetention.strongerSeedEvidence(a, b)) return true;
+        var x = a.refillOptimality();
+        var y = b.refillOptimality();
+        return x != null && (x.cardinalityProven() && (y == null || !y.cardinalityProven()) ||
+                x.quantitiesParetoProven() && (y == null || !y.quantitiesParetoProven()));
+    }
+
     /** Same per-key initial/missing/seed order as SeedPortfolio.dominates,
      * with resumable union traversal and a separate missing-only objective. */
     static final class Comparison<K> extends RefillComparison<K> {
@@ -194,22 +205,16 @@ final class RefillFrontier<K> {
         @Override boolean nextDimension() {
             ++dimension;
             if (leftBetter && rightBetter) return false;
-            if (dimension == 3) {
-                finish();
-                return false;
-            }
+            if (dimension == 3) return false;
             if (dimension == 1) compare(left.initialExact(), right.initialExact());
-            else compare(left.seeds(), right.seeds());
-            return true;
-        }
-
-        private void finish() {
-            // Compare evidence only after all three vectors are equal.
-            if (!leftBetter && !rightBetter) {
-                leftBetter = PlanRetention.strongerSeedEvidence(left, right);
-                rightBetter = PlanRetention.strongerSeedEvidence(right, left);
+            else {
+                if (!leftBetter && !rightBetter) {
+                    leftBetter = provesMore(left, right);
+                    rightBetter = provesMore(right, left);
+                }
+                compare(left.seeds(), right.seeds());
             }
-            done = true;
+            return true;
         }
 
         boolean leftDominates() { return !rightBetter; }

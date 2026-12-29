@@ -497,7 +497,7 @@ public final class GraphPlan<K> {
 
     void markNetProductionVerified(PlanVerification<K> paid) {
         if (!paid.provesNetPrefix(this)) return;
-        netProductionVerified = true;
+        netProductionVerified = netPrefixVerified = true;
         if (paid.exactTarget()) targetAdvanceVerified = true;
     }
 

@@ -71,7 +71,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     && !PlanRetention.sameWitness(current, item)) {
                 candidate = RefillFrontier.flat(item);
                 if (verify) check.compareOpening(current == null ? null : RefillFrontier.flat(current));
-                else commit(null);
+                else commit(false);
                 return;
             }
             budget.operation(PlanningBudget.Operation.SCAN, 0);
@@ -108,7 +108,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             current = storage.reclaim(current, request);
     }
 
-    private void commit(RefillFrontier.Relation relation) {
+    private void commit(boolean checked) {
         // A successful replay proves a conditional payment only.
         // New assemblies do not get to enlarge the request proof domain.
         if (request.conditionalPreview() && !candidate.feasible() &&
@@ -121,7 +121,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
             candidate = null;
             return;
         }
-        price = relation;
+        price = checked ? check.relation(current, candidate) : null;
         if (price != null && price.dominated()) {
             candidate = null;
             return;
@@ -172,7 +172,7 @@ final class PaymentBook<K> implements AutoCloseable, PlanningBudget.Reclaimable 
                     || check.netProduction(candidate))) {
                 if (check.netProduction(candidate)) candidate.markNetProductionVerified();
                 candidate = check.priced();
-                commit(check.relation(current));
+                commit(true);
             }
             check.reset();
             if (merge != null || ranking != null) return;

@@ -95,11 +95,20 @@ final class RefillWitnessCheck<K> {
      * is a strict saving, even when it never occurred in the left iterator.
      * Extra positive coordinates are increases. Neither hash nor order matters. */
     RefillFrontier.Relation relation(GraphPlan<K> paid) {
+        return relation(paid, subject);
+    }
+
+    RefillFrontier.Relation relation(GraphPlan<K> paid, GraphPlan<K> offered) {
         if (!accepted() || !PlanRetention.sameWitness(reference, paid)) return null;
         boolean saves = coveredMissing < paid.missingExact().size();
+        boolean less = saves || coveredOpening < paid.initialExact().size();
+        boolean more = costlier || increasedOpening;
+        if (!less && !more) {
+            less = RefillFrontier.provesMore(offered, paid);
+            more = RefillFrontier.provesMore(paid, offered);
+        }
         return new RefillFrontier.Relation(saves, costlier,
-                saves || coveredOpening < paid.initialExact().size() || coveredReserve < paid.seeds().size(),
-                costlier || increasedOpening || increasedReserve);
+                less || coveredReserve < paid.seeds().size(), more || increasedReserve);
     }
 
     boolean reducesBill(GraphPlan<K> paid) {
@@ -227,7 +236,7 @@ final class RefillWitnessCheck<K> {
             } else {
                 // A prior paid word survives repricing, never a change to
                 // the inventory check, obligations or physical recipe bindings.
-                if (repriced && !needsStartup(plan) && plan.netPrefixVerified() && assembled == null) {
+                if (repriced && !needsStartup(plan) && plan.netPrefixVerified() && foldBytes == 0) {
                     accepted = true;
                     return true;
                 }
