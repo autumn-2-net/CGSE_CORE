@@ -167,7 +167,7 @@ final class CountPackingSearch implements AutoCloseable {
             // This is admission advice only; all actual work remains charged.
             if (size >= 2 * TAIL_BITS && Long.numberOfTrailingZeros(undecided[depth]) >= size - TAIL_BITS) {
                 long warmup = (1L << TAIL_BITS) * (4 * positive.length + 3 * TAIL_BITS);
-                if (!tailAttempted && tailWork >= warmup && budget.remainingWork() >= warmup) {
+                if (!tailAttempted && tailWork >= warmup) {
                     tailAttempted = true;
                     tail = CountPackingTail.create(coefficients, size - TAIL_BITS, budget);
                 }

@@ -33,7 +33,7 @@ public final class CountPackingAnalysisTest {
             check(models.packingStructure(view) == structure && structure.upper[0].equals(BigInteger.ONE),
                     "A shared-bound handoff replaced the declared candidate scope");
             bytes = budget.reservedBytes();
-            try (var search = CountPackingCore.create(structure, budget, Long.MAX_VALUE)) {
+            try (var search = models.packingOffer(view).start(budget)) {
                 check(search != null, "Shared descriptor was not usable");
                 while (!search.step()) {}
                 var candidate = search.counts();

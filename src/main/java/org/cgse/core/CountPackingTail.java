@@ -22,7 +22,6 @@ final class CountPackingTail implements AutoCloseable {
     private CountPackingProjection projection;
     private boolean projectionAttempted, projected;
     private long queryWork;
-    private int queries;
 
     static CountPackingTail create(long[][] coefficients, int offset, PlanningBudget budget) {
         if (coefficients.length < 1 || coefficients.length > 35) throw new IllegalArgumentException("Packing row count");
@@ -116,15 +115,12 @@ final class CountPackingTail implements AutoCloseable {
         }
         pending = 1; stack[0] = 0; complete = feasible = false;
         projected = false;
-        queries++;
         // Current-query acceleration, not cross-request cache preparation.
-        // Require repeated traversal worth two estimated builds: a short-lived
-        // tail can otherwise finish before its new index repays construction,
-        // and even a small delay can miss the parent's completion opportunity.
-        // Memory refusal preserves the ordinary index.
+        // Pay for the projection only after the measured traversals
+        // would have amortized its construction. Refusal preserves the
+        // ordinary index and never changes query scope.
         long estimate = (long) points * (dimensions + size);
-        if (!projectionAttempted && queries >= Math.max(32, points / 32) && queryWork >= 2 * estimate &&
-                budget.remainingWork() >= 2 * estimate) {
+        if (!projectionAttempted && queryWork >= estimate) {
             projectionAttempted = true;
             for (int r = 0; r < dimensions; r++) {
                 budget.operation(PlanningBudget.Operation.SCAN, 0);

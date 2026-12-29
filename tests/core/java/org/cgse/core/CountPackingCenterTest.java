@@ -39,8 +39,8 @@ public final class CountPackingCenterTest {
                 check(++steps < 1024, "no progress");
             }
             check(center.ready(), "degenerate ordering");
-            var first = CountPackingSchedule.ranked(64, 13, 4, WORK / 2, budget);
-            var other = CountPackingSchedule.ranked(64, 8, 4, WORK / 2, budget).interlace();
+            var first = CountPackingSchedule.ranked(64, 13, budget);
+            var other = CountPackingSchedule.ranked(64, 8, budget).interlace();
             for (var window : new CountPackingSchedule.Ranked[] {first, other}) {
                 mask = center.arrange(window, map);
                 long used = 0;
@@ -75,7 +75,7 @@ public final class CountPackingCenterTest {
         try (var center = CountPackingCenter.create(a, new long[]{2, 8}, 7, new double[2], budget, weight)) {
             while (!center.step()) {}
             check(center.ready(), "separate rows declined");
-            var window = CountPackingSchedule.ranked(64, 7, a.length, WORK / 2, budget);
+            var window = CountPackingSchedule.ranked(64, 7, budget);
             check(center.arrange(window, map) == 0, "unexpected complement");
             for (int j = 0; j < map.length; j++) {
                 int rank = window.left(j % 32) ^ (j / 32);

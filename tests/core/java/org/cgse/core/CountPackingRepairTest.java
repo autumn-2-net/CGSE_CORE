@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.*;
@@ -46,11 +45,8 @@ public final class CountPackingRepairTest {
             }
         } finally { worker.shutdownNow(); }
         wordBoundary();
-        phaseScope();
-        displacedEnumerationService();
-        refusedRepairRetainsEnumeration();
         lifecycle();
-        System.out.println("Packing repairs: 512 exhaustive Boolean/distance controls, scoped failure, cached projection, fixed phase caps and cleanup passed");
+        System.out.println("Packing repairs: 512 exhaustive Boolean/distance controls, signed masks, PB replay, refusal and cleanup passed");
     }
 
     private static Long solve(long[][] a, long[] b, long seed, boolean learned, ExecutorService worker) throws Exception {
@@ -74,111 +70,6 @@ public final class CountPackingRepairTest {
         Arrays.fill(a[0], 1); b[0] = 1; a[34][63] = -1; b[34] = -1;
         for (boolean learned : new boolean[] {false, true})
             check(Objects.equals(solve(a, b, 0, learned, null), Long.MIN_VALUE), "Lost row 35 or bit 64");
-    }
-
-    private static CountModelViews.View view() {
-        var low = new BigInteger[64]; var high = new BigInteger[64];
-        Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
-        var capacity = new TreeMap<Integer, BigInteger>(); var demand = new TreeMap<Integer, BigInteger>();
-        for (int i = 0; i < 64; i++) { capacity.put(i, BigInteger.ONE); demand.put(i, BigInteger.ONE.negate()); }
-        var rows = List.of(new ExactLinearProgram.Constraint(capacity, BigInteger.TEN),
-                new ExactLinearProgram.Constraint(demand, BigInteger.valueOf(-8)));
-        return new CountModelViews.View("repair-scope", rows, low, high,
-                new CountModelViews.Shape(64, 128, 1, 1), null, CountModelViews.Semantics.EQUIVALENT, null);
-    }
-
-    private static void phaseScope() throws Exception {
-        var view = view(); var budget = budget(40_000_000, 64L << 20, () -> false);
-        try (var core = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, Long.MAX_VALUE)) {
-            while (get(core, "search") == null) check(!core.step(), "Fixture ended before its frontier");
-            Object originalSearch = get(core, "search");
-            int originalSize = (int) get(core, "coreSize");
-            set(core, "work", get(core, "scoutAt")); core.resume(Long.MAX_VALUE); core.step();
-            check((boolean) get(core, "scouting"), "Missing bounded exchange scout");
-            var endScout = CountPackingCore.class.getDeclaredMethod("endScout");
-            endScout.setAccessible(true); endScout.invoke(core);
-            check(!(boolean) get(core, "scouting") && (int) get(core, "coreSize") == originalSize &&
-                    get(core, "search") == originalSearch, "Scout discarded the original retained frontier");
-            long ceiling = (long) get(core, "maximumWork");
-            Object projection = get(core, "coreCoefficients");
-            // Advance only the observed owned-work clock to exercise both
-            // bounded handoffs without millions of unrelated enumeration steps.
-            set(core, "work", get(core, "normalWork")); core.resume(Long.MAX_VALUE); core.step();
-            check(core.phase() == CountPackingCore.Phase.CONFLICT_REPAIR, "Missing learned phase marker");
-            check(get(core, "coreCoefficients") == projection, "Phase rebuilt the same projection");
-            set(core, "work", get(core, "learningLimit")); core.resume(Long.MAX_VALUE); core.step();
-            check(core.phase() == CountPackingCore.Phase.RESUMED_ENUMERATION && get(core, "search") == originalSearch &&
-                    get(core, "enumerationBase") == null, "Inconclusive repair discarded the paid enumeration frontier");
-            check(get(core, "coreCoefficients") == projection, "Resuming enumeration lost compiled rows");
-            check((long) get(core, "maximumWork") == ceiling, "Handoff replenished its total allowance");
-            // Proposal zero is legal as a hint but at distance <= 6 it cannot
-            // meet the demand of eight. The original model has 8-of-64 witnesses.
-            set(core, "phase", CountPackingCore.Phase.DISTANCE_REPAIR);
-            set(core, "seed", new boolean[64]); set(core, "coreSize", 64); set(core, "compiledSize", 0);
-            var begin = CountPackingCore.class.getDeclaredMethod("beginCore"); begin.setAccessible(true); begin.invoke(core);
-            while (!core.step()) {}
-            check(!core.paused() && core.counts() == null, "Restricted face should close without a witness");
-            var witness = new BigInteger[64]; Arrays.fill(witness, BigInteger.ZERO);
-            for (int i = 0; i < 8; i++) witness[i] = BigInteger.ONE;
-            for (var cut : core.sharedRows()) {
-                var sum = BigInteger.ZERO;
-                for (var t : cut.row().terms().entrySet()) sum = sum.add(t.getValue().multiply(witness[t.getKey()]));
-                check(sum.compareTo(cut.row().upper()) <= 0, "Local distance or fixing escaped as a shared fact");
-            }
-        }
-        check(budget.reservedBytes() == 0, "Scoped repair leaked");
-    }
-
-    private static void displacedEnumerationService() throws Exception {
-        var view = view();
-        for (long displaced : new long[] {0, 4096, 40_000_000}) {
-            var budget = budget(40_000_000, 64L << 20, () -> false);
-            try (var core = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, Long.MAX_VALUE)) {
-                long normal = (long) get(core, "normalWork"), maximum = (long) get(core, "maximumWork");
-                long start = normal / 2;
-                set(core, "work", start); set(core, "asymmetricWork", displaced);
-                var pressure = CountPackingCore.class.getDeclaredMethod("repairPressureDue"); pressure.setAccessible(true);
-                check(!(boolean) pressure.invoke(core) && (long) get(core, "pressureLimit") == 0,
-                        "Service was granted before request pressure");
-                budget.charge(budget.remainingWork() - (maximum - normal));
-                long remaining = budget.remainingWork();
-                check((boolean) pressure.invoke(core) == (displaced == 0), "Wrong first pressure response");
-                if (displaced > 0) {
-                    long deadline = (long) get(core, "pressureLimit");
-                    check(deadline > start && deadline <= normal, "Displaced service exceeded its original phase cap");
-                    // Competing work cannot spend this frontier's service or
-                    // trigger a new grant at every scheduling observation.
-                    budget.charge(1024); set(core, "work", deadline - 1);
-                    check(!(boolean) pressure.invoke(core), "Competing work spent owned enumeration service");
-                    set(core, "asymmetricWork", displaced + 1024);
-                    set(core, "work", deadline);
-                    check((boolean) pressure.invoke(core) && (long) get(core, "pressureLimit") == deadline,
-                            "Repeated pressure observation renewed the handoff deadline");
-                    remaining -= 1024;
-                }
-                check(budget.remainingWork() == remaining && (long) get(core, "normalWork") == normal &&
-                        (long) get(core, "maximumWork") == maximum, "Pressure handoff increased a budget");
-            }
-            check(budget.reservedBytes() == 0, "Displaced enumeration service leaked");
-        }
-    }
-
-    private static void refusedRepairRetainsEnumeration() throws Exception {
-        var view = view(); var budget = budget(40_000_000, 64L << 20, () -> false);
-        try (var core = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, Long.MAX_VALUE)) {
-            while (get(core, "search") == null) check(!core.step(), "No enumeration to retain");
-            Object enumeration = get(core, "search");
-            long occupied = budget.availableBytes(); budget.reserve(occupied);
-            try {
-                set(core, "work", get(core, "normalWork")); core.resume(Long.MAX_VALUE); core.step();
-                check(core.phase() == CountPackingCore.Phase.RESUMED_ENUMERATION && get(core, "search") == enumeration &&
-                        get(core, "enumerationBase") == null,
-                        "Refused PB workspace discarded or retired the original enumeration");
-            } finally { budget.release(occupied); }
-            while (!core.step()) {}
-            check(core.counts() != null, "Lost feasible enumeration after PB workspace refusal");
-        }
-        check(budget.reservedBytes() == 0, "Refused PB handoff leaked");
     }
 
     private static void lifecycle() {
@@ -205,9 +96,6 @@ public final class CountPackingRepairTest {
         }
         return true;
     }
-    private static Field field(Object target, String name) throws Exception { var f = target.getClass().getDeclaredField(name); f.setAccessible(true); return f; }
-    private static Object get(Object target, String name) throws Exception { return field(target, name).get(target); }
-    private static void set(Object target, String name, Object value) throws Exception { field(target, name).set(target, value); }
     private static PlanningBudget budget(long work, long memory, java.util.function.BooleanSupplier stop) {
         return new PlanningBudget(0, work, memory, stop, System::nanoTime);
     }

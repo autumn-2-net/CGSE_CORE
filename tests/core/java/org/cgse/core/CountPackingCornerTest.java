@@ -41,7 +41,7 @@ public final class CountPackingCornerTest {
             var fixed = lo.clone();
             fixed[40] = ONE;
             var narrowed = new CountModelViews.Domains(fixed, hi, 1);
-            try (var packed = CountPackingStructure.create(view, narrowed, b)) {
+            try (var packed = CountPackingChecks.structure(view, narrowed, b)) {
                 check(packed != null && packed.accepts(x), "Wrong box reused after a domain change");
             }
         }

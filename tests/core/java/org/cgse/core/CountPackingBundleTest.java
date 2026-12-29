@@ -54,7 +54,7 @@ public final class CountPackingBundleTest {
     }
 
     private static CountPackingStructure open(CountModelViews.View v, PlanningBudget b) {
-        return CountPackingStructure.create(v, new CountModelViews.Domains(v.lower(), v.upper(), 0), b);
+        return CountPackingChecks.structure(v, new CountModelViews.Domains(v.lower(), v.upper(), 0), b);
     }
 
     private static void verify(int mode, boolean units, long scale) {
@@ -94,9 +94,9 @@ public final class CountPackingBundleTest {
             incomplete.remove(2);
             check(proof(v, cut, incomplete) == CountProof.Verdict.INVALID, "Missing parent admitted");
             if (mode == 2 && !units && scale == 512) {
-                try (var core = CountPackingCore.create(s, b, 1)) {
+                try (var core = CountPackingChecks.start(s, b)) {
                     check(core != null, "Missing relaxation engine");
-                    while (!core.step() || core.paused()) if (core.paused()) core.resume(128);
+                    CountFrontierChecks.finish(b, 128, core::step);
                     check(core.counts() == null, "Invalid projected assignment escaped");
                 }
             }

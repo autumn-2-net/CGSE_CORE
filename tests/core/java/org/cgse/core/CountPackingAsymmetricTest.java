@@ -67,8 +67,8 @@ public final class CountPackingAsymmetricTest {
     }
 
     private static void orientation() {
-        for (int n = 2; n <= 40; n++) for (int f = 1; f <= Math.min(10, n); f++) {
-            int split = n / 2; long mask = (1L << n) - 1;
+        for (int n = 2; n <= 64; n++) for (int f = 1; f <= Math.min(12, n); f++) {
+            int split = n / 2; long mask = -1L >>> (64 - n);
             // Exercise odd widths and non-prefix fractional masks too.
             long flexible = 0;
             for (int j = 0; j < f; j++) flexible |= 1L << (n - 1 - j);
@@ -76,18 +76,14 @@ public final class CountPackingAsymmetricTest {
             var advice = CountPackingSchedule.expansion(n, flexible, budget);
             long rotated = ((flexible >>> split) | (flexible << (n - split))) & mask;
             long[] first = points(n, flexible), second = points(n, rotated);
-            boolean admitFirst = first[0] <= 65536 && first[1] <= 65536;
-            boolean admitSecond = second[0] <= 65536 && second[1] <= 65536;
-            check((advice != null) == (admitFirst || admitSecond), "Incorrect expansion admission");
-            if (advice != null) {
-                long[] chosen = advice.rotate() ? second : first;
-                check(chosen[0] == advice.leftPoints() && chosen[1] == advice.rightPoints(), "Wrong table estimate");
-                if (admitFirst && admitSecond) check(chosen[0] + chosen[1] == Math.min(first[0] + first[1], second[0] + second[1]), "Wrong orientation");
-            }
+            check(advice != null, "Unnecessary orientation refusal");
+            long[] chosen = advice.rotate() ? second : first;
+            check(chosen[0] == advice.leftPoints() && chosen[1] == advice.rightPoints(), "Wrong table estimate");
+            check(chosen[0] + chosen[1] == Math.min(first[0] + first[1], second[0] + second[1]), "Wrong orientation");
         }
         var budget = budget(1_000_000, 64L << 20, () -> false);
-        check(CountPackingSchedule.expansion(41, 3, budget) == null &&
-                CountPackingSchedule.expansion(40, 2047, budget) == null, "Oversized companion admitted");
+        check(CountPackingSchedule.expansion(65, 3, budget) == null &&
+                CountPackingSchedule.expansion(40, 1L << 40, budget) == null, "Out-of-mask expansion");
     }
 
     private static long[] points(int n, long mask) {
@@ -115,10 +111,12 @@ public final class CountPackingAsymmetricTest {
         }
         check(budget.reservedBytes() == 0, "Cancellation leaked");
         budget = budget(1_000_000, 64L << 20, () -> false);
-        try {
-            new CountPackingExchange(new long[1][40], new long[1], 0, budget, 1, (1L << 20) - 1, 4);
-            throw new AssertionError("Oversized exact domain was silently truncated");
-        } catch (IllegalArgumentException expected) {}
+        try (var big = new CountPackingExchange(new long[1][64], new long[1], 0, budget, 1, -1L, 4)) {
+            check(big.step() && !big.feasible(), "Unrepresentable table published a witness");
+        }
+        try (var wide = new CountPackingExchange(new long[1][40], new long[1], 0, budget, 1, (1L << 20) - 1, 4)) {
+            check(!wide.step(), "Representable table was rejected before probing");
+        }
         check(budget.reservedBytes() == 0, "Oversized domain leaked");
     }
 

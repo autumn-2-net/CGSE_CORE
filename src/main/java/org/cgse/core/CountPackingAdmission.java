@@ -13,12 +13,8 @@ final class CountPackingAdmission implements AutoCloseable {
 
     static long workspace(CountPackingStructure s) {
         int n = s.columns.length, m = s.matrix.length;
-        return s.span == null ?
-                8192L + 128L * s.lower.length + 64L * (m + 3) * (n + m + 2L) :
-                4096L + 80L * n + 64L * m + 8L * m * (n + m);
+        return 4096L + 80L * m + 168L * n + 8L * m * (n + m) + 128L * s.lower.length;
     }
-
-    static long table(int n, int m) { return (long) m * (n + m) / 4 + n + m; }
 
     boolean reserve(PlanningBudget budget, long bytes, long held) {
         if (budget.tryReserveSpare(bytes)) return true;
@@ -50,10 +46,16 @@ final class CountPackingAdmission implements AutoCloseable {
         }
     }
 
-    CountPackingCore start(PlanningBudget budget, long quantum) {
+    CountPackingCore start(PlanningBudget budget) {
         if (structure == null || budget.availableBytes() < retryBytes) return null;
         retryBytes = 0;
-        return CountPackingCore.create(structure, budget, quantum, false, this);
+        long bytes = workspace(structure);
+        if (!reserve(budget, bytes, 0)) return null;
+        try {
+            var result = new CountPackingCore(structure, budget, bytes);
+            bytes = 0;
+            return result;
+        } finally { budget.release(bytes); }
     }
 
     long retryBytes() { return retryBytes; }

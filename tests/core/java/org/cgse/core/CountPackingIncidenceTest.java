@@ -42,7 +42,7 @@ public final class CountPackingIncidenceTest {
         rows.add(new Constraint(output, valueOf(-5 * N / 2 - 1)));
         var shape = new CountModelViews.Shape(N, (long) rows.size() * N, 3, N, false);
         var view = new CountModelViews.View("votes", rows, lo, hi, shape, null, CountModelViews.Semantics.EQUIVALENT, null);
-        return CountPackingStructure.create(view, new CountModelViews.Domains(lo, hi, 0), b);
+        return CountPackingChecks.structure(view, new CountModelViews.Domains(lo, hi, 0), b);
     }
 
     public static void main(String[] args) {

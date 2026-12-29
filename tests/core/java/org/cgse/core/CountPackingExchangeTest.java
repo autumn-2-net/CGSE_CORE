@@ -9,6 +9,7 @@ import java.util.concurrent. * ;
 import java.util.concurrent.atomic.AtomicBoolean;
 public final class CountPackingExchangeTest {
     public static void main(String[] args) throws Exception {
+        widerWitness();
         var worker = Executors.newSingleThreadExecutor();
         try {
             for (int trial = 0; trial < 512; trial++) {
@@ -145,6 +146,22 @@ public final class CountPackingExchangeTest {
 
     static PlanningBudget budget(long bytes, java.util.function.BooleanSupplier stop) {
         return new PlanningBudget(0, 40_000_000, bytes, stop, System::nanoTime);
+    }
+
+    private static void widerWitness() {
+        var rows = new long[2][16];
+        Arrays.fill(rows[0], 1); Arrays.fill(rows[1], -1);
+        var bounds = new long[] {8, -8};
+        for (var mode : new CountPackingNeighborhood.Mode[] {CountPackingNeighborhood.Mode.EXCHANGE, CountPackingNeighborhood.Mode.EXCHANGE_FOUR}) {
+            var budget = budget(16L << 20, () -> false);
+            try (var search = new CountPackingNeighborhood(rows, bounds, 0, budget, mode)) {
+                while (!search.step()) {}
+                check(search.feasible() == (mode == CountPackingNeighborhood.Mode.EXCHANGE_FOUR), "Exchange radius ignored");
+                if (search.feasible()) check(Long.bitCount(search.assignment()) == 8 &&
+                        valid(rows, bounds, search.assignment()), "Invalid wide witness");
+            }
+            check(budget.reservedBytes() == 0, "Wide neighborhood leaked");
+        }
     }
 
     static void check(boolean condition, String message) {

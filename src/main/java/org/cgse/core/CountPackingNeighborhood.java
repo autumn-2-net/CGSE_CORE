@@ -19,7 +19,7 @@ final class CountPackingNeighborhood implements AutoCloseable {
     private CountPackingCells cells;
     private CountCdcl learning;
     private CountPackingLpSearch relaxation;
-    private long memory, assignment;
+    private long memory, assignment, sampled;
     private boolean complete, feasible;
 
     CountPackingNeighborhood(long[][] coefficients, long[] bounds, long seed, PlanningBudget budget,
@@ -126,6 +126,15 @@ final class CountPackingNeighborhood implements AutoCloseable {
         }
         complete = true;
         return true;
+    }
+
+    // Geometric intervals amortize rescanning failed imports as CDCL learns.
+    void sample(CountPackingNeighborhood source) {
+        if (source.learning == null) return;
+        long progress = source.learning.progress();
+        if (progress == 0 || progress < 2 * sampled) return;
+        sampled = progress;
+        reuse(source);
     }
 
     /** Identity includes the column order, fixed exterior and any distance row.

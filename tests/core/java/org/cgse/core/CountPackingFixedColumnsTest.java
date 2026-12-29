@@ -45,7 +45,7 @@ public final class CountPackingFixedColumnsTest {
             long owned = budget.reservedBytes();
             stop.set(true);
             try {
-                CountPackingStructure.create(view, scope, budget);
+                CountPackingChecks.structure(view, scope, budget);
                 throw new AssertionError("Ignored cancellation");
             } catch (CancellationException expected) {}
             stop.set(false);
@@ -55,20 +55,14 @@ public final class CountPackingFixedColumnsTest {
                 throw new AssertionError("Wrong projected box");
             if (!s.explain(new double[] {1}).row().terms().containsKey(N - 1))
                 throw new AssertionError("Shared explanation lost a fixed premise");
-            try (var core = CountPackingCore.create(s, budget, 1)) {
-                while (true) {
-                    while (!core.step()) {}
-                    if (!core.paused()) break;
-                    long before = budget.searchWork();
-                    if (!core.step() || budget.searchWork() != before) throw new AssertionError("Moved while paused");
-                    core.resume(1);
-                }
+            try (var core = owner.packingOffer(view).start(budget)) {
+                CountFrontierChecks.finish(budget, 1, core::step);
                 verify(owner.restoreAndCheck(view, core.counts()));
             }
             // Paying for fixed-column substitution no longer crosses an
             // unrelated threshold between analysis and its first pivot.
             var middle = new PlanningBudget(0, 524288, 1L << 20, () -> false, System::nanoTime);
-            try (var core = CountPackingCore.create(view, scope, middle, Long.MAX_VALUE)) {
+            try (var offer = CountPackingChecks.prepare(view, scope, middle); var core = offer.start(middle)) {
                 if (core == null) throw new AssertionError("Affordable projection not admitted");
                 while (!core.step()) {}
                 verify(core.counts());
@@ -76,7 +70,7 @@ public final class CountPackingFixedColumnsTest {
             if (middle.reservedBytes() != 0) throw new AssertionError("Projection leaked");
             for (long memory : new long[] {1, 1L << 20}) {
                 var small = new PlanningBudget(0, memory == 1 ? 1_048_576 : 1, memory, () -> false, System::nanoTime);
-                try (var refused = CountPackingStructure.create(view, scope, small)) {
+                try (var refused = CountPackingChecks.structure(view, scope, small)) {
                     if (refused != null) throw new AssertionError("Unfunded projection");
             } catch (PlanningBudget.Exhausted ex) {
                 if (memory == 1 || ex.limit() != PlanningBudget.Limit.SEARCH_LIMIT) throw ex;
@@ -87,7 +81,7 @@ public final class CountPackingFixedColumnsTest {
         try (var owner = open(budget, 513, false)) {
             var s = owner.packingStructure(owner.original());
             if (s == null || s.columns.length != 513) throw new AssertionError("Lost active coordinates");
-            try (var core = CountPackingCore.create(s, budget, 1_048_576)) {
+            try (var core = owner.packingOffer(owner.original()).start(budget)) {
                 while (!core.step()) {}
                 verify(owner.restoreAndCheck(owner.original(), core.counts()));
             }

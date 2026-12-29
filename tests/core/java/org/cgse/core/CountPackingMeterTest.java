@@ -3,7 +3,6 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
@@ -14,12 +13,6 @@ import java.util.concurrent.Executors;
 public final class CountPackingMeterTest {
     public static void main(String[] args) throws Exception {
         for (String name : args.length == 0 ? new String[]{"same", "handoff"} : args) check(name);
-    }
-
-    private static Field field(String name) throws ReflectiveOperationException {
-        var field = CountPackingCore.class.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
     }
 
     private static void check(String name) throws Exception {
@@ -39,7 +32,7 @@ public final class CountPackingMeterTest {
                 new CountModelViews.Shape(64, 128, 1, 1), null, CountModelViews.Semantics.EQUIVALENT, null);
         var b = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
         var worker = Executors.newSingleThreadExecutor();
-        try (var core = CountPackingCore.create(view, new CountModelViews.Domains(low, high, 0), b, Long.MAX_VALUE)) {
+        try (var offer = CountPackingChecks.prepare(view, b); var core = offer.start(b)) {
             var meter = new PlanningBudget.Meter();
             long initial = core.work();
             int visits = 0;

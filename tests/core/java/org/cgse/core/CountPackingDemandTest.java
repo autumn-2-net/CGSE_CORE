@@ -58,7 +58,7 @@ public final class CountPackingDemandTest {
         var view = new CountModelViews.View("demand-order", List.copyOf(rows), lo, hi,
                 new CountModelViews.Shape(64, 42, 45, 8), null, CountModelViews.Semantics.EQUIVALENT, null);
         var budget = new PlanningBudget(0, 2_000_000, 2L << 20, () -> false, System::nanoTime);
-        try (var s = CountPackingStructure.create(view, new CountModelViews.Domains(lo, hi, 0), budget)) {
+        try (var s = CountPackingChecks.structure(view, new CountModelViews.Domains(lo, hi, 0), budget)) {
             if (crossing) {
                 if (s != null) throw new AssertionError("Incomparable demands lost in a shared positive cone");
             } else {
@@ -100,7 +100,7 @@ public final class CountPackingDemandTest {
                 new CountModelViews.Shape(n, common ? 9 : 8, 1, n - 1), null,
                 CountModelViews.Semantics.EQUIVALENT, null);
         var budget = new PlanningBudget(0, 2_000_000, 2L << 20, () -> false, System::nanoTime);
-        try (var s = CountPackingStructure.create(view, new CountModelViews.Domains(lo, hi, 0), budget)) {
+        try (var s = CountPackingChecks.structure(view, new CountModelViews.Domains(lo, hi, 0), budget)) {
             if (s == null) {
                 if (common) throw new AssertionError("Missed a late common demand");
                 return;

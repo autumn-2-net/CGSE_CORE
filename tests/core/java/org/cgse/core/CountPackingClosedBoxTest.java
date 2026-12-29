@@ -28,9 +28,9 @@ public final class CountPackingClosedBoxTest {
         var rows = List.of(new Constraint(capacity, valueOf(49)), new Constraint(demand, valueOf(-45)));
         var budget = new PlanningBudget(0, 2_000_000, 4L << 20, () -> false, System::nanoTime);
         try (var owner = CountModelViews.create(rows, lower, upper, budget);
-             var core = CountPackingCore.create(owner.packingStructure(owner.original()), budget, Long.MAX_VALUE)) {
+             var core = CountPackingChecks.start(owner.packingStructure(owner.original()), budget)) {
             while (!core.step()) {}
-            if (core.paused() || core.counts() != null || CountContinuation.WithProof.class.isInstance(core))
+            if (core.counts() != null || CountContinuation.WithProof.class.isInstance(core))
                 throw new AssertionError("A local search exported a result");
             try (var population = core.continuedPopulation()) {
                 if ((population != null) != (free > Long.SIZE)) throw new AssertionError("Wrong face scope");

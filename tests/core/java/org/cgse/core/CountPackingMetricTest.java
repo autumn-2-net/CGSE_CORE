@@ -58,7 +58,7 @@ public final class CountPackingMetricTest {
         rows.add(new Constraint(output, valueOf(positive ? -5 * N / 2 - 1 : -demand - 1)));
         var shape = new CountModelViews.Shape(N, (long) rows.size() * N, 3, N, false);
         var view = new CountModelViews.View("walk", rows, lo, hi, shape, null, CountModelViews.Semantics.EQUIVALENT, null);
-        return CountPackingStructure.create(view, new CountModelViews.Domains(lo, hi, 0), b);
+        return CountPackingChecks.structure(view, new CountModelViews.Domains(lo, hi, 0), b);
     }
 
     private static long exercise(int mode) throws Exception {

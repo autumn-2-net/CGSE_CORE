@@ -135,19 +135,6 @@ final class CountPackingStructure implements AutoCloseable {
         }
     }
 
-    static CountPackingStructure create(CountModelViews.View view, CountModelViews.Domains domains,
-                                   PlanningBudget budget) {
-        var offer = new CountPackingAdmission();
-        try {
-            CountPackingStructure result;
-            do { result = offer.resolve(view, domains, budget); } while (offer.preparing());
-            return result;
-        } catch (RuntimeException | Error failure) {
-            offer.close();
-            throw failure;
-        }
-    }
-
     /** The sparse capture is immutable. Temporary projection memory and
      * its cursor belong to the same offer until publication or refusal. */
     static final class Builder implements AutoCloseable {

@@ -118,37 +118,21 @@ public final class CountPackingRoundingTest {
     private static BigInteger[] continuation(CountModelViews.View view, long quantum, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] value; boolean expanded = false;
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, 4096)) {
-            for (int turns = 0;; turns++) {
-                check(turns < 500000, "Unbounded continuation quantum=" + quantum + "; work=" + search.work() + "; progress=" + search.progress() + "; budget=" + budget.nodes() + "; expanded=" + search.roundingContinuationWork());
-                if (search.paused()) {
-                    long before = budget.nodes(); check(search.step() && budget.nodes() == before, "Paused work was renewed"); search.resume(quantum);
-                }
-                boolean done = worker == null || turns % 2 == 0 ? advance(search) : worker.submit(() -> advance(search)).get();
-                expanded |= budget.diagnostics().contains("count_packing_roundings");
-                if (done && !search.paused()) break;
-            }
-            value = search.counts(); check(expanded && value != null, "Expanded candidate was not solved");
+        try (var offer = CountPackingChecks.prepare(view, budget); var search = offer.start(budget)) {
+            int turns = CountFrontierChecks.finish(search, budget, quantum, worker);
+            value = search.counts();
+            check(turns > 0 && value != null, "Expanded candidate was not solved");
             verify(view.rows(), view.lower(), view.upper(), value);
             check(budget.nodes() < 7_000_000, "Unexpected direct completion cost " + budget.nodes());
         }
         check(budget.reservedBytes() == 0, "Retained candidate leaked"); return value;
     }
 
-    private static boolean advance(CountPackingCore search) {
-        while (!search.step()) {}
-        return true;
-    }
-
     private static void lifecycle(CountModelViews.View view) {
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, 32768)) {
-            while (!budget.diagnostics().contains("count_packing_roundings")) {
-                if (search.paused()) search.resume(32768);
-                advance(search); check(search.paused(), "No expanded frontier");
-            }
-            if (search.paused()) search.resume(32768);
+        try (var offer = CountPackingChecks.prepare(view, budget); var search = offer.start(budget)) {
+            check(!CountFrontierChecks.visit(budget, 32768, search::step), "Fixture closed before cancellation");
             check(search.matches(view.rows(), view.lower(), view.upper()), "Scope missing");
             var high = view.upper().clone(); high[0] = BigInteger.ZERO;
             check(!search.matches(view.rows(), view.lower(), high), "Changed bounds reused");
@@ -160,26 +144,18 @@ public final class CountPackingRoundingTest {
 
     private static void optionalRefusal(CountModelViews.View view) {
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
-        long withheld = 0; boolean expanded = false, restored = false;
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, 32768)) {
-            while (search.work() < 131072) {
-                if (search.paused()) search.resume(32768);
-                advance(search); check(search.paused(), "Fixture ended before memory refusal");
-            }
-            withheld = budget.availableBytes() - 16384;
-            check(withheld > 0 && budget.tryReserve(withheld), "Could not restrict optional workspace");
-            for (int turns = 0;; turns++) {
-                check(turns < 10000, "Refused workspace loop");
-                if (search.paused()) search.resume(32768);
-                advance(search);
-                expanded |= budget.diagnostics().contains("count_packing_roundings");
-                restored |= expanded && budget.diagnostics().contains("resume_original");
-                if (!search.paused()) break;
-            }
-            check(expanded && restored, "Refused rounding lost the original frontier");
-            if (search.counts() != null) verify(view.rows(), view.lower(), view.upper(), search.counts());
-        } finally { budget.release(withheld); }
-        check(budget.reservedBytes() == 0, "Refused expanded workspace leaked");
+        try (var offer = CountPackingChecks.prepare(view, budget); var search = offer.start(budget)) {
+            check(!CountFrontierChecks.visit(budget, 131072, search::step), "Fixture closed before memory pressure");
+            long withheld = budget.availableBytes();
+            budget.reserve(withheld);
+            try {
+                check(!CountFrontierChecks.visit(budget, 32768, search::step), "Pressure retired active table");
+            } finally { budget.release(withheld); }
+            CountFrontierChecks.finish(budget, 32768, search::step);
+            check(search.counts() != null, "Lost live frontier under memory pressure");
+            verify(view.rows(), view.lower(), view.upper(), search.counts());
+        }
+        check(budget.reservedBytes() == 0, "Interrupted scan leaked");
     }
 
     private static void verify(List<ExactLinearProgram.Constraint> rows, BigInteger[] low, BigInteger[] high, BigInteger[] values) {

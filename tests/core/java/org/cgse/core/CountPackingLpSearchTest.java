@@ -80,7 +80,6 @@ public final class CountPackingLpSearchTest {
             boundaries(worker);
             scope();
             lifecycle();
-            ownerHandoff(worker);
         } finally { worker.shutdownNow(); }
         System.out.println("Packing LP: 192 exhaustive domains, " + positives + " exact witnesses, " + prunes +
                 " checked box prunes, " + implications + " checked fixings, " + reusedDepths +
@@ -260,60 +259,6 @@ public final class CountPackingLpSearchTest {
         }
     }
 
-    private static void ownerHandoff(ExecutorService worker) throws Exception {
-        int n = 64; var random = new Random(161017);
-        var low = new BigInteger[n]; var high = new BigInteger[n];
-        Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
-        var rows = new ArrayList<ExactLinearProgram.Constraint>();
-        var demand = new TreeMap<Integer, BigInteger>(); var target = BigInteger.ZERO;
-        for (int r = 0; r < 5; r++) {
-            var terms = new TreeMap<Integer, BigInteger>(); var bound = BigInteger.ZERO;
-            for (int i = 0; i < n; i++) {
-                var coefficient = BigInteger.valueOf(1 + random.nextInt(100));
-                terms.put(i, coefficient); demand.merge(i, coefficient.negate(), BigInteger::add);
-                if (i % 2 == 0) bound = bound.add(coefficient);
-            }
-            rows.add(new ExactLinearProgram.Constraint(terms, bound)); target = target.add(bound);
-        }
-        rows.add(new ExactLinearProgram.Constraint(demand, target.negate()));
-        var view = new CountModelViews.View("lp-handoff", rows, low, high,
-                new CountModelViews.Shape(n, n * 6L, n, n), null, CountModelViews.Semantics.EQUIVALENT, null);
-        var budget = budget(40_000_000, 64L << 20, () -> false);
-        try (var owner = CountPackingCore.create(view, new CountModelViews.Domains(low, high, 0), budget, Long.MAX_VALUE)) {
-            while (get(owner, "search") == null) check(!owner.step(), "Owner closed before enumeration");
-            Object original = get(owner, "search"); long maximum = (long) get(owner, "maximumWork");
-            // Control only phase boundaries; use the real compiled projection,
-            // PB owner and retained enumeration rather than an external model.
-            set(owner, "enumerationBase", invoke(owner, "parkSearch"));
-            set(owner, "phase", CountPackingCore.Phase.CONFLICT_REPAIR);
-            invoke(owner, "beginCore");
-            Object pb = get(owner, "search");
-            invoke(owner, "beginWideScout");
-            Object projection = get(owner, "coreCoefficients");
-            invoke(owner, "rememberLpScout");
-            long allowance = (long) get(owner, "lpAllowance");
-            check(allowance > 0, "Unused wide service not recorded");
-            invoke(owner, "endScout");
-            check(get(owner, "search") == pb && get(owner, "lpFace") != null && !(boolean) get(owner, "lpScout"),
-                    "LP displaced PB's original service");
-            invoke(owner, "resumeEnumeration");
-            Object scoutBase = get(owner, "scoutBase");
-            check(invoke(scoutBase, "search") == original && get(owner, "coreCoefficients") == projection &&
-                    get(owner, "lpFace") == null && (boolean) get(owner, "lpScout"), "Lost original frontier or LP projection");
-            check((long) get(owner, "scoutLimit") == Math.min(maximum, owner.work() + allowance), "Renewed deferred allowance");
-            var search = (CountPackingNeighborhood) get(owner, "search");
-            worker.submit(search::step).get();
-            long deadline = (long) get(owner, "scoutLimit");
-            owner.resume(17); owner.resume(31);
-            check((long) get(owner, "scoutLimit") == deadline && (long) get(owner, "maximumWork") == maximum,
-                    "Worker slice renewed inherited deadlines");
-            invoke(owner, "endScout");
-            check(get(owner, "search") == original && get(search, "relaxation") == null,
-                    "LP expiry replaced the original enumeration or leaked its basis");
-        }
-        check(budget.reservedBytes() == 0, "Owner handoff leaked");
-    }
-
     private static boolean fits(long[][] rows, long[] bounds, long mask, int count) {
         for (int r = 0; r < count; r++) {
             var sum = BigInteger.ZERO;
@@ -331,8 +276,5 @@ public final class CountPackingLpSearchTest {
     }
     private static Object get(Object target, String name) throws Exception { return field(target, name).get(target); }
     private static void set(Object target, String name, Object value) throws Exception { field(target, name).set(target, value); }
-    private static Object invoke(Object target, String name) throws Exception {
-        var method = target.getClass().getDeclaredMethod(name); method.setAccessible(true); return method.invoke(target);
-    }
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
 }

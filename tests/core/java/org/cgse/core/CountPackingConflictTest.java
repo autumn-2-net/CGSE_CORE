@@ -23,7 +23,6 @@ public final class CountPackingConflictTest {
         snapshotBoundary();
         branchBacktrack();
         scopeAndRefusal();
-        ownerHandoff();
         spentFrontier();
         interruption(false);
         interruption(true);
@@ -257,49 +256,6 @@ public final class CountPackingConflictTest {
         check(budget.reservedBytes() == 0, "Residual filtering leaked");
     }
 
-    private static void ownerHandoff() throws Exception {
-        int n = 64;
-        var low = new BigInteger[n]; var high = new BigInteger[n];
-        Arrays.fill(low, BigInteger.ZERO); Arrays.fill(high, BigInteger.ONE);
-        var random = new Random(161017);
-        var rows = new ArrayList<ExactLinearProgram.Constraint>();
-        var demand = new TreeMap<Integer, BigInteger>();
-        var target = BigInteger.ZERO;
-        for (int r = 0; r < 5; r++) {
-            var terms = new TreeMap<Integer, BigInteger>(); var bound = BigInteger.ZERO;
-            for (int i = 0; i < n; i++) {
-                var a = BigInteger.valueOf(1 + random.nextInt(100));
-                terms.put(i, a); demand.merge(i, a.negate(), BigInteger::add);
-                if (i % 2 == 0) bound = bound.add(a);
-            }
-            rows.add(new ExactLinearProgram.Constraint(terms, bound)); target = target.add(bound);
-        }
-        rows.add(new ExactLinearProgram.Constraint(demand, target.negate()));
-        var view = new CountModelViews.View("conflict-handoff", rows, low, high,
-                new CountModelViews.Shape(n, 6L * n, n, n), null, CountModelViews.Semantics.EQUIVALENT, null);
-        var budget = budget(() -> false);
-        try (var owner = CountPackingCore.create(view, new CountModelViews.Domains(low, high, 0), budget, Long.MAX_VALUE)) {
-            check(owner != null, "Owner fixture was declined");
-            while (get(owner, "search") == null) check(!owner.step(), "Owner closed before its retained frontier");
-            Object original = get(owner, "search");
-            long ceiling = (long) get(owner, "maximumWork");
-            // Only the scheduling boundary is controlled. The repair itself
-            // learns from the actual compiled face and original Boolean rows.
-            var park = CountPackingCore.class.getDeclaredMethod("parkSearch"); park.setAccessible(true);
-            set(owner, "enumerationBase", park.invoke(owner));
-            set(owner, "phase", CountPackingCore.Phase.CONFLICT_REPAIR);
-            var begin = CountPackingCore.class.getDeclaredMethod("beginCore"); begin.setAccessible(true); begin.invoke(owner);
-            var repair = (CountPackingNeighborhood) get(owner, "search");
-            for (int i = 0; i < 2000 && !repair.step(); i++) {}
-            var resume = CountPackingCore.class.getDeclaredMethod("resumeEnumeration"); resume.setAccessible(true); resume.invoke(owner);
-            check(get(owner, "search") == original && get(owner, "enumerationBase") == null &&
-                    (long) get(owner, "maximumWork") == ceiling, "Owner replaced its stack or work ceiling");
-            check(get(get(original, "propagation"), "conflicts") != null, "Owner discarded the paid repair's clauses");
-            check(get(repair, "learning") == null, "Source repair remained live after copying its clauses");
-        }
-        check(budget.reservedBytes() == 0, "Owner handoff leaked");
-    }
-
     private static void interruption(boolean workLimit) throws Exception {
         var stop = new AtomicBoolean();
         var budget = budget(stop::get);
@@ -348,10 +304,6 @@ public final class CountPackingConflictTest {
     private static Object get(Object object, String name) throws Exception {
         Field field = object.getClass().getDeclaredField(name);
         field.setAccessible(true); return field.get(object);
-    }
-    private static void set(Object object, String name, Object value) throws Exception {
-        Field field = object.getClass().getDeclaredField(name);
-        field.setAccessible(true); field.set(object, value);
     }
     private static void check(boolean valid, String message) { if (!valid) throw new AssertionError(message); }
 }

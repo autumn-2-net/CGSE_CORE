@@ -74,12 +74,26 @@ public final class CountPackingRankedTest {
         }
     }
 
+    private static long choices(int next, int left) {
+        long total = 1;
+        for (int rank = next; rank <= 32 && rank <= left; rank++)
+            total += choices(rank + 1, left - rank);
+        return total;
+    }
+
     private static void windows() {
         var budget = new PlanningBudget(0, 30_000_000, MEMORY, () -> false, System::nanoTime);
         for (int f = 7; f <= 30; f += 3) {
-            var w = CountPackingSchedule.ranked(65, f, 11, 3_145_728, budget);
+            var w = CountPackingSchedule.ranked(65, f, budget, CountPackingSchedule.Radius.SINGLE);
             if (w == null) continue;
             check(w.free() == (f + 1) / 2, "wrong free prefix");
+            for (var radius : CountPackingSchedule.Radius.values()) {
+                var wider = CountPackingSchedule.ranked(65, f, budget, radius);
+                // Enumerate only paid positions and account exactly for
+                // each assignment of the independent free prefix.
+                long expected = choices(wider.free() + 1, wider.radius()) << wider.free();
+                check(expected == wider.points(), "incorrect ranked footprint");
+            }
             for (var plan : new CountPackingSchedule.Ranked[] {w, w.interlace()}) {
                 long seen = 0;
                 for (int rank = 0; rank < 32; rank++) {
@@ -104,7 +118,7 @@ public final class CountPackingRankedTest {
 
     private static void exact() {
         var budget = new PlanningBudget(0, 8_000_000, MEMORY, () -> false, System::nanoTime);
-        var w = CountPackingSchedule.ranked(100, 9, 7, 3_145_728, budget);
+        var w = CountPackingSchedule.ranked(100, 9, budget, CountPackingSchedule.Radius.SINGLE);
         check(w != null && w.free() == 5, "not admitted");
         long prefix = (1L << w.free()) - 1;
         long flex = prefix | (prefix << 32);
@@ -143,12 +157,13 @@ public final class CountPackingRankedTest {
     // joint rank exceeds the radius, but each change fits separately.
     private static void disjoint() {
         var budget = new PlanningBudget(0, 20_000_000, MEMORY, () -> false, System::nanoTime);
-        var w = CountPackingSchedule.ranked(64, 9, 8, 3_145_728, budget);
+        var w = CountPackingSchedule.ranked(64, 9, budget, CountPackingSchedule.Radius.SINGLE);
         check(w != null && w.radius() >= 32 && w.radius() < 62, "fixture radius");
         long prefix = (1L << w.free()) - 1;
         long flexible = prefix | prefix << 32;
         long target = 1L << 59 | 1L << 63;
-        for (var plan : new CountPackingSchedule.Ranked[] {w, w.interlace()}) {
+        var straight = new CountPackingSchedule.Ranked(w.radius(), w.points(), w.free(), false, false);
+        for (var plan : new CountPackingSchedule.Ranked[] {straight, w, w.interlace()}) {
             long[][] a = new long[8][64];
             long[] b = new long[8], prices = new long[8];
             Arrays.fill(prices, 1);
@@ -163,7 +178,7 @@ public final class CountPackingRankedTest {
             try (var index = new CountPackingNeighborhood(a, b, 0, budget, flexible, prices, 3, plan)) {
                 while (!index.step()) {}
                 check(!index.provedInfeasible(), "projection made a global claim");
-                check(index.feasible() == plan.interlaced(), "complementary pair");
+                check(index.feasible() == (plan != straight), "complementary pair");
                 if (index.feasible()) {
                     long restored = 0;
                     for (int i = 0; i < 64; i++) if ((index.assignment() & (1L << i)) != 0)
@@ -179,7 +194,7 @@ public final class CountPackingRankedTest {
         var cancel = new AtomicBoolean();
         var budget = new PlanningBudget(0, 1, MEMORY, cancel::get, System::nanoTime);
         try {
-            CountPackingSchedule.ranked(80, 12, 15, 2_000_000, budget);
+            CountPackingSchedule.ranked(80, 12, budget);
             throw new AssertionError("work not metered");
         } catch (PlanningBudget.Exhausted expected) {
             check(budget.reservedBytes() == 0, "interrupted reservation");
@@ -187,7 +202,7 @@ public final class CountPackingRankedTest {
         cancel.set(true);
         var cancelled = new PlanningBudget(0, 10_000, MEMORY, cancel::get, System::nanoTime);
         try {
-            CountPackingSchedule.ranked(80, 12, 15, 2_000_000, cancelled);
+            CountPackingSchedule.ranked(80, 12, cancelled);
             throw new AssertionError("cancellation ignored");
         } catch (CancellationException expected) {
             check(cancelled.reservedBytes() == 0, "cancelled reservation");

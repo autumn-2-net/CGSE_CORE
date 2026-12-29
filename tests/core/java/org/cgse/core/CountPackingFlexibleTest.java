@@ -29,16 +29,8 @@ public final class CountPackingFlexibleTest {
                     }
                     b[r] += random.nextInt(9) - 4;
                 }
-                int paid = paidRadius(n, radius, flexible);
+                int paid = radius;
                 var budget = budget(40_000_000, 64L << 20, () -> false);
-                if (paid < 0) {
-                    try {
-                        new CountPackingExchange(a, b, seed, budget, radius, flexible);
-                        throw new AssertionError("Oversized all-roundings domain admitted");
-                    } catch (IllegalArgumentException expected) {}
-                    check(budget.reservedBytes() == 0, "Admission refusal leaked");
-                    continue;
-                }
                 boolean expected = false;
                 for (long x = 0; x < 1L << n; x++)
                     if (allowed(x ^ seed, n, flexible, paid) && valid(a, b, x)) { expected = true; break; }
@@ -79,12 +71,15 @@ public final class CountPackingFlexibleTest {
         a[34][63] = -1; b[34] = -1;
         var found = solve(a, b, 0, 1, Long.MIN_VALUE | 3, budget(40_000_000, 64L << 20, () -> false), null);
         check(found != null && (found & Long.MIN_VALUE) != 0, "Bit 64 or row 35 lost");
-        // No right choice repairs this left-side requirement. It is still a
-        // satisfiable unrestricted model: restricted closure is not a proof.
         a = new long[1][20]; b = new long[] {-8};
         Arrays.fill(a[0], 0, 10, -1);
+        // Five free and three paid flips now fit: do not silently
+        // shrink the radius when this exceeds a fixed-size neighborhood.
+        var paid = solve(a, b, 0, 3, 31 | (31L << 10), budget(40_000_000, 64L << 20, () -> false), null);
+        check(paid != null && valid(a, b, paid), "Affordable exact radius was truncated");
+        b[0] = -9;
         check(solve(a, b, 0, 3, 31 | (31L << 10), budget(40_000_000, 64L << 20, () -> false), null) == null &&
-                valid(a, b, 255), "Empty filtered index became an unrestricted conclusion");
+                valid(a, b, 511), "Empty filtered index became an unrestricted conclusion");
         var invalid = budget(40_000_000, 64L << 20, () -> false);
         try {
             new CountPackingExchange(new long[][] {{1, 1}}, new long[] {1}, 0, invalid, 3, 1L << 2);
@@ -105,36 +100,12 @@ public final class CountPackingFlexibleTest {
         var view = new CountModelViews.View("fractional-scout-scope", rows, lo, hi,
                 new CountModelViews.Shape(64, 16, 2, 2), null, CountModelViews.Semantics.EQUIVALENT, null);
         var budget = budget(40_000_000, 64L << 20, () -> false);
-        try (var core = CountPackingCore.create(view, new CountModelViews.Domains(lo, hi, 0), budget, Long.MAX_VALUE)) {
-            while (field(core, "search") == null) check(!core.step(), "Fixture closed before LP neighborhood");
-            check((int) field(core, "fractional") > 0, "Fixture has no fractional choices");
-            Object original = field(core, "search"), projection = field(core, "coreCoefficients");
-            long maximum = (long) field(core, "maximumWork"), normal = (long) field(core, "normalWork");
-            // Enter both owned frontiers directly, without burning unrelated
-            // DFS work. Their real indices still advance on the worker below.
-            invoke(core, "beginScout");
-            long limit = (long) field(core, "flexibleLimit");
-            check(limit <= normal && limit > (long) field(core, "scoutLimit"), "Unbounded complementary allowance");
-            check((boolean) invoke(core, "beginFlexibleScout"), "Complementary scout was not admitted");
-            Object search = field(core, "search");
-            for (int i = 0; i < 5; i++) { core.resume(1); worker.submit(core::step).get(); }
-            check(field(core, "search") == search && (long) field(core, "scoutLimit") == limit &&
-                    (long) field(core, "maximumWork") == maximum && (long) field(core, "normalWork") == normal,
-                    "Handoff discarded the index or replenished a ceiling");
-            check(!(boolean) invoke(core, "beginFlexibleScout"), "Complementary attempt was renewed");
-            invoke(core, "endScout");
-            check(field(core, "search") == original && field(core, "coreCoefficients") == projection &&
-                    !(boolean) field(core, "flexibleScout"), "Original exact frontier was not restored");
-            check(core.counts() == null, "Local neighborhood manufactured an incumbent");
+        try (var offer = CountPackingChecks.prepare(view, budget); var core = offer.start(budget)) {
+            int turns = CountFrontierChecks.finish(core, budget, 1, worker);
+            check(turns > 0 && core.counts() == null && !CountContinuation.WithProof.class.isInstance(core),
+                    "Restricted exchange manufactured a conclusion");
         }
         check(budget.reservedBytes() == 0, "Saved frontier or flexible index leaked");
-    }
-
-    private static Object field(Object object, String name) throws Exception {
-        var field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object);
-    }
-    private static Object invoke(Object object, String name) throws Exception {
-        var method = object.getClass().getDeclaredMethod(name); method.setAccessible(true); return method.invoke(object);
     }
 
     private static void lifecycle() {
@@ -173,22 +144,6 @@ public final class CountPackingFlexibleTest {
         } finally { check(budget.reservedBytes() == 0, "Retained exchange leaked"); }
     }
 
-    /** Count actual subsets, independently of the implementation's binomial formula. */
-    private static int paidRadius(int n, int radius, long flexible) {
-        int width = (n + 1) / 2, cap = 0;
-        for (int mask = 0; mask < 1 << width; mask++) if (Integer.bitCount(mask) <= 4) cap++;
-        for (int r = radius; r >= 0; r--) {
-            boolean fits = true;
-            for (int side = 0; side < 2; side++) {
-                int start = side == 0 ? 0 : n / 2, size = side == 0 ? n / 2 : n - n / 2, count = 0;
-                for (int mask = 0; mask < 1 << size; mask++)
-                    if (Long.bitCount(((long) mask << start) & ~flexible) <= r) count++;
-                fits &= count <= cap;
-            }
-            if (fits) return r;
-        }
-        return -1;
-    }
     private static boolean allowed(long changes, int n, long flexible, int radius) {
         long left = (1L << (n / 2)) - 1;
         return Long.bitCount(changes & left & ~flexible) <= radius && Long.bitCount(changes & ~left & ~flexible) <= radius;

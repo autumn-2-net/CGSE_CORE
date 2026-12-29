@@ -722,7 +722,6 @@ final class CountViewSearch implements AutoCloseable {
             }
             search.publish(models);
         }
-        if (!finished) return;
         if (counts == null && search.specialist instanceof CountPackingCore packing &&
                 mode != CountPortfolioPolicy.Mode.PROOF) {
             var frontier = packing.continuedPopulation();
@@ -733,6 +732,7 @@ final class CountViewSearch implements AutoCloseable {
                 searches.add(child);
             }
         }
+        if (!finished) return;
         search.close();
         budget.note("count_view", search.view.name() + "; engine=" +
                 search.engine.name().toLowerCase(Locale.ROOT) + "; witness=" + (counts != null) +
@@ -868,8 +868,7 @@ final class CountViewSearch implements AutoCloseable {
         if (compiling == null && packingViews.hasNext()) compiling = packingViews.next();
         if (compiling != null) {
             var offer = models.packingOffer(compiling);
-            var core = models.packingStructure(compiling) == null ? null :
-                    offer.start(budget, CountPortfolioPolicy.MIN_QUANTUM);
+            var core = models.packingStructure(compiling) == null ? null : offer.start(budget);
             if (core == null) {
                 if (offer.preparing()) return;
                 long needed = offer.retryBytes();

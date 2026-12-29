@@ -60,20 +60,17 @@ public final class CountPackingAdmissionTest {
             check(s != null && visits > 1, "Refusal poisoned the cache or suppressed yielding");
             held = b.availableBytes() - 1;
             b.reserve(held);
-            check(offer.start(b, 1) == null && offer.retryBytes() > b.availableBytes(), "Unavailable core started");
+            check(offer.start(b) == null && offer.retryBytes() > b.availableBytes(), "Unavailable core started");
             before = b.searchWork();
-            check(owner.packingStructure(view) == s && offer.start(b, 1) == null &&
+            check(owner.packingStructure(view) == s && offer.start(b) == null &&
                     before == b.searchWork(), "Rebuilt the descriptor under pressure");
             b.release(held);
-            try (var core = offer.start(b, 1)) {
+            try (var core = offer.start(b)) {
                 check(core != null, "Released workspace was not reused");
-                while (true) {
-                    while (!core.step()) {}
-                    if (!core.paused()) break;
-                    before = b.searchWork();
-                    check(core.step() && before == b.searchWork(), "Polling charged work");
-                    core.resume(1);
-                }
+                int turns = CountFrontierChecks.finish(b, 1, core::step);
+                check(turns > 0, "Core skipped owner turn boundaries");
+                before = b.searchWork();
+                check(core.step() && before == b.searchWork(), "Completed result changed while polling");
                 verify(owner.restoreAndCheck(view, core.counts()));
             }
         }

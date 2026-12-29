@@ -103,16 +103,9 @@ public final class CountPackingCoreTest {
     private static BigInteger[] solve(CountModelViews.View view, long quantum, ExecutorService worker) throws Exception {
         var budget = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
         BigInteger[] result;
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, quantum)) {
-            check(search != null, "Packing scout not admitted");
-            int turns = 0;
-            for (;;) {
-                check(++turns < 500000, "No-progress continuation loop");
-                boolean done = worker == null ? search.step() : worker.submit(search::step).get();
-                if (!done) continue;
-                if (!search.paused()) break;
-                search.resume(quantum);
-            }
+        try (var offer = CountPackingChecks.prepare(view, budget); var search = offer.start(budget)) {
+            check(search != null, "Packing model not admitted");
+            CountFrontierChecks.finish(search, budget, quantum, worker);
             result = search.counts();
         }
         check(budget.reservedBytes() == 0, "Packing workspace leaked");
@@ -123,7 +116,7 @@ public final class CountPackingCoreTest {
         var view = fixture(1, false, 1).view();
         var cancelled = new AtomicBoolean();
         var budget = new PlanningBudget(0, Integer.MAX_VALUE, 64L << 20, cancelled::get, System::nanoTime);
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), budget, Long.MAX_VALUE)) {
+        try (var offer = CountPackingChecks.prepare(view, budget); var search = offer.start(budget)) {
             check(search.matches(view.rows(), view.lower(), view.upper()), "Lost scope");
             var changed = view.upper().clone(); changed[0] = BigInteger.ZERO;
             check(!search.matches(view.rows(), view.lower(), changed), "Reused stale bounds");
@@ -136,11 +129,12 @@ public final class CountPackingCoreTest {
         }
         check(budget.reservedBytes() == 0, "Cancelled workspace leaked");
         var small = new PlanningBudget(0, 40_000_000, 1, () -> false, System::nanoTime);
-        check(CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), small, 1) == null,
-                "Memory refusal ignored");
+        try (var offer = CountPackingChecks.prepare(view, small)) {
+            check(offer.start(small) == null, "Memory refusal ignored");
+        }
         check(small.reservedBytes() == 0, "Declined reservation leaked");
         var drained = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
-        try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), drained, Long.MAX_VALUE)) {
+        try (var offer = CountPackingChecks.prepare(view, drained); var search = offer.start(drained)) {
             search.step();
             drained.charge(drained.remainingWork() - 1); // Another worker consumes the shared remainder.
             try {
@@ -153,7 +147,7 @@ public final class CountPackingCoreTest {
         check(drained.reservedBytes() == 0, "Shared-budget exhaustion leaked");
         for (long work : new long[] {1, 524287, 524288, 524289, Integer.MAX_VALUE, Long.MAX_VALUE}) {
             var b = new PlanningBudget(0, work, 64L << 20, () -> false, System::nanoTime);
-            try (var search = CountPackingCore.create(view, new CountModelViews.Domains(view.lower(), view.upper(), 0), b, Long.MAX_VALUE)) {
+            try (var offer = CountPackingChecks.prepare(view, b); var search = offer.start(b)) {
                 if (search == null) continue;
                 for (int turn = 0; ; turn++) {
                     check(turn < 500000, "Budget-tail spin");
@@ -166,8 +160,9 @@ public final class CountPackingCoreTest {
         rows.add(new ExactLinearProgram.Constraint(Map.of(0, BigInteger.ONE, 1, BigInteger.ONE.negate()), BigInteger.ZERO));
         var mixed = view(rows, view.lower(), view.upper());
         var b = new PlanningBudget(0, 40_000_000, 64L << 20, () -> false, System::nanoTime);
-        check(CountPackingCore.create(mixed, new CountModelViews.Domains(mixed.lower(), mixed.upper(), 0), b, 1) == null,
-                "Admitted unmodeled mixed-sign constraint");
+        try (var offer = CountPackingChecks.prepare(mixed, b)) {
+            check(offer.start(b) == null, "Admitted unmodeled mixed-sign constraint");
+        }
         check(b.reservedBytes() == 0, "Unsupported scope leaked");
     }
 

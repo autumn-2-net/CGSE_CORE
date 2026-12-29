@@ -22,7 +22,7 @@ public final class CountPackingVolumeTest {
             var shape = new CountModelViews.Shape(lower.length, (long) rows.size() * (free + 1), 3, free, false);
             var v = new CountModelViews.View("volume", rows, lower, upper, shape, null,
                     CountModelViews.Semantics.EQUIVALENT, null);
-            return CountPackingStructure.create(v, new CountModelViews.Domains(lower, upper, 0), b);
+            return CountPackingChecks.structure(v, new CountModelViews.Domains(lower, upper, 0), b);
         }
 
         boolean valid(BigInteger[] x) {

@@ -66,10 +66,10 @@ public final class CountPackingPopulationTest {
     }
 
     private static CountPackingPopulation create(CountPackingStructure structure, PlanningBudget budget) {
-        try (var core = CountPackingCore.create(structure, budget, Long.MAX_VALUE)) {
+        try (var core = CountPackingChecks.start(structure, budget)) {
             check(core != null, "LP did not fit");
             while (!core.step()) {}
-            check(!core.paused() && core.counts() == null && core.sharedRows().isEmpty(),
+            check(core.counts() == null && core.sharedRows().isEmpty(),
                     "Shifted columns entered literal enumeration");
             var search = core.continuedPopulation();
             check(search != null && !CountContinuation.WithProof.class.isInstance(search), "Unexpected proof arm");
@@ -125,7 +125,7 @@ public final class CountPackingPopulationTest {
         try (var views = box(3, 1).open(b)) {
             var descriptor = views.packingStructure(views.original());
             long before = b.reservedBytes();
-            try (var core = CountPackingCore.create(descriptor, b, Long.MAX_VALUE)) {
+            try (var core = views.packingOffer(views.original()).start(b)) {
                 while (!core.step()) {}
                 long held = b.availableBytes() - 1;
                 b.reserve(held);
