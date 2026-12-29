@@ -144,34 +144,44 @@ public final class PlanningInventory {
         return new FrozenAmounts<>(Collections.unmodifiableMap(result), wide.isEmpty() ? Map.of() : Collections.unmodifiableMap(wide));
     }
 
-    /** Build an immutable finite top-up one entry at a time. Existing wide
-     * balances are borrowed by reference and cannot be edited through the
-     * bounded view. The caller accounts for each key and the new small map. */
+    /** Build one immutable inventory domain. The owner pays for copying
+     * each input and credit on the request ledger. */
     static final class TopUp<K> {
         private final java.util.Iterator<Map.Entry<K, Long>> cursor;
-        private final Map<K, BigInteger> wide;
+        private final Map<K, BigInteger> original;
+        private final Map<K, BigInteger> wide = new LinkedHashMap<>();
         private Map<K, Long> values = new LinkedHashMap<>();
 
         TopUp(Map<K, Long> stock) {
             cursor = stock.entrySet().iterator();
-            wide = stock instanceof FrozenAmounts<K> original ? original.wide : Map.of();
+            original = stock instanceof FrozenAmounts<K> snapshot ? snapshot.wide : Map.of();
         }
 
         boolean copyNext() {
             if (!cursor.hasNext()) return false;
             var entry = cursor.next();
             values.put(entry.getKey(), entry.getValue());
+            var exact = original.get(entry.getKey());
+            if (exact != null) wide.put(entry.getKey(), exact);
             return true;
         }
 
         void add(K key, long amount) {
-            if (values == null || cursor.hasNext() || amount <= 0) throw new IllegalStateException();
-            values.put(key, Math.addExact(values.getOrDefault(key, 0L), amount));
+            add(key, BigInteger.valueOf(amount));
+        }
+
+        void add(K key, BigInteger amount) {
+            if (values == null || cursor.hasNext() || amount.signum() <= 0) throw new IllegalStateException();
+            var initial = wide.get(key);
+            if (initial == null) initial = BigInteger.valueOf(values.getOrDefault(key, 0L));
+            var total = initial.add(amount);
+            if (total.bitLength() > Long.SIZE - 1) wide.put(key, total);
+            values.put(key, ExactAmounts.capped(total));
         }
 
         Map<K, Long> finish() {
             if (values == null || cursor.hasNext()) throw new IllegalStateException();
-            var result = new FrozenAmounts<>(Collections.unmodifiableMap(values), wide);
+            var result = new FrozenAmounts<>(Collections.unmodifiableMap(values), Collections.unmodifiableMap(wide));
             values = null;
             return result;
         }

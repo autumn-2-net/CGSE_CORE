@@ -49,7 +49,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private long work, memory, retained;
     private boolean readmitted;
     private int index, attained, matched;
-    private boolean blocked, fundedStockTried, alternativePrice, splitOnly, joint;
+    private boolean blocked, fundedStockTried, alternativePrice, joint;
     private final List<K> protectedStock = new ArrayList<>();
     private K scarce, convertedOutput, pairedFloor;
     private boolean triedDirect, mixedSurplus;
@@ -71,12 +71,63 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         failure = budget.failureDetail();
     }
 
-    void preferSplit() { splitOnly = true; }
-
-    boolean acceptsBill() { return !splitOnly || tight() || joint; }
     boolean tightTransfer() { return blocked && joint; }
 
+    private final Map<K, BigInteger> floorsByKey = new LinkedHashMap<>();
+    private CountFunding<K> funded;
+    private AnytimeQueue alternatives;
+    private AnytimeQueue.Ticket pricesTurn, countsTurn;
+
+    /** Try the same integer and physical search at the propagated purchase
+     * corner. The zero-credit proof and the proposal have distinct owners. */
+    private void openCorner() {
+        if (floorsByKey.isEmpty() || !blocked || funded != null) return;
+        funded = new CountFunding<>(compiler, target, amount, stock, Map.of(), external, Set.of(),
+                preserve, true, floorsByKey, budget, started);
+        alternatives = new AnytimeQueue(budget);
+        countsTurn = alternatives.add("bounded counts");
+        pricesTurn = alternatives.add("pricing");
+    }
+
+    private boolean advanceCorner() {
+        if (!funded.step()) return false;
+        var plan = funded.result();
+        if (plan != null && funded.atCap()) {
+            // Every paid coordinate attains its independent lower bound.
+            // The original-stock proof is still required for a negative.
+            long bytes = funded.takeCharge();
+            // All other receipts from this arm refer to more expensive
+            // terminal purchases. They die with this owner, apart from
+            // any opening whose charge has already been transferred.
+            budget.release(retained);
+            retained = savedBytes = bytes;
+            checked = plan;
+            archive = null;
+            checkedFold = null;
+            attained = plan.missingExact().size();
+            joint = false;
+            finish();
+        }
+        funded.close();
+        funded = null;
+        return phase == Phase.DONE;
+    }
+
     boolean step() {
+        if (funded == null) {
+            boolean done = stepPricing();
+            return done && (funded == null || tight() || tightTransfer() || checked != null && checked.feasible());
+        }
+        pricesTurn.ready(phase != Phase.DONE);
+        var turn = alternatives.select();
+        try (var visit = turn.begin()) {
+            if (turn == countsTurn) return advanceCorner();
+            if (!stepPricing()) return false;
+            return tight() || tightTransfer() || checked != null && checked.feasible();
+        }
+    }
+
+    private boolean stepPricing() {
         if (phase == Phase.DONE) return true;
         long before = budget.threadTicks();
         try {
@@ -137,7 +188,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 required.add(key);
             }
         }
-        if (preserve && !splitOnly && !stock.isEmpty() && compiler.mode() == GraphMode.FULL) {
+        if (preserve && !stock.isEmpty() && compiler.mode() == GraphMode.FULL) {
             seeds = new CountSeedFloor<>(model, compiler, budget);
             phase = Phase.SEEDS;
             return false;
@@ -178,15 +229,16 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private boolean domain() {
-        if (splitOnly && !floors.hasMix()) return finish();
         for (int i = 0; i < 64 && index < model.rowKeys.size(); i++, index++) {
             budget.check();
             K key = model.rowKeys.get(index);
             if (target.equals(key) || !compiler.producers(key).isEmpty() || compiler.hasVerificationProducer(key)) continue;
             supplied.add(key);
-            if (!splitOnly && compiler.mode() == GraphMode.FULL &&
+            if (compiler.mode() == GraphMode.FULL &&
                     !external.contains(key) && !floors.hasMix() && !floors.stockDominated()) credit(index, key);
-            boolean unavoidable = floors.shortage(index).signum() > 0;
+            var floor = floors.shortage(index);
+            boolean unavoidable = floor.signum() > 0;
+            if (unavoidable && !external.contains(key)) floorsByKey.put(key, floor);
             // All external keys were inserted at load. Remember the row,
             // not the catalog id: the physical model omits external rows.
             if ((unavoidable || floors.purchased(index).signum() > 0) && required.add(key))
@@ -204,6 +256,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         long unused = TERMINAL_BYTES * Math.max(0, model.rowKeys.size() - supplied.size());
         memory -= unused;
         budget.release(unused);
+        openCorner();
         boolean fullTrial = floors.stockDominated() || floors.hasMix();
         // When only part of the raw supply needs replenishing, keep the
         // other stock bounds while repairing the existing vector. This
@@ -572,7 +625,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         if (blocked && !projectedMix && (bulkShortfall ||
                 checked.missingExact().size() <= required.size() - external.size() && !abovePairedLot()))
             phase = Phase.REFINE;
-        else if (compiler.mode() == GraphMode.FULL && !splitOnly &&
+        else if (compiler.mode() == GraphMode.FULL &&
                 floors.competingSources() && !stock.isEmpty()) phase = Phase.DESCENT;
         else phase = Phase.DEBITS;
         return false;
@@ -726,7 +779,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
      * via another allocation. Move the existing funded turn here if there
      * are competing sources and the raw cut has not been proved. */
     private boolean canRetry() {
-        return !fundedStockTried && !splitOnly && compiler.mode() == GraphMode.FULL &&
+        return !fundedStockTried && compiler.mode() == GraphMode.FULL &&
                 !stock.isEmpty() && floors.competingSources();
     }
 
@@ -776,7 +829,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             joint = true;
             return finish();
         }
-        if (splitOnly || dual != null || aboveFloor != 1 || !floors.competingSources() || triedDirect)
+        if (dual != null || aboveFloor != 1 || !floors.competingSources() || triedDirect)
             scarce = null;
         // A monotone repair may have bought a whole spare lot through
         // two competing routes. Reprice the constrained terminal domain
@@ -979,6 +1032,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     @Override public void close() {
+        if (funded != null) { funded.close(); funded = null; }
         mixTerms = null;
         balance = null;
         clearScan();

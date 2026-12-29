@@ -58,12 +58,15 @@ public final class RefillOpeningTest {
         try { copy.finish(); throw new AssertionError(); }
         catch (IllegalStateException expected) { }
         while (copy.copyNext()) { }
-        try { copy.add("ore", 1); throw new AssertionError(); }
-        catch (ArithmeticException expected) { }
+        copy.add("ore", 1);
+        copy.add("ore", WIDE);
+        copy.add("extra", WIDE);
         copy.add("C", 13);
         copy.add("B", 15);
         var paid = copy.finish();
-        require(PlanningInventory.exactAmount(paid, "ore").equals(WIDE));
+        require(PlanningInventory.exactAmount(paid, "ore").equals(WIDE.add(WIDE).add(BigInteger.ONE)));
+        require(PlanningInventory.exactAmount(paid, "extra").equals(WIDE));
+        require(PlanningInventory.exactAmount(STOCK, "ore").equals(WIDE) && !STOCK.containsKey("extra"));
         require(paid.get("C") == 14 && paid.get("B") == 15 && STOCK.get("C") == 1 && !STOCK.containsKey("B"));
         try { copy.add("X", 1); throw new AssertionError(); }
         catch (IllegalStateException expected) { }

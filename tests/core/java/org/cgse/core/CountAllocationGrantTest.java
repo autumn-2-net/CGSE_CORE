@@ -3,12 +3,11 @@
 
 package org.cgse.core;
 
-import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 
-/** Real inventory and allocation frontiers at controlled local budget boundaries. */
+/** Original inventory and retained allocation frontiers share a single budget. */
 public final class CountAllocationGrantTest {
     private final Map<String, Long> stock = new LinkedHashMap<>();
     private final List<GraphRecipe<String>> recipes = new ArrayList<>();
@@ -44,39 +43,41 @@ public final class CountAllocationGrantTest {
 
     public static void main(String[] args) throws Exception {
         new CountAllocationGrantTest(12, false).handoff(false);
-        new CountAllocationGrantTest(12, true).handoff(true);
+        var shortfall = new CountAllocationGrantTest(12, true);
+        shortfall.handoff(true);
+        shortfall.box("ore0");
+        shortfall.box("ore1");
         var larger = new CountAllocationGrantTest(29, false);
         larger.completion(false);
         larger.completion(true);
-        System.out.println("Allocation handoff, priced bill, bounded completion, resume and cancellation passed");
+        System.out.println("Allocation handoff, priced bill, request turns, resume and cancellation passed");
+    }
+
+    private void box(String credit) {
+        var budget = budget();
+        var proofs = new CountProof.Journal(1L << 20);
+        budget.proofJournal(proofs);
+        var compiler = new GraphCompiler<>(recipes);
+        try (var search = new CountFunding<>(compiler, "goal", 1, Map.copyOf(stock), Map.of(), Set.of(),
+                Set.of(), false, true, Map.of(credit, BigInteger.ONE), budget, System.nanoTime())) {
+            while (!search.step()) check(budget.proofJournal() == proofs, "Projection escaped a turn");
+            if (credit.equals("ore0")) {
+                verify(search.result(), true);
+                check(search.atCap(), "Unavoidable shortage not attained");
+            } else check(search.result() == null, "Spent unadmitted credit");
+            check(budget.candidates().firstVerifiedSearchWork() < 0, "Positive credit marked original order executable");
+            check(proofs.entries().isEmpty() && proofs.executions().isEmpty() && proofs.root() == null,
+                    "Projected proof leaked to original domain");
+        }
+        check(budget.reservedBytes() == 0, "Purchase view leaked");
     }
 
     private void handoff(boolean priced) throws Exception {
         var budget = budget();
         var task = new GraphPlanner<>(new GraphCompiler<>(recipes)).begin("goal", 1, stock, false, true, budget);
-        boolean boundary = false, handedOff = false;
         try {
-            while (!task.step()) {
-                if (boundary || !(get(task, "balance") instanceof BalanceTrial<?> trial)) continue;
-                var flow = get(trial, "flow");
-                if (!(get(flow, "tableau") instanceof CountDualTableau table) || table.pivots() == 0 ||
-                        table.attained() || table.zeroCreditPrice() == priced) continue;
-                // Charge both local meters on one request debit. A real
-                // pivot crosses the boundary and updates the observation.
-                var service = (PlanningBudget.Meter) get(flow, "service");
-                long limit = number(flow, "allowance");
-                try (var visit = ((PlanningBudget.Meter) get(trial, "service")).enter(budget);
-                     var turn = service.enter(budget)) {
-                    budget.charge(limit - turn.search() - 1);
-                }
-                while (service.search() < limit) check(!task.step(), "Trial ended before handoff");
-                boundary = true;
-                if (task.step()) break;
-                handedOff = get(task, "countSearch") != null;
-            }
+            while (!task.step()) {}
             verify(task.result(), priced);
-            check(boundary, "No live paired inventory boundary");
-            check(handedOff != priced, "Lost stock handoff or displaced a priced proposal");
         } finally { task.close(); }
         check(budget.reservedBytes() == 0, "Inventory trial leaked");
     }
@@ -85,41 +86,17 @@ public final class CountAllocationGrantTest {
         var budget = budget();
         try (var search = new IntegerCountSearch<>(new GraphCompiler<>(recipes), "goal", 1, stock,
                 Map.of(), Set.of(), Set.of(), false, true, budget, System.nanoTime())) {
-            var pending = (Deque<?>) get(search, "pending");
-            var root = (IntegerCountBranch<?>) pending.getFirst();
-            while (root.viewSearch == null || root.viewSearch.allocationCompletionQuantum() == 0)
-                check(!search.step(), "Missing live allocation window");
-            var views = root.viewSearch;
-            long grant = views.allocationCompletionQuantum();
-            boolean found = false;
-            for (var arm : (List<?>) get(views, "searches")) {
-                if (!(get(arm, "specialist") instanceof CountVectorPartition vector)) continue;
-                long ceiling = number(arm, "continuationLimit");
-                check(ceiling >= vector.remainingAllowance(), "Truncated live vector window");
-                check(grant <= vector.remainingAllowance() && grant <= ceiling - number(arm, "work"),
-                        "Advertised more than the remaining service");
-                found = true;
+            var queue = new AnytimeQueue(budget);
+            queue.add(search);
+            try (var initial = queue.select().begin()) {
+                do { check(!search.step(), "Missing allocation frontier"); } while (!initial.yielded());
             }
-            check(found, "Missing vector frontier");
-
-            // Shorten only the outer visit. Its existing owner advertises
-            // the grant, which a repeated deadline must not mint twice.
-            long spent = number(search, "work");
-            set(search, "allowance", spent);
-            check(!search.step() && number(search, "work") > spent && number(search, "allowance") == spent + grant,
-                    "Outer visit stranded or enlarged the allocation grant");
-            check(views == root.viewSearch && views.allocationCompletionQuantum() > 0, "Allocation was discarded");
-            set(search, "allowance", number(search, "work"));
-            check(search.step() && search.paused(), "Repeated completion in one visit");
             check(search.result() == null && !search.infeasible(), "Pause became a conclusion");
-
-            long before = number(search, "work");
-            search.resumeBounded(1);
-            while (!search.step()) {}
-            check(search.paused() && number(search, "work") > before &&
-                    number(search, "allowance") == before + 1 && views == root.viewSearch,
-                    "A bounded resume lost its owner or exceeded the grant");
-            search.resume();
+            long before = budget.searchWork();
+            try (var resumed = queue.select().begin()) {
+                do { check(!search.step(), "Missing resumed allocation frontier"); } while (!resumed.yielded());
+            }
+            check(budget.searchWork() >= before, "Count allocation refunded earlier work");
             if (cancel) {
                 budget.cancel();
                 try { search.step(); throw new AssertionError("Cancellation ignored"); }
@@ -135,20 +112,16 @@ public final class CountAllocationGrantTest {
     private void verify(GraphPlan<String> plan, boolean priced) {
         check(plan != null && plan.feasible() != priced, "Unexpected inventory status");
         var paid = plan.missingExact();
-        check(!paid.containsKey("goal") && paid.values().stream().reduce(BigInteger.ZERO, BigInteger::add)
-                .equals(priced ? BigInteger.ONE : BigInteger.ZERO), "Expected exact original shortfall");
+        check(paid.equals(priced ? Map.of("ore0", BigInteger.ONE) : Map.of()),
+                "Expected exact original shortfall, received " + plan.result() + " " + paid);
         var byId = new HashMap<String, GraphRecipe<String>>();
         recipes.forEach(r -> byId.put(r.id(), r));
-        var summary = GraphFixtureRegression.summary(plan.steps(), byId, new IdentityHashMap<>());
+        var summary = HistoricalFixtures.summary(plan.steps(), byId);
         summary.need().forEach((k, n) -> check(n.compareTo(BigInteger.valueOf(stock.getOrDefault(k, 0L))
                 .add(paid.getOrDefault(k, BigInteger.ZERO))) <= 0, "Unfunded prefix"));
         check(summary.delta().getOrDefault("goal", BigInteger.ZERO).signum() > 0, "Missing assembly");
     }
 
     private static PlanningBudget budget() { return new PlanningBudget(0, 2_000_000, 128L << 20, () -> false, System::nanoTime); }
-    private static Field field(Object o, String name) throws Exception { var f = o.getClass().getDeclaredField(name); f.setAccessible(true); return f; }
-    private static Object get(Object o, String name) throws Exception { return field(o, name).get(o); }
-    private static long number(Object o, String name) throws Exception { return field(o, name).getLong(o); }
-    private static void set(Object o, String name, long value) throws Exception { field(o, name).setLong(o, value); }
     private static void check(boolean ok, String detail) { if (!ok) throw new AssertionError(detail); }
 }

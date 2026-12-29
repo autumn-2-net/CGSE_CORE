@@ -71,14 +71,13 @@ public final class StockBarrierTest {
             var order = new ArrayList<>(choices);
             if (reverse) Collections.reverse(order);
             var c = new GraphCompiler<>(order);
-            for (boolean split : new boolean[]{false,true,false}) {
+            for (int round = 0; round < 2; round++) {
                 var b=budget();
                 try (var s = new CountSupplySearch<>(c,"T",amount,held,Set.of(),preserve,b,System.nanoTime())) {
-                    if (split) s.preferSplit();
                     boolean done;
                     do {
                         done = s.step();
-                        check(!s.blocked(),tag+" blocked reverse="+reverse+" split="+split+" work="+b.nodes());
+                        check(!s.blocked(),tag+" blocked reverse="+reverse+" round="+round+" work="+b.nodes());
                     } while (!done);
                 }
                 check(b.reservedBytes()==0,tag+" supply leak");
