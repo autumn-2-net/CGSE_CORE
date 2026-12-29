@@ -26,7 +26,7 @@ final class BalanceTrial<K> implements AutoCloseable {
     private AllocationSearch.Candidate<K> assembly;
     private PlanVerification<K> packetReplay;
     private GraphPlan<K> proposal;
-    private Map<K, BigInteger> incumbent;
+    private boolean repricing;
     private Map<K, Long> required = Map.of();
 
     BalanceTrial(GraphCompiler<K> compiler, K target, long amount, Map<K, Long> stock, Set<K> external,
@@ -89,7 +89,7 @@ final class BalanceTrial<K> implements AutoCloseable {
 
     void improve(GraphPlan<K> plan, Map<K, Long> required) {
         this.required = required;
-        incumbent = plan.missingExact();
+        repricing = true;
         flow.improve(plan);
     }
 
@@ -119,8 +119,10 @@ final class BalanceTrial<K> implements AutoCloseable {
             if (expected.isEmpty()) proposal = plan;
             return true;
         }
-        if (plan != null && (incumbent == null ? plan.missingExact().equals(expected) :
-                improves(plan.missingExact()))) proposal = plan;
+        // The local coordinate descent is only a proposal. Even a nominally
+        // equal bill can have a different stock opening. Compare the actual
+        // replayed word at the caller's receipt boundary.
+        if (plan != null && (repricing || plan.missingExact().equals(expected))) proposal = plan;
         return proposal != null || paired != null || settling || finishOrder();
     }
 
@@ -190,7 +192,6 @@ final class BalanceTrial<K> implements AutoCloseable {
                 paired = flow.paired();
                 return paired == null;
             }
-            if (incumbent != null && !improves(flow.gaps())) return true;
             int size = flow.active().size();
             if (!reserve(512L + 192L * size)) return true;
             values = new BigInteger[size];
@@ -238,17 +239,6 @@ final class BalanceTrial<K> implements AutoCloseable {
         budget.release(memory);
         memory = 0;
         return false;
-    }
-
-    private boolean improves(Map<K, BigInteger> bill) {
-        boolean less = bill.size() < incumbent.size();
-        for (var entry : bill.entrySet()) {
-            budget.check();
-            int order = entry.getValue().compareTo(incumbent.getOrDefault(entry.getKey(), BigInteger.ZERO));
-            if (order > 0) return false;
-            less |= order < 0;
-        }
-        return less;
     }
 
     private boolean reserve(long bytes) {

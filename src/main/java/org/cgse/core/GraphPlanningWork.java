@@ -87,7 +87,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
     private CatalystWaves<K> waves;
     private PlanningBudget.CandidateOrigin candidateOrigin = PlanningBudget.CandidateOrigin.SOURCE_GRAPH;
     private ForceCraftProof<K> productionProof;
-    private GraphPlan<K> productionVerified, alternativesVerified, published;
+    private GraphPlan<K> productionVerified, alternativesVerified, supplyReceipt, published;
     private PlanVerification<K> finalVerification;
     private ForceCraftProof<K> finalProductionProof;
     private GraphPlan<K> finalProductionPlan;
@@ -1769,37 +1769,53 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         return true;
     }
 
-    private void takeSupplyCharge() {
-        supplyBytes += supplySearch.takeCharge();
-        supplyFold = supplySearch.fold();
-    }
-
     // Only the unrestricted root balance search owns this slot. The original
-    // inventory proof and the checked, terminal-only payment are independent
-    // events. Neither requires the optional pricing pass to finish.
-    private GraphPlan<K> supplyResult() {
+    // inventory proof and the checked terminal words are independent events.
+    // Transfer the complete receipt, including a challenger whose physical
+    // replay has finished but whose relative rank may still be pending.
+    private GraphPlan<K> takeSupplyResult() {
         var proposal = supplySearch.result();
-        if (supplySearch.checkedOptions(proposal)) alternativesVerified = proposal;
-        // The certificate covers the original quantity model even when
-        // the split arm has no publishable bill, or its bill is deferred.
         if (supplySearch.blocked() && (proposal == null || !proposal.feasible())) blockInventory();
-        return proposal;
-    }
-
-    private void collectSupplyResult() {
-        var proposal = supplyResult();
-        if (proposal != null && (proposal.feasible() || missingPreview) &&
-                (verified == null || !verified.feasible() && proposal.feasible())) {
-            takeSupplyCharge();
-            if (proposal.feasible()) approve(proposal);
-            else {
-                var bill = PlanRetention.terminalResult(proposal);
-                if (Boolean.TRUE.equals(quantityBlocked)) approve(bill);
-                else if (positiveRefillVerified == null) retainPositiveRefill(bill);
-            }
+        if (proposal != null && (proposal.feasible() || missingPreview)) {
+            if (supplySearch.checkedOptions(proposal)) supplyReceipt = proposal;
+            supplyBytes += supplySearch.takeCharge();
+            supplyFold = supplySearch.fold();
         }
         supplySearch.close();
         supplySearch = null;
+        return proposal;
+    }
+
+    // The competing balance search finished or the owner was interrupted.
+    // Do not drop the paid words when another route has already published one.
+    private void collectSupplyResult() {
+        var proposal = takeSupplyResult();
+        if (proposal == null || verified != null && verified.feasible()) return;
+        if (proposal.feasible()) approve(proposal);
+        else if (missingPreview) {
+            var bill = PlanRetention.terminalResult(proposal);
+            if (inventoryBlocked()) {
+                retainVerifiedSupply(bill);
+                if (verified == null) approve(bill);
+            } else retainConditionalSupply(bill);
+        }
+    }
+
+    private void retainConditionalSupply(GraphPlan<K> bill) {
+        if (positiveRefillVerified == null) retainPositiveRefill(bill);
+        else {
+            var offered = publishDomainResult(bill);
+            if (alternativesApproved(bill)) supplyReceipt = offered;
+            retainVerifiedSupply(offered);
+        }
+    }
+
+    private void retainVerifiedSupply(GraphPlan<K> bill) {
+        if (!PlanRetention.preview(bill) || !bill.netProductionVerified()) return;
+        if (refillChoice != null && !refillChoice.alternatives().isEmpty() && !alternativesApproved(refillChoice)) return;
+        if (!bill.alternatives().isEmpty() && !alternativesApproved(bill)) return;
+        refillChoice = refillChoice == null ? bill : combineBills(refillChoice, bill);
+        alternativesVerified = refillChoice;
     }
 
     private boolean offeredOpening;
@@ -1823,13 +1839,10 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             return;
         }
         cyclicStockTried |= supplySearch.fundedStockTried();
-        var proposal = supplyResult();
         boolean blocked = supplySearch.blocked(), tight = supplySearch.tight();
         if (blocked) tryStockFirst = false;
         boolean tightTransfer = supplySearch.tightTransfer();
-        if (proposal != null && (proposal.feasible() || missingPreview)) takeSupplyCharge();
-        supplySearch.close();
-        supplySearch = null;
+        var proposal = takeSupplyResult();
         boolean funded = proposal != null && proposal.feasible();
         if (blocked && missingPreview && proposal != null && !funded &&
                 !tight && !tightTransfer && balance != null) {
@@ -1837,6 +1850,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             // schedule. Keep the live independent price/stock continuation.
             approve(proposal);
             admitBill(proposal);
+            retainVerifiedSupply(PlanRetention.terminalResult(proposal));
             best = proposal;
             return;
         }
@@ -1864,8 +1878,8 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
         }
         // Failing to exclude a zero-purchase execution keeps the funded
         // portfolio alive. The replayed alternative is only a conditional bill.
-        if (proposal != null && missingPreview && positiveRefillVerified == null)
-            retainPositiveRefill(PlanRetention.terminalResult(proposal));
+        if (proposal != null && missingPreview)
+            retainConditionalSupply(PlanRetention.terminalResult(proposal));
         if (balance == null) {
             if (inventoryBlocked()) beginMissingPreview();
             else resumeAfterBalance();
@@ -1935,7 +1949,18 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
             }
             return;
         }
-        if (supplySearch != null) { supplySearch.close(); supplySearch = null; }
+        if (supplySearch != null) {
+            if (plan.feasible()) {
+                supplySearch.close();
+                supplySearch = null;
+            } else {
+                collectSupplyResult();
+                if (verified != null && verified.feasible()) {
+                    acceptCountPlan(verified, PlanningBudget.CandidateOrigin.INTEGER_COUNTS);
+                    return;
+                }
+            }
+        }
         if (plan.feasible()) {
             acceptCountPlan(plan, PlanningBudget.CandidateOrigin.ALLOCATION);
         } else {
@@ -2408,7 +2433,7 @@ public final class GraphPlanningWork<K> implements PlanningScheduler.Work<GraphP
 
     private boolean alternativesApproved(GraphPlan<K> plan) {
         if (refillPublication != null && plan == refillPublication.result()) return true;
-        return PlanRetention.sameArchive(alternativesVerified, plan) ||
+        return PlanRetention.sameArchive(alternativesVerified, plan) || PlanRetention.sameArchive(supplyReceipt, plan) ||
                 PlanRetention.sameArchive(positiveOptionsApproved, plan);
     }
 

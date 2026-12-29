@@ -41,7 +41,7 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     private Map<K, BigInteger> relaxed;
     private int row;
     private long lotBytes;
-    private PlanVerification.Fold<K> checkedFold;
+    private PlanVerification.Fold<K> checkedFold, candidateFold;
     private RefillFrontier<K> publication;
     private GraphPlan<K> candidate, checked, archive;
     private boolean reviewingCorner;
@@ -112,8 +112,6 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
                 replay = null;
                 releaseReceipt(candidateBytes);
             }
-            if (checkedFold != null) releaseReceipt(checkedFold.bytes());
-            checkedFold = null;
             retained += bytes;
             joint = false;
             if (prior == null) {
@@ -621,14 +619,15 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
             archive = null;
             savedBytes = candidateBytes;
         }
-        // Keep at most one fold across repricing. The coordinator compares
-        // it with the selected word and its physical bindings before reuse.
-        if (checkedFold != null) {
-            budget.release(checkedFold.bytes());
-            retained -= checkedFold.bytes();
+        // Compare openings before retiring either summary. A losing
+        // challenger cannot replace the leader's physical replay.
+        var next = replay.takeFold();
+        if (next != null) retained += next.bytes();
+        if (compare) candidateFold = next;
+        else {
+            if (checkedFold != null) releaseReceipt(checkedFold.bytes());
+            checkedFold = next;
         }
-        checkedFold = replay.takeFold();
-        if (checkedFold != null) retained += checkedFold.bytes();
         replay.reset();
         replay = null;
         if (candidate.feasible()) return finish();
@@ -655,6 +654,8 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         boolean promoted = !PlanRetention.sameWitness(merged, checked);
         // Replacing a witness can leave the number of alternatives unchanged.
         // The retained subtrees carry the exact sum of active reservations.
+        if (promoted) checkedFold = candidateFold;
+        candidateFold = null;
         long folds = checkedFold == null ? 0L : checkedFold.bytes();
         releaseReceipt(retained - folds - publication.retainedBytes());
         savedBytes = publication.primaryBytes();
@@ -1025,13 +1026,14 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
     }
 
     private boolean compare() {
-        for (int i = 0; i < 32 && priceScan.hasNext(); i++) {
+        while (priceScan.hasNext()) {
             budget.check();
             var entry = priceScan.next();
             K key = entry.getKey();
             var price = entry.getValue();
             extra = extra.add(price.credit(candidate.missingExact().getOrDefault(key, BigInteger.ZERO)))
                     .subtract(price.credit(checked.missingExact().getOrDefault(key, BigInteger.ZERO)));
+            if (!budget.continueTurn()) break;
         }
         if (priceScan.hasNext()) return false;
         // With no unit conversions, never sum different materials. Prefer
@@ -1065,7 +1067,9 @@ final class CountSupplySearch<K> implements AutoCloseable, PlanningBudget.Parked
         return PlanRetention.sameArchive(archive, plan);
     }
 
-    PlanVerification.Fold<K> fold() { return checkedFold; }
+    PlanVerification.Fold<K> fold() {
+        return publication != null && !PlanRetention.sameWitness(checked, result()) ? candidateFold : checkedFold;
+    }
 
     // The owner may retain the first verified physical word while we
     // continue improving it. Fold, model and later alternatives stay here.

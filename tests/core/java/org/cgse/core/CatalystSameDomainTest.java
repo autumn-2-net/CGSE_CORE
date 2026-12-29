@@ -7,12 +7,6 @@ import java.util.*;
 
 /** Same immutable graph and inventory on both policy trials. Never create or set a proof flag. */
 public final class CatalystSameDomainTest {
-    private static Object read(Object owner, String field) throws ReflectiveOperationException {
-        var member = owner.getClass().getDeclaredField(field);
-        member.setAccessible(true);
-        return member.get(owner);
-    }
-
     private static GraphCompiler<String> recipes() {
         var s = new GraphRecipe<>("s", "s", List.of(new GraphRecipe.Slot<>("x", 1)), Map.of("g", 1L));
         var r = new GraphRecipe<>("r", "r", List.of(new GraphRecipe.Slot<>("ore", 3)), Map.of("x", 1L));
@@ -29,18 +23,18 @@ public final class CatalystSameDomainTest {
         PlanVerifier.verify(plan.fundedForVerification());
     }
 
-    private static boolean cuttable(GraphPlanningWork<?> g) throws Exception {
-        var paid = (GraphPlan<?>) read(g, "positiveRefillVerified");
+    private static boolean cuttable(GraphPlanningWork<?> g) {
+        var paid = g.latest().plan();
         return paid != null && paid.conditionalPreview() && !g.originalProofComplete();
     }
 
     // The first child is permitted to close the stock question without displaying a bill.
     // The second computes a physically paid bill but has not yet closed that same stock question.
-    private static void controlled(boolean next, boolean childCut) throws Exception {
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, System::nanoTime, next);
+    private static void controlled(boolean childCut) {
+        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, System::nanoTime);
         var c = recipes();
         var children = new ArrayList<GraphPlanningWork<String>>();
-        String label = "controlled next=" + next + " childCut=" + childCut;
+        String label = "controlled childCut=" + childCut;
         var trial = new CatalystPlanningWork<String>(CatalystPolicy.STOCK, b, policy -> {
             var gp = new GraphPlanningWork<>(c, "g", 2, STOCK, false, true, b)
                     .requestTrial(policy).missingPreview(!children.isEmpty());
@@ -51,7 +45,7 @@ public final class CatalystSameDomainTest {
             while (!trial.step()) {
                 if (children.size() != 2 || !cuttable(children.get(1))) continue;
                 var first = children.get(0).result();
-                if (first.result() != GraphPlan.Result.INFEASIBLE || read(trial, "inventoryProof") == null)
+                if (first.result() != GraphPlan.Result.INFEASIBLE || !children.get(0).originalProofComplete())
                     throw new AssertionError("missing first proof " + first.result());
                 if (childCut) {
                     replay(children.get(1).limited(CUT));
@@ -70,47 +64,53 @@ public final class CatalystSameDomainTest {
         }
     }
 
-    // Real RequestPlanningWork. No factory substitution and no field writes.
-    @SuppressWarnings("unchecked")
-    private static void request(boolean next, boolean bounded, boolean childCut) throws Exception {
-        var b = new PlanningBudget(0, 2_000_000, 2_000_000, 0, 32L << 20, () -> false, System::nanoTime, next);
+    // Locate the receipt and original-stock proof independently. Replay
+    // at each observed work boundary with a new compiler and a real cap.
+    private static long request(boolean bounded, boolean waitForProof, long cap) {
+        var b = new PlanningBudget(0, cap == 0 ? 2_000_000 : cap, 2_000_000, 0, 32L << 20,
+                () -> false, System::nanoTime);
         var c = recipes();
-        String label = "request next=" + next + " bounded=" + bounded + " childCut=" + childCut;
         var rq = new RequestPlanningWork<>(c, "g", 2, STOCK, Set.of(), null, false, false, "DEFAULT",
                 CatalystPolicy.STOCK, true, bounded, b, () -> false, ignored -> { throw new AssertionError("fallback"); });
         try {
+            boolean interrupted = false;
             while (!rq.advance(null)) {
-                var trial = (CatalystPlanningWork<String>) read(rq, "current");
-                if (read(trial, "inventoryProof") == null) continue;
-                var g = (GraphPlanningWork<String>) read(trial, "current");
-                if (!cuttable(g)) continue;
-                if (childCut) {
-                    replay(g.limited(CUT));
-                    while (!rq.advance(null)) { }
-                } else rq.limited(CUT);
-                var report = rq.attempts().primary();
-                var p = rq.result();
-                if (report.fullInfeasibilityProven() == bounded || report.refill() != p.result() ||
-                        rq.attempts().fallback() != null || bounded && !p.conditionalPreview())
-                    throw new AssertionError("wrong request scope " + rq.attempts());
-                replay(p);
-                if (!bounded && p.result() != GraphPlan.Result.MISSING_INPUT)
-                    throw new AssertionError(label + " downgraded to " + p.result());
-                return;
+                if (cap > 0) continue;
+                var offer = rq.latest().plan();
+                if (offer == null || !offer.conditionalPreview() ||
+                        waitForProof != rq.latest().originalInfeasible()) continue;
+                replay(offer);
+                rq.limited(CUT);
+                interrupted = true;
+                break;
             }
-            throw new AssertionError("missing handoff " + label);
+            if (cap == 0 && !interrupted) throw new AssertionError("No pending receipt");
+            var report = rq.attempts().primary();
+            var plan = rq.result();
+            if (report.fullInfeasibilityProven() != waitForProof || report.refill() != plan.result() ||
+                    rq.attempts().fallback() != null ||
+                    report.stoppedBy() != (cap == 0 ? PlanningBudget.Limit.MEMORY_LIMIT : PlanningBudget.Limit.SEARCH_LIMIT) ||
+                    cap > 0 && b.remainingWork() != 0)
+                throw new AssertionError("Wrong request scope " + rq.attempts());
+            replay(plan);
+            if (waitForProof ? plan.result() != GraphPlan.Result.MISSING_INPUT : !plan.conditionalPreview())
+                throw new AssertionError("Wrong bill scope " + plan.result());
+            return b.searchWork();
         } finally {
             rq.close();
             if (b.reservedBytes() != 0 || c.cacheMetrics().activeSearches() != 0)
-                throw new AssertionError("leaked request state");
+                throw new AssertionError("Leaked request state");
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        for (boolean next : new boolean[]{false, true}) for (boolean child : new boolean[]{false, true}) {
-            controlled(next, child);
-            request(next, false, child);
-            request(next, true, child);
+    public static void main(String[] args) {
+        controlled(false);
+        controlled(true);
+        for (boolean proof : List.of(false, true)) {
+            long cut = request(false, proof, 0);
+            request(false, proof, cut);
+            request(true, false, cut);
         }
+        request(true, false, 0);
     }
 }
