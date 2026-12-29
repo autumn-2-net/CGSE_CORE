@@ -1020,6 +1020,15 @@
       "migration": "Reconstruct nonnegative integer multipliers from numerical hints in 5000 scaled Boolean models. Validate each exact contradiction by exhaustive assignments and exercise refusal, resource stops and cancellation.",
       "source_artifact_sha256": "1d7fb07fede4cef046a27af6d4556693f93aff347dc10e5638ad2b3c07ee7359",
       "original_sha256_lf": "215375820f96ec6a82d8a4cf9785fab8a5b3499db19b544c894e0e06533cd157"
+    },
+    {
+      "id": "RawRelaxationOracle-8a7161efc617",
+      "original_path": "probes/java/solver-strengthening-20261003/RawRelaxationOracle-8a7161efc617/RawRelaxationOracle.java",
+      "replacement": "core/java/org/cgse/core/HistoricalRawRelaxationTest.java",
+      "class": "org.cgse.core.HistoricalRawRelaxationTest",
+      "migration": "Construct the exact two-column raw optimum (0, 1/2) and the integer diagonal on the original recipe model. Replay both sides of the fractional split for every integral pair in [0,2]^2 through branch assumptions, without editing solver fields.",
+      "source_artifact_sha256": "8a7161efc6171f2b806a7ab23790a52b2eff344c7c59e1423550e75755a83625",
+      "original_sha256_lf": "2c5308400323cdd4613e4779a5cad1896a98a52ab4337f4cb13d28351ba2c609"
     }
   ]
 }
